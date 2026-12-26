@@ -71,14 +71,6 @@ public:
     /* =================编译期常量的基本块信息================= */
     static constexpr uint32_t mBaseSize = (uint32_t)s1TemplateType;
     static constexpr uint32_t s2BaseSize = (uint32_t)s2TemplateType;
-    static constexpr uint32_t vec1S2CopyLenDn = s2BaseSize >> 1;
-    static constexpr uint32_t vec1HalfS1BaseSize = mBaseSize >> 1;
-    static constexpr uint32_t vec1S2CopyCountDn = mBaseSize >> 5;
-    static constexpr uint32_t vec1S2strideDn = s2BaseSize * 8;
-    static constexpr uint32_t vec1ScmBlock = mBaseSize * 8;
-    static constexpr uint32_t vec1ScmBlockFp32 = mBaseSize * 4;
-    static constexpr uint32_t vec1ScmBlockFp8 = mBaseSize * 16;
-    static constexpr uint32_t vec1ResOffsetDn = s2BaseSize * 32 + 64;
     static constexpr uint32_t vec1Srcstride = (mBaseSize >> 1) + 1;
     static constexpr uint32_t dTemplateAlign64 = Align64Func((uint16_t)dVTemplateType);
     static constexpr bool isFp8 = IsSameType<INPUT_T, fp8_e5m2_t>::value || IsSameType<INPUT_T, fp8_e4m3fn_t>::value ||
@@ -111,7 +103,6 @@ public:
     static constexpr ActualSeqLensMode Q_MODE = GetQActSeqMode<layout>();
     // ND 路径 gs1 行序与 query 布局相关: BNSD/NTD 为 GS1，BSH/BSND/TND 为 S1G。
     static constexpr bool IS_GS1 = (layout == LayOutTypeEnum::LAYOUT_BNSD) || (layout == LayOutTypeEnum::LAYOUT_NTD);
-    static constexpr MaskFormat MASK_LAYOUT = IS_GS1 ? MaskFormat::GS : MaskFormat::SG;
 
     static constexpr bool USE_DN = useDn;
     static constexpr UbFormat OUT_UB_FORMAT = USE_DN ? UbFormat::S1_ONLY : GetOutUbFormat<layout>();
@@ -126,12 +117,7 @@ public:
 
     static constexpr bool POST_QUANT = !IsSameType<OUTPUT_T, half>::value && !IsSameType<OUTPUT_T, bfloat16_t>::value &&
                                        !IsSameType<OUTPUT_T, float>::value;
-    using pseShiftType = half;
 
-    static constexpr T BOOL_ATTEN_MASK_SCALAR_VALUE = -1000000000000.0; // 用于mask为bool类型
-    uint32_t negativeIntScalar_ = *((uint32_t*)&BOOL_ATTEN_MASK_SCALAR_VALUE);
-
-    using attenMaskGmType = typename std::conditional<HAS_MASK, GlobalTensor<uint8_t>, int8_t>::type;
     using postQuantGmType = typename std::conditional<POST_QUANT, GlobalTensor<float>, int8_t>::type;
     using postQuantBf16GmType = typename std::conditional<POST_QUANT, GlobalTensor<bfloat16_t>, int8_t>::type;
 
@@ -141,7 +127,6 @@ public:
     using ConstInfoX = std::conditional_t<HAS_V_TAIL, ConstInfoVTail_t, ConstInfo_t>;
     using RunInfoX = std::conditional_t<HAS_V_TAIL, RunInfoVTailX, ::RunInfoX>;
 
-    using MM1_OUT_T = T;
     using MM2_OUT_T = T;
     using OUT_T = OUTPUT_T;
 
@@ -161,11 +146,11 @@ public:
     static constexpr uint32_t UB_STAGE1_OUT_BYTES = 16896U;
     static constexpr uint32_t UB_STAGE1_OUT_BUFCNT = 2U;
     static constexpr uint32_t UB_STAGE2_OUT_ELEM_CNT = 64U * dTemplateAlign64;
-    static constexpr uint32_t UB_MASK_BUF_BYTES = mBaseSize / CV_RATIO * (s2BaseSize >> 1U);
+    // ND MaskLine 阈值表由 V 写入和读取，每行一个 int32_t。
+    static constexpr uint32_t UB_MASK_BUF_BYTES = (mBaseSize / CV_RATIO) * sizeof(int32_t);
 
     static constexpr uint64_t CROSS_CORE_SYNC_MODE = 4U;
     static constexpr uint32_t CC_MM1_READY_0 = 0U;
-    static constexpr uint32_t CC_MM1_READY_1 = 1U;
     static constexpr uint32_t CC_MM2_READY = 2U;
     static constexpr uint32_t CC_L1P_0 = 4U;
     static constexpr uint32_t CC_MM1_FREE_0 = 8U;
@@ -184,12 +169,9 @@ public:
     static constexpr uint32_t V_MTE3_EVENT0 = EVENT_ID0;
     static constexpr uint32_t V_MTE3_EVENT1 = EVENT_ID1;
     static constexpr uint32_t V_MTE3_EVENT2 = EVENT_ID2;
-    static constexpr uint32_t V_MTE3_EVENT3 = EVENT_ID3;
     static constexpr uint32_t V_MTE3_EVENT4 = EVENT_ID4;
     static constexpr uint32_t V_MTE3_EVENT5 = EVENT_ID5;
     static constexpr uint32_t V_MTE3_EVENT6 = EVENT_ID6;
-    static constexpr uint32_t V_MTE2_EVENT0 = EVENT_ID0; // attenMask 消费完成->MTE2可覆盖
-    static constexpr uint32_t MTE2_V_EVENT0 = EVENT_ID0; // attenMask GM->UB 完成->V可见
 
     // gm
     GlobalTensor<OUTPUT_T> attentionOutGm_;
@@ -198,7 +180,6 @@ public:
     GlobalTensor<float> sinkGm_;
     FaGmTensor<float, LSE_FORMAT, int32_t, LSE_WITH_ZERO_HEAD> lseGmTensor_;
 
-    GlobalTensor<int32_t> actualSeqLengthsGmQ_;
     using QSeqParserType =
         typename std::conditional<(layout == LayOutTypeEnum::LAYOUT_TND), ActualSeqLensParser<Q_MODE, int32_t, true>,
                                   ActualSeqLensParser<Q_MODE, int32_t>>::type;
@@ -223,8 +204,6 @@ public:
             lseGmTensor_.offsetCalculator.Init(constInfo_.bSize, n2Size, gSize, constInfo_.s1Size, *qActSeqLensParser_);
         }
     }
-
-    attenMaskGmType attenMaskGmInt_;
 
     postQuantGmType postQuantScaleGm_;
     postQuantGmType postQuantOffsetGm_;
@@ -270,6 +249,13 @@ public:
     float pScaleValue_{1.0f};
     bool isSkipMask_{false};
     bool isFullMask_{false};
+    bool applyNextMask_{true}; // 右边界(GE)是否逐元素掩码；causal = !isSkipMask_，band 按 tile 判定
+    bool applyPreMask_{false}; // 左边界(LT)是否逐元素掩码；仅 band 可能为 true
+    bool enableBandMaxGuard_{false};
+    int64_t maskLine_ = 0;    // 右边界截距(next)，与 maskLinePre_ 对称
+    int64_t maskLinePre_ = 0; // 左边界截距(pre)，仅 applyPreMask_=true 时有意义
+    int64_t maskOffset_ = 0;  // band: thrPre = thrNext - maskOffset_ (= nextToken + preToken + 1) 中间量保持 int64
+                              // 防溢出；传给 VF 时才缩窄为 int32_t（|值| < 2*seq < 2^31）
     uint32_t minValue_{NEGATIVE_MIN_VALUE_FP32_LN2};
     // sink 组值常驻缓存: 每个 task(n2) 只做一次 GM->UB, 后续 M 块按窗口索引, 不再重复拷贝。
     bool sinkGroupCached_{false};
@@ -290,6 +276,9 @@ public:
     {
         uint32_t negativeMinValueBits = NEGATIVE_MIN_VALUE_FP32_LN2;
         this->negativeFloatScalar_ = *((T*)&negativeMinValueBits);
+        if constexpr (USE_DN && HAS_MASK) {
+            enableBandMaxGuard_ = constInfo_.sparseMode == SparseMode::BAND;
+        }
 
         InitVecInput(actualSeqQlenAddr, actualSeqKvlenAddr, pScale, sinks, attenMask, softmaxLse, attentionOut,
                      workspace);
@@ -305,13 +294,6 @@ public:
             softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLse);
         }
 
-        uint64_t actualLenQSize =
-            (layout == LayOutTypeEnum::LAYOUT_TND) ? constInfo_.cuSeqLensQSize : constInfo_.seqUsedQSize;
-        actualSeqLengthsGmQ_.SetGlobalBuffer((__gm__ int32_t*)actualSeqQlenAddr, actualLenQSize);
-
-        if constexpr (HAS_MASK) {
-            attenMaskGmInt_.SetGlobalBuffer((__gm__ uint8_t*)attenMask);
-        }
         if constexpr (isFp8) {
             if (pScale != nullptr) {
                 pScaleGm_.SetGlobalBuffer((__gm__ float*)pScale);
@@ -333,12 +315,11 @@ public:
     }
 
     // task 级 sink 组值准备(ND): 每个 n2 的 G 个值只从 GM 读一次, 后续 M 块复用。
-    // 返回 true 表示本次发起了 MTE2 拷贝(调用方随后取 V 锁时天然等待拷贝完成)。
-    __aicore__ inline bool EnsureSinkGroup(const RunInfoX& runInfo)
+    __aicore__ inline void EnsureSinkGroup(const RunInfoX& runInfo)
     {
         int32_t key = static_cast<int32_t>(runInfo.n2Idx);
         if (sinkGroupCached_ && sinkGroupKey_ == key) {
-            return false;
+            return;
         }
         Mutex::Lock<PIPE_MTE2>(SYNC_SINKS_BUF_FLAG);
         DataCopyExtParams copyParams;
@@ -353,7 +334,6 @@ public:
         Mutex::Unlock<PIPE_MTE2>(SYNC_SINKS_BUF_FLAG);
         sinkGroupCached_ = true;
         sinkGroupKey_ = key;
-        return true;
     }
 
     // 前置(prologue)注入: 首个 S2 块前把 sink 折叠进 online-softmax 初值
@@ -474,49 +454,41 @@ public:
             // 首个 S2 子块消费 prologue 状态；同一 S2 tile 的后续子块仍是独立
             // NoUpdate，Cube 侧会按各子块的 MXFP8 scale 合并，不能把子块再累加一次。
             if (isFirstSubLoop) {
-                FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, true, hasAttenT, ubNT>(a...);
+                FaVectorApi::ProcessVec1VfDnQfaMxfp8<T, INPUT_T, true, hasAttenT, ubNT>(a...);
             } else {
-                FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, false, hasAttenT, ubNT>(a...);
+                FaVectorApi::ProcessVec1VfDnQfaMxfp8<T, INPUT_T, false, hasAttenT, ubNT>(a...);
             }
         } else {
             // 无 sink: 保持原路径，首个 S2 tile 的子块均为 NoUpdate。
-            FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, false, hasAttenT, ubNT>(a...);
+            FaVectorApi::ProcessVec1VfDnQfaMxfp8<T, INPUT_T, false, hasAttenT, ubNT>(a...);
         }
     }
 
     template <bool hasAttenT, uint16_t ubNT, typename... A>
     __aicore__ inline void DnMxfp8UpdateDispatch(A&&... a)
     {
-        FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, true, hasAttenT, ubNT>(a...);
+        FaVectorApi::ProcessVec1VfDnQfaMxfp8<T, INPUT_T, true, hasAttenT, ubNT>(a...);
     }
 
-    // hasSink 由 tiling key 编译期决定: 仅首个 S2 子块改用 Update 变体消费
-    // prologue 注入的 (max0,sum0), P 的量化流程不变。
-    template <typename T2_, typename pseT, uint32_t mB, uint32_t s2B, OriginNRange rng, bool hasMaskT, typename... A>
-    __aicore__ inline void NdMxfp8Dispatch(bool isFirstSubLoop, A&&... a)
+    // maskLine 版本: 阈值表路径, 无 pse/drop/mla, sink 仍走 ResetSoftmaxBuffer prologue(hasSink 硬编码 false)。
+    template <typename T2_, uint32_t mB, uint32_t s2B, OriginNRange rng, typename... A>
+    __aicore__ inline void NdMaskLineMxfp8Dispatch(bool isFirstSubLoop, A&&... a)
     {
         if constexpr (HAS_SINK) {
-            // 只有首个 S2 子块消费 prologue 的 (sum0,max0)；后续子块保持
-            // NoUpdate，避免把同一 tile 的两个子块重复并入 running state。
             if (isFirstSubLoop) {
-                ProcessVec1VfMxfp8<T, T2_, pseT, true, mB, s2B, rng, hasMaskT, PseTypeEnum::PSE_NONE_TYPE, false, false,
-                                   false, false, false>(a...);
+                ProcessVec1VfNdMaskLineMxfp8<T, T2_, true, mB, s2B, rng, HAS_MASK>(a...);
             } else {
-                ProcessVec1VfMxfp8<T, T2_, pseT, false, mB, s2B, rng, hasMaskT, PseTypeEnum::PSE_NONE_TYPE, false,
-                                   false, false, false, false>(a...);
+                ProcessVec1VfNdMaskLineMxfp8<T, T2_, false, mB, s2B, rng, HAS_MASK>(a...);
             }
         } else {
-            // 无 sink: 保持原路径，首个 S2 tile 的子块均为 NoUpdate。
-            ProcessVec1VfMxfp8<T, T2_, pseT, false, mB, s2B, rng, hasMaskT, PseTypeEnum::PSE_NONE_TYPE, false, false,
-                               false, false, false>(a...);
+            ProcessVec1VfNdMaskLineMxfp8<T, T2_, false, mB, s2B, rng, HAS_MASK>(a...);
         }
     }
 
-    template <typename T2_, typename pseT, uint32_t mB, uint32_t s2B, OriginNRange rng, bool hasMaskT, typename... A>
-    __aicore__ inline void NdMxfp8UpdateDispatch(A&&... a)
+    template <typename T2_, uint32_t mB, uint32_t s2B, OriginNRange rng, typename... A>
+    __aicore__ inline void NdMaskLineMxfp8UpdateDispatch(A&&... a)
     {
-        ProcessVec1VfMxfp8<T, T2_, pseT, true, mB, s2B, rng, hasMaskT, PseTypeEnum::PSE_NONE_TYPE, false, false, false,
-                           false, false>(a...);
+        ProcessVec1VfNdMaskLineMxfp8<T, T2_, true, mB, s2B, rng, HAS_MASK>(a...);
     }
 
     __aicore__ inline void InitCrossCoreSync()
@@ -644,6 +616,10 @@ public:
 
     // =================================Private Functions=================================
 
+    // DataCopy lengths are in 32-byte blocks. Each main-path copy reuses the same zero source.
+    static constexpr uint16_t DN_ZERO_BLOCKS = s2BaseSize >> 1;
+    static constexpr uint16_t DN_TAIL_ZERO_BLOCKS = (mBaseSize >> 5) * 64U;
+
     __aicore__ inline void ProcessVec1Dn(uint32_t pL1BufId, uint32_t bmm1ResBufId, RunInfoX runInfo, uint32_t subLoop)
     {
         LocalTensor<uint8_t> outputBuf = l1PBuffers_[pL1BufId * L1_P_BUF_BYTES];
@@ -655,13 +631,10 @@ public:
                 ResetSoftmaxBuffer(runInfo);
             }
         }
-        int64_t maskLine = 0;
         if constexpr (HAS_MASK) {
-            maskLine = ComputeMaskLineDN(runInfo, subLoop);
+            ComputeMaskLineDN(runInfo, subLoop);
         }
-        if (unlikely(isFullMask_)) {
-            maskLine = -256;
-        }
+        const bool fullMaskSkip = isFullMask_ && !isSkipMask_;
 
         uint32_t softmaxBufIdx = runInfo.mloop % (PRELOAD_N + 1);
         uint32_t expBufIdx = runInfo.loop % (PRELOAD_N + 1);
@@ -681,28 +654,47 @@ public:
         LocalTensor<fp8_e8m0_t> pScaleSubLoop0Tensor =
             stage1CastTensor.template ReinterpretCast<fp8_e8m0_t>()[pScaleByteOffset];
 
-        float descaleQK = 1.0;
         static constexpr int32_t s2BaseSizeCur = s2BaseSize >> 1;
         uint32_t s2CalcSize = runInfo.actSingleLoopS2Size;
         if (runInfo.actSingleLoopS2Size > s2SplitSize) {
             s2CalcSize = subLoop == 0 ? s2BaseSizeCur : runInfo.actSingleLoopS2Size - s2BaseSizeCur;
         }
 
-        if (unlikely(runInfo.isFirstS2Loop)) {
+        if (unlikely(fullMaskSkip)) {
+            FaVectorApi::FillZeroPDnAndScaleVF<DN_ZERO_BLOCKS * 32U>(
+                (__ubuf__ float*)stage1CastTensor.GetPhyAddr(),
+                (__ubuf__ fp8_e8m0_t*)pScaleSubLoop0Tensor.GetPhyAddr());
+            if (subLoop == 0) {
+                // 整块对当前 AIV 全掩码时(subLoop-0 也全掩码), 跨 S2 块 rescale 因子
+                // exp(running_max - 最终max)=1.0, 须显式写 expUb, 否则 Vec2 读到 loop 槽残留值导致 O 被错误 rescale。
+                // subLoop-0 有效而 subLoop-1 全掩码(骑线块)时, 此处不写, 保留 subLoop-0 VF 写入的正确值。
+                Duplicate(expUb, 1.0f, mBaseSize / CV_RATIO);
+            }
+            if constexpr (!HAS_SINK) {
+                if (unlikely(runInfo.isFirstS2Loop) && subLoop == 0) {
+                    Duplicate(sumUb, 0.0f, mBaseSize / CV_RATIO);
+                    const float invalidMax = *reinterpret_cast<const float*>(&minValue_);
+                    Duplicate(maxUb, invalidMax, mBaseSize / CV_RATIO);
+                    PipeBarrier<PIPE_V>();
+                }
+            }
+        } else if (unlikely(runInfo.isFirstS2Loop)) {
             if (unlikely(!isSkipMask_)) {
                 DnMxfp8Dispatch<hasAtten, s2BaseSizeCur>(
                     (subLoop == 0), stage1CastTensor, sumUb, maxUb, mmRes, expUb,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)], pScaleSubLoop0Tensor,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign / 2, s2CalcSize,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
+                    static_cast<T>(constInfo_.scaleValue), pScaleValue_, negativeFloatScalar_, 0.0F, preLoopMaxUb,
+                    preLoopSumUb, firstLoopSumUb, subLoop, maskLine_, maskLinePre_, applyNextMask_, applyPreMask_,
+                    enableBandMaxGuard_);
             } else {
                 DnMxfp8Dispatch<false, s2BaseSizeCur>(
                     (subLoop == 0), stage1CastTensor, sumUb, maxUb, mmRes, expUb,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)], pScaleSubLoop0Tensor,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign / 2, s2CalcSize,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
+                    static_cast<T>(constInfo_.scaleValue), pScaleValue_, negativeFloatScalar_, 0.0F, preLoopMaxUb,
+                    preLoopSumUb, firstLoopSumUb, subLoop, maskLine_, maskLinePre_, applyNextMask_, applyPreMask_,
+                    enableBandMaxGuard_);
             }
         } else {
             if (unlikely(!isSkipMask_)) {
@@ -710,15 +702,17 @@ public:
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)], pScaleSubLoop0Tensor,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign / 2, s2CalcSize,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
+                    static_cast<T>(constInfo_.scaleValue), pScaleValue_, negativeFloatScalar_, 0.0F, preLoopMaxUb,
+                    preLoopSumUb, firstLoopSumUb, subLoop, maskLine_, maskLinePre_, applyNextMask_, applyPreMask_,
+                    enableBandMaxGuard_);
             } else {
                 DnMxfp8UpdateDispatch<false, s2BaseSizeCur>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)], pScaleSubLoop0Tensor,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign / 2, s2CalcSize,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
+                    static_cast<T>(constInfo_.scaleValue), pScaleValue_, negativeFloatScalar_, 0.0F, preLoopMaxUb,
+                    preLoopSumUb, firstLoopSumUb, subLoop, maskLine_, maskLinePre_, applyNextMask_, applyPreMask_,
+                    enableBandMaxGuard_);
             }
         }
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM1_FREE_0 + bmm1ResBufId);
@@ -753,9 +747,13 @@ public:
             if (constInfo_.subBlockIdx == 1) {
                 dstOffset += s2BaseSizeCur * actVec0Align32;
             }
-            uint32_t srcOffset = i * (((s2BaseSizeCur >> 2) + 1) << 5);
-            DataCopy(mm2AL1Tensor[dstOffset], stage1CastTensor[srcOffset],
-                     {4, s2BaseSizeCur / 4, s2BaseSizeCur / 4 + 2, 0});
+            if (unlikely(fullMaskSkip)) {
+                DataCopy(mm2AL1Tensor[dstOffset], stage1CastTensor, {1U, DN_ZERO_BLOCKS, 0U, 0U});
+            } else {
+                uint32_t srcOffset = i * (((s2BaseSizeCur >> 2) + 1) << 5);
+                DataCopy(mm2AL1Tensor[dstOffset], stage1CastTensor[srcOffset],
+                         {4, s2BaseSizeCur / 4, s2BaseSizeCur / 4 + 2, 0});
+            }
         }
         //-----------------------------------------------------------------
         SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT2 + static_cast<uint32_t>(stage1Offset));
@@ -782,13 +780,10 @@ public:
                 ResetSoftmaxBuffer(runInfo);
             }
         }
-        int64_t maskLineTail = 0;
         if constexpr (HAS_MASK) {
-            maskLineTail = ComputeMaskLineDN(runInfo, subLoop);
+            ComputeMaskLineDN(runInfo, subLoop);
         }
-        if (unlikely(isFullMask_)) {
-            maskLineTail = -256;
-        }
+        const bool fullMaskSkip = isFullMask_ && !isSkipMask_;
 
         uint32_t softmaxBufIdxTail = runInfo.mloop % (PRELOAD_N + 1);
         uint32_t expBufIdxTail = runInfo.loop % (PRELOAD_N + 1);
@@ -808,39 +803,52 @@ public:
         LocalTensor<fp8_e8m0_t> pScaleSubLoop0TensorTail =
             stage1CastTensorTail.template ReinterpretCast<fp8_e8m0_t>()[pScaleByteOffsetTail];
 
-        float descaleQKTail = 1.0;
         if constexpr (HAS_V_TAIL) {
             LocalTensor<bfloat16_t> pTailBf16Ub = stage1CastTensorTail.template ReinterpretCast<bfloat16_t>();
 
             // Match the score row pitch written by FixpipeMm1DnTail.
             uint16_t tailM = (uint16_t)(runInfo.actMSizeAlign32 >> 1);
-            bool tailNeedAtten = false;
+            bool tailNeedAtten = false; // = applyNextMask_（GE）
+            bool tailApplyPre = false;  // = applyPreMask_（LT）
             if constexpr (HAS_MASK) {
-                tailNeedAtten = !isSkipMask_;
+                tailNeedAtten = applyNextMask_;
+                tailApplyPre = applyPreMask_;
             }
             // sink: 首块恒 Update 消费 prologue 注入的 (max0, sum0);
             // 无 sink: 与改动前一致, 首块 NoUpdate 直接覆盖。
-            if constexpr (HAS_SINK) {
-                FaVectorApi::ProcessVec1VfDnTailMxfp8<T, bfloat16_t, true>(
+            if (unlikely(fullMaskSkip)) {
+                FaVectorApi::FillZeroPDnTailVF<DN_TAIL_ZERO_BLOCKS * 32U>((__ubuf__ float*)pTailBf16Ub.GetPhyAddr());
+                // 尾 task 恒 subLoop==0, 全掩码时跨 S2 块 rescale 因子 = 1.0, 须显式写 expUbTail
+                Duplicate(expUbTail, 1.0f, mBaseSize / CV_RATIO);
+                if constexpr (!HAS_SINK) {
+                    if (unlikely(runInfo.isFirstS2Loop) && subLoop == 0) {
+                        Duplicate(sumUbTail, 0.0f, mBaseSize / CV_RATIO);
+                        const float invalidMax = *reinterpret_cast<const float*>(&minValue_);
+                        Duplicate(maxUbTail, invalidMax, mBaseSize / CV_RATIO);
+                        PipeBarrier<PIPE_V>();
+                    }
+                }
+            } else if constexpr (HAS_SINK) {
+                FaVectorApi::ProcessVec1VfDnTailQfaMxfp8<T, bfloat16_t, true>(
                     pTailBf16Ub, sumUbTail, maxUbTail, mmResTail, expUbTail,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)], pScaleSubLoop0TensorTail,
                     preLoopMaxUbTail, preLoopSumUbTail, firstLoopSumUbTail, subLoop, tailM, runInfo.kvTailLen,
-                    static_cast<T>(constInfo_.scaleValue), descaleQKTail, negativeFloatScalar_, pScaleValue_,
-                    tailNeedAtten, maskLineTail);
+                    static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_, pScaleValue_, tailNeedAtten, maskLine_,
+                    maskLinePre_, tailApplyPre, enableBandMaxGuard_);
             } else if (unlikely(runInfo.isFirstS2Loop)) {
-                FaVectorApi::ProcessVec1VfDnTailMxfp8<T, bfloat16_t, false>(
+                FaVectorApi::ProcessVec1VfDnTailQfaMxfp8<T, bfloat16_t, false>(
                     pTailBf16Ub, sumUbTail, maxUbTail, mmResTail, expUbTail,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)], pScaleSubLoop0TensorTail,
                     preLoopMaxUbTail, preLoopSumUbTail, firstLoopSumUbTail, subLoop, tailM, runInfo.kvTailLen,
-                    static_cast<T>(constInfo_.scaleValue), descaleQKTail, negativeFloatScalar_, pScaleValue_,
-                    tailNeedAtten, maskLineTail);
+                    static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_, pScaleValue_, tailNeedAtten, maskLine_,
+                    maskLinePre_, tailApplyPre, enableBandMaxGuard_);
             } else {
-                FaVectorApi::ProcessVec1VfDnTailMxfp8<T, bfloat16_t, true>(
+                FaVectorApi::ProcessVec1VfDnTailQfaMxfp8<T, bfloat16_t, true>(
                     pTailBf16Ub, sumUbTail, maxUbTail, mmResTail, expUbTail,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)], pScaleSubLoop0TensorTail,
                     preLoopMaxUbTail, preLoopSumUbTail, firstLoopSumUbTail, subLoop, tailM, runInfo.kvTailLen,
-                    static_cast<T>(constInfo_.scaleValue), descaleQKTail, negativeFloatScalar_, pScaleValue_,
-                    tailNeedAtten, maskLineTail);
+                    static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_, pScaleValue_, tailNeedAtten, maskLine_,
+                    maskLinePre_, tailApplyPre, enableBandMaxGuard_);
             }
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM1_FREE_0 + bmm1ResBufId);
             SetFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1OffsetTail));
@@ -851,8 +859,10 @@ public:
                     (static_cast<uint64_t>(mBaseSize) * s2BaseSize + mBaseSize * s2BaseSize / MXFP_GROUP_SIZE) /
                     sizeof(bfloat16_t);
                 LocalTensor<bfloat16_t> mm2ATailL1Tensor = outputBufTail.ReinterpretCast<bfloat16_t>()[pTailL1Offset];
-                if (likely(runInfo.actVecMSize != 0)) {
-                    uint64_t tailDstOffset = static_cast<uint64_t>(constInfo_.subBlockIdx) * (mBaseSize >> 1) * 64U;
+                uint64_t tailDstOffset = static_cast<uint64_t>(constInfo_.subBlockIdx) * (mBaseSize >> 1) * 64U;
+                if (unlikely(fullMaskSkip)) {
+                    DataCopy(mm2ATailL1Tensor[tailDstOffset], pTailBf16Ub, {1U, DN_TAIL_ZERO_BLOCKS, 0U, 0U});
+                } else {
                     DataCopy(mm2ATailL1Tensor[tailDstOffset], pTailBf16Ub, {(uint16_t)(mBaseSize >> 5), 64U, 1U, 0U});
                 }
             }
@@ -873,6 +883,13 @@ public:
         if constexpr (FLASH_DECODE) {
             if (constInfo_.enableFlashDecode && runInfo.isS2SplitCore) {
                 ComputeLogSumExpAndCopyToGm(runInfo, sumUb, maxUb);
+                if constexpr (USE_DN && HAS_MASK && !HAS_SINK) {
+                    // A skipped AIV can have no valid key in this FD split. Keep its true
+                    // zero weight in GM, but avoid 0/0 in Vec2 before the split reduction.
+                    constexpr float SUM_FLOOR = 1.17549435e-38f;
+                    Maxs(sumUb, sumUb, SUM_FLOOR, static_cast<int32_t>(runInfo.actVecMSize));
+                    PipeBarrier<PIPE_V>();
+                }
             }
         }
 
@@ -903,10 +920,6 @@ public:
     __aicore__ inline void SoftmaxLseCopyOut(LocalTensor<float>& softmaxSumTmp, LocalTensor<float>& softmaxMaxTmp,
                                              RunInfoX& runInfo)
     {
-        if (unlikely(runInfo.actVecMSize == 0)) {
-            return;
-        }
-
         uint32_t vecMSize = USE_DN ? runInfo.actVecMSize : (runInfo.actMSizeAlign32 / 2);
         uint32_t gmDealRowCount;
         if constexpr (USE_DN) {
@@ -966,11 +979,6 @@ public:
                 ResetSoftmaxBuffer(runInfo);
             }
         }
-        LocalTensor<pseShiftType> pseUb;
-        LocalTensor<uint8_t> dropMaskUb;
-        float slopes = 0.0f;
-        float posShift = 0.0f;
-        uint32_t pseStride = 0;
         uint32_t actVecMSizeAlign16 = runInfo.actMSizeAlign32 >> 1;
 
         static constexpr int32_t s2BaseSizeCur = s2BaseSize >> 1;
@@ -978,11 +986,15 @@ public:
         if (runInfo.actSingleLoopS2Size > s2SplitSize) {
             s2CalcSize = subLoop == 0 ? s2BaseSizeCur : runInfo.actSingleLoopS2Size - s2BaseSizeCur;
         }
-        LocalTensor<uint8_t> attenMaskUb;
-        bool fastSkipMask = false;
+        LocalTensor<int32_t> thrUb;
+        int32_t maskOffsetF = 0;
         if constexpr (HAS_MASK) {
-            attenMaskUb = this->attenMaskInBuf_;
-            fastSkipMask = AttenMaskCopyInOpt(attenMaskUb, 0, actVecMSizeAlign16, runInfo, subLoop, s2CalcSize);
+            ComputeMaskLineNd(runInfo, subLoop);
+            if (!isSkipMask_) {
+                BuildNdMaskLineTable(runInfo, subLoop);
+            }
+            thrUb = this->attenMaskInBuf_.template ReinterpretCast<int32_t>();
+            maskOffsetF = static_cast<int32_t>(maskOffset_);
         }
 
         LocalTensor<float> sumUb = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)];
@@ -994,17 +1006,8 @@ public:
         LocalTensor<float> preLoopSumUb = this->preLoopSumBuf_;
         // Loop 0的sum值传给loop 1用来计算更新的sum值
         LocalTensor<float> firstLoopSumUb = this->firstLoopSumBuf_;
-        LocalTensor<T> pScaleUb;
-        LocalTensor<T> queryScaleUb;
-        LocalTensor<uint8_t> apiTmpBuffer;
-
-        apiTmpBuffer = this->commonBuf_;
-
-        int64_t stage1Offset = 0;
-        stage1Offset = runInfo.loop % DB;
-
-        float descaleQK = 1.0;
-        float deSCaleKValue = 1.0;
+        LocalTensor<uint8_t> apiTmpBuffer = this->commonBuf_;
+        const int64_t stage1Offset = runInfo.loop % DB;
 
         LocalTensor<T> mmRes = ubBmm1ResBuffers_[bmm1ResBufId * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
         LocalTensor<INPUT_T> stage1CastTensor = stage1OutBuf_[stage1Offset];
@@ -1015,114 +1018,62 @@ public:
 
         if (unlikely(runInfo.isFirstS2Loop)) {
             if (unlikely(s2CalcSize == 128)) {
-                NdMxfp8Dispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, EQ_128, HAS_MASK>(
+                NdMaskLineMxfp8Dispatch<INPUT_T, mBaseSize, s2BaseSizeCur, EQ_128>(
                     (subLoop == 0), stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb,
-                    attenMaskUb, pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb, preLoopMaxUb,
-                    preLoopSumUb, firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize, pseStride, slopes, posShift,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, negativeFloatScalar_, 0.0F, queryScaleUb,
-                    deSCaleKValue, pScaleValue_);
+                    thrUb, pScaleSubLoop0Tensor, apiTmpBuffer, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
+                    actVecMSizeAlign16, s2CalcSize, static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_,
+                    pScaleValue_, applyNextMask_, applyPreMask_, maskOffsetF);
             } else if (unlikely(s2CalcSize <= 64)) {
-                NdMxfp8Dispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_0_AND_LTE_64, HAS_MASK>(
+                NdMaskLineMxfp8Dispatch<INPUT_T, mBaseSize, s2BaseSizeCur, GT_0_AND_LTE_64>(
                     (subLoop == 0), stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb,
-                    attenMaskUb, pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb, preLoopMaxUb,
-                    preLoopSumUb, firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize, pseStride, slopes, posShift,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, negativeFloatScalar_, 0.0F, queryScaleUb,
-                    deSCaleKValue, pScaleValue_);
+                    thrUb, pScaleSubLoop0Tensor, apiTmpBuffer, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
+                    actVecMSizeAlign16, s2CalcSize, static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_,
+                    pScaleValue_, applyNextMask_, applyPreMask_, maskOffsetF);
             } else if (unlikely(s2CalcSize < 128)) {
-                NdMxfp8Dispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_64_AND_LTE_128, HAS_MASK>(
+                NdMaskLineMxfp8Dispatch<INPUT_T, mBaseSize, s2BaseSizeCur, GT_64_AND_LTE_128>(
                     (subLoop == 0), stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb,
-                    attenMaskUb, pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb, preLoopMaxUb,
-                    preLoopSumUb, firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize, pseStride, slopes, posShift,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, negativeFloatScalar_, 0.0F, queryScaleUb,
-                    deSCaleKValue, pScaleValue_);
+                    thrUb, pScaleSubLoop0Tensor, apiTmpBuffer, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
+                    actVecMSizeAlign16, s2CalcSize, static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_,
+                    pScaleValue_, applyNextMask_, applyPreMask_, maskOffsetF);
             } else {
                 if constexpr (s2BaseSizeCur == 256) {
-                    if constexpr (HAS_MASK) {
-                        if (likely(fastSkipMask)) {
-                            NdMxfp8Dispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_128_AND_LTE_256, false>(
-                                (subLoop == 0), stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb,
-                                sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer,
-                                pScaleUb, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, actVecMSizeAlign16,
-                                s2CalcSize, pseStride, slopes, posShift, static_cast<T>(constInfo_.scaleValue),
-                                descaleQK, negativeFloatScalar_, 0.0F, queryScaleUb, deSCaleKValue, pScaleValue_);
-                        } else {
-                            NdMxfp8Dispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_128_AND_LTE_256, true>(
-                                (subLoop == 0), stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb,
-                                sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer,
-                                pScaleUb, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, actVecMSizeAlign16,
-                                s2CalcSize, pseStride, slopes, posShift, static_cast<T>(constInfo_.scaleValue),
-                                descaleQK, negativeFloatScalar_, 0.0F, queryScaleUb, deSCaleKValue, pScaleValue_);
-                        }
-                    } else {
-                        NdMxfp8Dispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_128_AND_LTE_256, false>(
-                            (subLoop == 0), stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb,
-                            maxUb, attenMaskUb, pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb,
-                            preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize,
-                            pseStride, slopes, posShift, static_cast<T>(constInfo_.scaleValue), descaleQK,
-                            negativeFloatScalar_, 0.0F, queryScaleUb, deSCaleKValue, pScaleValue_);
-                    }
+                    NdMaskLineMxfp8Dispatch<INPUT_T, mBaseSize, s2BaseSizeCur, GT_128_AND_LTE_256>(
+                        (subLoop == 0), stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb,
+                        maxUb, thrUb, pScaleSubLoop0Tensor, apiTmpBuffer, preLoopMaxUb, preLoopSumUb, firstLoopSumUb,
+                        subLoop, actVecMSizeAlign16, s2CalcSize, static_cast<T>(constInfo_.scaleValue),
+                        negativeFloatScalar_, pScaleValue_, applyNextMask_, applyPreMask_, maskOffsetF);
                 }
             }
         } else {
             if (unlikely(s2CalcSize == 128)) {
-                NdMxfp8UpdateDispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, EQ_128, HAS_MASK>(
-                    stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb, attenMaskUb,
-                    pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb, preLoopMaxUb, preLoopSumUb,
-                    firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize, pseStride, slopes, posShift,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, negativeFloatScalar_, 0.0F, queryScaleUb,
-                    deSCaleKValue, pScaleValue_);
+                NdMaskLineMxfp8UpdateDispatch<INPUT_T, mBaseSize, s2BaseSizeCur, EQ_128>(
+                    stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb, thrUb,
+                    pScaleSubLoop0Tensor, apiTmpBuffer, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
+                    actVecMSizeAlign16, s2CalcSize, static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_,
+                    pScaleValue_, applyNextMask_, applyPreMask_, maskOffsetF);
             } else if (unlikely(s2CalcSize <= 64)) {
-                NdMxfp8UpdateDispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_0_AND_LTE_64, HAS_MASK>(
-                    stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb, attenMaskUb,
-                    pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb, preLoopMaxUb, preLoopSumUb,
-                    firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize, pseStride, slopes, posShift,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, negativeFloatScalar_, 0.0F, queryScaleUb,
-                    deSCaleKValue, pScaleValue_);
+                NdMaskLineMxfp8UpdateDispatch<INPUT_T, mBaseSize, s2BaseSizeCur, GT_0_AND_LTE_64>(
+                    stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb, thrUb,
+                    pScaleSubLoop0Tensor, apiTmpBuffer, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
+                    actVecMSizeAlign16, s2CalcSize, static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_,
+                    pScaleValue_, applyNextMask_, applyPreMask_, maskOffsetF);
             } else if (unlikely(s2CalcSize < 128)) {
-                NdMxfp8UpdateDispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_64_AND_LTE_128, HAS_MASK>(
-                    stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb, attenMaskUb,
-                    pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb, preLoopMaxUb, preLoopSumUb,
-                    firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize, pseStride, slopes, posShift,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, negativeFloatScalar_, 0.0F, queryScaleUb,
-                    deSCaleKValue, pScaleValue_);
+                NdMaskLineMxfp8UpdateDispatch<INPUT_T, mBaseSize, s2BaseSizeCur, GT_64_AND_LTE_128>(
+                    stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb, thrUb,
+                    pScaleSubLoop0Tensor, apiTmpBuffer, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
+                    actVecMSizeAlign16, s2CalcSize, static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_,
+                    pScaleValue_, applyNextMask_, applyPreMask_, maskOffsetF);
             } else {
                 if constexpr (s2BaseSizeCur == 256) {
-                    if constexpr (HAS_MASK) {
-                        if (likely(fastSkipMask)) {
-                            NdMxfp8UpdateDispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_128_AND_LTE_256,
-                                                  false>(
-                                stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb,
-                                attenMaskUb, pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb,
-                                preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize,
-                                pseStride, slopes, posShift, static_cast<T>(constInfo_.scaleValue), descaleQK,
-                                negativeFloatScalar_, 0.0F, queryScaleUb, deSCaleKValue, pScaleValue_);
-                        } else {
-                            NdMxfp8UpdateDispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_128_AND_LTE_256,
-                                                  true>(
-                                stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb,
-                                attenMaskUb, pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb,
-                                preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize,
-                                pseStride, slopes, posShift, static_cast<T>(constInfo_.scaleValue), descaleQK,
-                                negativeFloatScalar_, 0.0F, queryScaleUb, deSCaleKValue, pScaleValue_);
-                        }
-                    } else {
-                        NdMxfp8UpdateDispatch<INPUT_T, pseShiftType, mBaseSize, s2BaseSizeCur, GT_128_AND_LTE_256,
-                                              false>(
-                            stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb,
-                            attenMaskUb, pseUb, dropMaskUb, pScaleSubLoop0Tensor, apiTmpBuffer, pScaleUb, preLoopMaxUb,
-                            preLoopSumUb, firstLoopSumUb, subLoop, actVecMSizeAlign16, s2CalcSize, pseStride, slopes,
-                            posShift, static_cast<T>(constInfo_.scaleValue), descaleQK, negativeFloatScalar_, 0.0F,
-                            queryScaleUb, deSCaleKValue, pScaleValue_);
-                    }
+                    NdMaskLineMxfp8UpdateDispatch<INPUT_T, mBaseSize, s2BaseSizeCur, GT_128_AND_LTE_256>(
+                        stage1CastTensor, this->vselrIndexesBuf_, sumUb, maxUb, mmRes, expUb, sumUb, maxUb, thrUb,
+                        pScaleSubLoop0Tensor, apiTmpBuffer, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
+                        actVecMSizeAlign16, s2CalcSize, static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_,
+                        pScaleValue_, applyNextMask_, applyPreMask_, maskOffsetF);
                 }
             }
         }
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM1_FREE_0 + bmm1ResBufId);
-        if constexpr (HAS_MASK) {
-            if (unlikely(!fastSkipMask)) {
-                SetFlag<HardEvent::V_MTE2>(V_MTE2_EVENT0); // attenMask FreeTensor
-            }
-        }
 
         // ===================DataCopy to L1 ====================
         SetFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1Offset));
@@ -1150,18 +1101,12 @@ public:
             }
         }
 
-        LocalTensor<INPUT_T> mm2AL1Tensor;
-        mm2AL1Tensor = outputBuf.ReinterpretCast<INPUT_T>();
-        // 32 是 8bit P 的 C0 宽度(1 个 32B datablock 装 32 个 S2 元素), 所以 s2BaseSizeCur / 32
-        // 得到沿 S2 方向的 datablock 个数, 作为 blockCount; blockLen 同样以 datablock 计,
-        // dst 每组间距 mBaseSize 个 datablock(dstStride 为其与 blockLen 的差)。
-        if (likely(runInfo.actVecMSize != 0)) {
-            int64_t dstOffset = constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) * actVecMSizeAlign16 +
-                                s2BaseSizeCur * mBaseSize * subLoop;
-            DataCopy(mm2AL1Tensor[dstOffset], stage1CastTensor,
-                     {s2BaseSizeCur / MXFP_GROUP_SIZE, (uint16_t)actVecMSizeAlign16,
-                      (uint16_t)(vec1Srcstride - actVecMSizeAlign16), (uint16_t)(mBaseSize - actVecMSizeAlign16)});
-        }
+        LocalTensor<INPUT_T> mm2AL1Tensor = outputBuf.ReinterpretCast<INPUT_T>();
+        int64_t dstOffset = constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) * actVecMSizeAlign16 +
+                            s2BaseSizeCur * mBaseSize * subLoop;
+        DataCopy(mm2AL1Tensor[dstOffset], stage1CastTensor,
+                 {s2BaseSizeCur / MXFP_GROUP_SIZE, (uint16_t)actVecMSizeAlign16,
+                  (uint16_t)(vec1Srcstride - actVecMSizeAlign16), (uint16_t)(mBaseSize - actVecMSizeAlign16)});
         SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT2 + static_cast<uint32_t>(stage1Offset));
 
         if (((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) ||
@@ -1185,18 +1130,17 @@ public:
                 ResetSoftmaxBuffer(runInfo);
             }
         }
-        LocalTensor<pseShiftType> pseUbTail;
-        LocalTensor<uint8_t> dropMaskUbTail;
-        float slopesTail = 0.0f;
-        float posShiftTail = 0.0f;
-        uint32_t pseStrideTail = 0;
         uint32_t actVecMSizeAlign16Tail = runInfo.actMSizeAlign32 >> 1;
 
-        LocalTensor<uint8_t> attenMaskUbTail;
+        LocalTensor<int32_t> thrUb;
+        int32_t maskOffsetF = 0;
         if constexpr (HAS_MASK) {
-            attenMaskUbTail = this->attenMaskInBuf_;
-            WaitFlag<HardEvent::V_MTE2>(V_MTE2_EVENT0);                                        // attenMask AllocTensor
-            AttenMaskCopyInTail(attenMaskUbTail, 0, actVecMSizeAlign16Tail, runInfo, subLoop); // 全量拷贝
+            ComputeMaskLineNd(runInfo, subLoop);
+            if (!isSkipMask_) {
+                BuildNdMaskLineTable(runInfo, subLoop);
+            }
+            thrUb = this->attenMaskInBuf_.template ReinterpretCast<int32_t>();
+            maskOffsetF = static_cast<int32_t>(maskOffset_);
         }
 
         LocalTensor<float> sumUbTail = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)];
@@ -1208,17 +1152,8 @@ public:
         LocalTensor<float> preLoopSumUbTail = this->preLoopSumBuf_;
         // Loop 0的sum值传给loop 1用来计算更新的sum值
         LocalTensor<float> firstLoopSumUbTail = this->firstLoopSumBuf_;
-        LocalTensor<T> pScaleUbTail;
-        LocalTensor<T> queryScaleUbTail;
-        LocalTensor<uint8_t> apiTmpBufferTail;
-
-        apiTmpBufferTail = this->commonBuf_;
-
-        int64_t stage1OffsetTail = 0;
-        stage1OffsetTail = runInfo.loop % DB;
-
-        float descaleQKTail = 1.0;
-        float deSCaleKValueTail = 1.0;
+        LocalTensor<uint8_t> apiTmpBufferTail = this->commonBuf_;
+        const int64_t stage1OffsetTail = runInfo.loop % DB;
 
         LocalTensor<T> mmResTail = ubBmm1ResBuffers_[bmm1ResBufId * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
         LocalTensor<INPUT_T> stage1CastTensorTail = stage1OutBuf_[stage1OffsetTail];
@@ -1232,27 +1167,22 @@ public:
             LocalTensor<bfloat16_t> pTailBf16Ub = stage1CastTensorTail.template ReinterpretCast<bfloat16_t>();
             constexpr int32_t s2TailBaseSize = (s2BaseSizeCurTail > 128) ? 128 : s2BaseSizeCurTail;
             if (unlikely(runInfo.isFirstS2Loop)) {
-                NdMxfp8Dispatch<bfloat16_t, pseShiftType, mBaseSize, s2TailBaseSize, GT_0_AND_LTE_64, HAS_MASK>(
+                NdMaskLineMxfp8Dispatch<bfloat16_t, mBaseSize, s2TailBaseSize, GT_0_AND_LTE_64>(
                     (subLoop == 0), pTailBf16Ub, this->vselrIndexesBuf_, sumUbTail, maxUbTail, mmResTail, expUbTail,
-                    sumUbTail, maxUbTail, attenMaskUbTail, pseUbTail, dropMaskUbTail, pScaleSubLoop0TensorTail,
-                    apiTmpBufferTail, pScaleUbTail, preLoopMaxUbTail, preLoopSumUbTail, firstLoopSumUbTail, subLoop,
-                    actVecMSizeAlign16Tail, runInfo.kvTailLen, pseStrideTail, slopesTail, posShiftTail,
-                    static_cast<T>(constInfo_.scaleValue), descaleQKTail, negativeFloatScalar_, 0.0F, queryScaleUbTail,
-                    deSCaleKValueTail, pScaleValue_);
+                    sumUbTail, maxUbTail, thrUb, pScaleSubLoop0TensorTail, apiTmpBufferTail, preLoopMaxUbTail,
+                    preLoopSumUbTail, firstLoopSumUbTail, subLoop, actVecMSizeAlign16Tail, runInfo.kvTailLen,
+                    static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_, pScaleValue_, applyNextMask_,
+                    applyPreMask_, maskOffsetF);
             } else {
-                NdMxfp8UpdateDispatch<bfloat16_t, pseShiftType, mBaseSize, s2TailBaseSize, GT_0_AND_LTE_64, HAS_MASK>(
+                NdMaskLineMxfp8UpdateDispatch<bfloat16_t, mBaseSize, s2TailBaseSize, GT_0_AND_LTE_64>(
                     pTailBf16Ub, this->vselrIndexesBuf_, sumUbTail, maxUbTail, mmResTail, expUbTail, sumUbTail,
-                    maxUbTail, attenMaskUbTail, pseUbTail, dropMaskUbTail, pScaleSubLoop0TensorTail, apiTmpBufferTail,
-                    pScaleUbTail, preLoopMaxUbTail, preLoopSumUbTail, firstLoopSumUbTail, subLoop,
-                    actVecMSizeAlign16Tail, runInfo.kvTailLen, pseStrideTail, slopesTail, posShiftTail,
-                    static_cast<T>(constInfo_.scaleValue), descaleQKTail, negativeFloatScalar_, 0.0F, queryScaleUbTail,
-                    deSCaleKValueTail, pScaleValue_);
+                    maxUbTail, thrUb, pScaleSubLoop0TensorTail, apiTmpBufferTail, preLoopMaxUbTail, preLoopSumUbTail,
+                    firstLoopSumUbTail, subLoop, actVecMSizeAlign16Tail, runInfo.kvTailLen,
+                    static_cast<T>(constInfo_.scaleValue), negativeFloatScalar_, pScaleValue_, applyNextMask_,
+                    applyPreMask_, maskOffsetF);
             }
         }
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM1_FREE_0 + bmm1ResBufId);
-        if constexpr (HAS_MASK) {
-            SetFlag<HardEvent::V_MTE2>(V_MTE2_EVENT0); // attenMask FreeTensor
-        }
 
         // ===================DataCopy to L1 ====================
         SetFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1OffsetTail));
@@ -1264,7 +1194,6 @@ public:
         uint64_t pScaleSubLoopOffsetTail = pScaleDataLenTail * 2;
         uint16_t copyCountTail = actVecMSizeAlign16Tail / 16;
         uint64_t vecOffsetTail = constInfo_.subBlockIdx * pScaleDataLenTail;
-        uint16_t dstStrideTail = s2BaseSizeCurTail / MXFP_GROUP_SIZE / 2 - 1;
         constexpr uint32_t copyTimesTail = s2BaseSizeCurTail / MXFP_GROUP_SIZE / 2;
         if ((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) {
             for (uint16_t i = 0; i < copyTimesTail; i++) {
@@ -1281,17 +1210,12 @@ public:
             }
         }
 
-        LocalTensor<INPUT_T> mm2AL1TensorTail;
-        mm2AL1TensorTail = outputBufTail.ReinterpretCast<INPUT_T>();
-        // 同主路径: 32 为 8bit P 的 C0 宽度, s2BaseSizeCurTail / 32 即沿 S2 方向的 datablock 个数。
-        if (likely(runInfo.actVecMSize != 0)) {
-            int64_t dstOffsetTail = constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) * actVecMSizeAlign16Tail +
-                                    s2BaseSizeCurTail * mBaseSize * subLoop;
-            DataCopy(
-                mm2AL1TensorTail[dstOffsetTail], stage1CastTensorTail,
-                {s2BaseSizeCurTail / 32, (uint16_t)actVecMSizeAlign16Tail,
-                 (uint16_t)(vec1Srcstride - actVecMSizeAlign16Tail), (uint16_t)(mBaseSize - actVecMSizeAlign16Tail)});
-        }
+        LocalTensor<INPUT_T> mm2AL1TensorTail = outputBufTail.ReinterpretCast<INPUT_T>();
+        int64_t dstOffsetTail = constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) * actVecMSizeAlign16Tail +
+                                s2BaseSizeCurTail * mBaseSize * subLoop;
+        DataCopy(mm2AL1TensorTail[dstOffsetTail], stage1CastTensorTail,
+                 {s2BaseSizeCurTail / 32, (uint16_t)actVecMSizeAlign16Tail,
+                  (uint16_t)(vec1Srcstride - actVecMSizeAlign16Tail), (uint16_t)(mBaseSize - actVecMSizeAlign16Tail)});
         if constexpr (HAS_V_TAIL) {
             if (subLoop == 0 || runInfo.actSingleLoopS2Size <= s2BaseSizeCurTail) {
                 // Copy the first four BF16 column chunks, including zero-padded tail columns.
@@ -1301,13 +1225,11 @@ public:
                 LocalTensor<bfloat16_t> mm2ATailL1Tensor = outputBufTail.ReinterpretCast<bfloat16_t>()[pTailL1Offset];
                 // Subblock 1 follows the actual aligned rows of subblock 0.
                 uint64_t dstOffsetTail = static_cast<uint64_t>(constInfo_.subBlockIdx) * actVecMSizeAlign16Tail * 16U;
-                if (likely(runInfo.actVecMSize != 0)) {
-                    LocalTensor<bfloat16_t> pTailBf16Ub = stage1CastTensorTail.template ReinterpretCast<bfloat16_t>();
-                    DataCopy(mm2ATailL1Tensor[dstOffsetTail], pTailBf16Ub,
-                             {(uint16_t)(MXFP8_V_TAIL_BOUNDARY / 16), (uint16_t)actVecMSizeAlign16Tail,
-                              (uint16_t)(vec1Srcstride - actVecMSizeAlign16Tail),
-                              (uint16_t)(mBaseSize - actVecMSizeAlign16Tail)});
-                }
+                LocalTensor<bfloat16_t> pTailBf16Ub = stage1CastTensorTail.template ReinterpretCast<bfloat16_t>();
+                DataCopy(mm2ATailL1Tensor[dstOffsetTail], pTailBf16Ub,
+                         {(uint16_t)(MXFP8_V_TAIL_BOUNDARY / 16), (uint16_t)actVecMSizeAlign16Tail,
+                          (uint16_t)(vec1Srcstride - actVecMSizeAlign16Tail),
+                          (uint16_t)(mBaseSize - actVecMSizeAlign16Tail)});
             }
         }
         SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT2 + static_cast<uint32_t>(stage1OffsetTail));
@@ -1603,9 +1525,6 @@ public:
     __aicore__ inline void ComputeLogSumExpAndCopyToGm(const RunInfoX& runInfo, LocalTensor<float>& sumUb,
                                                        LocalTensor<float>& maxUb)
     {
-        if (unlikely(runInfo.actVecMSize == 0)) {
-            return;
-        }
         uint32_t gmDealRows;
         if constexpr (USE_DN) {
             gmDealRows = runInfo.actVecMSize;
@@ -1709,7 +1628,10 @@ public:
                         indexes.SetValue(i * (256 >> 2) + j, i + (j << 2));
                     }
                 }
-                UpdateMinCheckValue();
+                // Guarded rows store the original finite sentinel, without scale or ln2 rounding.
+                if (!enableBandMaxGuard_) {
+                    UpdateMinCheckValue();
+                }
             } else {
                 vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_64_AND_LTE_128_INDEX)] =
                     LocalTensor<uint8_t>(TPosition::VECCALC, addr, 128U);
@@ -1769,7 +1691,7 @@ public:
     {
         constexpr uint32_t stage2Size = 64U * dTemplateAlign64 * sizeof(T);
         constexpr uint32_t stage1Size = 2U * 16896U; // 16896: 16640 + 256(pScale)
-        constexpr uint32_t maskSize = HAS_MASK ? (mBaseSize / CV_RATIO * (s2BaseSize >> 1U)) : 0U;
+        constexpr uint32_t maskSize = HAS_MASK ? UB_MASK_BUF_BYTES : 0U;
         return stage2Size + stage1Size + maskSize;
     }
 
@@ -1784,9 +1706,6 @@ public:
             SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT5);
             SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT6);
         }
-        if constexpr (HAS_MASK) {
-            SetFlag<HardEvent::V_MTE2>(V_MTE2_EVENT0); // attenMask初始空闲
-        }
     }
 
     __aicore__ inline void FreeEventID()
@@ -1800,234 +1719,136 @@ public:
             WaitFlag<AscendC::HardEvent::MTE3_V>(MTE3_V_EVENT5);
             WaitFlag<AscendC::HardEvent::MTE3_V>(MTE3_V_EVENT6);
         }
-        if constexpr (HAS_MASK) {
-            WaitFlag<AscendC::HardEvent::V_MTE2>(V_MTE2_EVENT0);
-        }
     }
 
-    template <uint32_t s2MaskBase>
-    __aicore__ inline void AttentionmaskCopyInLocal(LocalTensor<uint8_t>& attenMaskUb, MaskInfo& info)
-    {
-        if constexpr (MASK_LAYOUT == MaskFormat::GS) {
-            int32_t s1StartIdx = info.gs1StartIdx % info.s1Size;
-            int32_t s1EndIdx = (info.gs1StartIdx + info.gs1dealNum - 1) % info.s1Size + 1;
-            uint32_t attenMaskS2Stride = AttentionCommon::Align(info.s2dealNum, 32U) + 32 * info.attenMaskDstStride;
-            uint32_t headS1Count = (s1StartIdx == 0) ? 0 : (info.s1Size - s1StartIdx);
-            uint32_t midGCount = (info.gs1dealNum > headS1Count) ? (info.gs1dealNum - headS1Count) / info.s1Size : 0;
-            if (info.gs1dealNum <= info.s1Size || midGCount == 0) {
-                if (s1StartIdx + info.gs1dealNum > info.s1Size) {
-                    AttentionmaskDataCopy<uint8_t>(attenMaskUb, attenMaskGmInt_, info, s1StartIdx, info.s1Size, false);
-                    LocalTensor<uint8_t> attenMaskSecUb = attenMaskUb[(info.s1Size - s1StartIdx) * attenMaskS2Stride];
-                    AttentionmaskDataCopy<uint8_t>(attenMaskSecUb, attenMaskGmInt_, info, 0, s1EndIdx, false);
-                } else {
-                    AttentionmaskDataCopy<uint8_t>(attenMaskUb, attenMaskGmInt_, info, s1StartIdx, s1EndIdx, false);
-                }
-                SetFlag<HardEvent::MTE2_V>(MTE2_V_EVENT0);
-                WaitFlag<HardEvent::MTE2_V>(MTE2_V_EVENT0);
-            } else {
-                uint32_t tailS1Size = (info.gs1dealNum - headS1Count) % info.s1Size;
-                LocalTensor<uint8_t> attenMaskSecUb = attenMaskUb[headS1Count * attenMaskS2Stride];
-                AttentionmaskDataCopy<uint8_t>(attenMaskSecUb, attenMaskGmInt_, info, 0, info.s1Size, false);
-                SetFlag<HardEvent::MTE2_V>(MTE2_V_EVENT0);
-                WaitFlag<HardEvent::MTE2_V>(MTE2_V_EVENT0);
-                if (headS1Count > 0) {
-                    DataCopy(attenMaskUb, attenMaskUb[info.s1Size * attenMaskS2Stride],
-                             headS1Count * attenMaskS2Stride);
-                }
-                for (uint32_t i = 1; i < midGCount; i++) {
-                    DataCopy(attenMaskUb[(headS1Count + i * info.s1Size) * attenMaskS2Stride], attenMaskSecUb,
-                             info.s1Size * attenMaskS2Stride);
-                }
-                if (tailS1Size > 0) {
-                    DataCopy(attenMaskUb[(headS1Count + midGCount * info.s1Size) * attenMaskS2Stride], attenMaskSecUb,
-                             tailS1Size * attenMaskS2Stride);
-                }
-            }
-            PipeBarrier<PIPE_V>();
-        } else {
-            uint32_t s1StartIdx = info.gs1StartIdx / info.gSize;
-            uint32_t s1EndIdx = (info.gs1StartIdx + info.gs1dealNum - 1) / info.gSize;
-            uint32_t s1Count = s1EndIdx - s1StartIdx + 1;
-            uint32_t headGSize = info.gs1dealNum;
-            if (s1Count > 1) {
-                headGSize = (info.gs1StartIdx % info.gSize == 0) ? 0 : (info.gSize - info.gs1StartIdx % info.gSize);
-            }
-            uint32_t remainRowCount = info.gs1dealNum - headGSize;
-            uint32_t midS1Count = remainRowCount / info.gSize;
-            uint32_t tailGSize = remainRowCount % info.gSize;
-            uint32_t attenMaskSizeAlign = AttentionCommon::Align(info.s2dealNum, 32U);
-            uint32_t attenMaskS2Stride = attenMaskSizeAlign + 32 * info.attenMaskDstStride;
-            if (headGSize > 0) {
-                AttentionmaskDataCopy<uint8_t>(attenMaskUb, attenMaskGmInt_, info, s1StartIdx, s1StartIdx + 1, false);
-                s1StartIdx++;
-            }
-            if (remainRowCount > 0) {
-                uint64_t maskOffset = ComputeAttenMaskOffset(info, s1StartIdx, false);
-                DataCopyExtParams dataCopyParams;
-                dataCopyParams.blockCount = midS1Count + (tailGSize > 0);
-                dataCopyParams.blockLen = info.s2dealNum;
-                dataCopyParams.srcStride = info.attenMaskS1Stride - info.s2dealNum;
-                dataCopyParams.dstStride = (info.gSize - 1) * attenMaskS2Stride / 32 + info.attenMaskDstStride;
-                DataCopyPadExtParams<uint8_t> padParams{true, 0,
-                                                        static_cast<uint8_t>(attenMaskSizeAlign - info.s2dealNum), 1U};
-                DataCopyPad(attenMaskUb[headGSize * attenMaskS2Stride], attenMaskGmInt_[maskOffset], dataCopyParams,
-                            padParams);
-            }
-            SetFlag<HardEvent::MTE2_V>(MTE2_V_EVENT0);
-            WaitFlag<HardEvent::MTE2_V>(MTE2_V_EVENT0);
-            MaskUbCopyS1G<uint8_t, s2MaskBase>(attenMaskUb, headGSize, info.gSize, tailGSize, midS1Count);
-        }
-    }
-
-    __aicore__ inline void AttenMaskCopyIn(LocalTensor<uint8_t> attenMaskUb, uint32_t vecMIdx, uint32_t mDealSize,
-                                           RunInfoX& runInfo, uint32_t subLoop)
+    __aicore__ inline void ComputeMaskLineDN(RunInfoX& runInfo, uint32_t subLoop)
     {
         uint32_t s2RealSize = runInfo.actSingleLoopS2Size;
         constexpr uint32_t s2BaseSizeCur = s2BaseSize >> 1;
         if (runInfo.actSingleLoopS2Size > s2SplitSize) {
             s2RealSize = subLoop == 0 ? s2SplitSize : runInfo.actSingleLoopS2Size - s2SplitSize;
         }
+        // nextTokensLeftUp：causal=S2-S1，band=winRight+S2-S1；已在 CalcParams 算好，直接复用（可为负）
+        int64_t nextToken = static_cast<int64_t>(runInfo.nextTokensLeftUp);
+        uint32_t s1StartIdx = runInfo.gS1Idx + runInfo.vecMbaseIdx;
+        uint32_t s2StartIdx = (subLoop == 0) ? runInfo.s2Idx : (runInfo.s2Idx + s2BaseSizeCur);
 
-        MaskInfo maskInfo;
-        maskInfo.gs1StartIdx = runInfo.gS1Idx + runInfo.vecMbaseIdx + vecMIdx;
-        maskInfo.gs1dealNum = mDealSize;
-        maskInfo.s1Size = runInfo.actS1Size;
-        maskInfo.gSize = constInfo_.realGSize;
-        maskInfo.s2StartIdx = (subLoop == 0) ? runInfo.s2Idx : (runInfo.s2Idx + s2BaseSizeCur);
-        maskInfo.s2dealNum = s2RealSize;
-        maskInfo.s2Size = runInfo.actS2Size;
-        maskInfo.nBaseSize = s2BaseSizeCur;
-        maskInfo.preToken = constInfo_.preTokens;
-        maskInfo.nextToken = constInfo_.nextTokens;
-        maskInfo.sparseMode = static_cast<SparseMode>(constInfo_.sparseMode);
-        maskInfo.batchIdx = (constInfo_.attenMaskBatch == 1) ? 0 : runInfo.bIdx;
-        maskInfo.attenMaskBatchStride = constInfo_.attenMaskS1Size * constInfo_.attenMaskS2Size;
-        maskInfo.attenMaskS1Stride = constInfo_.attenMaskS2Size;
-        maskInfo.attenMaskDstStride = (s2BaseSizeCur - AttentionCommon::Align(maskInfo.s2dealNum, 32U)) / 32;
-        maskInfo.maskValue = negativeIntScalar_;
-        maskInfo.s1LeftPaddingSize = runInfo.qPaddingBeginOffset;
-        maskInfo.s2LeftPaddingSize = runInfo.kvPaddingBeginOffset;
-        maskInfo.maskFormat = MASK_LAYOUT;
-        maskInfo.attenMaskType = MASK_BOOL; // compatible with int8/uint8
-
-        bool IsSkipMask = IsSkipAttentionmask(maskInfo);
-        if (unlikely(!IsSkipMask)) {
-            AttentionmaskCopyInLocal<s2BaseSizeCur>(attenMaskUb, maskInfo);
-        } else {
-            Duplicate(attenMaskUb, static_cast<uint8_t>(0U), maskInfo.gs1dealNum * s2BaseSizeCur);
-        }
-    }
-
-    __aicore__ inline bool AttenMaskCopyInOpt(LocalTensor<uint8_t> attenMaskUb, uint32_t vecMIdx, uint32_t mDealSize,
-                                              RunInfoX& runInfo, uint32_t subLoop, uint32_t s2CalcSize)
-    {
-        constexpr uint32_t s2BaseSizeCur = s2BaseSize >> 1;
-        MaskInfo maskInfo;
-        maskInfo.gs1StartIdx = runInfo.gS1Idx + runInfo.vecMbaseIdx + vecMIdx;
-        maskInfo.gs1dealNum = mDealSize;
-        maskInfo.s1Size = runInfo.actS1Size;
-        maskInfo.gSize = constInfo_.realGSize;
-        maskInfo.s2StartIdx = (subLoop == 0) ? runInfo.s2Idx : (runInfo.s2Idx + s2BaseSizeCur);
-        maskInfo.s2dealNum = s2CalcSize;
-        maskInfo.s2Size = runInfo.actS2Size;
-        maskInfo.nBaseSize = s2BaseSizeCur;
-        maskInfo.preToken = constInfo_.preTokens;
-        maskInfo.nextToken = constInfo_.nextTokens;
-        maskInfo.sparseMode = static_cast<SparseMode>(constInfo_.sparseMode);
-        maskInfo.batchIdx = (constInfo_.attenMaskBatch == 1) ? 0 : runInfo.bIdx;
-        maskInfo.attenMaskBatchStride = constInfo_.attenMaskS1Size * constInfo_.attenMaskS2Size;
-        maskInfo.attenMaskS1Stride = constInfo_.attenMaskS2Size;
-        maskInfo.attenMaskDstStride = (s2BaseSizeCur - AttentionCommon::Align(maskInfo.s2dealNum, 32U)) / 32;
-        maskInfo.maskValue = negativeIntScalar_;
-        maskInfo.s1LeftPaddingSize = runInfo.qPaddingBeginOffset;
-        maskInfo.s2LeftPaddingSize = runInfo.kvPaddingBeginOffset;
-        maskInfo.maskFormat = MASK_LAYOUT;
-        maskInfo.attenMaskType = MASK_BOOL;
-
-        bool isSkipMask = IsSkipAttentionmask(maskInfo);
-        if (likely(isSkipMask && s2BaseSizeCur == 256U && s2CalcSize == 256U)) {
-            return true;
-        }
-        WaitFlag<HardEvent::V_MTE2>(V_MTE2_EVENT0);
-        if (unlikely(!isSkipMask)) {
-            AttentionmaskCopyInLocal<s2BaseSizeCur>(attenMaskUb, maskInfo);
-        } else {
-            Duplicate(attenMaskUb, static_cast<uint8_t>(0U), maskInfo.gs1dealNum * s2BaseSizeCur);
-        }
-        return false;
-    }
-
-    __aicore__ inline void AttenMaskCopyInTail(LocalTensor<uint8_t> attenMaskUb, uint32_t vecMIdx, uint32_t mDealSize,
-                                               RunInfoX& runInfo, uint32_t subLoop)
-    {
-        uint32_t s2RealSizeTailMx = runInfo.actSingleLoopS2Size;
-        constexpr uint32_t s2BaseSizeCurTailMx = s2BaseSize >> 1;
-        if (runInfo.actSingleLoopS2Size > s2SplitSize) {
-            s2RealSizeTailMx = subLoop == 0 ? s2SplitSize : runInfo.actSingleLoopS2Size - s2SplitSize;
-        }
-
-        MaskInfo maskInfoTail;
-        maskInfoTail.gs1StartIdx = runInfo.gS1Idx + runInfo.vecMbaseIdx + vecMIdx;
-        maskInfoTail.gs1dealNum = mDealSize;
-        maskInfoTail.s1Size = runInfo.actS1Size;
-        maskInfoTail.gSize = constInfo_.realGSize;
-        maskInfoTail.s2StartIdx = (subLoop == 0) ? runInfo.s2Idx : (runInfo.s2Idx + s2BaseSizeCurTailMx);
-        maskInfoTail.s2dealNum = s2RealSizeTailMx;
-        maskInfoTail.s2Size = runInfo.actS2Size;
-        maskInfoTail.nBaseSize = s2BaseSizeCurTailMx;
-        maskInfoTail.preToken = constInfo_.preTokens;
-        maskInfoTail.nextToken = constInfo_.nextTokens;
-        maskInfoTail.sparseMode = static_cast<SparseMode>(constInfo_.sparseMode);
-        maskInfoTail.batchIdx = (constInfo_.attenMaskBatch == 1) ? 0 : runInfo.bIdx;
-        maskInfoTail.attenMaskBatchStride = constInfo_.attenMaskS1Size * constInfo_.attenMaskS2Size;
-        maskInfoTail.attenMaskS1Stride = constInfo_.attenMaskS2Size;
-        maskInfoTail.attenMaskDstStride =
-            (s2BaseSizeCurTailMx - AttentionCommon::Align(maskInfoTail.s2dealNum, 32U)) / 32;
-        maskInfoTail.maskValue = negativeIntScalar_;
-        maskInfoTail.s1LeftPaddingSize = runInfo.qPaddingBeginOffset;
-        maskInfoTail.s2LeftPaddingSize = runInfo.kvPaddingBeginOffset;
-        maskInfoTail.maskFormat = MASK_LAYOUT;
-        maskInfoTail.attenMaskType = MASK_BOOL; // compatible with int8/uint8
-
-        if constexpr (HAS_V_TAIL) {
-            // Use the same tail width for the attention mask and the softmax VF.
-            constexpr uint32_t s2TailBaseSize = (s2BaseSizeCurTailMx > 128) ? 128 : s2BaseSizeCurTailMx;
-            maskInfoTail.s2dealNum = runInfo.kvTailLen;
-            maskInfoTail.nBaseSize = s2TailBaseSize;
-            maskInfoTail.attenMaskDstStride =
-                (s2TailBaseSize - AttentionCommon::Align(maskInfoTail.s2dealNum, 32U)) / 32;
-            bool isSkipMaskTail = IsSkipAttentionmask(maskInfoTail);
-            if (unlikely(!isSkipMaskTail)) {
-                AttentionmaskCopyInLocal<s2TailBaseSize>(attenMaskUb, maskInfoTail);
+        if (constInfo_.sparseMode != SparseMode::BAND) {
+            // ===== causal：原逻辑逐字符不变，仅把返回值 maskLine 落到成员 maskLine_ =====
+            if (static_cast<int64_t>(s2StartIdx + s2RealSize) <= static_cast<int64_t>(s1StartIdx) + nextToken) {
+                isSkipMask_ = true;
             } else {
-                Duplicate(attenMaskUb, static_cast<uint8_t>(0U), maskInfoTail.gs1dealNum * s2TailBaseSize);
+                isSkipMask_ = false;
+            }
+            applyNextMask_ = !isSkipMask_; // 关键：tail 无 hasAtten 模板，靠它表达"是否做 GE"
+            applyPreMask_ = false;
+            maskLinePre_ = 0;
+            maskLine_ = nextToken + static_cast<int64_t>(s1StartIdx) - static_cast<int64_t>(s2StartIdx);
+            if (maskLine_ < 0) {
+                isFullMask_ = -maskLine_ >= (mBaseSize / 2);
+            } else {
+                isFullMask_ = maskLine_ >= s2BaseSizeCur;
             }
             return;
         }
+
+        // ===== band：左右两条边界独立判定（nextToken/preToken 可为负，公式对负值同样成立） =====
+        int64_t preToken = static_cast<int64_t>(runInfo.preTokensLeftUp); // winLeft + S1 - S2（可为负）
+        int64_t s1Start = static_cast<int64_t>(s1StartIdx);
+        int64_t s2Start = static_cast<int64_t>(s2StartIdx);
+        int64_t nextBase = s1Start + nextToken; // s1Start + nextToken
+        int64_t preBase = s1Start - preToken;   // s1Start - preToken
+        int64_t mMinus1 = static_cast<int64_t>(runInfo.actVecMSize) - 1;
+        int64_t s2End = s2Start + static_cast<int64_t>(s2RealSize) - 1;
+
+        // 右边界（有效 key <= query + nextToken）
+        bool nextSkip = (s2End <= nextBase);
+        bool nextFull = (s2Start > nextBase + mMinus1);
+        // 左边界（有效 key >= query - preToken）
+        bool preSkip = (s2Start >= preBase + mMinus1);
+        bool preFull = (s2End < preBase);
+
+        applyNextMask_ = !nextSkip && !nextFull; // 骑线才做 GE
+        applyPreMask_ = !preSkip && !preFull;    // 骑线才做 LT
+        isSkipMask_ = nextSkip && preSkip;       // 整块在 band 内 → hasAtten=false
+        isFullMask_ = nextFull || preFull;       // 整块在 band 外 → 全掩码
+
+        // 整块全掩码由 fullMaskSkip 分支直接将 P 置零，跳过常规掩码和 Softmax 计算。
+        if (isFullMask_) {
+            applyNextMask_ = true;
+            applyPreMask_ = false;
+        }
+
+        // clamp 到块尺寸量级，防 float Arange 精度损失（与 causal isFullMask_ 阈值量级一致）
+        int64_t lo = -static_cast<int64_t>(mBaseSize) - 1;
+        int64_t hi = static_cast<int64_t>(s2BaseSizeCur) + 1;
+        maskLine_ = AttentionCommon::Min(AttentionCommon::Max(nextBase - s2Start, lo), hi);
+        maskLinePre_ = applyPreMask_ ? AttentionCommon::Min(AttentionCommon::Max(preBase - 1 - s2Start, lo), hi) : 0;
     }
 
-    __aicore__ inline int64_t ComputeMaskLineDN(RunInfoX& runInfo, uint32_t subLoop)
+    // ND 掩码边界判定（镜像 ComputeMaskLineDN）：只算标志 + 偏移，不建表。
+    // 建表由 BuildNdMaskLineTable 在 !isSkipMask_ 时单独执行。
+    __aicore__ inline void ComputeMaskLineNd(RunInfoX& runInfo, uint32_t subLoop)
     {
         uint32_t s2RealSize = runInfo.actSingleLoopS2Size;
         constexpr uint32_t s2BaseSizeCur = s2BaseSize >> 1;
         if (runInfo.actSingleLoopS2Size > s2SplitSize) {
             s2RealSize = subLoop == 0 ? s2SplitSize : runInfo.actSingleLoopS2Size - s2SplitSize;
         }
-        int64_t nextToken = static_cast<int64_t>(runInfo.actS2Size) - static_cast<int64_t>(runInfo.actS1Size);
-        uint32_t s1StartIdx = runInfo.gS1Idx + runInfo.vecMbaseIdx;
+        int64_t nextToken = static_cast<int64_t>(runInfo.nextTokensLeftUp); // band=winRight+S2-S1
+        int64_t preToken = static_cast<int64_t>(runInfo.preTokensLeftUp);   // band=winLeft+S1-S2
+        uint32_t gs1Start = runInfo.gS1Idx + runInfo.vecMbaseIdx;
         uint32_t s2StartIdx = (subLoop == 0) ? runInfo.s2Idx : (runInfo.s2Idx + s2BaseSizeCur);
-        if (static_cast<int64_t>(s2StartIdx + s2RealSize) <= static_cast<int64_t>(s1StartIdx) + nextToken) {
-            isSkipMask_ = true;
-        } else {
-            isSkipMask_ = false;
+        // gs1 token -> s1 token：nextToken/preToken 为 s1 空间；ND decode realGSize=G(gs1=s1*G)，DN realGSize=1
+        // 行窗取 VF 窗口(actMSizeAlign32>>1, 含 padding 行)，而非 actVecMSize(ceil 实际行数)，
+        // 与 maskline 表的行数 m(=actMSizeAlign32>>1)保持一致。
+        int64_t s1StartIdx = static_cast<int64_t>(gs1Start) / static_cast<int64_t>(constInfo_.realGSize);
+        int64_t s1End = (static_cast<int64_t>(gs1Start) + (static_cast<int64_t>(runInfo.actMSizeAlign32) >> 1) - 1) /
+                        static_cast<int64_t>(constInfo_.realGSize);
+
+        if (constInfo_.sparseMode != SparseMode::BAND) {
+            // causal：单根右边界
+            isSkipMask_ = (static_cast<int64_t>(s2StartIdx + s2RealSize) <= s1StartIdx + nextToken);
+            applyNextMask_ = !isSkipMask_;
+            applyPreMask_ = false;
+            isFullMask_ = false;
+            maskOffset_ = 0;
+            return;
         }
-        int64_t maskLine = nextToken + static_cast<int64_t>(s1StartIdx) - static_cast<int64_t>(s2StartIdx);
-        if (maskLine < 0) {
-            isFullMask_ = -maskLine >= (mBaseSize / 2);
-        } else {
-            isFullMask_ = maskLine >= s2BaseSizeCur;
+
+        // band：左右两条边界独立判定（nextToken/preToken 可为负，公式对负值同样成立）
+        int64_t s2End = static_cast<int64_t>(s2StartIdx) + static_cast<int64_t>(s2RealSize) - 1;
+        bool nextSkip = (s2End <= s1StartIdx + nextToken);
+        bool nextFull = (static_cast<int64_t>(s2StartIdx) > s1End + nextToken);
+        bool preSkip = (static_cast<int64_t>(s2StartIdx) >= s1End - preToken);
+        bool preFull = (s2End < s1StartIdx - preToken);
+
+        applyNextMask_ = !nextSkip && !nextFull;
+        applyPreMask_ = !preSkip && !preFull;
+        isSkipMask_ = nextSkip && preSkip;
+        isFullMask_ = nextFull || preFull;
+        if (isFullMask_) {
+            applyNextMask_ = true;
+            applyPreMask_ = false;
         }
-        return maskLine;
+        maskOffset_ = nextToken + preToken + 1; // thrPre = thrNext - maskOffset_
+    }
+
+    // 构造 ND maskLine 阈值表（仅 next 表；pre 由 VF 内 thrNext - maskOffset 反推）。
+    // S1G: s1(r)=floor((gs1Start+r)/G) 台阶 → 向量建表(V pipe)
+    __aicore__ inline void BuildNdMaskLineTable(RunInfoX& runInfo, uint32_t subLoop)
+    {
+        int64_t nextToken = static_cast<int64_t>(runInfo.nextTokensLeftUp);
+        uint32_t s2StartIdx = (subLoop == 0) ? runInfo.s2Idx : (runInfo.s2Idx + (s2BaseSize >> 1));
+        uint32_t gs1Start = runInfo.gS1Idx + runInfo.vecMbaseIdx;
+        int32_t base = static_cast<int32_t>(nextToken - static_cast<int64_t>(s2StartIdx) + 1);
+        if (isFullMask_) {
+            base = static_cast<int32_t>(-(static_cast<int64_t>(runInfo.actS1Size) + 256));
+        }
+        LocalTensor<int32_t> thrTab = this->attenMaskInBuf_.template ReinterpretCast<int32_t>();
+        FaVectorApi::BuildNdMaskLineTableVF((__ubuf__ int32_t*)thrTab.GetPhyAddr(), static_cast<int32_t>(gs1Start),
+                                            static_cast<int32_t>(constInfo_.realGSize), base);
+        PipeBarrier<PIPE_V>();
     }
 };
 

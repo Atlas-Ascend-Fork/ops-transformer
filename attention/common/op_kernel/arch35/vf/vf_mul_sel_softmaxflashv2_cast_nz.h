@@ -635,6 +635,97 @@ __aicore__ inline void SoftmaxSumUpdate(const LocalTensor<T>& sumTensor, const L
 
     SoftmaxSumUpdateVF<T>(sumUb, maxUb, m, minValue, maxValue);
 }
+
+/* ==============================================================================================
+ * maskLine 版本: 阈值表掩码, 无 pse/drop/mla, sink 走 prologue。
+ *   ND MxFP8 decode 专用: T=float, T2 ∈ {fp8_e4m3fn_t, bfloat16_t(v_tail)}。
+ *   maskTensor(uint8 位图) → thrUb(int32 阈值表), 每行一个标量阈值。
+ * ============================================================================================== */
+// 向量建表(仅 S1G 台阶 thr = base + floor((gs1Start+r)/G))。
+// block 用 int64 计算 nextToken - s2Start + 1 后转为 int32，全掩码时使用负阈值覆盖所有行。
+__simd_vf__ inline void BuildNdMaskLineTableVF(__ubuf__ int32_t* thrUb, int32_t gs1Start, int32_t g, int32_t base)
+{
+    RegTensor<int32_t> vreg_idx;
+    RegTensor<int32_t> vreg_g;
+    RegTensor<int32_t> vreg_s1;
+    MaskReg preg_all = CreateMask<float, MaskPattern::ALL>();
+    Arange(vreg_idx, gs1Start); // [gs1Start .. gs1Start+63] 走 vci 整数序列
+    Duplicate(vreg_g, g);
+    Div(vreg_s1, vreg_idx, vreg_g, preg_all); // int32 整数除(vdiv)，gs1 非负故向零截断==floor
+    Adds(vreg_s1, vreg_s1, base, preg_all);
+    StoreAlign<int32_t, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ int32_t*&)thrUb, vreg_s1, preg_all);
+}
+
+template <typename T, typename T2, bool isUpdate = false, uint32_t s1BaseSize = 128, uint32_t s2BaseSize = 128,
+          OriginNRange oriNRange = GT_64_AND_LTE_128, bool hasMaskT = true>
+__aicore__ inline void ProcessVec1VfNdMaskLineMxfp8(
+    const LocalTensor<T2>& dstTensor, const LocalTensor<uint8_t>* vselrIndexesUb, const LocalTensor<T>& expSumTensor,
+    const LocalTensor<T>& maxTensor, const LocalTensor<T>& srcTensor, const LocalTensor<T>& expMaxTensor,
+    const LocalTensor<T>& inExpSumTensor, const LocalTensor<T>& inMaxTensor, const LocalTensor<int32_t>& thrUb,
+    const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor, const LocalTensor<uint8_t>& sharedTmpBuffer,
+    const LocalTensor<float>& preLoopMaxTensor, const LocalTensor<float>& preLoopSumTensor,
+    const LocalTensor<float>& firstLoopSumTensor, uint32_t subLoop, const uint16_t m, const uint32_t originN,
+    const T scale, const T minValue, const float pScale, bool applyNextMask, bool applyPreMask, int32_t maskOffset)
+{
+    static_assert(IsSameType<T, float>::value, "ProcessVec1VfNdMaskLineMxfp8: T must be float");
+
+    LocalTensor<uint8_t> indexesTensor;
+    if constexpr (oriNRange == GT_0_AND_LTE_64) {
+        if constexpr (IsSameType<T2, fp8_e4m3fn_t>::value) {
+            indexesTensor = vselrIndexesUb[static_cast<int>(VselrIndexEnum::GT_0_AND_LTE_64_INDEX)];
+        }
+    } else {
+        if constexpr (IsSameType<T2, fp8_e4m3fn_t>::value) {
+            indexesTensor = vselrIndexesUb[static_cast<int>(VselrIndexEnum::GT_64_AND_LTE_128_INDEX)];
+        }
+    }
+
+    if constexpr (!isUpdate) {
+        if constexpr (oriNRange == GT_128_AND_LTE_256) {
+            ProcessVec1NoUpdateGeneralImpl256Mxfp8NdMaskLine<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+                dstTensor, indexesTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor,
+                thrUb, pScaleSubLoop0Tensor, sharedTmpBuffer, subLoop, m, originN, scale, minValue, pScale,
+                applyNextMask, applyPreMask, maskOffset);
+        } else if constexpr (oriNRange == EQ_128) {
+            ProcessVec1NoUpdateImpl128Mxfp8NdMaskLine<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+                dstTensor, indexesTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor,
+                thrUb, pScaleSubLoop0Tensor, sharedTmpBuffer, subLoop, m, originN, scale, minValue, pScale,
+                applyNextMask, applyPreMask, maskOffset);
+        } else if constexpr (oriNRange == GT_64_AND_LTE_128) {
+            ProcessVec1NoUpdateGeneralImpl128Mxfp8NdMaskLine<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+                dstTensor, indexesTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor,
+                thrUb, pScaleSubLoop0Tensor, sharedTmpBuffer, subLoop, m, originN, scale, minValue, pScale,
+                applyNextMask, applyPreMask, maskOffset);
+        } else {
+            ProcessVec1NoUpdateImpl64Mxfp8NdMaskLine<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+                dstTensor, indexesTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor,
+                thrUb, pScaleSubLoop0Tensor, sharedTmpBuffer, subLoop, m, originN, scale, minValue, pScale,
+                applyNextMask, applyPreMask, maskOffset);
+        }
+    } else {
+        if constexpr (oriNRange == GT_128_AND_LTE_256) {
+            ProcessVec1UpdateGeneralImpl256Mxfp8NdMaskLine<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+                dstTensor, indexesTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor,
+                thrUb, pScaleSubLoop0Tensor, sharedTmpBuffer, preLoopMaxTensor, preLoopSumTensor, firstLoopSumTensor,
+                subLoop, m, originN, scale, minValue, pScale, applyNextMask, applyPreMask, maskOffset);
+        } else if constexpr (oriNRange == EQ_128) {
+            ProcessVec1UpdateImpl128Mxfp8NdMaskLine<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+                dstTensor, indexesTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor,
+                thrUb, pScaleSubLoop0Tensor, sharedTmpBuffer, preLoopMaxTensor, preLoopSumTensor, firstLoopSumTensor,
+                subLoop, m, originN, scale, minValue, pScale, applyNextMask, applyPreMask, maskOffset);
+        } else if constexpr (oriNRange == GT_64_AND_LTE_128) {
+            ProcessVec1UpdateGeneralImpl128Mxfp8NdMaskLine<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+                dstTensor, indexesTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor,
+                thrUb, pScaleSubLoop0Tensor, sharedTmpBuffer, preLoopMaxTensor, preLoopSumTensor, firstLoopSumTensor,
+                subLoop, m, originN, scale, minValue, pScale, applyNextMask, applyPreMask, maskOffset);
+        } else {
+            ProcessVec1UpdateImpl64Mxfp8NdMaskLine<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+                dstTensor, indexesTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor,
+                thrUb, pScaleSubLoop0Tensor, sharedTmpBuffer, preLoopMaxTensor, preLoopSumTensor, firstLoopSumTensor,
+                subLoop, m, originN, scale, minValue, pScale, applyNextMask, applyPreMask, maskOffset);
+        }
+    }
+}
 } // namespace FaVectorApi
 
 #endif // MY_MUL_SEL_SOFTMAX_FLASH_V2_CAST_NZ_INTERFACE_H

@@ -461,6 +461,8 @@ def _apply_golden_globals(attrs, quant_mode=1):
         "kv_cache_layout": "KV_CACHE_LAYOUT",
         "block_size": "BLOCK_SIZE",
         "mask_mode": "SPARSE_MODE",
+        "win_left": "WIN_LEFT",
+        "win_right": "WIN_RIGHT",
         "attn_mask_shape": "ATTN_MASK_SHAPE",
         "q_scale_layout": "Q_SCALE_LAYOUT",
         "enable_lse": "ENABLE_LSE",
@@ -483,6 +485,8 @@ def _apply_golden_globals(attrs, quant_mode=1):
     # head_dim_v 缺省时必须显式回落 None: worker 进程会复用 golden 模块全局,
     # 不重置会把上一个用例的 HEAD_DIM_V 带到当前用例(如 V_D 列为空的老用例)。
     setattr(target, "HEAD_DIM_V", attrs.get("head_dim_v"))
+    setattr(target, "WIN_LEFT", attrs.get("win_left", -1))
+    setattr(target, "WIN_RIGHT", attrs.get("win_right", -1))
     setattr(target, "FP8_DTYPE", torch.float8_e4m3fn)
     setattr(target, "QUANT_GROUP_SIZE", 32)
     p_scale = attrs.get("p_scale_value", 1.0)
@@ -697,6 +701,8 @@ def cpu_qfa_mxfp8(
             "kv_cache_layout": kv_cache_layout,
             "block_size": block_size,
             "mask_mode": mask_mode,
+            "win_left": win_left,
+            "win_right": win_right,
             "q_scale_layout": q_scale_layout,
             "enable_lse": enable_lse,
             "input_layout": input_layout,

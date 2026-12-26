@@ -185,6 +185,8 @@ def build_metadata_arguments(
         "max_seqlen_kv": _max_seqlen(kwargs, "kv"),
         "head_dim_v": get_attribute(kwargs, "head_dim_v"),
         "mask_mode": int(get_attribute(kwargs, "mask_mode", 0)),
+        "win_left": int(get_attribute(kwargs, "win_left", -1)),
+        "win_right": int(get_attribute(kwargs, "win_right", -1)),
         "layout_q": layout_q,
         "layout_q_descale": layout_q_descale,
         "layout_kv": layout_kv,
@@ -224,15 +226,12 @@ def run_metadata(arguments, metadata):
             else int(arguments["head_dim_v"])
         ),
         mask_mode=int(arguments["mask_mode"]),
+        win_left=int(arguments["win_left"]),
+        win_right=int(arguments["win_right"]),
         layout_q=str(arguments["layout_q"]),
         layout_q_descale=str(arguments["layout_q_descale"]),
         layout_kv=str(arguments["layout_kv"]),
         layout_out=str(arguments["layout_out"]),
-        **(
-            {name: arguments[name] for name in ("win_left", "win_right")}
-            if int(arguments["quant_mode"]) == 12
-            else {}
-        ),
     )
 
 
@@ -291,6 +290,8 @@ def run(
     hook_kwargs = dict(kwargs)
     hook_kwargs.setdefault("quant_mode", quant_mode)
     hook_kwargs.setdefault("mask_mode", mask_mode)
+    hook_kwargs.setdefault("win_left", win_left)
+    hook_kwargs.setdefault("win_right", win_right)
     hook_kwargs.setdefault("max_seqlen_q", max_seqlen_q)
     hook_kwargs.setdefault("max_seqlen_kv", max_seqlen_kv)
     hook_kwargs.setdefault("layout_q", layout_q)

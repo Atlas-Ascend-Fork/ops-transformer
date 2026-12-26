@@ -393,8 +393,8 @@ def _derive_case(case):
         "quant_mode": quant_mode,
         "softmax_scale": softmax_scale,
         "mask_mode": mask_mode,
-        "win_left": -1,
-        "win_right": -1,
+        "win_left": case.get("win_left", -1),
+        "win_right": case.get("win_right", -1),
         "enable_v_tail": 1 if enable_v_tail else None,
         "max_seqlen_q": int(case["max_seqlen_q"])
         if case.get("max_seqlen_q") is not None

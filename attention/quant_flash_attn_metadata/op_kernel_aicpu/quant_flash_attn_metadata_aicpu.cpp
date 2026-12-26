@@ -862,7 +862,7 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
     baseInfo.kvSeqSize = maxSeqlenKv_;
     baseInfo.isCumulativeQuerySeq = layoutQ_ == "TND" || layoutQ_ == "NTD";
     baseInfo.isCumulativeKvSeq = layoutKv_ == "TND" || layoutKv_ == "NTD";
-    // varlen 张量派生出的 batch 必须一致: 不一致会让后续按 batchSize_ 读取其它长度为 batch 的张量
+    // varlen 张量派生出的 batch 必须一致: 不一致会让后续按 batchSize_ 读取其它长度为 batch 的张量。
     // (cu_seqlens/seqused) 时越界。这里统一做交叉校验。
     auto checkVarlenBatch = [this](int64_t dim, bool isCumulative, const char* name) -> bool {
         const int64_t batch = isCumulative ? (dim - 1) : dim;
@@ -1737,7 +1737,9 @@ bool QuantFlashAttnMetadataCpuKernel::CheckNeedInitOutput()
     const bool hasVarlen = hasCuQ || hasCuKv || hasSeqQ || hasSeqKv;
     if (!hasVarlen || bSize == 0) {
         // 无 varlen 信息时用全局长度兜底
-        return maskMode_ == 3 && baseInfo.querySeqSize > baseInfo.kvSeqSize;
+        return (maskMode_ == 3 && baseInfo.querySeqSize > baseInfo.kvSeqSize) ||
+               (maskMode_ == 4 && winRight_ >= 0 &&
+                baseInfo.querySeqSize > baseInfo.kvSeqSize + static_cast<int64_t>(winRight_));
     }
     // 直接读原始 varlen 数据 (cu_seqlens 长度为 b+1 且首元素为 0, seqused 长度为 b),
     // 不使用 ParamsInit 中被累加覆盖的 actualQuerySeqSize/actualKvSeqSize
@@ -1794,6 +1796,12 @@ bool QuantFlashAttnMetadataCpuKernel::CheckNeedInitOutput()
         }
         // CAUSAL 下单 batch q > kv → 产生全 mask 行, 输出应为 0
         if (maskMode_ == 3 && qUsedLen > kvLen) {
+            return true;
+        }
+        // BAND 下 q 前段超出右侧窗口可达范围(right-down 对齐后 k=q+delta+winRight < 0)
+        // → 前段存在全 mask 行; 当整段 m-block 都无有效 key 时该 m-block 不参与调度,
+        // kernel 不会写其输出, 必须由 needInitOutput 兜底清零, 否则输出为未初始化脏数据
+        if (maskMode_ == 4 && winRight_ >= 0 && qUsedLen > kvLen + static_cast<int64_t>(winRight_)) {
             return true;
         }
     }

@@ -18,6 +18,7 @@
 #include <unordered_set>
 #include <string>
 #include "opdev/format_utils.h"
+#include "opdev/platform.h"
 #include "opdev/op_log.h"
 #include "opdev/data_type_utils.h"
 #include "opdev/tensor_view_utils.h"
@@ -37,6 +38,7 @@ public:
                                           bool isGradEnabled, const aclTensor* metadata);
 
 private:
+    static constexpr int64_t A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 = 1;
     static constexpr int64_t INT8_QUANT_MODE = 12;
 
     static inline aclnnStatus CheckInt8Params(const aclTensor* cuSeqlensQOptional, const aclTensor* cuSeqlensKvOptional,
@@ -57,8 +59,9 @@ private:
                                             int64_t numHeadsQ, int64_t numHeadsKv, int64_t headDim, int64_t headDimV,
                                             int64_t quantMode, const char* layoutQ, const char* layoutQDescale,
                                             const char* layoutKv, const char* layoutOut, bool isGradEnabled);
-    // 校验 mask 参数组: maskMode 支持 0/3/4, winLeft/winRight >= -1
-    static inline aclnnStatus CheckMask(int64_t maskMode, int64_t winLeft, int64_t winRight);
+    // 校验 mask 参数组: maskMode 支持 0/3/4, winLeft/winRight 在 [-1, INT32_MAX] 内
+    static inline aclnnStatus CheckMask(int64_t maskMode, int64_t winLeft, int64_t winRight, int64_t quantMode,
+                                        bool isGradEnabled);
 
     // 校验参数存在性: metadata 必须传入; TND 时必须传 cu_seqlens, 非 TND 时不可传 cu_seqlens 且
     // max_seqlen/seqused 至少提供一个
@@ -89,7 +92,7 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::ParamsCheck(
     auto ret = CheckBaseAttr(batchSize, maxSeqlenQ, maxSeqlenKv, numHeadsQ, numHeadsKv, headDim, headDimV, quantMode,
                              layoutQ, layoutQDescale, layoutKv, layoutOut, isGradEnabled);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    ret = CheckMask(maskMode, winLeft, winRight);
+    ret = CheckMask(maskMode, winLeft, winRight, quantMode, isGradEnabled);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     ret = CheckExistency(maxSeqlenQ, maxSeqlenKv, layoutQ, layoutKv, cuSeqlensQOptional, cuSeqlensKvOptional,
                          sequsedQOptional, sequsedKvOptional, metadata);
@@ -209,7 +212,6 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize,
                "batchSize must be -1 or greater than 0, but got %ld", batchSize);
 
     constexpr int64_t A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32 = 0;
-    constexpr int64_t A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 = 1;
     constexpr int64_t A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 = 6;
     constexpr int64_t A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16 = 7;
     constexpr int64_t A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16 = 10;
@@ -305,7 +307,8 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize,
     return ACLNN_SUCCESS;
 }
 
-inline aclnnStatus QuantFlashAttnMetadataCheck::CheckMask(int64_t maskMode, int64_t winLeft, int64_t winRight)
+inline aclnnStatus QuantFlashAttnMetadataCheck::CheckMask(int64_t maskMode, int64_t winLeft, int64_t winRight,
+                                                          int64_t quantMode, bool isGradEnabled)
 {
     constexpr int64_t NO_MASK = 0;
     constexpr int64_t CAUSAL_MASK = 3;
@@ -314,15 +317,22 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckMask(int64_t maskMode, int6
     static const std::unordered_set<int64_t> maskSet = {NO_MASK, CAUSAL_MASK, SLIDING_WINDOW};
     CHECK_COND(maskSet.count(maskMode) > 0, ACLNN_ERR_PARAM_INVALID,
                "maskMode only supports %ld, %ld, %ld, but got %ld", NO_MASK, CAUSAL_MASK, SLIDING_WINDOW, maskMode);
-    CHECK_COND(winLeft >= -1, ACLNN_ERR_PARAM_INVALID, "winLeft must be -1 or at least 0, but got %ld", winLeft);
-    CHECK_COND(winRight >= -1, ACLNN_ERR_PARAM_INVALID, "winRight must be -1 or at least 0, but got %ld", winRight);
+    CHECK_COND(winLeft >= -1 && winLeft <= INT32_MAX, ACLNN_ERR_PARAM_INVALID,
+               "winLeft must be in [-1, INT32_MAX], but got %ld", winLeft);
+    CHECK_COND(winRight >= -1 && winRight <= INT32_MAX, ACLNN_ERR_PARAM_INVALID,
+               "winRight must be in [-1, INT32_MAX], but got %ld", winRight);
 
-    // 非 maskMode = 4 (SLIDING_WINDOW) 场景下 winLeft 和 winRight 必须为 -1
+    // 非maskMode = 4 (SLIDING_WINDOW) 场景下 winLeft 和 winRight 必须为 -1
     if (maskMode != SLIDING_WINDOW) {
         CHECK_COND(winLeft == -1 && winRight == -1, ACLNN_ERR_PARAM_INVALID,
                    "When maskMode is not 4 (SLIDING_WINDOW), winLeft and winRight must be -1, "
                    "but got winLeft=%ld, winRight=%ld",
                    winLeft, winRight);
+    } else if (!isGradEnabled) {
+        CHECK_COND(quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32, ACLNN_ERR_PARAM_INVALID,
+                   "Forward maskMode 4 requires MXFP8 (quantMode 1), but got %ld", quantMode);
+        CHECK_COND(op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510, ACLNN_ERR_PARAM_INVALID,
+                   "Forward MXFP8 maskMode 4 is only supported on DAV_3510");
     }
 
     return ACLNN_SUCCESS;

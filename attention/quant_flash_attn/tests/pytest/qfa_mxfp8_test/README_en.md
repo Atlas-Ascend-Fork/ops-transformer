@@ -45,7 +45,7 @@ qfa_mxfp8_test/
 │   └── test_runner.py                          # Shared test execution logic (apply_params / execute_test / check_results)
 ├── quant_flash_attn_paramset_common.py         # Common parameter expansion logic + default values
 ├── quant_flash_attn_paramset_debug.py          # debug parameter set (a few cases for quick verification)
-├── quant_flash_attn_paramset_func_rdv.py       # Functional correctness parameter set (~150 cases)
+├── quant_flash_attn_paramset_func_rdv.py       # Functional correctness parameter set
 ├── quant_flash_attn_paramset_perf_rdv.py       # Performance/stress parameter set (~100 cases)
 ├── test_quant_flash_attn_debug.py              # debug test entry
 ├── test_quant_flash_attn_func_rdv.py           # Functional correctness test entry
@@ -61,7 +61,7 @@ qfa_mxfp8_test/
 | Test File | Marker | Parameter Set | Purpose |
 |----------|--------|--------|------|
 | `test_quant_flash_attn_debug.py` | `@pytest.mark.debug` | debug (2 cases) | Quick verification of basic functions |
-| `test_quant_flash_attn_func_rdv.py` | `@pytest.mark.func_rdv` `@pytest.mark.ci` | func_rdv (~150 cases) | Full functional correctness coverage |
+| `test_quant_flash_attn_func_rdv.py` | `@pytest.mark.func_rdv` `@pytest.mark.ci` | func_rdv | Full functional correctness coverage |
 | `test_quant_flash_attn_perf_rdv.py` | `@pytest.mark.perf_rdv` | perf_rdv (~100 cases) | Performance/stress verification |
 
 ### 3.2 Basic Execution
@@ -104,6 +104,9 @@ pytest -m perf_rdv --super-kernel --msprof -v
 ```bash
 # Specify a single case exactly
 pytest test_quant_flash_attn_func_rdv.py -v -k "PA_NZ_B1_QS1_KVS512_Nq1_Nkv1_D128_SP3"
+
+# Run the 100 MXFP8 sliding window cases on Ascend 950PR or 950DT
+pytest test_quant_flash_attn_func_rdv.py -v -k "SP4_WL"
 
 # By Prefill / Decode mode
 pytest test_quant_flash_attn_perf_rdv.py -v -k "Prefill"
@@ -228,12 +231,12 @@ see [`tests/assets/README_cross_check.md`](../../assets/README_cross_check.md) f
 
 ## 6. Case Naming Rules
 
-Format: `{LAYOUT}_B{batch}_QS{Q length}_KVS{KV length}_Nq{Q heads}_Nkv{KV heads}_D{dimension}_SP{sparse mode}[_{mode}]`
+Format: `{LAYOUT}_B{batch}_QS{Q length}_KVS{KV length}_Nq{Q heads}_Nkv{KV heads}_D{dimension}_SP{mask mode}[_{mode}]`
 
 | Field | Meaning | Example |
 |------|------|------|
 | `PA_NZ` | kv_cache_layout = PA_NZ | `PA_NZ_B1_QS64_KVS64_...` |
-| `PA_BnNBsD` | kv_cache_layout = BnNBsD | `PA_BnNBsD_B2_QS48_KVS64_...` |
+| `PA_BNBD` | kv_cache_layout = PA_BNBD | `PA_BNBD_B2_QS48_KVS64_...` |
 | `TND` | enable_pa = False | `TND_B1_QS128_KVS128_...` |
 | `B` | batch size | `B1`, `B8` |
 | `QS` | Q sequence length | `QS128` |
@@ -241,9 +244,14 @@ Format: `{LAYOUT}_B{batch}_QS{Q length}_KVS{KV length}_Nq{Q heads}_Nkv{KV heads}
 | `Nq` | Number of Q heads | `Nq80` |
 | `Nkv` | Number of KV heads | `Nkv8` |
 | `D` | Head dimension | `D128`, `D64` |
-| `SP` | sparse_mode | `SP3` |
+| `SP` | `mask_mode` | `SP0`, `SP3`, `SP4` |
+| `WL` / `WR` | `win_left` / `win_right` | `SP4_WL64_WR-1` |
 | `Prefill` | q_scale_layout = TND | Long-sequence prefill stage |
 | `Decode` | q_scale_layout = N2TGD | Short-sequence decode stage |
+
+The final `_SP4_WL{left}_WR{right}` suffix identifies the active mask and window. Earlier `SP0` or `SP3` tags identify the source case. To run the original cases only, use `-k "not SP4_WL"`.
+
+`_SP4_WINDOWS` adds 25 cases for each window type (symmetric, wider on the left, unbounded on the right, unbounded on the left). Each entry references a source case by name and sets both distances explicitly. This preserves coverage when other cases are added. The three sink cases require single-operator mode (`GRAPH_PATH=0`, without `--super-kernel`).
 
 ---
 
@@ -256,28 +264,30 @@ Format: `{LAYOUT}_B{batch}_QS{Q length}_KVS{KV length}_Nq{Q heads}_Nkv{KV heads}
 | `B` | int | Required | batch size |
 | `N_q` | int | Required | Number of Q heads |
 | `N_kv` | int | Required | Number of KV heads (N_q must be divisible by N_kv) |
-| `D` | int | Required | Head dimension (64 / 128) |
-| `actual_seq_q` | list | Required | Q sequence length of each batch |
-| `actual_seq_kv` | list | Required | KV sequence length of each batch |
+| `D` | int | Required | Q/K head dimension (64, 72, 128, 192, 256) |
+| `D_v` | int | None | V head dimension. Set to 128 for `D=192`. |
+| `cu_seqlens_q` / `cu_seqlens_kv` | list or None | Required | Cumulative offsets starting at 0 for the corresponding TND tensor. Use `None` for other layouts. |
+| `seqused_q` / `seqused_kv` | list or None | Required | Effective lengths by batch. PA requires `seqused_kv`. |
 | `enable_pa` | bool | Required | Whether to enable PagedAttention |
-| `kv_cache_layout` | str | Required | KV Cache layout (`PA_NZ` / `BnNBsD`) |
-| `block_size` | int | Required | PA block size (512 / 1024) |
-| `sparse_mode` | int | Required | Sparse mode (0 = no mask, 3 = causal+padding) |
-| `q_scale_layout` | str | Required | Q scale layout (`TND` / `N2TGD`) |
+| `kv_cache_layout` | str | Required | `TND` / `BNSD` / `BSND` / `PA_NZ` / `PA_BNBD` / `PA_BBND` |
+| `block_size` | int | Required | PA block size in tokens, for example 64, 128, 512 or 1024 |
+| `mask_mode` | int | Required | 0 for no mask, 3 for causal attention, 4 for sliding window attention |
+| `win_left` / `win_right` | int | -1 | Left and right distances for mode 4. Use -1 for an unbounded side. Both must be -1 for modes 0 and 3. |
+| `q_scale_layout` | str | Required | `TND` / `N2TGD` / `BSND` / `BN2SGD` / `BNSD` |
 | `p_scale` | float | Required | P quantization scale (1.0 / 15.0 / 100.0 / 128.0 / 256.0) |
 | `data_range_q` | float | 1.0 | Q data range |
 | `data_range_k` | float | 1.0 | K data range |
 | `data_range_v` | float | 1.0 | V data range |
-| `enable_lse` | bool | Required | Whether to return Log-Sum-Exp |
-| `enable_rope` | bool | Required | Whether to enable RoPE |
-| `D_rope` | int | 64 | RoPE dimension |
-| `graph_path` | int | 0 | Graph mode (0 = single operator, 3 = static graph, 5 = dynamic graph, 6 = tiling sinking, 7 = aclgraph) |
+| `enable_lse` | bool | False | Whether to return Log-Sum-Exp |
+| `enable_v_tail` | bool | False | Enable the high-precision V tail |
+| `max_seqlen_q` / `max_seqlen_kv` | int | -1 | Upper bounds on sequence lengths |
+| `input_layout` | str | TND | `TND` / `BNSD` / `BSND` |
 | `device_id` | int | 0 | NPU device ID |
 | `is_contiguous` | bool | True | Whether the input is contiguous |
 
 ### 7.2 Default Value Mechanism
 
-If parameters in `TEST_PARAMS_DEFAULTS` are not explicitly specified in the paramset, the default values are automatically used. For example, `D_rope`, `graph_path`, `device_id`, and `is_contiguous` usually do not need to be written for every case.
+`TEST_PARAMS_DEFAULTS` supplies omitted values such as `win_left`, `win_right`, `enable_lse` and `enable_v_tail`.
 
 If a case needs to use non-default values, explicitly specify them in the paramset:
 
@@ -285,8 +295,9 @@ If a case needs to use non-default values, explicitly specify them in the params
 "MY_CASE": {
     "B": [1],
     ...
-    "graph_path": [7],       # Use the aclgraph mode
-    "D_rope": [128],         # Use 128-dimensional RoPE
+    "mask_mode": [4],
+    "win_left": [64],
+    "win_right": [-1],
 },
 ```
 
@@ -316,29 +327,35 @@ Add a new entry in the corresponding paramset file. Taking `quant_flash_attn_par
     "N_q": [4],
     "N_kv": [1],
     "D": [128],
-    "actual_seq_q": [[256]],
-    "actual_seq_kv": [[512]],
+    "cu_seqlens_q": [[0, 256]],
+    "cu_seqlens_kv": [None],
+    "seqused_q": [[256]],
+    "seqused_kv": [[512]],
+    "max_seqlen_q": [256],
+    "max_seqlen_kv": [512],
     "enable_pa": [True],
     "kv_cache_layout": ["PA_NZ"],
     "block_size": [512],
-    "sparse_mode": [3],
+    "mask_mode": [3],
     "q_scale_layout": ["TND"],
     "p_scale": [1.0],
     "enable_lse": [False],
-    "enable_rope": [False],
+    "input_layout": ["TND"],
 },
 ```
 
 ### B>1 with Unequal Sequence Lengths
 
-When B>1, `actual_seq_q` and `actual_seq_kv` should be lists of unequal lengths:
+For TND Q with paged KV, use `B + 1` cumulative Q offsets and `B` effective lengths per input.
 
 ```python
-"PA_NZ_B4_QS128_KVS1024_Nq8_Nkv1_D128_SP3": {
+"PA_NZ_B4_QS160_KVS1280_Nq8_Nkv1_D128_SP3": {
     "B": [4],
     ...
-    "actual_seq_q": [[96, 128, 160, 112]],
-    "actual_seq_kv": [[800, 1024, 1280, 960]],
+    "cu_seqlens_q": [[0, 96, 224, 384, 496]],
+    "cu_seqlens_kv": [None],
+    "seqused_q": [[96, 128, 160, 112]],
+    "seqused_kv": [[800, 1024, 1280, 960]],
 },
 ```
 

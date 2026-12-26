@@ -34,7 +34,7 @@ using namespace arch35QFA;
 
 ge::graphStatus MaskChecker::CheckSingleParaMaskMode(const QfaTilingInfo& qfaInfo) const
 {
-    //  data_type 支持 INT32；支持输入为 0/3/4
+    // data_type 支持 INT32；支持输入为 0/3/4
     // qfaInfo.maskMode 为已解析的 int64_t（默认 0）
     const std::vector<int64_t> supportedMaskModes = {static_cast<int64_t>(MaskMode::NO_MASK),
                                                      static_cast<int64_t>(MaskMode::CAUSAL),
@@ -85,17 +85,17 @@ ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const QfaTilingInfo& qfaInf
 
 ge::graphStatus MaskChecker::CheckSingleParaWindowParams(const QfaTilingInfo& qfaInfo) const
 {
-    //  data_type 支持 INT32；值需要 >= -1
+    //  data_type 支持 INT32；取值范围为 [-1, INT32_MAX]
     // win_left / win_right 为可选属性，默认值为 -1（表示无穷）
-    OP_CHECK_IF(qfaInfo.winLeft < -1,
+    OP_CHECK_IF(qfaInfo.winLeft < -1 || qfaInfo.winLeft > MASK_MODE_INT_MAX,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, WIN_LEFT_NAME.c_str(),
                                                       std::to_string(qfaInfo.winLeft).c_str(),
-                                                      "The value of win_left must be >= -1"),
+                                                      "The value of win_left must be in [-1, INT32_MAX]"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(qfaInfo.winRight < -1,
+    OP_CHECK_IF(qfaInfo.winRight < -1 || qfaInfo.winRight > MASK_MODE_INT_MAX,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, WIN_RIGHT_NAME.c_str(),
                                                       std::to_string(qfaInfo.winRight).c_str(),
-                                                      "The value of win_right must be >= -1"),
+                                                      "The value of win_right must be in [-1, INT32_MAX]"),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -174,14 +174,22 @@ ge::graphStatus MaskChecker::CheckMultiPara(const QfaTilingInfo& qfaInfo)
 
 ge::graphStatus MaskChecker::CheckMaskModeQuantMode(const QfaTilingInfo& qfaInfo) const
 {
-    //  MxFP8/GQA_FP8_FULLQUANT/HIF8 均仅支持 mask_mode 取 0 和 3 (不支持 SLIDING_WINDOW=4)
-    //  HiF4  (quant_mode=10): prefill(layout_q_descale != N2TGD, BNSD非PA) 仅支持 mask_mode 0;
-    //                          decode(layout_q_descale == N2TGD, TND+PA) 支持 mask_mode 0 和 3
-    if (qfaInfo.quantMode == QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 ||
-        qfaInfo.quantMode ==
-            QfaQuantMode::A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 ||
-        qfaInfo.quantMode == QfaQuantMode::A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32 ||
-        qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16) {
+    // MXFP8 支持 mask_mode 0/3/4，其中 4 仅支持 arch35 (DAV_3510)。
+    // GQA_FP8_FULLQUANT、HiF8、HiF4 Level1 (quant_mode=7) 支持 mask_mode 0/3。
+    // HiF4 (quant_mode=10) 的 prefill 仅支持 0，decode (N2TGD) 支持 0/3。
+    if (qfaInfo.quantMode == QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) {
+        // MxFP8 支持 SLIDING_WINDOW，但仅 arch35（arch92 kernel 未实现 band 双线掩码）
+        OP_CHECK_IF(
+            qfaInfo.maskMode == static_cast<int64_t>(MaskMode::SLIDING_WINDOW) && qfaInfo.npuArch != NpuArch::DAV_3510,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, MASK_MODE_NAME.c_str(),
+                                                  std::to_string(qfaInfo.maskMode).c_str(),
+                                                  "MxFP8 SLIDING_WINDOW(4) is only supported on arch35 (DAV_3510)"),
+            return ge::GRAPH_FAILED);
+    } else if (qfaInfo.quantMode ==
+                   QfaQuantMode::
+                       A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 ||
+               qfaInfo.quantMode == QfaQuantMode::A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32 ||
+               qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16) {
         OP_CHECK_IF(qfaInfo.maskMode == static_cast<int64_t>(MaskMode::SLIDING_WINDOW),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, MASK_MODE_NAME.c_str(),
                                                           std::to_string(qfaInfo.maskMode).c_str(),

@@ -43,7 +43,7 @@ qfa_mxfp8_test/
 │   └── test_runner.py                          # 共享测试执行逻辑（apply_params / execute_test / check_results）
 ├── quant_flash_attn_paramset_common.py         # 参数展开公共逻辑 + 默认值
 ├── quant_flash_attn_paramset_debug.py          # debug 参数集（少量用例，快速验证）
-├── quant_flash_attn_paramset_func_rdv.py       # 功能正确性参数集（~150 条）
+├── quant_flash_attn_paramset_func_rdv.py       # 功能正确性参数集
 ├── quant_flash_attn_paramset_perf_rdv.py       # 性能/压力参数集（~100 条）
 ├── test_quant_flash_attn_debug.py              # debug 测试入口
 ├── test_quant_flash_attn_func_rdv.py           # 功能正确性测试入口
@@ -59,7 +59,7 @@ qfa_mxfp8_test/
 | 测试文件 | Marker | 参数集 | 用途 |
 |----------|--------|--------|------|
 | `test_quant_flash_attn_debug.py` | `@pytest.mark.debug` | debug（2 条） | 快速验证基本功能 |
-| `test_quant_flash_attn_func_rdv.py` | `@pytest.mark.func_rdv` `@pytest.mark.ci` | func_rdv（~150 条） | 功能正确性全覆盖 |
+| `test_quant_flash_attn_func_rdv.py` | `@pytest.mark.func_rdv` `@pytest.mark.ci` | func_rdv | 功能正确性全覆盖 |
 | `test_quant_flash_attn_perf_rdv.py` | `@pytest.mark.perf_rdv` | perf_rdv（~100 条） | 性能/压力验证 |
 
 ### 3.2 基本执行
@@ -102,6 +102,9 @@ pytest -m perf_rdv --super-kernel --msprof -v
 ```bash
 # 精确指定单个用例
 pytest test_quant_flash_attn_func_rdv.py -v -k "PA_NZ_B1_QS1_KVS512_Nq1_Nkv1_D128_SP3"
+
+# 在 Ascend 950PR 或 950DT 上运行 100 条 MXFP8 滑动窗口用例
+pytest test_quant_flash_attn_func_rdv.py -v -k "SP4_WL"
 
 # 按 Prefill / Decode 模式
 pytest test_quant_flash_attn_perf_rdv.py -v -k "Prefill"
@@ -226,12 +229,12 @@ pytest 侧只保留两方比对（FP32 golden vs NPU，`result_compare_method.ch
 
 ## 6. 用例命名规则
 
-格式：`{LAYOUT}_B{batch}_QS{Q长度}_KVS{KV长度}_Nq{Q头数}_Nkv{KV头数}_D{维度}_SP{稀疏模式}[_{模式}]`
+格式：`{LAYOUT}_B{batch}_QS{Q长度}_KVS{KV长度}_Nq{Q头数}_Nkv{KV头数}_D{维度}_SP{掩码模式}[_{模式}]`
 
 | 字段 | 含义 | 示例 |
 |------|------|------|
 | `PA_NZ` | kv_cache_layout = PA_NZ | `PA_NZ_B1_QS64_KVS64_...` |
-| `PA_BnNBsD` | kv_cache_layout = BnNBsD | `PA_BnNBsD_B2_QS48_KVS64_...` |
+| `PA_BNBD` | kv_cache_layout = PA_BNBD | `PA_BNBD_B2_QS48_KVS64_...` |
 | `TND` | enable_pa = False | `TND_B1_QS128_KVS128_...` |
 | `B` | batch size | `B1`, `B8` |
 | `QS` | Q 序列长度 | `QS128` |
@@ -239,9 +242,14 @@ pytest 侧只保留两方比对（FP32 golden vs NPU，`result_compare_method.ch
 | `Nq` | Q 头数 | `Nq80` |
 | `Nkv` | KV 头数 | `Nkv8` |
 | `D` | Head 维度 | `D128`, `D64` |
-| `SP` | sparse_mode | `SP3` |
+| `SP` | `mask_mode` | `SP0`, `SP3`, `SP4` |
+| `WL` / `WR` | `win_left` / `win_right` | `SP4_WL64_WR-1` |
 | `Prefill` | q_scale_layout = TND | 长序列 prefill 阶段 |
 | `Decode` | q_scale_layout = N2TGD | 短序列 decode 阶段 |
+
+用例名末尾的`_SP4_WL{left}_WR{right}`表示实际掩码模式和左右窗口距离。前面的`SP0`或`SP3`来自源用例名。仅运行原有用例时使用`-k "not SP4_WL"`。
+
+`_SP4_WINDOWS`按对称、左宽右窄、右侧无界、左侧无界各选25条。每项按名称引用已展开的源用例，并显式指定两个窗口距离，避免新增其他用例改变覆盖范围。其中3条带sinks的用例使用单算子模式（`GRAPH_PATH=0`，不加`--super-kernel`）。
 
 ---
 
@@ -254,28 +262,30 @@ pytest 侧只保留两方比对（FP32 golden vs NPU，`result_compare_method.ch
 | `B` | int | 必填 | batch size |
 | `N_q` | int | 必填 | Q 头数 |
 | `N_kv` | int | 必填 | KV 头数（N_q 需能被 N_kv 整除） |
-| `D` | int | 必填 | Head 维度（64 / 128） |
-| `actual_seq_q` | list | 必填 | 每个 batch 的 Q 序列长度 |
-| `actual_seq_kv` | list | 必填 | 每个 batch 的 KV 序列长度 |
+| `D` | int | 必填 | Q/K头维度（64、72、128、192、256） |
+| `D_v` | int | None | V头维度，`D=192`时指定为128 |
+| `cu_seqlens_q` / `cu_seqlens_kv` | list或None | 必填 | 对应TND张量从0开始的累积偏移，其他布局填`None` |
+| `seqused_q` / `seqused_kv` | list或None | 必填 | 各batch的有效长度，PA场景须提供`seqused_kv` |
 | `enable_pa` | bool | 必填 | 是否启用 PagedAttention |
-| `kv_cache_layout` | str | 必填 | KV Cache 布局（`PA_NZ` / `BnNBsD`） |
-| `block_size` | int | 必填 | PA block 大小（512 / 1024） |
-| `sparse_mode` | int | 必填 | 稀疏模式（0=无 mask, 3=causal+padding） |
-| `q_scale_layout` | str | 必填 | Q scale 布局（`TND` / `N2TGD`） |
+| `kv_cache_layout` | str | 必填 | `TND` / `BNSD` / `BSND` / `PA_NZ` / `PA_BNBD` / `PA_BBND` |
+| `block_size` | int | 必填 | PA块大小，单位为token，例如64、128、512、1024 |
+| `mask_mode` | int | 必填 | 0为无掩码，3为因果掩码，4为滑动窗口 |
+| `win_left` / `win_right` | int | -1 | 模式4的左右窗口距离，-1表示该侧无界。模式0和3均须保持-1 |
+| `q_scale_layout` | str | 必填 | `TND` / `N2TGD` / `BSND` / `BN2SGD` / `BNSD` |
 | `p_scale` | float | 必填 | P 量化 scale（1.0 / 15.0 / 100.0 / 128.0 / 256.0） |
 | `data_range_q` | float | 1.0 | Q 数据范围 |
 | `data_range_k` | float | 1.0 | K 数据范围 |
 | `data_range_v` | float | 1.0 | V 数据范围 |
-| `enable_lse` | bool | 必填 | 是否返回 Log-Sum-Exp |
-| `enable_rope` | bool | 必填 | 是否启用 RoPE |
-| `D_rope` | int | 64 | RoPE 维度 |
-| `graph_path` | int | 0 | 图模式（0=单算子, 3=静态图, 5=动态图, 6=tiling下沉, 7=aclgraph） |
+| `enable_lse` | bool | False | 是否返回 Log-Sum-Exp |
+| `enable_v_tail` | bool | False | 是否启用高精V尾块 |
+| `max_seqlen_q` / `max_seqlen_kv` | int | -1 | Q与KV序列长度上界 |
+| `input_layout` | str | TND | `TND` / `BNSD` / `BSND` |
 | `device_id` | int | 0 | NPU 设备 ID |
 | `is_contiguous` | bool | True | 输入是否 contiguous |
 
 ### 7.2 默认值机制
 
-`TEST_PARAMS_DEFAULTS` 中的参数如果在 paramset 中未显式指定，会自动使用默认值。例如 `D_rope`、`graph_path`、`device_id`、`is_contiguous` 等通常不需要每个 case 都写。
+省略`win_left`、`win_right`、`enable_lse`和`enable_v_tail`等字段时，使用`TEST_PARAMS_DEFAULTS`中的默认值。
 
 如需某个 case 使用非默认值，只需在 paramset 中显式指定：
 
@@ -283,8 +293,9 @@ pytest 侧只保留两方比对（FP32 golden vs NPU，`result_compare_method.ch
 "MY_CASE": {
     "B": [1],
     ...
-    "graph_path": [7],       # 使用 aclgraph 模式
-    "D_rope": [128],         # 使用 128 维 RoPE
+    "mask_mode": [4],
+    "win_left": [64],
+    "win_right": [-1],
 },
 ```
 
@@ -314,29 +325,35 @@ pytest 侧只保留两方比对（FP32 golden vs NPU，`result_compare_method.ch
     "N_q": [4],
     "N_kv": [1],
     "D": [128],
-    "actual_seq_q": [[256]],
-    "actual_seq_kv": [[512]],
+    "cu_seqlens_q": [[0, 256]],
+    "cu_seqlens_kv": [None],
+    "seqused_q": [[256]],
+    "seqused_kv": [[512]],
+    "max_seqlen_q": [256],
+    "max_seqlen_kv": [512],
     "enable_pa": [True],
     "kv_cache_layout": ["PA_NZ"],
     "block_size": [512],
-    "sparse_mode": [3],
+    "mask_mode": [3],
     "q_scale_layout": ["TND"],
     "p_scale": [1.0],
     "enable_lse": [False],
-    "enable_rope": [False],
+    "input_layout": ["TND"],
 },
 ```
 
 ### B>1 不等长序列
 
-当 B>1 时，`actual_seq_q` 和 `actual_seq_kv` 应为不等长列表：
+Q使用TND布局且KV分页时，`cu_seqlens_q`含`B + 1`个累积偏移，`seqused_q`和`seqused_kv`各含`B`个有效长度。
 
 ```python
-"PA_NZ_B4_QS128_KVS1024_Nq8_Nkv1_D128_SP3": {
+"PA_NZ_B4_QS160_KVS1280_Nq8_Nkv1_D128_SP3": {
     "B": [4],
     ...
-    "actual_seq_q": [[96, 128, 160, 112]],
-    "actual_seq_kv": [[800, 1024, 1280, 960]],
+    "cu_seqlens_q": [[0, 96, 224, 384, 496]],
+    "cu_seqlens_kv": [None],
+    "seqused_q": [[96, 128, 160, 112]],
+    "seqused_kv": [[800, 1024, 1280, 960]],
 },
 ```
 

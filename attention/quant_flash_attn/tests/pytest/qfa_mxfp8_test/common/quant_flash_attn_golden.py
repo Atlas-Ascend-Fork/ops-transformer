@@ -139,6 +139,8 @@ ENABLE_PA = False
 BLOCK_SIZE = 512
 
 SPARSE_MODE = 3
+WIN_LEFT = -1  # band/window 左窗 (sparse_mode=4 时有效); -1 表示无界
+WIN_RIGHT = -1  # band/window 右窗 (sparse_mode=4 时有效); -1 表示无界
 FP8_DTYPE = torch.float8_e4m3fn
 QUANT_GROUP_SIZE = 32
 
@@ -1121,6 +1123,7 @@ def generate_data():
 def _build_attention_mask(b, Sq, Skv, actual_seq_q, actual_seq_kv, sparse_mode):
     """构建全局 attention mask
     sparse_mode=3: causal + padding mask (左下三角 + 右上 padding)
+    sparse_mode=4: band/window + padding mask (以右下对齐对角线为中心, 左右各 WIN_LEFT/WIN_RIGHT)
     其他: 仅 padding mask
     """
     q_lens_t = torch.tensor(actual_seq_q, dtype=torch.int32)
@@ -1137,8 +1140,15 @@ def _build_attention_mask(b, Sq, Skv, actual_seq_q, actual_seq_kv, sparse_mode):
         delta = k_lens_acl - q_lens_acl
         causal_mask = k_range > (q_range + delta)
         return causal_mask | q_padding_mask | k_padding_mask
-    else:
-        return q_padding_mask | k_padding_mask
+    if sparse_mode == 4:
+        # 右下对齐对角线 k = q + delta; band 有效域 [q+delta-win_left, q+delta+win_right]
+        delta = k_lens_acl - q_lens_acl
+        win_left = WIN_LEFT if WIN_LEFT >= 0 else Skv  # -1 视为无界(左窗无限大)
+        win_right = WIN_RIGHT if WIN_RIGHT >= 0 else Sq  # -1 视为无界(右窗无限大)
+        next_mask = k_range > (q_range + delta + win_right)
+        pre_mask = k_range < (q_range + delta - win_left)
+        return next_mask | pre_mask | q_padding_mask | k_padding_mask
+    return q_padding_mask | k_padding_mask
 
 
 def _compute_s_block(
@@ -1192,15 +1202,23 @@ def _qfa_calc_s2_block_range(mi, m_base, s2_base, q_len, kv_len, sched_group):
 
     m 轴为 S1G 合轴行 (row = s1 * sched_group + g; sched_group=1 时即 s1)。
     支持 mask_mode=3 RIGHT_DOWN_CAUSAL (preToken=querySeq, nextToken=kvS-qS,
-    见 base_info.h GetPreTokenLeftUp/GetNextTokenLeftUp) 与 mask_mode=0/5
-    (无 mask 全范围); 其它模式不支持, 由调用方回退全局语义。
+    见 base_info.h GetPreTokenLeftUp/GetNextTokenLeftUp)、mask_mode=4 band(左右窗
+    WIN_LEFT/WIN_RIGHT) 与 mask_mode=0/5 (无 mask 全范围); 其它模式不支持,
+    由调用方回退全局语义。
     返回 m-block mi 的 (s2Start块, s2End块), s2End 为开区间; 无有效范围返回 (0, 0)。
     """
     if q_len == 0 or kv_len == 0:
         return 0, 0
     if SPARSE_MODE in (0, 5):
         return 0, (kv_len + s2_base - 1) // s2_base
-    if SPARSE_MODE != 3:
+    # band/window: 有效 s2 范围由左右窗口约束, 与 causal 同构, 仅 pre/next token 不同
+    if SPARSE_MODE == 4:
+        pre_token = (WIN_LEFT if WIN_LEFT >= 0 else kv_len) + q_len - kv_len
+        next_token = (WIN_RIGHT if WIN_RIGHT >= 0 else q_len) + kv_len - q_len
+    elif SPARSE_MODE == 3:
+        pre_token = q_len
+        next_token = kv_len - q_len
+    else:
         raise ValueError(f"golden 分段解码不支持 mask_mode={SPARSE_MODE}")
     m_size = q_len * sched_group
     m_first = mi * m_base
@@ -1209,8 +1227,8 @@ def _qfa_calc_s2_block_range(mi, m_base, s2_base, q_len, kv_len, sched_group):
     m_last = min(m_first + m_base, m_size) - 1  # NumToIndex
     s1_first = m_first // sched_group  # GetIsS1G (TND/BSH/BSND) 合轴映射
     s1_last = m_last // sched_group  # closed
-    s2_first_tok = s1_first - q_len  # preTokenLeftUp = querySeq, 恒 <= 0
-    s2_last_tok = s1_last + kv_len - q_len  # nextTokenLeftUp = kvS - qS
+    s2_first_tok = s1_first - pre_token  # preTokenLeftUp
+    s2_last_tok = s1_last + next_token  # nextTokenLeftUp
     if s2_first_tok >= kv_len or s2_last_tok < 0 or s2_last_tok < s2_first_tok:
         return 0, 0
     s2_first_tok = max(0, min(s2_first_tok, kv_len - 1))  # Clip(0, NumToIndex(s2Size))
@@ -1241,6 +1259,8 @@ def get_qfa_section_info(actual_seq_q, actual_seq_kv):
         MAX_SEQLEN_Q,
         MAX_SEQLEN_KV,
         Q_SCALE_LAYOUT,
+        WIN_LEFT,
+        WIN_RIGHT,
     )
     if key in _QFA_SECTION_CACHE:
         return _QFA_SECTION_CACHE[key]
@@ -1319,6 +1339,8 @@ def _build_qfa_section_info(actual_seq_q, actual_seq_kv):
         seqused_q=seqused_q_t,
         seqused_kv=seqused_kv_t,
         mask_mode=SPARSE_MODE,
+        win_left=WIN_LEFT,
+        win_right=WIN_RIGHT,
         layout_q=layout_q,
         layout_q_descale=q_runtime_layout,
         layout_kv=layout_kv,
@@ -1343,8 +1365,8 @@ def _decode_qfa_sections(meta_flat, seqused_q, seqused_kv):
       - decode (N2TGD=TND decode / BN2SGD=BSND decode): headNum=N_kv, bn = b*N_kv + kv_head; kernel 合轴
         realGSize=gSize → m 行 = s1*G + g
     sched_group = GetGroupSize() = N_q/headNum (prefill=1, decode=G)。
-    causal 时每个 m 的 s2 块范围由 CalcS2Range 决定。chunk 即 core 分段,
-    chunk 内 running max 连续。
+    causal/band 时每个 m 的 s2 块范围由 CalcS2Range 决定 (band 的 s2Start 可能 >0)。
+    chunk 即 core 分段, chunk 内 running max 连续。
     """
     META_SIZE = 16
     section_num = int(meta_flat[0])
@@ -1406,21 +1428,25 @@ def _decode_qfa_sections(meta_flat, seqused_q, seqused_kv):
                     raise ValueError("metadata chunk walk 越界")
                 if mi >= m_blocks[bn // head_num]:
                     bn, mi = _advance(bn, mi)
-                    s2 = 0  # 支持的 sparse mode 下每个 m 的 s2Start 恒为 0
+                    s2 = 0
                     continue
                 s2_start, s2_end = s2_ranges[bn // head_num][mi]
                 if s2_end <= s2_start or s2 >= s2_end:
                     bn, mi = _advance(bn, mi)
                     s2 = 0
                     continue
-                seg_end = min(s2_e, s2_end) if (bn == bn_e and mi == m_e) else s2_end
-                if seg_end > s2:
-                    segments[bn][mi].append((s2, seg_end))
-                if seg_end >= s2_end:
+                # chunk 在当前 (bn, mi) 上的 s2 上界: 只有 chunk 结束位置落在本 m-block 时才截断;
+                # band 的 s2Start 可能 >0, chunk 起点 s2 可能落在无效前缀块上, 必须与有效范围取交集
+                hi_limit = s2_e if (bn == bn_e and mi == m_e) else s2_end
+                lo = max(s2, s2_start)
+                hi = min(hi_limit, s2_end)
+                if hi > lo:
+                    segments[bn][mi].append((lo, hi))
+                if hi_limit >= s2_end:
                     bn, mi = _advance(bn, mi)
                     s2 = 0
                 else:
-                    s2 = seg_end
+                    s2 = hi_limit
 
     # 覆盖率校验: 每个 m-block 的分段必须连续且完整覆盖其 causal s2 范围
     for bi in range(batch):
@@ -1525,10 +1551,10 @@ def _cpu_mxfp8_golden_sectioned(
     sched_group = n // head_num  # GetGroupSize: prefill=1, decode=G
     gqa_group = n // N_kv  # GQA: 每 kv head 对应的 query head 数
     minValue = -3.402823466e38
-    # Kernel 0xFF7FFFFE: non-DN Decode uses the unscaled sentinel;
-    # DN Prefill applies softmax_scale after the raw max reduction.
+    # Decode keeps the kernel sentinel (0xFF7FFFFE). For DN prefill, exclude masked
+    # scores with -inf to avoid overflow and rounding errors from scaling the sentinel.
     neg_min_ln2 = torch.tensor(-8388610, dtype=torch.int32).view(torch.float32).item()
-    mask_fill = neg_min_ln2 if is_decode else neg_min_ln2 * softmax_scale
+    mask_fill = neg_min_ln2 if is_decode else float("-inf")
     tail_align = 64 if is_decode else K_BLOCK_SIZE
 
     # dequant_scale 按 group_size 扩展, 用于逐元素反量化
@@ -1606,8 +1632,16 @@ def _cpu_mxfp8_golden_sectioned(
                 if ENABLE_ROPE and qr_bf16 is not None:
                     qr_sel = qr_bf16[bi, head_idx, s1_idx, :].to(torch.float32)
                 causal_bound = None
+                pre_bound = None
                 if SPARSE_MODE == 3:
                     causal_bound = (s1_idx + (kv_len - q_len)).long()[:, None]
+                elif SPARSE_MODE == 4:
+                    # band: 有效域 [q+delta-win_left, q+delta+win_right]
+                    delta = kv_len - q_len
+                    win_left = WIN_LEFT if WIN_LEFT >= 0 else kv_len
+                    win_right = WIN_RIGHT if WIN_RIGHT >= 0 else q_len
+                    causal_bound = (s1_idx + delta + win_right).long()[:, None]
+                    pre_bound = (s1_idx + delta - win_left).long()[:, None]
 
                 o_g = torch.zeros((r1 - r0, dv), dtype=torch.float32)
                 s_g = torch.zeros((r1 - r0, 1), dtype=torch.float32)
@@ -1675,12 +1709,12 @@ def _cpu_mxfp8_golden_sectioned(
                         mask_j = (cols >= kv_len)[None, :].expand(r1 - r0, hi - lo)
                         if causal_bound is not None:
                             mask_j = mask_j | (cols[None, :] > causal_bound)
+                        if pre_bound is not None:
+                            mask_j = mask_j | (cols[None, :] < pre_bound)
                         sij_masked = sij.masked_fill(mask_j, mask_fill)
                         valid_scores = sij.masked_fill(mask_j, float("-inf"))
                         m_valid_g = torch.maximum(m_valid_g, valid_scores.amax(dim=-1))
                         m_blk_j = sij_masked.amax(dim=-1, keepdim=True)
-                        if not is_decode:
-                            m_blk_j = torch.clamp(m_blk_j, min=mask_fill)
                         m_own = torch.ceil(m_blk_j * INV_LN2) * LN2 - ln_p_scale
                         if is_decode:
                             m_own = torch.clamp(m_own, min=neg_min_ln2)
@@ -1766,6 +1800,8 @@ def _cpu_mxfp8_golden_sectioned(
                 # with overflowed scores must retain their IEEE NaN results.
                 if causal_bound is not None:
                     res_rows = res_rows.masked_fill(causal_bound < 0, 0.0)
+                if pre_bound is not None:
+                    res_rows = res_rows.masked_fill(pre_bound >= kv_len, 0.0)
                 out[bi, head_idx, s1_idx, :] = res_rows
                 no_valid_score = m_valid_g <= mask_fill
                 # 无有效 key 的行(padding / causal 空范围): 未开 sink 时返回 +inf 哨兵;
@@ -2240,6 +2276,8 @@ def _call_npu_fa_op(
         # 其它用例的行为不受影响。
         batch_size=(None if is_tnd_q else int(q.shape[0])),
         mask_mode=sparse_mode,
+        win_left=WIN_LEFT,
+        win_right=WIN_RIGHT,
         layout_q=layout_q,
         layout_q_descale=layout_q_descale,
         layout_kv=layout_kv,
@@ -2271,6 +2309,8 @@ def _call_npu_fa_op(
         metadata=metadata,
         softmax_scale=softmax_scale,
         mask_mode=sparse_mode,
+        win_left=WIN_LEFT,
+        win_right=WIN_RIGHT,
         layout_q=layout_q,
         layout_q_descale=layout_q_descale,
         layout_kv=layout_kv,
@@ -2337,6 +2377,8 @@ def _build_mxfp8_metadata(
         # 需要显式 batch_size；与 _call_npu_fa_op 保持一致。
         batch_size=None if is_tnd_q else int(q.shape[0]),
         mask_mode=sparse_mode,
+        win_left=WIN_LEFT,
+        win_right=WIN_RIGHT,
         layout_q=layout_q,
         layout_q_descale=layout_q_descale,
         layout_kv=layout_kv,
@@ -2416,6 +2458,8 @@ class Network(nn.Module):
             seqused_v_tail=seqused_v_tail,
             softmax_scale=softmax_scale,
             mask_mode=sparse_mode,
+            win_left=WIN_LEFT,
+            win_right=WIN_RIGHT,
             layout_q=layout_q,
             layout_q_descale=layout_q_descale,
             layout_kv=layout_kv,

@@ -36,6 +36,8 @@ PARAM_MAP = {
     "input_layout": "INPUT_LAYOUT",
     "block_size": "BLOCK_SIZE",
     "mask_mode": "SPARSE_MODE",
+    "win_left": "WIN_LEFT",
+    "win_right": "WIN_RIGHT",
     "q_scale_layout": "Q_SCALE_LAYOUT",
     "p_scale": "P_SCALE",
     "softmax_scale": "SOFTMAX_SCALE",

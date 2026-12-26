@@ -66,7 +66,7 @@ ASCENDC_TPL_ARGS_DECL(QuantFlashAttn,
 ASCENDC_TPL_SEL(
     // 注意: BNSD 仅支持 prefill 模板(useDn=1), 不会路由到 DECODE;
     // 故 PREFILL 块含 BNSD, DECODE 块仅含 TND/BSND, 避免生成 BNSD+DECODE 冗余 key。
-    // MXFP8 PREFILL: 方案A — 尾task全程DN范式(不切ND): VF用ProcessVec1VfDnMxfp8
+    // MXFP8 PREFILL: 方案A — 尾task全程DN范式(不切ND): VF 用ProcessVec1VfDnQfaMxfp8
     // <T,bfloat16_t>现成bf16分支直出, A尾区改行主序布局(尾片乘isLeftTranspose=USE_DN)
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BSND_BSND,
                                               InOutLayoutType_BNSD_BNSD, InOutLayoutType_TND_TND),

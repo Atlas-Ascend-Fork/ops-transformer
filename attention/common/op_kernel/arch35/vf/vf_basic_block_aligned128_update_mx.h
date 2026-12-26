@@ -784,6 +784,578 @@ __aicore__ inline void ProcessVec1UpdateImpl128Mxfp8Fullquant(
             slopes, posShift, scale, dScaleQK, minValue, deSCaleKValue, sinkValue, pScale);
     }
 }
+/* ==================== maskLine 版本 ==================== */
+template <typename T, typename T2, uint32_t s1BaseSize, uint32_t s2BaseSize, bool hasMaskT>
+__simd_vf__ void ProcessVec1UpdateImpl128Mxfp8NdMaskLineVFSubloop0(
+    __ubuf__ T2* expUb, __ubuf__ T* maxUb, __ubuf__ T* maxUbStart, __ubuf__ T* srcUb, __ubuf__ T* expMaxUb,
+    __ubuf__ T* inMaxUb, __ubuf__ T* expSumUb, __ubuf__ T* inExpSumUb, __ubuf__ T* tmpExpSumUb,
+    __ubuf__ T* tmpExpSumUb2, __ubuf__ T* tmpMaxUb, __ubuf__ T* tmpMaxUb2, __ubuf__ uint8_t* indexesUb,
+    __ubuf__ int32_t* thrUb, __ubuf__ fp8_e8m0_t* pScaleSubLoop0, __ubuf__ float* preLoopMaxUb,
+    __ubuf__ float* preLoopSumUb, __ubuf__ float* firstLoopSumUb, const uint32_t blockStride,
+    const uint32_t repeatStride, const float dScale, const uint16_t m, const T minValue, const float pScale,
+    bool applyNextMask, bool applyPreMask, int32_t maskOffset)
+{
+    RegTensor<float> vreg_min;
+    RegTensor<float> vreg_select;
+    RegTensor<float> vreg_select_unroll;
+    RegTensor<float> vreg_x_src;
+    RegTensor<float> vreg_x_src_unroll;
+    RegTensor<float> vreg_max_tmp;
+    RegTensor<float> vreg_input_max;
+    RegTensor<float> vreg_exp_max;
+    RegTensor<float> vreg_in_max;
+    RegTensor<float> vreg_max_new;
+    RegTensor<float> vreg_input_exp_sum;
+    RegTensor<float> vreg_exp_sum_brc;
+    RegTensor<float> vreg_exp_even;
+    RegTensor<float> vreg_exp_odd;
+    RegTensor<float> vreg_max;
+    // maskLine
+    RegTensor<int32_t> vreg_thr;
+    RegTensor<int32_t> vreg_thr_pre;
+    RegTensor<int32_t> vreg_col0;
+    RegTensor<int32_t> vreg_col64;
+    // bf16
+    RegTensor<bfloat16_t> vreg_exp_bf16_even;
+    RegTensor<bfloat16_t> vreg_exp_bf16_odd;
+    RegTensor<bfloat16_t> vreg_exp_bf16;
+
+    UnalignRegForStore ureg_max;
+    UnalignRegForStore ureg_exp_sum;
+
+    MaskReg preg_all = CreateMask<T, MaskPattern::ALL>();
+    MaskReg preg_all_b16 = CreateMask<uint16_t, MaskPattern::ALL>();
+    MaskReg preg_all_b8 = CreateMask<T2, MaskPattern::ALL>();
+    MaskReg preg_compare0;
+    MaskReg preg_compare64;
+    MaskReg preg_compare_max;
+
+    RegTensor<float> vreg_p_scale;
+    RegTensor<float> vreg_ln_p_scale;
+    Duplicate(vreg_p_scale, static_cast<float>(pScale));
+    Ln(vreg_ln_p_scale, vreg_p_scale, preg_all);
+
+    Duplicate(vreg_min, minValue);
+    if constexpr (hasMaskT) {
+        Arange(vreg_col0, 0);
+        Arange(vreg_col64, 64);
+    }
+
+    if constexpr (hasMaskT) {
+        if (unlikely(applyNextMask && applyPreMask)) {
+            for (uint16_t i = 0; i < m; ++i) {
+                LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+                LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+                Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+                Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+                LoadAlign<int32_t, Reg::LoadDist::DIST_BRC_B32>(vreg_thr, thrUb + i);
+                Compare<int32_t, CMPMODE::GE>(preg_compare0, vreg_col0, vreg_thr, preg_all);
+                Compare<int32_t, CMPMODE::GE>(preg_compare64, vreg_col64, vreg_thr, preg_all);
+                Select(vreg_select, vreg_min, vreg_x_src, preg_compare0);
+                Select(vreg_select_unroll, vreg_min, vreg_x_src_unroll, preg_compare64);
+                Adds(vreg_thr_pre, vreg_thr, -maskOffset, preg_all);
+                Compare<int32_t, CMPMODE::LT>(preg_compare0, vreg_col0, vreg_thr_pre, preg_all);
+                Compare<int32_t, CMPMODE::LT>(preg_compare64, vreg_col64, vreg_thr_pre, preg_all);
+                Select(vreg_select, vreg_min, vreg_select, preg_compare0);
+                Select(vreg_select_unroll, vreg_min, vreg_select_unroll, preg_compare64);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_select,
+                                                             preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                             vreg_select_unroll, preg_all);
+                Max(vreg_max_tmp, vreg_select, vreg_select_unroll, preg_all);
+                Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                        preg_all);
+                Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+                Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+                Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+                Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+                Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+                Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+                StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max,
+                                                                        ureg_max, 1);
+            }
+        } else if (applyNextMask) {
+            for (uint16_t i = 0; i < m; ++i) {
+                LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+                LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+                Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+                Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+                LoadAlign<int32_t, Reg::LoadDist::DIST_BRC_B32>(vreg_thr, thrUb + i);
+                Compare<int32_t, CMPMODE::GE>(preg_compare0, vreg_col0, vreg_thr, preg_all);
+                Compare<int32_t, CMPMODE::GE>(preg_compare64, vreg_col64, vreg_thr, preg_all);
+                Select(vreg_select, vreg_min, vreg_x_src, preg_compare0);
+                Select(vreg_select_unroll, vreg_min, vreg_x_src_unroll, preg_compare64);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_select,
+                                                             preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                             vreg_select_unroll, preg_all);
+                Max(vreg_max_tmp, vreg_select, vreg_select_unroll, preg_all);
+                Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                        preg_all);
+                Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+                Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+                Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+                Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+                Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+                Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+                StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max,
+                                                                        ureg_max, 1);
+            }
+        } else if (applyPreMask) {
+            for (uint16_t i = 0; i < m; ++i) {
+                LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+                LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+                Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+                Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+                LoadAlign<int32_t, Reg::LoadDist::DIST_BRC_B32>(vreg_thr, thrUb + i);
+                Adds(vreg_thr_pre, vreg_thr, -maskOffset, preg_all);
+                Compare<int32_t, CMPMODE::LT>(preg_compare0, vreg_col0, vreg_thr_pre, preg_all);
+                Compare<int32_t, CMPMODE::LT>(preg_compare64, vreg_col64, vreg_thr_pre, preg_all);
+                Select(vreg_select, vreg_min, vreg_x_src, preg_compare0);
+                Select(vreg_select_unroll, vreg_min, vreg_x_src_unroll, preg_compare64);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_select,
+                                                             preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                             vreg_select_unroll, preg_all);
+                Max(vreg_max_tmp, vreg_select, vreg_select_unroll, preg_all);
+                Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                        preg_all);
+                Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+                Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+                Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+                Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+                Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+                Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+                StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max,
+                                                                        ureg_max, 1);
+            }
+        } else {
+            for (uint16_t i = 0; i < m; ++i) {
+                LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+                LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+                Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+                Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_x_src,
+                                                             preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                             vreg_x_src_unroll, preg_all);
+                Max(vreg_max_tmp, vreg_x_src, vreg_x_src_unroll, preg_all);
+                Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                        preg_all);
+                Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+                Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+                Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+                Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+                Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+                Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+                StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max,
+                                                                        ureg_max, 1);
+            }
+        }
+    } else {
+        for (uint16_t i = 0; i < m; ++i) {
+            LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+            LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+            Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+            Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_x_src, preg_all);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                         vreg_x_src_unroll, preg_all);
+            Max(vreg_max_tmp, vreg_x_src, vreg_x_src_unroll, preg_all);
+            Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                    preg_all);
+            Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+            Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+            Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+            Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+            Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+            Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+            StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max, ureg_max,
+                                                                    1);
+        }
+    }
+    StoreUnAlignPost<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), ureg_max, 0);
+
+    LoadAlign(vreg_in_max, inMaxUb);
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    LoadAlign(vreg_input_max, tmpMaxUb2);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)preLoopMaxUb, vreg_in_max, preg_all);
+    Max(vreg_max_new, vreg_in_max, vreg_input_max, preg_all);
+    ExpSub(vreg_exp_max, vreg_in_max, vreg_max_new, preg_all);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)expMaxUb, vreg_exp_max, preg_all);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)maxUb, vreg_max_new, preg_all);
+
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+
+    for (uint16_t i = 0; i < m; ++i) {
+        LoadAlign<T, Reg::LoadDist::DIST_BRC_B32>(vreg_max, maxUbStart + i);
+        LoadAlign<T, Reg::LoadDist::DIST_DINTLV_B32>(vreg_x_src, vreg_x_src_unroll, srcUb + i * s2BaseSize);
+        ExpSub(vreg_exp_even, vreg_x_src, vreg_max, preg_all);
+        ExpSub(vreg_exp_odd, vreg_x_src_unroll, vreg_max, preg_all);
+        Add(vreg_input_exp_sum, vreg_exp_even, vreg_exp_odd, preg_all);
+        Reduce<Reg::ReduceType::SUM, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_exp_sum, vreg_input_exp_sum,
+                                                                                preg_all);
+        StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpExpSumUb), vreg_input_exp_sum,
+                                                                ureg_exp_sum, 1);
+
+        if constexpr (IsSameType<T2, bfloat16_t>::value) {
+            Cast<T2, T, castTraitZero>(vreg_exp_bf16_even, vreg_exp_even, preg_all);
+            Cast<T2, T, castTraitOne>(vreg_exp_bf16_odd, vreg_exp_odd, preg_all);
+            Or((RegTensor<uint16_t>&)vreg_exp_bf16, (RegTensor<uint16_t>&)vreg_exp_bf16_even,
+               (RegTensor<uint16_t>&)vreg_exp_bf16_odd, preg_all_b16);
+            StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)expUb), vreg_exp_bf16, blockStride, repeatStride, preg_all_b16);
+        } else {
+            RegTensor<fp8_e4m3fn_t> vreg_exp_even_f8e4m3;
+            RegTensor<fp8_e4m3fn_t> vreg_exp_odd_f8e4m3;
+            RegTensor<fp8_e4m3fn_t> vreg_exp_merge_tmp_f8e4m3;
+            RegTensor<fp8_e4m3fn_t> vreg_exp_merge_f8e4m3;
+            RegTensor<uint8_t> vreg_exp_merge_f8e4m3_indexes;
+            uint32_t maskLen = 128;
+            MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
+            Cast<T2, T, castTraitRintZero>(vreg_exp_even_f8e4m3, vreg_exp_even, preg_all);
+            Cast<T2, T, castTraitRintTwo>(vreg_exp_odd_f8e4m3, vreg_exp_odd, preg_all);
+            Or((RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8e4m3, (RegTensor<uint8_t>&)vreg_exp_even_f8e4m3,
+               (RegTensor<uint8_t>&)vreg_exp_odd_f8e4m3, preg_all_b8);
+            LoadAlign(vreg_exp_merge_f8e4m3_indexes, indexesUb);
+            Gather(vreg_exp_merge_f8e4m3, vreg_exp_merge_tmp_f8e4m3, vreg_exp_merge_f8e4m3_indexes);
+            StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)expUb), vreg_exp_merge_f8e4m3, blockStride, repeatStride, preg_all_b8_128);
+        }
+    }
+    StoreUnAlignPost<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpExpSumUb), ureg_exp_sum, 0);
+
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    LoadAlign(vreg_input_exp_sum, inExpSumUb);
+    LoadAlign(vreg_exp_sum_brc, tmpExpSumUb2);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)preLoopSumUb, vreg_input_exp_sum, preg_all);
+    Mul(vreg_exp_max, vreg_exp_max, vreg_input_exp_sum, preg_all);
+    Add(vreg_exp_max, vreg_exp_max, vreg_exp_sum_brc, preg_all);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)expSumUb, vreg_exp_max, preg_all);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)firstLoopSumUb, vreg_exp_sum_brc, preg_all);
+    RegTensor<fp8_e8m0_t> vreg_p_scale_f8;
+    Duplicate(vreg_p_scale_f8, 0x7f, preg_all_b8);
+    StoreAlign<fp8_e8m0_t, Reg::StoreDist::DIST_NORM_B8>(((__ubuf__ fp8_e8m0_t*&)pScaleSubLoop0), vreg_p_scale_f8,
+                                                         preg_all_b8);
+}
+
+template <typename T, typename T2, uint32_t s1BaseSize, uint32_t s2BaseSize, bool hasMaskT>
+__simd_vf__ void ProcessVec1UpdateImpl128Mxfp8NdMaskLineVFSubloop1(
+    __ubuf__ T2* expUb, __ubuf__ T* maxUb, __ubuf__ T* maxUbStart, __ubuf__ T* srcUb, __ubuf__ T* expMaxUb,
+    __ubuf__ T* inMaxUb, __ubuf__ T* expSumUb, __ubuf__ T* inExpSumUb, __ubuf__ T* tmpExpSumUb,
+    __ubuf__ T* tmpExpSumUb2, __ubuf__ T* tmpMaxUb, __ubuf__ T* tmpMaxUb2, __ubuf__ uint8_t* indexesUb,
+    __ubuf__ int32_t* thrUb, __ubuf__ fp8_e8m0_t* pScaleSubLoop0, __ubuf__ float* preLoopMaxUb,
+    __ubuf__ float* preLoopSumUb, __ubuf__ float* firstLoopSumUb, const uint32_t blockStride,
+    const uint32_t repeatStride, const float dScale, const uint16_t m, const T minValue, const float pScale,
+    bool applyNextMask, bool applyPreMask, int32_t maskOffset)
+{
+    RegTensor<float> vreg_min;
+    RegTensor<float> vreg_select;
+    RegTensor<float> vreg_select_unroll;
+    RegTensor<float> vreg_x_src;
+    RegTensor<float> vreg_x_src_unroll;
+    RegTensor<float> vreg_max_tmp;
+    RegTensor<float> vreg_input_max;
+    RegTensor<float> vreg_exp_max;
+    RegTensor<float> vreg_subloop_update;
+    RegTensor<float> vreg_pre_loop_max;
+    RegTensor<float> vreg_in_max;
+    RegTensor<float> vreg_max_new;
+    RegTensor<float> vreg_pre_sum;
+    RegTensor<float> vreg_sum_first;
+    RegTensor<float> vreg_exp_sum_brc;
+    RegTensor<float> vreg_exp_even;
+    RegTensor<float> vreg_exp_odd;
+    RegTensor<float> vreg_max;
+    // maskLine
+    RegTensor<int32_t> vreg_thr;
+    RegTensor<int32_t> vreg_thr_pre;
+    RegTensor<int32_t> vreg_col0;
+    RegTensor<int32_t> vreg_col64;
+    // bf16/pScale
+    RegTensor<bfloat16_t> vreg_p_scale_bf16_0;
+    RegTensor<bfloat16_t> vreg_p_scale_bf16_1;
+    RegTensor<fp8_e8m0_t> vreg_p_scale_f8_0;
+    RegTensor<fp8_e8m0_t> vreg_p_scale_f8_1;
+    RegTensor<bfloat16_t> vreg_exp_bf16_even;
+    RegTensor<bfloat16_t> vreg_exp_bf16_odd;
+    RegTensor<bfloat16_t> vreg_exp_bf16;
+
+    UnalignRegForStore ureg_max;
+    UnalignRegForStore ureg_exp_sum;
+
+    MaskReg preg_all = CreateMask<T, MaskPattern::ALL>();
+    MaskReg preg_all_b16 = CreateMask<uint16_t, MaskPattern::ALL>();
+    MaskReg preg_all_b8 = CreateMask<T2, MaskPattern::ALL>();
+    MaskReg preg_compare0;
+    MaskReg preg_compare64;
+    MaskReg preg_compare_max;
+
+    RegTensor<float> vreg_p_scale;
+    RegTensor<float> vreg_ln_p_scale;
+    Duplicate(vreg_p_scale, static_cast<float>(pScale));
+    Ln(vreg_ln_p_scale, vreg_p_scale, preg_all);
+
+    Duplicate(vreg_min, minValue);
+    if constexpr (hasMaskT) {
+        Arange(vreg_col0, 0);
+        Arange(vreg_col64, 64);
+    }
+
+    if constexpr (hasMaskT) {
+        if (unlikely(applyNextMask && applyPreMask)) {
+            for (uint16_t i = 0; i < m; ++i) {
+                LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+                LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+                Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+                Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+                LoadAlign<int32_t, Reg::LoadDist::DIST_BRC_B32>(vreg_thr, thrUb + i);
+                Compare<int32_t, CMPMODE::GE>(preg_compare0, vreg_col0, vreg_thr, preg_all);
+                Compare<int32_t, CMPMODE::GE>(preg_compare64, vreg_col64, vreg_thr, preg_all);
+                Select(vreg_select, vreg_min, vreg_x_src, preg_compare0);
+                Select(vreg_select_unroll, vreg_min, vreg_x_src_unroll, preg_compare64);
+                Adds(vreg_thr_pre, vreg_thr, -maskOffset, preg_all);
+                Compare<int32_t, CMPMODE::LT>(preg_compare0, vreg_col0, vreg_thr_pre, preg_all);
+                Compare<int32_t, CMPMODE::LT>(preg_compare64, vreg_col64, vreg_thr_pre, preg_all);
+                Select(vreg_select, vreg_min, vreg_select, preg_compare0);
+                Select(vreg_select_unroll, vreg_min, vreg_select_unroll, preg_compare64);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_select,
+                                                             preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                             vreg_select_unroll, preg_all);
+                Max(vreg_max_tmp, vreg_select, vreg_select_unroll, preg_all);
+                Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                        preg_all);
+                Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+                Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+                Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+                Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+                Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+                Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+                StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max,
+                                                                        ureg_max, 1);
+            }
+        } else if (applyNextMask) {
+            for (uint16_t i = 0; i < m; ++i) {
+                LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+                LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+                Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+                Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+                LoadAlign<int32_t, Reg::LoadDist::DIST_BRC_B32>(vreg_thr, thrUb + i);
+                Compare<int32_t, CMPMODE::GE>(preg_compare0, vreg_col0, vreg_thr, preg_all);
+                Compare<int32_t, CMPMODE::GE>(preg_compare64, vreg_col64, vreg_thr, preg_all);
+                Select(vreg_select, vreg_min, vreg_x_src, preg_compare0);
+                Select(vreg_select_unroll, vreg_min, vreg_x_src_unroll, preg_compare64);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_select,
+                                                             preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                             vreg_select_unroll, preg_all);
+                Max(vreg_max_tmp, vreg_select, vreg_select_unroll, preg_all);
+                Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                        preg_all);
+                Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+                Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+                Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+                Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+                Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+                Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+                StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max,
+                                                                        ureg_max, 1);
+            }
+        } else if (applyPreMask) {
+            for (uint16_t i = 0; i < m; ++i) {
+                LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+                LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+                Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+                Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+                LoadAlign<int32_t, Reg::LoadDist::DIST_BRC_B32>(vreg_thr, thrUb + i);
+                Adds(vreg_thr_pre, vreg_thr, -maskOffset, preg_all);
+                Compare<int32_t, CMPMODE::LT>(preg_compare0, vreg_col0, vreg_thr_pre, preg_all);
+                Compare<int32_t, CMPMODE::LT>(preg_compare64, vreg_col64, vreg_thr_pre, preg_all);
+                Select(vreg_select, vreg_min, vreg_x_src, preg_compare0);
+                Select(vreg_select_unroll, vreg_min, vreg_x_src_unroll, preg_compare64);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_select,
+                                                             preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                             vreg_select_unroll, preg_all);
+                Max(vreg_max_tmp, vreg_select, vreg_select_unroll, preg_all);
+                Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                        preg_all);
+                Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+                Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+                Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+                Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+                Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+                Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+                StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max,
+                                                                        ureg_max, 1);
+            }
+        } else {
+            for (uint16_t i = 0; i < m; ++i) {
+                LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+                LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+                Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+                Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_x_src,
+                                                             preg_all);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                             vreg_x_src_unroll, preg_all);
+                Max(vreg_max_tmp, vreg_x_src, vreg_x_src_unroll, preg_all);
+                Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                        preg_all);
+                Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+                Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+                Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+                Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+                Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+                Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+                StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max,
+                                                                        ureg_max, 1);
+            }
+        }
+    } else {
+        for (uint16_t i = 0; i < m; ++i) {
+            LoadAlign(vreg_x_src, srcUb + i * s2BaseSize);
+            LoadAlign(vreg_x_src_unroll, srcUb + floatRepSize + i * s2BaseSize);
+            Muls(vreg_x_src, vreg_x_src, dScale, preg_all);
+            Muls(vreg_x_src_unroll, vreg_x_src_unroll, dScale, preg_all);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_x_src, preg_all);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
+                                                         vreg_x_src_unroll, preg_all);
+            Max(vreg_max_tmp, vreg_x_src, vreg_x_src_unroll, preg_all);
+            Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_max_tmp,
+                                                                                    preg_all);
+            Muls(vreg_input_max, vreg_input_max, INV_LN2, preg_all);
+            Truncate<T, RoundMode::CAST_CEIL>(vreg_input_max, vreg_input_max, preg_all);
+            Muls(vreg_input_max, vreg_input_max, LN2, preg_all);
+            Sub(vreg_input_max, vreg_input_max, vreg_ln_p_scale, preg_all);
+            Compare<float, CMPMODE::LE>(preg_compare_max, vreg_input_max, vreg_min, preg_all);
+            Select(vreg_input_max, vreg_min, vreg_input_max, preg_compare_max);
+            StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), vreg_input_max, ureg_max,
+                                                                    1);
+        }
+    }
+    StoreUnAlignPost<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpMaxUb), ureg_max, 0);
+
+    LoadAlign(vreg_in_max, inMaxUb);
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    LoadAlign(vreg_input_max, tmpMaxUb2);
+    Max(vreg_max_new, vreg_in_max, vreg_input_max, preg_all);
+    ExpSub(vreg_subloop_update, vreg_in_max, vreg_max_new, preg_all);
+    LoadAlign(vreg_pre_loop_max, preLoopMaxUb);
+    ExpSub(vreg_exp_max, vreg_pre_loop_max, vreg_max_new, preg_all);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)expMaxUb, vreg_exp_max, preg_all);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)maxUb, vreg_max_new, preg_all);
+
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+
+    for (uint16_t i = 0; i < m; ++i) {
+        LoadAlign<T, Reg::LoadDist::DIST_BRC_B32>(vreg_max, maxUbStart + i);
+        LoadAlign<T, Reg::LoadDist::DIST_DINTLV_B32>(vreg_x_src, vreg_x_src_unroll, srcUb + i * s2BaseSize);
+        ExpSub(vreg_exp_even, vreg_x_src, vreg_max, preg_all);
+        ExpSub(vreg_exp_odd, vreg_x_src_unroll, vreg_max, preg_all);
+        Add(vreg_input_max, vreg_exp_even, vreg_exp_odd, preg_all);
+        Reduce<Reg::ReduceType::SUM, float, float, Reg::MaskMergeMode::ZEROING>(vreg_input_max, vreg_input_max,
+                                                                                preg_all);
+        StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpExpSumUb), vreg_input_max,
+                                                                ureg_exp_sum, 1);
+
+        if constexpr (IsSameType<T2, bfloat16_t>::value) {
+            Cast<T2, T, castTraitZero>(vreg_exp_bf16_even, vreg_exp_even, preg_all);
+            Cast<T2, T, castTraitOne>(vreg_exp_bf16_odd, vreg_exp_odd, preg_all);
+            Or((RegTensor<uint16_t>&)vreg_exp_bf16, (RegTensor<uint16_t>&)vreg_exp_bf16_even,
+               (RegTensor<uint16_t>&)vreg_exp_bf16_odd, preg_all_b16);
+            StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)expUb), vreg_exp_bf16, blockStride, repeatStride, preg_all_b16);
+        } else {
+            RegTensor<fp8_e4m3fn_t> vreg_exp_even_f8e4m3;
+            RegTensor<fp8_e4m3fn_t> vreg_exp_odd_f8e4m3;
+            RegTensor<fp8_e4m3fn_t> vreg_exp_merge_tmp_f8e4m3;
+            RegTensor<fp8_e4m3fn_t> vreg_exp_merge_f8e4m3;
+            RegTensor<uint8_t> vreg_exp_merge_f8e4m3_indexes;
+            uint32_t maskLen = 128;
+            MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
+            Cast<T2, T, castTraitRintZero>(vreg_exp_even_f8e4m3, vreg_exp_even, preg_all);
+            Cast<T2, T, castTraitRintTwo>(vreg_exp_odd_f8e4m3, vreg_exp_odd, preg_all);
+            Or((RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8e4m3, (RegTensor<uint8_t>&)vreg_exp_even_f8e4m3,
+               (RegTensor<uint8_t>&)vreg_exp_odd_f8e4m3, preg_all_b8);
+            LoadAlign(vreg_exp_merge_f8e4m3_indexes, indexesUb);
+            Gather(vreg_exp_merge_f8e4m3, vreg_exp_merge_tmp_f8e4m3, vreg_exp_merge_f8e4m3_indexes);
+            StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)expUb), vreg_exp_merge_f8e4m3, blockStride, repeatStride, preg_all_b8_128);
+        }
+    }
+    StoreUnAlignPost<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)tmpExpSumUb), ureg_exp_sum, 0);
+
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    LoadAlign(vreg_exp_sum_brc, tmpExpSumUb2);
+    LoadAlign(vreg_sum_first, firstLoopSumUb);
+    LoadAlign(vreg_pre_sum, preLoopSumUb);
+    Mul(vreg_sum_first, vreg_subloop_update, vreg_sum_first, preg_all);
+    Add(vreg_sum_first, vreg_sum_first, vreg_exp_sum_brc, preg_all);
+    Mul(vreg_pre_sum, vreg_exp_max, vreg_pre_sum, preg_all);
+    Add(vreg_pre_sum, vreg_sum_first, vreg_pre_sum, preg_all);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)expSumUb, vreg_pre_sum, preg_all);
+
+    RegTensor<fp8_e8m0_t> vreg_p_scale_f8_dst0;
+    RegTensor<fp8_e8m0_t> vreg_p_scale_f8_dst1;
+    Duplicate(vreg_p_scale, static_cast<float>(1.0f));
+    Mul(vreg_p_scale, vreg_subloop_update, vreg_p_scale, preg_all);
+    Cast<bfloat16_t, T, castTraitRintZero>(vreg_p_scale_bf16_0, vreg_p_scale, preg_all);
+    Cast<fp8_e8m0_t, bfloat16_t, castTraitNoneZero>(vreg_p_scale_f8_0, vreg_p_scale_bf16_0, preg_all_b16);
+    Cast<bfloat16_t, T, castTraitRintOne>(vreg_p_scale_bf16_1, vreg_p_scale, preg_all);
+    Cast<fp8_e8m0_t, bfloat16_t, castTraitNoneZero>(vreg_p_scale_f8_1, vreg_p_scale_bf16_1, preg_all_b16);
+    Or((RegTensor<uint8_t>&)vreg_p_scale_f8_0, (RegTensor<uint8_t>&)vreg_p_scale_f8_0,
+       (RegTensor<uint8_t>&)vreg_p_scale_f8_1, preg_all_b8);
+    Duplicate(vreg_p_scale_f8_1, 0x7f, preg_all_b8);
+    DeInterleave(vreg_p_scale_f8_dst0, vreg_p_scale_f8_dst1, vreg_p_scale_f8_0, vreg_p_scale_f8_1);
+    StoreAlign<fp8_e8m0_t, Reg::StoreDist::DIST_NORM_B8>(((__ubuf__ fp8_e8m0_t*&)pScaleSubLoop0), vreg_p_scale_f8_dst0,
+                                                         preg_all_b8);
+}
+
+template <typename T, typename T2, uint32_t s1BaseSize, uint32_t s2BaseSize, bool hasMaskT>
+__aicore__ inline void ProcessVec1UpdateImpl128Mxfp8NdMaskLine(
+    const LocalTensor<T2>& dstTensor, const LocalTensor<uint8_t>& indexesTensor, const LocalTensor<T>& expSumTensor,
+    const LocalTensor<T>& maxTensor, const LocalTensor<T>& srcTensor, const LocalTensor<T>& expMaxTensor,
+    const LocalTensor<T>& inExpSumTensor, const LocalTensor<T>& inMaxTensor, const LocalTensor<int32_t>& thrUb,
+    const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor, const LocalTensor<uint8_t>& sharedTmpBuffer,
+    const LocalTensor<float>& preLoopMaxTensor, const LocalTensor<float>& preLoopSumTensor,
+    const LocalTensor<float>& firstLoopSumTensor, uint32_t subLoop, const uint16_t m, const uint32_t originN,
+    const T scale, const T minValue, const float pScale, bool applyNextMask, bool applyPreMask, int32_t maskOffset)
+{
+    const uint32_t blockStride = s1BaseSize / ArchInfo::CV_RATIO | 0x1;
+    const uint32_t repeatStride = 1;
+    __ubuf__ T2* expUb = (__ubuf__ T2*)dstTensor.GetPhyAddr();
+    __ubuf__ T* maxUb = (__ubuf__ T*)maxTensor.GetPhyAddr();
+    __ubuf__ T* maxUbStart = (__ubuf__ T*)maxTensor.GetPhyAddr();
+    __ubuf__ T* srcUb = (__ubuf__ T*)srcTensor.GetPhyAddr();
+    __ubuf__ T* expSumUb = (__ubuf__ T*)expSumTensor.GetPhyAddr();
+    __ubuf__ T* tmpExpSumUb = (__ubuf__ T*)sharedTmpBuffer.GetPhyAddr();
+    __ubuf__ T* tmpExpSumUb2 = (__ubuf__ T*)sharedTmpBuffer.GetPhyAddr();
+    __ubuf__ T* inExpSumUb = (__ubuf__ T*)inExpSumTensor.GetPhyAddr();
+    __ubuf__ T* expMaxUb = (__ubuf__ T*)expMaxTensor.GetPhyAddr();
+    __ubuf__ T* inMaxUb = (__ubuf__ T*)inMaxTensor.GetPhyAddr();
+    __ubuf__ T* tmpMaxUb = (__ubuf__ T*)sharedTmpBuffer.GetPhyAddr() + 64;
+    __ubuf__ T* tmpMaxUb2 = (__ubuf__ T*)sharedTmpBuffer.GetPhyAddr() + 64;
+    __ubuf__ uint8_t* indexesUb = (__ubuf__ uint8_t*)indexesTensor.GetPhyAddr();
+    __ubuf__ float* preLoopMaxUb = (__ubuf__ float*)preLoopMaxTensor.GetPhyAddr();
+    __ubuf__ float* preLoopSumUb = (__ubuf__ float*)preLoopSumTensor.GetPhyAddr();
+    __ubuf__ float* firstLoopSumUb = (__ubuf__ float*)firstLoopSumTensor.GetPhyAddr();
+    __ubuf__ int32_t* thrUbAddr = (__ubuf__ int32_t*)thrUb.GetPhyAddr();
+    __ubuf__ fp8_e8m0_t* pScaleSubLoop0Ub = (__ubuf__ fp8_e8m0_t*)pScaleSubLoop0Tensor.GetPhyAddr();
+
+    if (subLoop == 0) {
+        ProcessVec1UpdateImpl128Mxfp8NdMaskLineVFSubloop0<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+            expUb, maxUb, maxUbStart, srcUb, expMaxUb, inMaxUb, expSumUb, inExpSumUb, tmpExpSumUb, tmpExpSumUb2,
+            tmpMaxUb, tmpMaxUb2, indexesUb, thrUbAddr, pScaleSubLoop0Ub, preLoopMaxUb, preLoopSumUb, firstLoopSumUb,
+            blockStride, repeatStride, scale, m, minValue, pScale, applyNextMask, applyPreMask, maskOffset);
+    } else {
+        ProcessVec1UpdateImpl128Mxfp8NdMaskLineVFSubloop1<T, T2, s1BaseSize, s2BaseSize, hasMaskT>(
+            expUb, maxUb, maxUbStart, srcUb, expMaxUb, inMaxUb, expSumUb, inExpSumUb, tmpExpSumUb, tmpExpSumUb2,
+            tmpMaxUb, tmpMaxUb2, indexesUb, thrUbAddr, pScaleSubLoop0Ub, preLoopMaxUb, preLoopSumUb, firstLoopSumUb,
+            blockStride, repeatStride, scale, m, minValue, pScale, applyNextMask, applyPreMask, maskOffset);
+    }
+}
 } // namespace FaVectorApi
 
 #endif // VF_BASIC_BLOCK_ALIGNED128_UPDATE_H

@@ -267,6 +267,8 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
                 "KV_CACHE_LAYOUT": kv_cache_layout,
                 "BLOCK_SIZE": block_size,
                 "SPARSE_MODE": mask_mode,
+                "WIN_LEFT": win_left,
+                "WIN_RIGHT": win_right,
                 "ATTN_MASK_SHAPE": attn_mask_shape or (2048, 2048),
                 "Q_SCALE_LAYOUT": q_scale_layout,
                 "P_SCALE": p_scale_val,
@@ -503,6 +505,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         self.attn_mask = inputs["mask"]
         self.softmax_scale = inputs["softmax_scale"]
         self.mask_mode = int(inputs["sparse_mode"])
+        self.win_left, self.win_right = win_left, win_right
         self.layout_q = layout_q
         self.layout_q_descale = inputs["layout_q_descale"]
         self.layout_kv = layout_kv
@@ -551,7 +554,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         与 SparseFlashMlaAclGraph.forward() 模式一致.
         传参方式严格对齐 golden_mod._call_npu_fa_op 的 main_kwargs (line 1241-1265):
           - q_descale/k_descale/v_descale (不是 dequant_scale_*)
-          - 不传 sinks/win_left/win_right (用 schema 默认, 与 golden 一致)
+          - 左右窗口与图外 metadata 保持一致，sinks 使用默认值
           - return_softmax_lse 由 _get_npu_fa_kwargs 机制对应 (此处直接传 enable_lse)
         """
         atten_out, lse_out = torch.ops.cann_ops_transformer.quant_flash_attn(
@@ -575,6 +578,8 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
             seqused_v_tail=self.seqused_v_tail,
             softmax_scale=self.softmax_scale,
             mask_mode=self.mask_mode,
+            win_left=self.win_left,
+            win_right=self.win_right,
             layout_q=self.layout_q,
             layout_q_descale=self.layout_q_descale,
             layout_kv=self.layout_kv,

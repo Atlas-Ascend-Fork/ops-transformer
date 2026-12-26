@@ -76,8 +76,8 @@
 | 能力 | 取值 | 说明 |
 |:-----|:-----|:-----|
 | `layout_q` / `layout_out` | BSND、BNSD、TND、NTD | 输入与输出的排布，`layout_out`须与`layout_q`匹配 |
-| `layout_kv` | BSND、BNSD、TND、PA_BBND、PA_BNBD、PA_NZ | 前四种为连续KV，后三种为分页KV；各模式支持范围不同，见[§1.2](#12-pagedattention场景及layout_kv取值) |
-| `mask_mode` | 0（NO_MASK）、3（CAUSAL） | 当前版本仅支持该两种；启用3时须传`attn_mask` |
+| `layout_kv` | BSND、BNSD、TND、PA_BBND、PA_BNBD、PA_NZ | 前三种为连续KV，后三种为分页KV；各模式支持范围不同，见[§1.2](#12-pagedattention场景及layout_kv取值) |
+| `mask_mode` | 0（NO_MASK）、3（CAUSAL）、4（SLIDING_WINDOW） | 支持的模式见[MXFP8规格差异](#mxfp8规格差异)，掩码和窗口参数的取值见第1.5节。 |
 | `sinks` | 可选（受产品和量化模式限制） | 传入时参与softmax分母的max与sum计算。MXFP8场景下各产品的支持情况见[MXFP8规格差异](#mxfp8规格差异) |
 | `return_softmax_lse` | 可选 | 输出每行的log-sum-exp |
 | `v_tail`参数组 | 可选 | 高精V尾块，用于V分段精度补偿 |
@@ -87,8 +87,8 @@
 
 ### MXFP8规格差异
 
-- <term>Ascend 960DT系列产品</term>：MXFP8（`quant_mode=1`）对应arch92。Q/K和V的头维度必须相同（`D=DV`），取值为64、72、128或256。不支持Attention Sink，`sinks`须为`None`。
-- <term>Ascend 950PR&950DT系列产品</term>：MXFP8（`quant_mode=1`）对应arch35。除上述等维组合外，还支持`D=192`、`DV=128`的非对称组合。`sinks`为可选参数。
+- <term>Ascend 960DT系列产品</term>：MXFP8（`quant_mode=1`）对应arch92。Q/K和V的头维度必须相同（`D=DV`），取值为64、72、128或256。不支持Attention Sink，`sinks`须为`None`。仅支持`mask_mode=0`和`mask_mode=3`，不支持滑动窗口。
+- <term>Ascend 950PR&950DT系列产品</term>：MXFP8（`quant_mode=1`）对应arch35。支持`D=DV`且取值为64、72、128或256，也支持`D=192`、`DV=128`的非对称组合。`sinks`为可选参数。prefill和decode均支持`mask_mode=0`、`3`和`4`（滑动窗口）。
 
 ## Quick Start
 
@@ -267,9 +267,15 @@ bash build.sh -u --noexec --ophost --soc=ascend950
 
 #### 1.5 mask（mask_mode与attn_mask）
 
-- **mask_mode**属性选择掩码模式：0 = 全计算（无掩码）、3 = causal（下三角）。
-- **attn_mask输入**：INT8模板矩阵，固定shape (2048, 2048)，kernel按tile从中扣取所需子块，适配任意Q_S、KV_S。
-- `mask_mode=3`时必须传入`attn_mask`；`mask_mode=0`时禁止传入，且`win_left`/`win_right`必须为-1。
+在MXFP8（`quant_mode=1`）场景下，`quant_flash_attn_metadata`与`quant_flash_attn`的`mask_mode`、`win_left`和`win_right`必须一致。仅`quant_flash_attn`接收`attn_mask`。下表列出各产品支持的模式并集，使用前请确认[MXFP8规格差异](#mxfp8规格差异)。
+
+| 模式 | `attn_mask` | `win_left`和`win_right` |
+|:-----|:------------|:-------------------------|
+| 0（NO_MASK） | 不传 | 均为`-1` |
+| 3（CAUSAL） | 必传 | 均为`-1` |
+| 4（SLIDING_WINDOW） | 必传 | 每侧可独立取`-1`（无界）或`[0, INT32_MAX]`内的距离 |
+
+模式3和4共用形状为`(2048, 2048)`的INT8模板，严格上三角为1，其余位置为0。模式4按每个batch的实际有效长度右下对齐，第`i`行Q的窗口中心为KV下标`i + Lkv - Lq`，左右端点均包含在内。示例和其他量化模式的约束见[Torch接口文档](docs/torchapi_quant_flash_attn.md)。
 
 #### 1.6 LSE（softmax_lse）
 

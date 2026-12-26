@@ -377,6 +377,15 @@ protected:
         uint32_t minBits = NEGATIVE_MIN_VALUE_FP32_LN2; // NEGATIVE_MIN_VALUE_FP32_LN2
         float minValue = *((float*)&minBits);
         LocalTensor<float> minCheckUb = fdMinCheckBuf_;
+        if constexpr (useDn && HAS_MASK) {
+            if (unlikely(constInfo_.sparseMode == BAND)) {
+                // Match the unscaled invalid max stored by guarded DN rows.
+                CalcMinCheckValueVF<false>((__ubuf__ float*)minCheckUb.GetPhyAddr(), minValue, constInfo_.scaleValue,
+                                           pScaleValue_);
+                AscendC::PipeBarrier<PIPE_V>();
+                return;
+            }
+        }
         CalcMinCheckValueVF<useDn>((__ubuf__ float*)minCheckUb.GetPhyAddr(), minValue, constInfo_.scaleValue,
                                    pScaleValue_);
         AscendC::PipeBarrier<PIPE_V>();
@@ -392,7 +401,7 @@ protected:
         LocalTensor<T> sinkExpBuf;
         LocalTensor<T> maxLseUb = fdLseUbBuf_;
         // minCheckValue 经 UB 传入 VF（__simd_vf__ 末位运行时标量在 AIV 首次调用会丢失，
-        // 会导致 LSE 在合法的 ln2 量化边界 max=0.0 行误输出 inf）
+        // 会导致 LSE 在合法的 ln2 量化边界 max=0.0 行误输出 inf）。
         CalcMinCheckValue();
         ComputeScaleValue_VF_FD_MinUb(sinkExpBuf, lseMax, lseSum, lseExp, maxLseUb, lseMaxUb, fdMinCheckBuf_,
                                       dealRowCount, actualCombineLoopSize, constInfo_.isSoftmaxLseEnable, false);

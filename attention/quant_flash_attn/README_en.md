@@ -76,8 +76,8 @@ Some figures and code fields still use S1 and S2, which refer to Q_S and KV_S, r
 | Capability | Value | Description |
 |:-----|:-----|:-----|
 | `layout_q` / `layout_out` | BSND, BNSD, TND, and NTD | Arrangement of the input and output; `layout_out` must match `layout_q` |
-| `layout_kv` | BSND, BNSD, TND, PA_BBND, PA_BNBD, and PA_NZ | The first four are contiguous KV and the last three are paged KV; the supported scope varies by mode, see [§1.2](#12-pagedattention-scenarios-and-layout_kv-values) |
-| `mask_mode` | 0 (NO_MASK) and 3 (CAUSAL) | Only these two values are supported in the current version; when this parameter is set to 3, you must pass `attn_mask` |
+| `layout_kv` | BSND, BNSD, TND, PA_BBND, PA_BNBD, and PA_NZ | The first three are contiguous KV and the last three are paged KV; the supported scope varies by mode, see [§1.2](#12-pagedattention-scenarios-and-layout_kv-values) |
+| `mask_mode` | 0 (NO_MASK), 3 (CAUSAL), 4 (SLIDING_WINDOW) | See [MXFP8 Specification Differences](#mxfp8-specification-differences) for mode availability and section 1.5 for mask and window parameters. |
 | `sinks` | Optional (depends on the product and quantization mode) | When provided, `sinks` contributes to the maximum and sum used to compute the softmax denominator. For product-specific support in MXFP8 mode, see [MXFP8 Specification Differences](#mxfp8-specification-differences). |
 | `return_softmax_lse` | Optional | Outputs the log-sum-exp of each row |
 | `v_tail` parameter group | Optional | High-precision V tail blocks for V segment accuracy compensation |
@@ -87,8 +87,8 @@ Some figures and code fields still use S1 and S2, which refer to Q_S and KV_S, r
 
 ### MXFP8 Specification Differences
 
-- <term>Ascend 960DT products</term>: MXFP8 (`quant_mode=1`) uses arch92. The Q/K and V head dimensions must match (`D=DV`) and be 64, 72, 128, or 256. Attention Sink is unsupported. Set `sinks` to `None`.
-- <term>Ascend 950PR&950DT products</term>: MXFP8 (`quant_mode=1`) uses arch35. In addition to the equal head dimensions listed above, `D=192` with `DV=128` is supported. `sinks` is optional.
+- <term>Ascend 960DT products</term>: MXFP8 (`quant_mode=1`) uses arch92. The Q/K and V head dimensions must match (`D=DV`) and be 64, 72, 128, or 256. Attention Sink is unsupported. Set `sinks` to `None`. Only `mask_mode=0` and `mask_mode=3` are supported. Sliding windows are unsupported.
+- <term>Ascend 950PR&950DT products</term>: MXFP8 (`quant_mode=1`) uses arch35. The Q/K and V head dimensions can be equal (`D=DV`) at 64, 72, 128, or 256. The asymmetric combination `D=192` and `DV=128` is also supported. `sinks` is optional. Both prefill and decode support `mask_mode` values `0`, `3`, and `4` (sliding window).
 
 ## Quick Start
 
@@ -267,9 +267,15 @@ Test case definitions:
 
 #### 1.5 Mask (mask_mode and attn_mask)
 
-- **mask_mode**: This attribute selects the masking mode: 0 indicates full computation (no mask) and 3 indicates causal (lower triangular).
-- **attn_mask input**: An INT8 template matrix with a fixed shape of (2048, 2048); the kernel extracts the required sub-block by tile, which adapts to any Q_S and KV_S.
-- When `mask_mode=3`, you must pass `attn_mask`. When `mask_mode=0`, it must not be passed, and `win_left`/`win_right` must be -1.
+For MXFP8 (`quant_mode=1`), use the same `mask_mode`, `win_left` and `win_right` in `quant_flash_attn_metadata` and `quant_flash_attn`. Only `quant_flash_attn` takes `attn_mask`. The table lists all modes across products. For the modes available on your product, see [MXFP8 Specification Differences](#mxfp8-specification-differences).
+
+| Mode | `attn_mask` | `win_left` and `win_right` |
+|:-----|:------------|:---------------------------|
+| 0 (NO_MASK) | Omit | Both must be `-1` |
+| 3 (CAUSAL) | Required | Both must be `-1` |
+| 4 (SLIDING_WINDOW) | Required | Each accepts `-1` (unbounded) or a distance in `[0, INT32_MAX]` |
+
+Modes 3 and 4 use the same `(2048, 2048)` INT8 template with ones strictly above the diagonal and zeros elsewhere. For mode 4, query row `i` is centered at key index `i + Lkv - Lq` using the effective lengths of that batch. The window includes both endpoints. See the [Torch API](docs/torchapi_quant_flash_attn_en.md) for an example and the rules for other quantization modes.
 
 #### 1.6 LSE (softmax_lse)
 

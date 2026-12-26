@@ -22,6 +22,7 @@
 #include "register/op_def_registry.h"
 #include "../qfa_tiling_info.h"
 #include "../quant_flash_attn_tiling_utils.h"
+#include "../quant_flash_attn_tiling_constants.h"
 #include "quant_checker.h"
 
 namespace optiling {
@@ -1381,8 +1382,8 @@ ge::graphStatus QuantChecker::CheckFeature(const QfaTilingInfo& qfaInfo)
                     return ge::GRAPH_FAILED);
     }
     if (qfaInfo.quantMode == QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) {
-        constexpr int64_t MXFP8_ASYM_HEAD_DIM = 192;
-        constexpr int64_t MXFP8_ASYM_V_HEAD_DIM = 128;
+        constexpr int64_t MXFP8_ASYM_HEAD_DIM = DSIZE_192;
+        constexpr int64_t MXFP8_ASYM_V_HEAD_DIM = DSIZE_128;
         OP_CHECK_IF(
             qfaInfo.qkHeadDim != qfaInfo.vHeadDim &&
                 (qfaInfo.qkHeadDim != MXFP8_ASYM_HEAD_DIM || qfaInfo.vHeadDim != MXFP8_ASYM_V_HEAD_DIM),
@@ -1466,9 +1467,10 @@ ge::graphStatus QuantChecker::CheckVTailFeature(const QfaTilingInfo& qfaInfo) co
                     "v_tail is only supported in PA scenario (paged KV cache layout)"),
                 return ge::GRAPH_FAILED);
     // BF16 PA_NZ requires a head dimension divisible by 16.
-    const std::vector<int64_t> supportedVTailDims = (qfaInfo.npuArch == NpuArch::DAV_3510) ?
-                                                        std::vector<int64_t>{64, 72, 128, 192, 256} :
-                                                        std::vector<int64_t>{64, 72, 128, 256};
+    const std::vector<int64_t> supportedVTailDims =
+        (qfaInfo.npuArch == NpuArch::DAV_3510) ?
+            std::vector<int64_t>{DSIZE_64, DSIZE_72, DSIZE_128, DSIZE_192, DSIZE_256} :
+            std::vector<int64_t>{DSIZE_64, DSIZE_72, DSIZE_128, DSIZE_256};
     const std::string supportedVTailDimsStr =
         (qfaInfo.npuArch == NpuArch::DAV_3510) ? "{64, 72, 128, 192, 256}" : "{64, 72, 128, 256}";
     auto vtailDimOk = [&qfaInfo, &supportedVTailDims](int64_t d) {

@@ -32,6 +32,44 @@ constexpr uint32_t DROP_MASK_SUBVEC_BASE_3 = DROP_MASK_SUBVEC_BASE_2 + DROP_MASK
 #define VMULSCVT false
 #define DROPOUT false
 
+// One UB vector per store. The main path also emits the original E8M0 unit scale.
+template <uint32_t zeroBytes>
+__simd_callee__ inline void StoreZeroPDn(__ubuf__ float* dst)
+{
+    static_assert(zeroBytes % (floatRepSize * sizeof(float)) == 0, "DN zero source must cover whole vectors");
+    constexpr uint16_t storeCount = zeroBytes / (floatRepSize * sizeof(float));
+    RegTensor<float> zero;
+    MaskReg all = CreateMask<float, MaskPattern::ALL>();
+    Duplicate(zero, 0.0f);
+    for (uint16_t i = 0; i < storeCount; ++i) {
+        StoreAlign<float, Reg::StoreDist::DIST_NORM_B32>(dst + i * floatRepSize, zero, all);
+    }
+}
+
+template <uint32_t zeroBytes>
+__simd_vf__ inline void FillZeroPDnTailVF(__ubuf__ float* p)
+{
+    StoreZeroPDn<zeroBytes>(p);
+}
+
+template <uint32_t zeroBytes>
+__simd_vf__ inline void FillZeroPDnAndScaleVF(__ubuf__ float* p, __ubuf__ fp8_e8m0_t* dst)
+{
+    StoreZeroPDn<zeroBytes>(p);
+    RegTensor<float> oneF;
+    RegTensor<bfloat16_t> oneBf16_0;
+    RegTensor<bfloat16_t> oneBf16_1;
+    RegTensor<fp8_e8m0_t> oneE8;
+    MaskReg pregF = CreateMask<float, MaskPattern::ALL>();
+    MaskReg pregU16 = CreateMask<uint16_t, MaskPattern::ALL>();
+    Duplicate(oneF, 1.0f);
+    Cast<bfloat16_t, float, castTraitRintZero>(oneBf16_0, oneF, pregF);
+    Cast<bfloat16_t, float, castTraitRintOne>(oneBf16_1, oneF, pregF);
+    Or((RegTensor<uint16_t>&)oneBf16_0, (RegTensor<uint16_t>&)oneBf16_0, (RegTensor<uint16_t>&)oneBf16_1, pregU16);
+    Cast<fp8_e8m0_t, bfloat16_t, castTraitNoneZero>(oneE8, oneBf16_0, pregU16);
+    StoreAlign<fp8_e8m0_t, Reg::StoreDist::DIST_PACK_B16>(((__ubuf__ fp8_e8m0_t*&)dst), oneE8, pregU16);
+}
+
 template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool hasSink = false>
 __simd_vf__ inline void ProcessVec1DnNoUpdateVF(__ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB,
                                                 __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
@@ -862,6 +900,875 @@ __aicore__ inline void ProcessVec1DnUpdate(const LocalTensor<T2>& dstTensor, con
         ProcessVec1DnUpdateVF<T, T2, hasAtten, ubN, hasSink>(
             x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, maskUb, indexesUb, m, n, originN,
             scale, deScaleQK, minValue, keepProb, needAtten, dScale, blockStride, repeatStride, pScale, sinkValue);
+    }
+}
+
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128>
+__simd_vf__ inline void ProcessVec1DnNoUpdateQfaMxfp8VF(
+    __ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB, __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
+    __ubuf__ float* new_global_max, __ubuf__ uint8_t* indexesUb, __ubuf__ fp8_e8m0_t* pScaleSubLoop0, const uint32_t m,
+    const uint32_t n, const uint32_t originN, const T scale, float pScale, const T minValue, float keepProb,
+    const float dScale, const uint32_t blockStride, const uint32_t repeatStride, int32_t subLoop, int64_t maskLine,
+    int64_t maskLinePre = 0, bool applyNextMask = true, bool applyPreMask = false, bool enableBandMaxGuard = false)
+{
+    RegTensor<float> vreg_x_sum_0;
+    RegTensor<float> vreg_x_sum_1;
+    RegTensor<float> vreg_x_sum_2;
+    RegTensor<float> vreg_x_sum_3;
+    RegTensor<float> vreg_x_sum_4;
+    RegTensor<float> vreg_x_sum_5;
+    RegTensor<float> vreg_x_sum_6;
+    RegTensor<float> vreg_x_sum_7;
+    RegTensor<float> vreg_x_sum0;
+    RegTensor<float> vreg_x_sum1;
+    RegTensor<float> vreg_x_sum2;
+    RegTensor<float> vreg_x_sum3;
+
+    RegTensor<float> vreg_x_exp_0;
+    RegTensor<float> vreg_x_exp_1;
+    RegTensor<float> vreg_x_exp_2;
+    RegTensor<float> vreg_x_exp_3;
+    RegTensor<float> vreg_x_exp_4;
+    RegTensor<float> vreg_x_exp_5;
+    RegTensor<float> vreg_x_exp_6;
+    RegTensor<float> vreg_x_exp_7;
+
+    RegTensor<float> vreg_x_f32_0;
+    RegTensor<float> vreg_x_f32_1;
+    RegTensor<float> vreg_x_f32_2;
+    RegTensor<float> vreg_x_f32_3;
+    RegTensor<float> vreg_x_f32_4;
+    RegTensor<float> vreg_x_f32_5;
+    RegTensor<float> vreg_x_f32_6;
+    RegTensor<float> vreg_x_f32_7;
+    RegTensor<float> vreg_x_max_f32_b;
+
+    MaskReg preg_108;
+    MaskReg preg_134;
+    MaskReg preg_135;
+    MaskReg preg_136;
+    preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
+    preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
+    preg_135 = CreateMask<T, MaskPattern::ALL>();
+    uint32_t sreg_92 = (uint32_t)128ULL;
+    preg_136 = UpdateMask<uint16_t>(sreg_92);
+    RegTensor<float> src0, src1, src2, src3;
+    RegTensor<float> max0, max1, max2, max3;
+    MaskReg preg_compare0, preg_compare1, preg_compare2, preg_compare3, preg_compare_all;
+    preg_compare_all = CreateMask<T, MaskPattern::ALLF>();
+    MaskReg preg = AscendC::Reg::CreateMask<T, AscendC::Reg::MaskPattern::ALL>();
+    RegTensor<float> vreg_min;
+    RegTensor<float> vreg_p_scale;
+    RegTensor<float> vreg_ln_p_scale;
+
+    RegTensor<T2> vreg_x_exp_fp8_0, vreg_x_exp_f8_pack_0;
+    RegTensor<T2> vreg_x_exp_fp8_1, vreg_x_exp_f8_pack_1;
+
+    RegTensor<float> vreg_chunk0;
+    RegTensor<float> vreg_thresh;
+    RegTensor<float> vreg_thresh1;
+    RegTensor<float> vreg_thresh2;
+    RegTensor<float> vreg_thresh3;
+    RegTensor<float> vreg_chunk_pre;
+
+    __ubuf__ T2* x_exp_1;
+    if constexpr (IsSameType<T2, fp8_e5m2_t>::value || IsSameType<T2, fp8_e4m3fn_t>::value ||
+                  IsSameType<T2, hifloat8_t>::value) {
+        x_exp_1 = x_exp + 32;
+    } else {
+        x_exp_1 = x_exp + (ubN * 4);
+    }
+
+    __ubuf__ float* src_ub0 = input_x_local_UB;
+    __ubuf__ float* src_ub1 = src_ub0 + m;
+    __ubuf__ float* src_ub2 = src_ub0 + m * 2;
+    __ubuf__ float* src_ub3 = src_ub0 + m * 3;
+
+    Duplicate(max0, minValue);
+    Duplicate(max1, minValue);
+    Duplicate(max2, minValue);
+    Duplicate(max3, minValue);
+    Duplicate(vreg_min, minValue);
+    Duplicate(vreg_p_scale, static_cast<float>(pScale));
+    Ln(vreg_ln_p_scale, vreg_p_scale, preg_108);
+    for (uint16_t i = originN; i < ubN; ++i) {
+        StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)input_x_local_UB + i * m, vreg_min, preg_135);
+    }
+    mem_bar(VST_VLD);
+
+    if constexpr (hasAtten) {
+        if (applyNextMask) {
+            Arange(vreg_chunk0, (float)maskLine);
+        }
+        if (applyPreMask) {
+            Arange(vreg_chunk_pre, (float)maskLinePre);
+        }
+        if (unlikely(applyNextMask && applyPreMask)) {
+            Duplicate(vreg_thresh, 0.0f);
+            for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+                LoadAlign(src0, src_ub0 + iter_m * m * 4);
+                LoadAlign(src1, src_ub1 + iter_m * m * 4);
+                LoadAlign(src2, src_ub2 + iter_m * m * 4);
+                LoadAlign(src3, src_ub3 + iter_m * m * 4);
+                Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
+                Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+                Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+                Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh1, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh2, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh3, preg_135);
+                Select(src0, src0, vreg_min, preg_compare0);
+                Select(src1, src1, vreg_min, preg_compare1);
+                Select(src2, src2, vreg_min, preg_compare2);
+                Select(src3, src3, vreg_min, preg_compare3);
+                Compare<T, CMPMODE::LT>(preg_compare0, vreg_chunk_pre, vreg_thresh, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare1, vreg_chunk_pre, vreg_thresh1, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare2, vreg_chunk_pre, vreg_thresh2, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare3, vreg_chunk_pre, vreg_thresh3, preg_135);
+                Select(src0, src0, vreg_min, preg_compare0);
+                Select(src1, src1, vreg_min, preg_compare1);
+                Select(src2, src2, vreg_min, preg_compare2);
+                Select(src3, src3, vreg_min, preg_compare3);
+                Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, preg_108);
+                Max(max0, max0, src0, preg_108);
+                Max(max1, max1, src1, preg_108);
+                Max(max2, max2, src2, preg_108);
+                Max(max3, max3, src3, preg_108);
+            }
+        } else if (applyNextMask) {
+            Duplicate(vreg_thresh, 0.0f);
+            for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+                LoadAlign(src0, src_ub0 + iter_m * m * 4);
+                LoadAlign(src1, src_ub1 + iter_m * m * 4);
+                LoadAlign(src2, src_ub2 + iter_m * m * 4);
+                LoadAlign(src3, src_ub3 + iter_m * m * 4);
+                Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
+                Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+                Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+                Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh1, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh2, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh3, preg_135);
+                Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+                Select(src0, src0, vreg_min, preg_compare0);
+                Select(src1, src1, vreg_min, preg_compare1);
+                Select(src2, src2, vreg_min, preg_compare2);
+                Select(src3, src3, vreg_min, preg_compare3);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, preg_108);
+                Max(max0, max0, src0, preg_108);
+                Max(max1, max1, src1, preg_108);
+                Max(max2, max2, src2, preg_108);
+                Max(max3, max3, src3, preg_108);
+            }
+        } else if (applyPreMask) {
+            Duplicate(vreg_thresh, 0.0f);
+            for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+                LoadAlign(src0, src_ub0 + iter_m * m * 4);
+                LoadAlign(src1, src_ub1 + iter_m * m * 4);
+                LoadAlign(src2, src_ub2 + iter_m * m * 4);
+                LoadAlign(src3, src_ub3 + iter_m * m * 4);
+                Compare<T, CMPMODE::LT>(preg_compare0, vreg_chunk_pre, vreg_thresh, preg_135);
+                Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+                Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+                Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare1, vreg_chunk_pre, vreg_thresh1, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare2, vreg_chunk_pre, vreg_thresh2, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare3, vreg_chunk_pre, vreg_thresh3, preg_135);
+                Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+                Select(src0, src0, vreg_min, preg_compare0);
+                Select(src1, src1, vreg_min, preg_compare1);
+                Select(src2, src2, vreg_min, preg_compare2);
+                Select(src3, src3, vreg_min, preg_compare3);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, preg_108);
+                Max(max0, max0, src0, preg_108);
+                Max(max1, max1, src1, preg_108);
+                Max(max2, max2, src2, preg_108);
+                Max(max3, max3, src3, preg_108);
+            }
+        } else {
+            for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+                LoadAlign(src0, src_ub0 + iter_m * m * 4);
+                LoadAlign(src1, src_ub1 + iter_m * m * 4);
+                LoadAlign(src2, src_ub2 + iter_m * m * 4);
+                LoadAlign(src3, src_ub3 + iter_m * m * 4);
+                Max(max0, max0, src0, preg_108);
+                Max(max1, max1, src1, preg_108);
+                Max(max2, max2, src2, preg_108);
+                Max(max3, max3, src3, preg_108);
+            }
+        }
+    } else {
+        for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+            LoadAlign(src0, src_ub0 + iter_m * m * 4);
+            LoadAlign(src1, src_ub1 + iter_m * m * 4);
+            LoadAlign(src2, src_ub2 + iter_m * m * 4);
+            LoadAlign(src3, src_ub3 + iter_m * m * 4);
+            Max(max0, max0, src0, preg_108);
+            Max(max1, max1, src1, preg_108);
+            Max(max2, max2, src2, preg_108);
+            Max(max3, max3, src3, preg_108);
+        }
+    }
+
+    Max(max0, max0, max2, preg_108);
+    Max(max1, max1, max3, preg_108);
+    Max(max0, max0, max1, preg_108);
+    // Reuse the completed reduction's max1 and the mask loop's predicate.
+    // Identify empty rows before scaling and restore their finite sentinel before any merge or store.
+    if (unlikely(enableBandMaxGuard)) {
+        Compare<float, CMPMODE::EQ>(preg_compare0, max0, vreg_min, preg_108);
+    }
+    Muls(max0, max0, dScale, preg_108);
+    Muls(max0, max0, INV_LN2, preg_108);
+    Truncate<T, RoundMode::CAST_CEIL>(max0, max0, preg_108);
+    Muls(max0, max0, LN2, preg_108);
+    Sub(max0, max0, vreg_ln_p_scale, preg_108);
+    if (unlikely(enableBandMaxGuard)) {
+        Select(max0, vreg_min, max0, preg_compare0);
+    }
+
+    if (subLoop == 1) {
+        LoadAlign(vreg_x_max_f32_b, new_global_max);
+        Max(max0, max0, vreg_x_max_f32_b, preg_108);
+        FusedExpSub(vreg_x_max_f32_b, vreg_x_max_f32_b, max0, preg_134);
+    }
+
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)new_global_max, max0, preg_108);
+    // Only the local exponential uses zero. The saved running max and rescale stay intact.
+    if (unlikely(enableBandMaxGuard)) {
+        Duplicate(max1, 0.0f);
+        Select(max0, max1, max0, preg_compare0);
+    }
+
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vreg_x_sum_0, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vreg_x_sum_1, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vreg_x_sum_2, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vreg_x_sum_3, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vreg_x_sum_4, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vreg_x_sum_5, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vreg_x_sum_6, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vreg_x_sum_7, 0, preg_134);
+    RegTensor<uint8_t> idx_nd2nz;
+    LoadAlign(idx_nd2nz, indexesUb);
+    uint16_t loopNum = ubN / 8; // ubN：s2BaseSize = 256
+
+    if constexpr (hasAtten == true) {
+        LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    }
+    for (uint16_t i0 = 0; i0 < loopNum; ++i0) {
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + i0 * m * 2);
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + i0 * m * 2 + 64);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + i0 * m * 2);
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + i0 * m * 2 + 64);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + i0 * m * 2);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + i0 * m * 2 + 64);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2 + 64);
+
+        Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+
+        FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+        FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+
+        Cast<T2, T, castTraitRintOne>((RegTensor<T2>&)vreg_x_exp_0, vreg_x_exp_1, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
+           (RegTensor<uint8_t>&)vreg_x_exp_0, preg_134);
+        Add(vreg_x_sum_1, vreg_x_exp_1, vreg_x_sum_1, preg_134);
+
+        Cast<T2, T, castTraitRintTwo>((RegTensor<T2>&)vreg_x_exp_1, vreg_x_exp_2, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
+           (RegTensor<uint8_t>&)vreg_x_exp_1, preg_134);
+        Add(vreg_x_sum_2, vreg_x_exp_2, vreg_x_sum_2, preg_134);
+
+        Cast<T2, T, castTraitRintThree>((RegTensor<T2>&)vreg_x_exp_2, vreg_x_exp_3, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
+           (RegTensor<uint8_t>&)vreg_x_exp_2, preg_134);
+        Add(vreg_x_sum_3, vreg_x_exp_3, vreg_x_sum_3, preg_134);
+
+        Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+        StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134); // vreg_x_exp_i softmax分子
+
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+
+        Cast<T2, T, castTraitRintOne>((RegTensor<T2>&)vreg_x_exp_4, vreg_x_exp_5, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
+           (RegTensor<uint8_t>&)vreg_x_exp_4, preg_134);
+        Add(vreg_x_sum_5, vreg_x_exp_5, vreg_x_sum_5, preg_134);
+
+        Cast<T2, T, castTraitRintTwo>((RegTensor<T2>&)vreg_x_exp_5, vreg_x_exp_6, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
+           (RegTensor<uint8_t>&)vreg_x_exp_5, preg_134);
+        Add(vreg_x_sum_6, vreg_x_exp_6, vreg_x_sum_6, preg_134);
+
+        Cast<T2, T, castTraitRintThree>((RegTensor<T2>&)vreg_x_exp_6, vreg_x_exp_7, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
+           (RegTensor<uint8_t>&)vreg_x_exp_6, preg_134);
+        Add(vreg_x_sum_7, vreg_x_exp_7, vreg_x_sum_7, preg_134);
+
+        Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+        StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+    }
+    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_1, preg_134);
+    Add(vreg_x_sum_2, vreg_x_sum_2, vreg_x_sum_3, preg_134);
+    Add(vreg_x_sum_4, vreg_x_sum_4, vreg_x_sum_5, preg_134);
+    Add(vreg_x_sum_6, vreg_x_sum_6, vreg_x_sum_7, preg_134);
+    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_2, preg_134);
+    Add(vreg_x_sum_4, vreg_x_sum_4, vreg_x_sum_6, preg_134);
+    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_4, preg_134);
+
+    if (subLoop == 0) {
+        StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)new_global_sum, vreg_x_sum_0, preg_134);
+    } else {
+        RegTensor<float> first_loop_sum;
+        LoadAlign(first_loop_sum, new_global_sum);
+        Mul(first_loop_sum, vreg_x_max_f32_b, first_loop_sum, preg_134);
+        Add(vreg_x_sum_0, first_loop_sum, vreg_x_sum_0, preg_134);
+        StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)new_global_sum, vreg_x_sum_0, preg_134);
+        // pscale update
+        RegTensor<bfloat16_t> vreg_p_scale_bf16_0;
+        RegTensor<bfloat16_t> vreg_p_scale_bf16_1;
+        RegTensor<fp8_e8m0_t> vreg_p_scale_f8e8m0;
+        Cast<bfloat16_t, T, castTraitRintZero>(vreg_p_scale_bf16_0, vreg_x_max_f32_b, preg_135);
+        Cast<bfloat16_t, T, castTraitRintOne>(vreg_p_scale_bf16_1, vreg_x_max_f32_b, preg_135);
+        Or((RegTensor<uint16_t>&)vreg_p_scale_bf16_0, (RegTensor<uint16_t>&)vreg_p_scale_bf16_0,
+           (RegTensor<uint16_t>&)vreg_p_scale_bf16_1, preg_108);
+        Cast<fp8_e8m0_t, bfloat16_t, castTraitNoneZero>(vreg_p_scale_f8e8m0, vreg_p_scale_bf16_0, preg_108);
+        StoreAlign<fp8_e8m0_t, Reg::StoreDist::DIST_PACK_B16>(((__ubuf__ fp8_e8m0_t*&)pScaleSubLoop0),
+                                                              vreg_p_scale_f8e8m0, preg_108);
+    }
+}
+
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128>
+__aicore__ inline void ProcessVec1DnNoUpdateQfaMxfp8(
+    const LocalTensor<T2>& dstTensor, const LocalTensor<T>& expSumTensor, const LocalTensor<T>& maxTensor,
+    const LocalTensor<T>& srcTensor, const LocalTensor<T>& expMaxTensor, const LocalTensor<uint8_t>& vselrIndexesBuf,
+    const uint32_t m, const uint32_t n, const uint32_t originN, const T scale, float pScale, const T minValue,
+    float keepProb, int32_t subLoop, const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor, int64_t maskLine,
+    int64_t maskLinePre = 0, bool applyNextMask = true, bool applyPreMask = false, bool enableBandMaxGuard = false)
+{
+    __ubuf__ T2* x_exp = (__ubuf__ T2*)dstTensor.GetPhyAddr();
+    __ubuf__ float* input_x_local_UB = (__ubuf__ T*)srcTensor.GetPhyAddr();
+    __ubuf__ float* exp_max_fp32 = (__ubuf__ T*)expMaxTensor.GetPhyAddr();
+    __ubuf__ float* new_global_sum = (__ubuf__ T*)expSumTensor.GetPhyAddr();
+    __ubuf__ float* new_global_max = (__ubuf__ T*)maxTensor.GetPhyAddr();
+    __ubuf__ fp8_e8m0_t* pScaleSubLoop0Ub = (__ubuf__ fp8_e8m0_t*)pScaleSubLoop0Tensor.GetPhyAddr();
+    __ubuf__ uint8_t* indexesUb = nullptr;
+    const float dScale = scale;
+    uint32_t blockStride;
+    uint32_t repeatStride;
+    if constexpr (IsSameType<T2, fp8_e5m2_t>::value || IsSameType<T2, fp8_e4m3fn_t>::value ||
+                  IsSameType<T2, hifloat8_t>::value) {
+        blockStride = ubN >> 2 | 0x1;
+        repeatStride = 2;
+        indexesUb = (__ubuf__ uint8_t*)vselrIndexesBuf.GetPhyAddr();
+    } else {
+        blockStride = ubN >> 1 | 0x1;
+        repeatStride = 1;
+    }
+
+    ProcessVec1DnNoUpdateQfaMxfp8VF<T, T2, hasAtten, ubN>(
+        x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, pScaleSubLoop0Ub, m, n,
+        originN, scale, pScale, minValue, keepProb, dScale, blockStride, repeatStride, subLoop, maskLine, maskLinePre,
+        applyNextMask, applyPreMask, enableBandMaxGuard);
+}
+
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128>
+__simd_vf__ inline void ProcessVec1DnUpdateQfaMxfp8VF(
+    __ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB, __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
+    __ubuf__ float* new_global_max, __ubuf__ uint8_t* indexesUb, __ubuf__ fp8_e8m0_t* pScaleSubLoop0, const uint32_t m,
+    const uint32_t n, const uint32_t originN, const T scale, float pScale, const T minValue, float keepProb,
+    const float dScale, const uint32_t blockStride, const uint32_t repeatStride, __ubuf__ float* pre_loop_max,
+    __ubuf__ float* pre_loop_sum, __ubuf__ float* first_loop_sum, int32_t subLoop, int64_t maskLine,
+    int64_t maskLinePre = 0, bool applyNextMask = true, bool applyPreMask = false, bool enableBandMaxGuard = false)
+{
+    RegTensor<float> vreg_x_sum_0;
+    RegTensor<float> vreg_x_sum_1;
+    RegTensor<float> vreg_x_sum_2;
+    RegTensor<float> vreg_x_sum_3;
+    RegTensor<float> vreg_x_sum_4;
+    RegTensor<float> vreg_x_sum_5;
+    RegTensor<float> vreg_x_sum_6;
+    RegTensor<float> vreg_x_sum_7;
+
+    RegTensor<float> vreg_x_exp_0;
+    RegTensor<float> vreg_x_exp_1;
+    RegTensor<float> vreg_x_exp_2;
+    RegTensor<float> vreg_x_exp_3;
+    RegTensor<float> vreg_x_exp_4;
+    RegTensor<float> vreg_x_exp_5;
+    RegTensor<float> vreg_x_exp_6;
+    RegTensor<float> vreg_x_exp_7;
+
+    RegTensor<float> vreg_x_f32_0;
+    RegTensor<float> vreg_x_f32_1;
+    RegTensor<float> vreg_x_f32_2;
+    RegTensor<float> vreg_x_f32_3;
+    RegTensor<float> vreg_x_f32_4;
+    RegTensor<float> vreg_x_f32_5;
+    RegTensor<float> vreg_x_f32_6;
+    RegTensor<float> vreg_x_f32_7;
+    RegTensor<float> vreg_x_max_f32_b;
+    RegTensor<float> vreg_subloop_update;
+
+    MaskReg preg_108;
+    MaskReg preg_134;
+    MaskReg preg_135;
+    MaskReg preg_136;
+    preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
+    preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
+    preg_135 = CreateMask<T, MaskPattern::ALL>();
+    uint32_t sreg_92 = (uint32_t)128ULL;
+    preg_136 = UpdateMask<uint16_t>(sreg_92);
+    RegTensor<float> src0, src1, src2, src3;
+    RegTensor<float> max0, max1, max2, max3;
+    MaskReg preg_compare0, preg_compare1, preg_compare2, preg_compare3, preg_compare_all;
+    preg_compare_all = CreateMask<T, MaskPattern::ALLF>();
+    MaskReg preg = AscendC::Reg::CreateMask<T, AscendC::Reg::MaskPattern::ALL>();
+    RegTensor<float> vreg_min;
+    RegTensor<float> vreg_p_scale;
+    RegTensor<float> vreg_ln_p_scale;
+
+    RegTensor<T2> vreg_x_exp_fp8_0, vreg_x_exp_f8_pack_0;
+    RegTensor<T2> vreg_x_exp_fp8_1, vreg_x_exp_f8_pack_1;
+
+    RegTensor<float> vreg_chunk0;
+    RegTensor<float> vreg_thresh;
+    RegTensor<float> vreg_thresh1;
+    RegTensor<float> vreg_thresh2;
+    RegTensor<float> vreg_thresh3;
+    RegTensor<float> vreg_chunk_pre;
+
+    __ubuf__ T2* x_exp_1;
+    if constexpr (IsSameType<T2, fp8_e5m2_t>::value || IsSameType<T2, fp8_e4m3fn_t>::value ||
+                  IsSameType<T2, hifloat8_t>::value) {
+        x_exp_1 = x_exp + 32;
+    } else {
+        x_exp_1 = x_exp + (ubN * 4);
+    }
+    __ubuf__ float* src_ub0 = input_x_local_UB;
+    __ubuf__ float* src_ub1 = src_ub0 + m;
+    __ubuf__ float* src_ub2 = src_ub0 + m * 2;
+    __ubuf__ float* src_ub3 = src_ub0 + m * 3;
+
+    Duplicate(max0, minValue);
+    Duplicate(max1, minValue);
+    Duplicate(max2, minValue);
+    Duplicate(max3, minValue);
+    Duplicate(vreg_min, minValue);
+    Duplicate(vreg_p_scale, static_cast<float>(pScale));
+    Ln(vreg_ln_p_scale, vreg_p_scale, preg_108);
+    for (uint16_t i = originN; i < ubN; ++i) {
+        StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)input_x_local_UB + i * m, vreg_min, preg_135);
+    }
+    mem_bar(VST_VLD);
+
+    if constexpr (hasAtten) {
+        if (applyNextMask) {
+            Arange(vreg_chunk0, (float)maskLine);
+        }
+        if (applyPreMask) {
+            Arange(vreg_chunk_pre, (float)maskLinePre);
+        }
+        if (unlikely(applyNextMask && applyPreMask)) {
+            Duplicate(vreg_thresh, 0.0f);
+            for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+                LoadAlign(src0, src_ub0 + iter_m * m * 4);
+                LoadAlign(src1, src_ub1 + iter_m * m * 4);
+                LoadAlign(src2, src_ub2 + iter_m * m * 4);
+                LoadAlign(src3, src_ub3 + iter_m * m * 4);
+                Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
+                Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+                Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+                Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh1, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh2, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh3, preg_135);
+                Select(src0, src0, vreg_min, preg_compare0);
+                Select(src1, src1, vreg_min, preg_compare1);
+                Select(src2, src2, vreg_min, preg_compare2);
+                Select(src3, src3, vreg_min, preg_compare3);
+                Compare<T, CMPMODE::LT>(preg_compare0, vreg_chunk_pre, vreg_thresh, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare1, vreg_chunk_pre, vreg_thresh1, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare2, vreg_chunk_pre, vreg_thresh2, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare3, vreg_chunk_pre, vreg_thresh3, preg_135);
+                Select(src0, src0, vreg_min, preg_compare0);
+                Select(src1, src1, vreg_min, preg_compare1);
+                Select(src2, src2, vreg_min, preg_compare2);
+                Select(src3, src3, vreg_min, preg_compare3);
+                Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, preg_108);
+                Max(max0, max0, src0, preg_108);
+                Max(max1, max1, src1, preg_108);
+                Max(max2, max2, src2, preg_108);
+                Max(max3, max3, src3, preg_108);
+            }
+        } else if (applyNextMask) {
+            Duplicate(vreg_thresh, 0.0f);
+            for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+                LoadAlign(src0, src_ub0 + iter_m * m * 4);
+                LoadAlign(src1, src_ub1 + iter_m * m * 4);
+                LoadAlign(src2, src_ub2 + iter_m * m * 4);
+                LoadAlign(src3, src_ub3 + iter_m * m * 4);
+                Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
+                Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+                Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+                Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh1, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh2, preg_135);
+                Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh3, preg_135);
+                Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+                Select(src0, src0, vreg_min, preg_compare0);
+                Select(src1, src1, vreg_min, preg_compare1);
+                Select(src2, src2, vreg_min, preg_compare2);
+                Select(src3, src3, vreg_min, preg_compare3);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, preg_108);
+                Max(max0, max0, src0, preg_108);
+                Max(max1, max1, src1, preg_108);
+                Max(max2, max2, src2, preg_108);
+                Max(max3, max3, src3, preg_108);
+            }
+        } else if (applyPreMask) {
+            Duplicate(vreg_thresh, 0.0f);
+            for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+                LoadAlign(src0, src_ub0 + iter_m * m * 4);
+                LoadAlign(src1, src_ub1 + iter_m * m * 4);
+                LoadAlign(src2, src_ub2 + iter_m * m * 4);
+                LoadAlign(src3, src_ub3 + iter_m * m * 4);
+                Compare<T, CMPMODE::LT>(preg_compare0, vreg_chunk_pre, vreg_thresh, preg_135);
+                Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+                Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+                Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare1, vreg_chunk_pre, vreg_thresh1, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare2, vreg_chunk_pre, vreg_thresh2, preg_135);
+                Compare<T, CMPMODE::LT>(preg_compare3, vreg_chunk_pre, vreg_thresh3, preg_135);
+                Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+                Select(src0, src0, vreg_min, preg_compare0);
+                Select(src1, src1, vreg_min, preg_compare1);
+                Select(src2, src2, vreg_min, preg_compare2);
+                Select(src3, src3, vreg_min, preg_compare3);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, preg_108);
+                StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, preg_108);
+                Max(max0, max0, src0, preg_108);
+                Max(max1, max1, src1, preg_108);
+                Max(max2, max2, src2, preg_108);
+                Max(max3, max3, src3, preg_108);
+            }
+        } else {
+            for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+                LoadAlign(src0, src_ub0 + iter_m * m * 4);
+                LoadAlign(src1, src_ub1 + iter_m * m * 4);
+                LoadAlign(src2, src_ub2 + iter_m * m * 4);
+                LoadAlign(src3, src_ub3 + iter_m * m * 4);
+                Max(max0, max0, src0, preg_108);
+                Max(max1, max1, src1, preg_108);
+                Max(max2, max2, src2, preg_108);
+                Max(max3, max3, src3, preg_108);
+            }
+        }
+    } else {
+        for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
+            LoadAlign(src0, src_ub0 + iter_m * m * 4);
+            LoadAlign(src1, src_ub1 + iter_m * m * 4);
+            LoadAlign(src2, src_ub2 + iter_m * m * 4);
+            LoadAlign(src3, src_ub3 + iter_m * m * 4);
+            Max(max0, max0, src0, preg_108);
+            Max(max1, max1, src1, preg_108);
+            Max(max2, max2, src2, preg_108);
+            Max(max3, max3, src3, preg_108);
+        }
+    }
+
+    LoadAlign(vreg_x_max_f32_b, new_global_max);
+    Max(max0, max0, max2, preg_108);
+    Max(max1, max1, max3, preg_108);
+    Max(max0, max0, max1, preg_108);
+    // Reuse the completed reduction's max1 and the mask loop's predicate.
+    // Identify empty rows before scaling and restore their finite sentinel before any merge or store.
+    if (unlikely(enableBandMaxGuard)) {
+        Compare<float, CMPMODE::EQ>(preg_compare0, max0, vreg_min, preg_108);
+    }
+    Muls(max0, max0, dScale, preg_108);
+    Muls(max0, max0, INV_LN2, preg_108);
+    Truncate<T, RoundMode::CAST_CEIL>(max0, max0, preg_108);
+    Muls(max0, max0, LN2, preg_108);
+    Sub(max0, max0, vreg_ln_p_scale, preg_108);
+    if (unlikely(enableBandMaxGuard)) {
+        Select(max0, vreg_min, max0, preg_compare0);
+    }
+    Max(max0, max0, vreg_x_max_f32_b, preg_108);
+
+    if (subLoop == 0) {
+        StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)pre_loop_max, vreg_x_max_f32_b, preg_108);
+        FusedExpSub(vreg_x_max_f32_b, vreg_x_max_f32_b, max0, preg_134);
+    } else {
+        FusedExpSub(vreg_subloop_update, vreg_x_max_f32_b, max0, preg_134);
+        LoadAlign(vreg_x_max_f32_b, pre_loop_max);
+        FusedExpSub(vreg_x_max_f32_b, vreg_x_max_f32_b, max0, preg_134);
+    }
+
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)new_global_max, max0, preg_108);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)exp_max_fp32, vreg_x_max_f32_b, preg_108);
+    // Only the local exponential uses zero. The saved running max and rescale stay intact.
+    if (unlikely(enableBandMaxGuard)) {
+        Duplicate(max1, 0.0f);
+        Select(max0, max1, max0, preg_compare0);
+    }
+
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vreg_x_sum_0, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vreg_x_sum_1, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vreg_x_sum_2, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vreg_x_sum_3, 0, preg_134);
+    RegTensor<uint8_t> idx_nd2nz;
+    uint16_t loopNum;
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vreg_x_sum_4, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vreg_x_sum_5, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vreg_x_sum_6, 0, preg_134);
+    Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vreg_x_sum_7, 0, preg_134);
+    LoadAlign(idx_nd2nz, indexesUb);
+    loopNum = ubN / 8;
+
+    if constexpr (hasAtten == true) {
+        LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    }
+    for (uint16_t i0 = 0; i0 < loopNum; ++i0) {
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + i0 * m * 2);
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + i0 * m * 2 + 64);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + i0 * m * 2);
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + i0 * m * 2 + 64);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + i0 * m * 2);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + i0 * m * 2 + 64);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2 + 64);
+
+        Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+
+        FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+        FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+
+        Cast<T2, T, castTraitRintOne>((RegTensor<T2>&)vreg_x_exp_0, vreg_x_exp_1, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
+           (RegTensor<uint8_t>&)vreg_x_exp_0, preg_134);
+        Add(vreg_x_sum_1, vreg_x_exp_1, vreg_x_sum_1, preg_134);
+
+        Cast<T2, T, castTraitRintTwo>((RegTensor<T2>&)vreg_x_exp_1, vreg_x_exp_2, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
+           (RegTensor<uint8_t>&)vreg_x_exp_1, preg_134);
+        Add(vreg_x_sum_2, vreg_x_exp_2, vreg_x_sum_2, preg_134);
+
+        Cast<T2, T, castTraitRintThree>((RegTensor<T2>&)vreg_x_exp_2, vreg_x_exp_3, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
+           (RegTensor<uint8_t>&)vreg_x_exp_2, preg_134);
+        Add(vreg_x_sum_3, vreg_x_exp_3, vreg_x_sum_3, preg_134);
+
+        Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+        StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134); // vreg_x_exp_i softmax分子
+
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+
+        Cast<T2, T, castTraitRintOne>((RegTensor<T2>&)vreg_x_exp_4, vreg_x_exp_5, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
+           (RegTensor<uint8_t>&)vreg_x_exp_4, preg_134);
+        Add(vreg_x_sum_5, vreg_x_exp_5, vreg_x_sum_5, preg_134);
+
+        Cast<T2, T, castTraitRintTwo>((RegTensor<T2>&)vreg_x_exp_5, vreg_x_exp_6, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
+           (RegTensor<uint8_t>&)vreg_x_exp_5, preg_134);
+        Add(vreg_x_sum_6, vreg_x_exp_6, vreg_x_sum_6, preg_134);
+
+        Cast<T2, T, castTraitRintThree>((RegTensor<T2>&)vreg_x_exp_6, vreg_x_exp_7, preg_135);
+        Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
+           (RegTensor<uint8_t>&)vreg_x_exp_6, preg_134);
+        Add(vreg_x_sum_7, vreg_x_exp_7, vreg_x_sum_7, preg_134);
+
+        Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+        StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+    }
+    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_1, preg_134);
+    Add(vreg_x_sum_2, vreg_x_sum_2, vreg_x_sum_3, preg_134);
+    Add(vreg_x_sum_4, vreg_x_sum_4, vreg_x_sum_5, preg_134);
+    Add(vreg_x_sum_6, vreg_x_sum_6, vreg_x_sum_7, preg_134);
+    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_2, preg_134);
+    Add(vreg_x_sum_4, vreg_x_sum_4, vreg_x_sum_6, preg_134);
+    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_4, preg_134);
+
+    RegTensor<float> vreg_l0;
+    if (subLoop == 0) {
+        LoadAlign(vreg_l0, new_global_sum);
+        StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)pre_loop_sum, vreg_l0, preg_134);
+        Mul(vreg_l0, vreg_x_max_f32_b, vreg_l0, preg_134);
+        Add(vreg_l0, vreg_l0, vreg_x_sum_0, preg_134);
+        StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)new_global_sum, vreg_l0, preg_134);
+        StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)first_loop_sum, vreg_x_sum_0, preg_134);
+    } else {
+        RegTensor<float> vreg_l1;
+        LoadAlign(vreg_l0, first_loop_sum);
+        LoadAlign(vreg_l1, pre_loop_sum);
+        Mul(vreg_l0, vreg_subloop_update, vreg_l0, preg_134);
+        Add(vreg_x_sum_0, vreg_l0, vreg_x_sum_0, preg_134);
+        Mul(vreg_l1, vreg_x_max_f32_b, vreg_l1, preg_134);
+        Add(vreg_l0, vreg_x_sum_0, vreg_l1, preg_134);
+        StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)new_global_sum, vreg_l0, preg_134);
+        // pscale update
+        RegTensor<bfloat16_t> vreg_p_scale_bf16_0;
+        RegTensor<bfloat16_t> vreg_p_scale_bf16_1;
+        RegTensor<fp8_e8m0_t> vreg_p_scale_f8e8m0;
+        Cast<bfloat16_t, T, castTraitRintZero>(vreg_p_scale_bf16_0, vreg_subloop_update, preg_135);
+        Cast<bfloat16_t, T, castTraitRintOne>(vreg_p_scale_bf16_1, vreg_subloop_update, preg_135);
+        Or((RegTensor<uint16_t>&)vreg_p_scale_bf16_0, (RegTensor<uint16_t>&)vreg_p_scale_bf16_0,
+           (RegTensor<uint16_t>&)vreg_p_scale_bf16_1, preg_108);
+        Cast<fp8_e8m0_t, bfloat16_t, castTraitNoneZero>(vreg_p_scale_f8e8m0, vreg_p_scale_bf16_0, preg_108);
+        StoreAlign<fp8_e8m0_t, Reg::StoreDist::DIST_PACK_B16>(((__ubuf__ fp8_e8m0_t*&)pScaleSubLoop0),
+                                                              vreg_p_scale_f8e8m0, preg_108);
+    }
+}
+
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128>
+__aicore__ inline void ProcessVec1DnUpdateQfaMxfp8(
+    const LocalTensor<T2>& dstTensor, const LocalTensor<T>& expSumTensor, const LocalTensor<T>& maxTensor,
+    const LocalTensor<T>& srcTensor, const LocalTensor<T>& expMaxTensor, const LocalTensor<uint8_t>& vselrIndexesBuf,
+    const uint32_t m, const uint32_t n, const uint32_t originN, const T scale, float pScale, const T minValue,
+    float keepProb, const LocalTensor<float>& preLoopMaxTensor, const LocalTensor<float>& preLoopSumTensor,
+    const LocalTensor<float>& firstLoopSumTensor, int32_t subLoop, const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor,
+    int64_t maskLine, int64_t maskLinePre = 0, bool applyNextMask = true, bool applyPreMask = false,
+    bool enableBandMaxGuard = false)
+{
+    __ubuf__ T2* x_exp = (__ubuf__ T2*)dstTensor.GetPhyAddr();
+    __ubuf__ float* input_x_local_UB = (__ubuf__ T*)srcTensor.GetPhyAddr();
+    __ubuf__ float* exp_max_fp32 = (__ubuf__ T*)expMaxTensor.GetPhyAddr();
+    __ubuf__ float* new_global_sum = (__ubuf__ T*)expSumTensor.GetPhyAddr();
+    __ubuf__ float* new_global_max = (__ubuf__ T*)maxTensor.GetPhyAddr();
+    __ubuf__ float* pre_loop_max = (__ubuf__ T*)preLoopMaxTensor.GetPhyAddr();
+    __ubuf__ float* pre_loop_sum = (__ubuf__ T*)preLoopSumTensor.GetPhyAddr();
+    __ubuf__ float* first_loop_sum = (__ubuf__ T*)firstLoopSumTensor.GetPhyAddr();
+    __ubuf__ fp8_e8m0_t* pScaleSubLoop0Ub = (__ubuf__ fp8_e8m0_t*)pScaleSubLoop0Tensor.GetPhyAddr();
+    __ubuf__ uint8_t* indexesUb = nullptr;
+    __ubuf__ uint8_t* indexesPScaleUb = nullptr;
+    const float dScale = scale;
+    uint32_t blockStride;
+    uint32_t repeatStride;
+    if constexpr (IsSameType<T2, fp8_e5m2_t>::value || IsSameType<T2, fp8_e4m3fn_t>::value ||
+                  IsSameType<T2, hifloat8_t>::value) {
+        blockStride = ubN >> 2 | 0x1;
+        repeatStride = 2;
+        indexesUb = (__ubuf__ uint8_t*)vselrIndexesBuf.GetPhyAddr();
+    } else {
+        blockStride = ubN >> 1 | 0x1;
+        repeatStride = 1;
+    }
+
+    ProcessVec1DnUpdateQfaMxfp8VF<T, T2, hasAtten, ubN>(
+        x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, pScaleSubLoop0Ub, m, n,
+        originN, scale, pScale, minValue, keepProb, dScale, blockStride, repeatStride, pre_loop_max, pre_loop_sum,
+        first_loop_sum, subLoop, maskLine, maskLinePre, applyNextMask, applyPreMask, enableBandMaxGuard);
+}
+
+/*
+ * @ingroup ProcessVec1Vf
+ * @brief compute max = reducemax, exp(x-max)/sum(exp(x-max))
+ * @param [out] dstTensor, output LocalTensor
+ * @param [out] expSumTensor, out sum(exp(x-max)) of last axis
+ * @param [out] maxTensor, out max value of last axis
+ * @param [in] srcTensor, input LocalTensor
+ * @param [out] expMaxTensor, output expmax LocalTensor
+ * @param [in] sharedTmpBuffer, input local temporary Tensor
+ * @param [in] m, input rows
+ * @param [in] n, input colums, should be 256 bytes aligned, the value is originN aligned to 64
+ * @param [in] originN, input origin colums, support range: 0 < originN <= 128
+ * @param [in] scale, scale value
+ * @param [in] minValue, minimum value
+ * @param [in] isUpdate, enable flash mode
+ * @param [in] oriNRange, originN range
+ */
+
+template <typename T, typename T2, bool isUpdate = false, bool hasAtten = false, uint16_t ubN = 256>
+__aicore__ inline void ProcessVec1VfDnQfaMxfp8(
+    const LocalTensor<T2>& dstTensor, const LocalTensor<T>& expSumTensor, const LocalTensor<T>& maxTensor,
+    const LocalTensor<T>& srcTensor, const LocalTensor<T>& expMaxTensor, const LocalTensor<uint8_t>& vselrIndexesTensor,
+    const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor, const uint32_t m, const uint32_t n, const uint32_t originN,
+    const T scale, float pScale, const T minValue, float keepProb, const LocalTensor<T>& preLoopMaxTensor,
+    const LocalTensor<T>& preLoopSumTensor, const LocalTensor<T>& firstLoopSumTensor, int32_t subLoop, int64_t maskLine,
+    int64_t maskLinePre = 0, bool applyNextMask = true, bool applyPreMask = false, bool enableBandMaxGuard = false)
+{
+    if constexpr (!isUpdate) {
+        LocalTensor<uint8_t> indexesTensor;
+        if constexpr (IsSameType<T2, fp8_e5m2_t>::value || IsSameType<T2, fp8_e4m3fn_t>::value ||
+                      IsSameType<T2, hifloat8_t>::value) {
+            indexesTensor = vselrIndexesTensor;
+        }
+        ProcessVec1DnNoUpdateQfaMxfp8<T, T2, hasAtten, ubN>(
+            dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, indexesTensor, m, n, originN, scale, pScale,
+            minValue, keepProb, subLoop, pScaleSubLoop0Tensor, maskLine, maskLinePre, applyNextMask, applyPreMask,
+            enableBandMaxGuard);
+    } else {
+        LocalTensor<uint8_t> indexesTensor;
+        if constexpr (IsSameType<T2, fp8_e5m2_t>::value || IsSameType<T2, fp8_e4m3fn_t>::value ||
+                      IsSameType<T2, hifloat8_t>::value) {
+            indexesTensor = vselrIndexesTensor;
+        }
+        ProcessVec1DnUpdateQfaMxfp8<T, T2, hasAtten, ubN>(
+            dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, indexesTensor, m, n, originN, scale, pScale,
+            minValue, keepProb, preLoopMaxTensor, preLoopSumTensor, firstLoopSumTensor, subLoop, pScaleSubLoop0Tensor,
+            maskLine, maskLinePre, applyNextMask, applyPreMask, enableBandMaxGuard);
     }
 }
 
@@ -1993,13 +2900,11 @@ __aicore__ inline void ProcessVec1DnCausal(
 }
 // DN tail softmax initialization with BF16 P output.
 template <typename T, typename T2, uint16_t ubN = 128>
-__simd_vf__ inline void ProcessVec1DnTailNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB,
-                                                         __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
-                                                         __ubuf__ float* new_global_max,
-                                                         __ubuf__ fp8_e8m0_t* pScaleSubLoop0, const uint32_t m,
-                                                         const uint32_t originN, const T scale, const float deScaleQK,
-                                                         const T minValue, const T pScale, const bool needAtten = false,
-                                                         const int64_t maskLine = 0)
+__simd_vf__ inline void ProcessVec1DnTailNoUpdateQfaMxfp8VF(
+    __ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB, __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
+    __ubuf__ float* new_global_max, __ubuf__ fp8_e8m0_t* pScaleSubLoop0, const uint32_t m, const uint32_t originN,
+    const T scale, const T minValue, const T pScale, const bool needAtten = false, const int64_t maskLine = 0,
+    int64_t maskLinePre = 0, bool applyPreMask = false, bool enableBandMaxGuard = false)
 {
     RegTensor<float> vreg_x_sum_0;
     RegTensor<float> vreg_x_sum_1;
@@ -2043,7 +2948,7 @@ __simd_vf__ inline void ProcessVec1DnTailNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __u
     __ubuf__ T2* x_exp_1 = x_exp + (ubN * 4);
     const uint32_t blockStride = ubN >> 1 | 0x1; // 65
     const uint32_t repeatStride = 1;
-    const float dScale = scale * deScaleQK; // Mxfp8: 量化QK反量化
+    const float dScale = scale;
 
     __ubuf__ float* src_ub0 = input_x_local_UB;
     __ubuf__ float* src_ub1 = src_ub0 + m;
@@ -2065,12 +2970,21 @@ __simd_vf__ inline void ProcessVec1DnTailNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __u
 
     RegTensor<float> vreg_chunk0;
     RegTensor<float> vreg_thresh;
+    RegTensor<float> vreg_thresh1;
+    RegTensor<float> vreg_thresh2;
+    RegTensor<float> vreg_thresh3;
+    RegTensor<float> vreg_chunk_pre;
     MaskReg preg_compare0;
     MaskReg preg_compare1;
     MaskReg preg_compare2;
     MaskReg preg_compare3;
     if (needAtten) {
         Arange(vreg_chunk0, (float)maskLine);
+    }
+    if (applyPreMask) {
+        Arange(vreg_chunk_pre, (float)maskLinePre);
+    }
+    if (unlikely(needAtten && applyPreMask)) {
         Duplicate(vreg_thresh, 0.0f);
         for (uint16_t iter_m = 0; iter_m < scoreLoopNum; ++iter_m) {
             LoadAlign(src0, src_ub0 + iter_m * m * 4);
@@ -2078,13 +2992,77 @@ __simd_vf__ inline void ProcessVec1DnTailNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __u
             LoadAlign(src2, src_ub2 + iter_m * m * 4);
             LoadAlign(src3, src_ub3 + iter_m * m * 4);
             Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
-            Adds(vreg_thresh, vreg_thresh, 1.0f, preg_135);
-            Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh, preg_135);
-            Adds(vreg_thresh, vreg_thresh, 1.0f, preg_135);
-            Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh, preg_135);
-            Adds(vreg_thresh, vreg_thresh, 1.0f, preg_135);
-            Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh, preg_135);
-            Adds(vreg_thresh, vreg_thresh, 1.0f, preg_135);
+            Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+            Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+            Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh1, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh2, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh3, preg_135);
+            Select(src0, src0, vreg_min, preg_compare0);
+            Select(src1, src1, vreg_min, preg_compare1);
+            Select(src2, src2, vreg_min, preg_compare2);
+            Select(src3, src3, vreg_min, preg_compare3);
+            Compare<T, CMPMODE::LT>(preg_compare0, vreg_chunk_pre, vreg_thresh, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare1, vreg_chunk_pre, vreg_thresh1, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare2, vreg_chunk_pre, vreg_thresh2, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare3, vreg_chunk_pre, vreg_thresh3, preg_135);
+            Select(src0, src0, vreg_min, preg_compare0);
+            Select(src1, src1, vreg_min, preg_compare1);
+            Select(src2, src2, vreg_min, preg_compare2);
+            Select(src3, src3, vreg_min, preg_compare3);
+            Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, scoreRowMask);
+            Max(max0, max0, src0, preg_108);
+            Max(max1, max1, src1, preg_108);
+            Max(max2, max2, src2, preg_108);
+            Max(max3, max3, src3, preg_108);
+        }
+    } else if (needAtten) {
+        Duplicate(vreg_thresh, 0.0f);
+        for (uint16_t iter_m = 0; iter_m < scoreLoopNum; ++iter_m) {
+            LoadAlign(src0, src_ub0 + iter_m * m * 4);
+            LoadAlign(src1, src_ub1 + iter_m * m * 4);
+            LoadAlign(src2, src_ub2 + iter_m * m * 4);
+            LoadAlign(src3, src_ub3 + iter_m * m * 4);
+            Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
+            Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+            Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+            Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh1, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh2, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh3, preg_135);
+            Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+            Select(src0, src0, vreg_min, preg_compare0);
+            Select(src1, src1, vreg_min, preg_compare1);
+            Select(src2, src2, vreg_min, preg_compare2);
+            Select(src3, src3, vreg_min, preg_compare3);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, scoreRowMask);
+            Max(max0, max0, src0, preg_108);
+            Max(max1, max1, src1, preg_108);
+            Max(max2, max2, src2, preg_108);
+            Max(max3, max3, src3, preg_108);
+        }
+    } else if (applyPreMask) {
+        Duplicate(vreg_thresh, 0.0f);
+        for (uint16_t iter_m = 0; iter_m < scoreLoopNum; ++iter_m) {
+            LoadAlign(src0, src_ub0 + iter_m * m * 4);
+            LoadAlign(src1, src_ub1 + iter_m * m * 4);
+            LoadAlign(src2, src_ub2 + iter_m * m * 4);
+            LoadAlign(src3, src_ub3 + iter_m * m * 4);
+            Compare<T, CMPMODE::LT>(preg_compare0, vreg_chunk_pre, vreg_thresh, preg_135);
+            Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+            Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+            Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare1, vreg_chunk_pre, vreg_thresh1, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare2, vreg_chunk_pre, vreg_thresh2, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare3, vreg_chunk_pre, vreg_thresh3, preg_135);
+            Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
             Select(src0, src0, vreg_min, preg_compare0);
             Select(src1, src1, vreg_min, preg_compare1);
             Select(src2, src2, vreg_min, preg_compare2);
@@ -2114,6 +3092,11 @@ __simd_vf__ inline void ProcessVec1DnTailNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __u
     Max(max0, max0, max2, preg_108);
     Max(max0, max0, max1, preg_108);
     Max(max0, max0, max3, preg_108);
+    // Reuse the completed reduction's max1 and the mask loop's predicate.
+    // Identify empty rows before scaling and restore their finite sentinel before any merge or store.
+    if (unlikely(enableBandMaxGuard)) {
+        Compare<float, CMPMODE::EQ>(preg_compare0, max0, vreg_min, preg_108);
+    }
     Muls(max0, max0, dScale, preg_108);
     // ln2格点化max(为e8m0 2幂scale折叠)
     Muls(max0, max0, INV_LN2, preg_108);
@@ -2124,15 +3107,23 @@ __simd_vf__ inline void ProcessVec1DnTailNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __u
     Ln(vreg_ln_p_scale, vreg_p_scale, preg_108);
     // Match the main MXFP8 path: persist max after folding -ln(pScale).
     Sub(max0, max0, vreg_ln_p_scale, preg_108);
+    if (unlikely(enableBandMaxGuard)) {
+        Select(max0, vreg_min, max0, preg_compare0);
+    }
     StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)new_global_max, max0, preg_108);
+    // Only the local exponential uses zero. The saved running max and rescale stay intact.
+    if (unlikely(enableBandMaxGuard)) {
+        Duplicate(max1, 0.0f);
+        Select(max0, max1, max0, preg_compare0);
+    }
 
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_0, 0, preg_134);
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_1, 0, preg_134);
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_2, 0, preg_134);
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_3, 0, preg_134);
     uint16_t loopNum = ubN / 4;
-    if (needAtten) {
-        // Exp reloads the scores written by the causal-mask loop.
+    if (needAtten || applyPreMask) {
+        // Exp 重载的是掩码回写后的 score；pre 掩码也会写 UB，需同样屏障
         mem_bar(VST_VLD);
     }
 
@@ -2181,12 +3172,12 @@ __simd_vf__ inline void ProcessVec1DnTailNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __u
 
 // DN tail softmax update with BF16 P output.
 template <typename T, typename T2, uint16_t ubN = 128>
-__simd_vf__ inline void ProcessVec1DnTailUpdateMxfp8VF(
+__simd_vf__ inline void ProcessVec1DnTailUpdateQfaMxfp8VF(
     __ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB, __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
     __ubuf__ float* new_global_max, __ubuf__ fp8_e8m0_t* pScaleSubLoop0, __ubuf__ float* pre_loop_max,
     __ubuf__ float* pre_loop_sum, __ubuf__ float* first_loop_sum, int32_t subLoop, const uint32_t m,
-    const uint32_t originN, const T scale, const float deScaleQK, const T minValue, const T pScale,
-    const bool needAtten = false, const int64_t maskLine = 0)
+    const uint32_t originN, const T scale, const T minValue, const T pScale, const bool needAtten = false,
+    const int64_t maskLine = 0, int64_t maskLinePre = 0, bool applyPreMask = false, bool enableBandMaxGuard = false)
 {
     RegTensor<float> vreg_x_sum_0;
     RegTensor<float> vreg_x_sum_1;
@@ -2233,7 +3224,7 @@ __simd_vf__ inline void ProcessVec1DnTailUpdateMxfp8VF(
     __ubuf__ T2* x_exp_1 = x_exp + (ubN * 4);
     const uint32_t blockStride = ubN >> 1 | 0x1;
     const uint32_t repeatStride = 1;
-    const float dScale = scale * deScaleQK;
+    const float dScale = scale;
 
     __ubuf__ float* src_ub0 = input_x_local_UB;
     __ubuf__ float* src_ub1 = src_ub0 + m;
@@ -2255,12 +3246,21 @@ __simd_vf__ inline void ProcessVec1DnTailUpdateMxfp8VF(
 
     RegTensor<float> vreg_chunk0;
     RegTensor<float> vreg_thresh;
+    RegTensor<float> vreg_thresh1;
+    RegTensor<float> vreg_thresh2;
+    RegTensor<float> vreg_thresh3;
+    RegTensor<float> vreg_chunk_pre;
     MaskReg preg_compare0;
     MaskReg preg_compare1;
     MaskReg preg_compare2;
     MaskReg preg_compare3;
     if (needAtten) {
         Arange(vreg_chunk0, (float)maskLine);
+    }
+    if (applyPreMask) {
+        Arange(vreg_chunk_pre, (float)maskLinePre);
+    }
+    if (unlikely(needAtten && applyPreMask)) {
         Duplicate(vreg_thresh, 0.0f);
         for (uint16_t iter_m = 0; iter_m < scoreLoopNum; ++iter_m) {
             LoadAlign(src0, src_ub0 + iter_m * m * 4);
@@ -2268,13 +3268,77 @@ __simd_vf__ inline void ProcessVec1DnTailUpdateMxfp8VF(
             LoadAlign(src2, src_ub2 + iter_m * m * 4);
             LoadAlign(src3, src_ub3 + iter_m * m * 4);
             Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
-            Adds(vreg_thresh, vreg_thresh, 1.0f, preg_135);
-            Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh, preg_135);
-            Adds(vreg_thresh, vreg_thresh, 1.0f, preg_135);
-            Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh, preg_135);
-            Adds(vreg_thresh, vreg_thresh, 1.0f, preg_135);
-            Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh, preg_135);
-            Adds(vreg_thresh, vreg_thresh, 1.0f, preg_135);
+            Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+            Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+            Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh1, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh2, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh3, preg_135);
+            Select(src0, src0, vreg_min, preg_compare0);
+            Select(src1, src1, vreg_min, preg_compare1);
+            Select(src2, src2, vreg_min, preg_compare2);
+            Select(src3, src3, vreg_min, preg_compare3);
+            Compare<T, CMPMODE::LT>(preg_compare0, vreg_chunk_pre, vreg_thresh, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare1, vreg_chunk_pre, vreg_thresh1, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare2, vreg_chunk_pre, vreg_thresh2, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare3, vreg_chunk_pre, vreg_thresh3, preg_135);
+            Select(src0, src0, vreg_min, preg_compare0);
+            Select(src1, src1, vreg_min, preg_compare1);
+            Select(src2, src2, vreg_min, preg_compare2);
+            Select(src3, src3, vreg_min, preg_compare3);
+            Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, scoreRowMask);
+            Max(max0, max0, src0, preg_108);
+            Max(max1, max1, src1, preg_108);
+            Max(max2, max2, src2, preg_108);
+            Max(max3, max3, src3, preg_108);
+        }
+    } else if (needAtten) {
+        Duplicate(vreg_thresh, 0.0f);
+        for (uint16_t iter_m = 0; iter_m < scoreLoopNum; ++iter_m) {
+            LoadAlign(src0, src_ub0 + iter_m * m * 4);
+            LoadAlign(src1, src_ub1 + iter_m * m * 4);
+            LoadAlign(src2, src_ub2 + iter_m * m * 4);
+            LoadAlign(src3, src_ub3 + iter_m * m * 4);
+            Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
+            Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+            Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+            Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare1, vreg_chunk0, vreg_thresh1, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare2, vreg_chunk0, vreg_thresh2, preg_135);
+            Compare<T, CMPMODE::GE>(preg_compare3, vreg_chunk0, vreg_thresh3, preg_135);
+            Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
+            Select(src0, src0, vreg_min, preg_compare0);
+            Select(src1, src1, vreg_min, preg_compare1);
+            Select(src2, src2, vreg_min, preg_compare2);
+            Select(src3, src3, vreg_min, preg_compare3);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, scoreRowMask);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, scoreRowMask);
+            Max(max0, max0, src0, preg_108);
+            Max(max1, max1, src1, preg_108);
+            Max(max2, max2, src2, preg_108);
+            Max(max3, max3, src3, preg_108);
+        }
+    } else if (applyPreMask) {
+        Duplicate(vreg_thresh, 0.0f);
+        for (uint16_t iter_m = 0; iter_m < scoreLoopNum; ++iter_m) {
+            LoadAlign(src0, src_ub0 + iter_m * m * 4);
+            LoadAlign(src1, src_ub1 + iter_m * m * 4);
+            LoadAlign(src2, src_ub2 + iter_m * m * 4);
+            LoadAlign(src3, src_ub3 + iter_m * m * 4);
+            Compare<T, CMPMODE::LT>(preg_compare0, vreg_chunk_pre, vreg_thresh, preg_135);
+            Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
+            Adds(vreg_thresh2, vreg_thresh, 2.0f, preg_135);
+            Adds(vreg_thresh3, vreg_thresh, 3.0f, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare1, vreg_chunk_pre, vreg_thresh1, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare2, vreg_chunk_pre, vreg_thresh2, preg_135);
+            Compare<T, CMPMODE::LT>(preg_compare3, vreg_chunk_pre, vreg_thresh3, preg_135);
+            Adds(vreg_thresh, vreg_thresh, 4.0f, preg_135);
             Select(src0, src0, vreg_min, preg_compare0);
             Select(src1, src1, vreg_min, preg_compare1);
             Select(src2, src2, vreg_min, preg_compare2);
@@ -2305,6 +3369,11 @@ __simd_vf__ inline void ProcessVec1DnTailUpdateMxfp8VF(
     Max(max0, max0, max2, preg_108);
     Max(max0, max0, max1, preg_108);
     Max(max0, max0, max3, preg_108);
+    // Reuse the completed reduction's max1 and the mask loop's predicate.
+    // Identify empty rows before scaling and restore their finite sentinel before any merge or store.
+    if (unlikely(enableBandMaxGuard)) {
+        Compare<float, CMPMODE::EQ>(preg_compare0, max0, vreg_min, preg_108);
+    }
     Muls(max0, max0, dScale, preg_108);
     Muls(max0, max0, INV_LN2, preg_108);
     Truncate<T, RoundMode::CAST_CEIL>(max0, max0, preg_108);
@@ -2314,6 +3383,9 @@ __simd_vf__ inline void ProcessVec1DnTailUpdateMxfp8VF(
     Duplicate(vreg_p_scale, pScale);
     Ln(vreg_ln_p_scale, vreg_p_scale, preg_108);
     Sub(max0, max0, vreg_ln_p_scale, preg_108);
+    if (unlikely(enableBandMaxGuard)) {
+        Select(max0, vreg_min, max0, preg_compare0);
+    }
     Max(max0, max0, vreg_x_max_f32_b, preg_108);
 
     StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)pre_loop_max, vreg_x_max_f32_b, preg_108);
@@ -2321,14 +3393,19 @@ __simd_vf__ inline void ProcessVec1DnTailUpdateMxfp8VF(
 
     StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)new_global_max, max0, preg_108);
     StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)exp_max_fp32, vreg_x_max_f32_b, preg_108);
+    // Only the local exponential uses zero. The saved running max and rescale stay intact.
+    if (unlikely(enableBandMaxGuard)) {
+        Duplicate(max1, 0.0f);
+        Select(max0, max1, max0, preg_compare0);
+    }
 
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_0, 0, preg_134);
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_1, 0, preg_134);
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_2, 0, preg_134);
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_3, 0, preg_134);
     uint16_t loopNum = ubN / 4;
-    if (needAtten) {
-        // Exp reloads the scores written by the causal-mask loop.
+    if (needAtten || applyPreMask) {
+        // Exp 重载的是掩码回写后的 score；pre 掩码也会写 UB，需同样屏障
         mem_bar(VST_VLD);
     }
 
@@ -2383,13 +3460,14 @@ __simd_vf__ inline void ProcessVec1DnTailUpdateMxfp8VF(
 
 // DN tail softmax with BF16 P output and MXFP8 max/sum state.
 template <typename T, typename T2, bool isUpdate = false>
-__aicore__ inline void ProcessVec1VfDnTailMxfp8(
+__aicore__ inline void ProcessVec1VfDnTailQfaMxfp8(
     const LocalTensor<T2>& dstTensor, const LocalTensor<T>& expSumTensor, const LocalTensor<T>& maxTensor,
     const LocalTensor<T>& srcTensor, const LocalTensor<T>& expMaxTensor, const LocalTensor<uint8_t>& vselrIndexesTensor,
     const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor, const LocalTensor<float>& preLoopMaxTensor,
     const LocalTensor<float>& preLoopSumTensor, const LocalTensor<float>& firstLoopSumTensor, uint32_t subLoop,
-    const uint16_t m, const uint32_t originN, const float scale, const float deScaleQK, const T minValue,
-    const float pScale, const bool needAtten = false, const int64_t maskLine = 0)
+    const uint16_t m, const uint32_t originN, const float scale, const T minValue, const float pScale,
+    const bool needAtten = false, const int64_t maskLine = 0, int64_t maskLinePre = 0, bool applyPreMask = false,
+    bool enableBandMaxGuard = false)
 {
     __ubuf__ T2* x_exp = (__ubuf__ T2*)dstTensor.GetPhyAddr();
     __ubuf__ float* input_x_local_UB = (__ubuf__ T*)srcTensor.GetPhyAddr();
@@ -2401,13 +3479,14 @@ __aicore__ inline void ProcessVec1VfDnTailMxfp8(
     __ubuf__ float* pre_loop_sum = (__ubuf__ float*)preLoopSumTensor.GetPhyAddr();
     __ubuf__ float* first_loop_sum = (__ubuf__ float*)firstLoopSumTensor.GetPhyAddr();
     if constexpr (!isUpdate) {
-        ProcessVec1DnTailNoUpdateMxfp8VF<T, T2, 128>(x_exp, input_x_local_UB, exp_max_fp32, new_global_sum,
-                                                     new_global_max, pScaleSubLoop0Ub, m, originN, scale, deScaleQK,
-                                                     minValue, pScale, needAtten, maskLine);
+        ProcessVec1DnTailNoUpdateQfaMxfp8VF<T, T2, 128>(
+            x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, pScaleSubLoop0Ub, m, originN, scale,
+            minValue, pScale, needAtten, maskLine, maskLinePre, applyPreMask, enableBandMaxGuard);
     } else {
-        ProcessVec1DnTailUpdateMxfp8VF<T, T2, 128>(
+        ProcessVec1DnTailUpdateQfaMxfp8VF<T, T2, 128>(
             x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, pScaleSubLoop0Ub, pre_loop_max,
-            pre_loop_sum, first_loop_sum, subLoop, m, originN, scale, deScaleQK, minValue, pScale, needAtten, maskLine);
+            pre_loop_sum, first_loop_sum, subLoop, m, originN, scale, minValue, pScale, needAtten, maskLine,
+            maskLinePre, applyPreMask, enableBandMaxGuard);
     }
 }
 

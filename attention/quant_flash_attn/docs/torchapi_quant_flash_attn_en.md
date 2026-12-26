@@ -64,7 +64,7 @@
   <term>Ascend 950PR&950DT products</term> support three quantization use cases.
 
   - HIF8 use case: Q/K/V all use HIFLOAT8 per-tensor quantization, and dropout is supported (see Formula for the dropout computation and dropmask generation semantics).
-  - MxFP8 use case: Q/K/V all use MXFP8 quantization. In the decode/prefill use cases of Paged Attention, the V of the last fewer-than-64 tokens is kept as a BF16 high-precision tail block, which is passed in through three newly added tail block parameters.
+  - MXFP8 use case: Q, K, and V use MXFP8 quantization (`quant_mode=1`). Both prefill and decode support sliding window attention (`mask_mode=4`). For Paged Attention, you can keep the last partial block of V (fewer than 64 tokens) in BFLOAT16. Pass the tail block using `v_tail`, `block_table_tail`, and `seqused_v_tail`.
   - FP8 use case: Q/K use FP8_E4M3 per-token-head quantization, and V uses FP8_E4M3 per-head quantization.
   <!-- end id7 -->
 
@@ -110,7 +110,8 @@
   softmax\_lse = log{\sum e^{S-softmax\_max}} + softmax\_max
   $$
 
-  When **dropout_p > 0**, inverted dropout is applied to the softmax probability matrix $P$ at logical coordinate $(b, h, s_1, s_2)$. It is supported only on Ascend 950PR&950DT products with HIF8 quantization and non-paged KV in the forward path:
+  <!-- npu="950" id41 -->
+  <term>Ascend 950PR&950DT products</term>: Dropout is available only for the HIF8 (`quant_mode=0`) forward pass with non-paged KV. When `dropout_p > 0`, inverted dropout is applied to the element at logical coordinate $(b, h, s_1, s_2)$ in the softmax probability matrix $P$.
 
   $$
   P'_{ij} = \frac{M_{ij}}{1-dropout\_p} \cdot P_{ij},\quad M_{ij}\in\{0,1\}
@@ -136,6 +137,8 @@
 
   - Each counter is processed by Philox4x32-7 to produce four uint32 values, which are split into 16 random bytes $r_j \in [0,255]$ in little-endian order. The $j$-th byte corresponds to $s_2 \bmod 16 = j$.
   - Keep rule: $M_{ij}=1$ if and only if $r_j \le \lfloor 255 \cdot (1-dropout\_p) \rfloor$; otherwise $M_{ij}=0$ (dropped).
+
+  <!-- end id41 -->
 
 > [!NOTE]
 >
@@ -232,10 +235,19 @@ The Python API supports passing the `IntEnum` enumeration or the corresponding i
 | :--------------- | :-: | :-------------------------------------- |
 | `NO_MASK`        |  0  | Full computation mode (default value)   |
 | `CAUSAL`         |  3  | Causal mode                             |
+| `SLIDING_WINDOW` |  4  | Sliding window aligned to the bottom right |
 
-> [!NOTE]
->
-> The current version only supports mask_mode = 0 (`NO_MASK`) and 3 (`CAUSAL`).
+<!-- npu="950" id42 -->
+- <term>Ascend 950PR&950DT products</term>: Only the MXFP8 (`quant_mode=1`) forward pass supports `mask_mode=4`, for both prefill and decode. For the window calculation, see [Mask parameter group](#mask-parameter-group).
+<!-- end id42 -->
+
+<!-- npu="960" id43 -->
+- <term>Ascend 960DT products</term>: `mask_mode=4` is unsupported.
+<!-- end id43 -->
+
+<!-- npu="A3,910b" id44 -->
+- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Only `mask_mode=0` and `mask_mode=3` are supported. Omit `attn_mask` in both modes.
+<!-- end id44 -->
 
 ## Baseline Information Description
 
@@ -260,7 +272,7 @@ In the document constraints, common fields are defined as follows:
 The tables list the combined support across products. Use values that satisfy the constraints for the selected product and quantization mode.
 
 <!-- npu="960,950" id27 -->
-<term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: For supported combinations of `D` and `D_v` (`head_dim` and `head_dim_v`) and the allowed values of `sinks` in MXFP8 mode (`quant_mode=1`), see [MXFP8 Specification Differences](#mxfp8-specification-differences).
+For supported combinations of `D` and `D_v` (`head_dim` and `head_dim_v`) and the allowed values of `sinks` and `mask_mode` in MXFP8 mode (`quant_mode=1`), see [MXFP8 Specification Differences](#mxfp8-specification-differences).
 <!-- end id27 -->
 
 ### quant_flash_attn_metadata
@@ -279,9 +291,9 @@ The tables list the combined support across products. Use values that satisfy th
 | max_seqlen_q     | int           | Optional    | Specifies the upper limit of the query q sequence length.                                                                      | int32  | -    | -      | -         |
 | max_seqlen_kv    | int           | Optional    | Specifies the upper limit of the sequence lengths of key k and value v.                                                                    | int32  | -    | -      | -         |
 | head_dim_v       | int           | Optional    | Head dimension `D_v` of V. The default value `None` means that the dimension is the same as `head_dim`. | int32  | -    | -      | -         |
-| mask_mode         | int/MaskMode  | Optional    | Mask mode. Supports passing the enumeration or the corresponding int value. For the enumeration definition, see "mask_mode Enumeration". The current version only supports 0/3                              | int32  | -    | -      | -         |
-| win_left          | int           | Optional    | Left boundary of the window.                                                                         | int32  | -    | -      | -         |
-| win_right         | int           | Optional    | Right boundary of the window.                                                                         | int32  | -    | -      | -         |
+| mask_mode         | int/MaskMode  | Optional    | Mask mode. Pass a `MaskMode` member or its integer value (`0`, `3`, or `4`). The default is `0`. See [mask_mode Enumeration](#mask_mode-enumeration) for restrictions. | int32  | -    | -      | -         |
+| win_left          | int           | Optional    | Left window distance in tokens. The default `-1` leaves this side unbounded. | int32  | -    | -      | -         |
+| win_right         | int           | Optional    | Right window distance in tokens. The default `-1` leaves this side unbounded. | int32  | -    | -      | -         |
 | layout_q          | string        | Optional    | Defines the layout format of the input q tensor.                                                                      | string | -    | -      | -         |
 | layout_q_descale | string        | Optional    | Defines the layout format of the input q_descale tensor.                                                             | string | -    | -      | -         |
 | layout_kv         | string        | Optional    | Defines the layout format of the input k and v tensors.                                                                    | string | -    | -      | -         |
@@ -306,15 +318,15 @@ The tables list the combined support across products. Use values that satisfy th
 | seqused_kv          | Tensor        | Optional | Specifies the actual sequence length used in each batch to truncate redundant computation. | int32                   | ND   | (B,)                                                                                                               | ×         |
 | p_scale             | Tensor        | Optional | Quantization parameter of P. | float32                 | ND   | (1,)                                                                                                               | ×         |
 | sinks                | Tensor        | Optional | Learnable input tensor for Attention Sink. Omit `sinks` or pass `None` to disable Attention Sink. For product-specific support, see [Constraints](#constraints). | float32                 | ND   | (Q_N,)                                                                                                            | ×         |
-| attn_mask           | Tensor        | Optional | Mask matrix. | int8                    | ND   | (2048, 2048)                                                                                                       | ×         |
+| attn_mask           | Tensor        | Optional | Omit for mode 0 or INT8 quantization. For all other supported combinations, modes 3 and 4 require an INT8 template. | int8                    | ND   | (2048, 2048)                                                                                                       | ×         |
 | metadata             | Tensor        | Optional    | Task split data generated by `quant_flash_attn_metadata`. Passing it optimizes scheduling. | int32                   | ND   | (2, max_schedule_size) | ×         |
 | v_tail               | Tensor        | Optional    | BF16 high-precision V tail block. Defaults to None. When enabled, it is passed in together with the other two tail-block parameters. | bfloat16                | ND   | See "V high-precision tail block parameter group". | See below. |
 | block_table_tail     | Tensor        | Optional    | Independent block table of the high-precision tail block, indexing dimension 0 of v_tail. Defaults to None. | int32                   | ND   | (B, Bt)                                                                                                            | ×         |
 | seqused_v_tail       | Tensor        | Optional    | Effective V tail block length of each batch. Defaults to None. | int32                   | ND   | (B,)                                                                                                               | ×         |
 | softmax_scale       | float         | Optional    | Scaling factor that can be explicitly set to override the default computation. | float32                 | -    | -                                                                                                                  | -         |
-| mask_mode           | int/MaskMode  | Optional | Mask mode. Supports passing the enumeration or the corresponding int value. See "mask_mode Enumeration" for the enumeration definition. Only 0/3 is supported in the current version. | int32                   | -    | -                                                                                                                  | -         |
-| win_left            | int           | Optional | Left boundary of the window. | int32                   | -    | -                                                                                                                  | -         |
-| win_right           | int           | Optional | Right boundary of the window. | int32                   | -    | -                                                                                                                  | -         |
+| mask_mode           | int/MaskMode  | Optional | Mask mode. Pass a `MaskMode` member or its integer value (`0`, `3`, or `4`). The default is `0`. See [mask_mode Enumeration](#mask_mode-enumeration) for restrictions. | int32                   | -    | -                                                                                                                  | -         |
+| win_left            | int           | Optional | Left window distance in tokens. The default `-1` leaves this side unbounded. | int32                   | -    | -                                                                                                                  | -         |
+| win_right           | int           | Optional | Right window distance in tokens. The default `-1` leaves this side unbounded. | int32                   | -    | -                                                                                                                  | -         |
 | max_seqlen_q       | int           | Optional | Specifies the maximum length of the query q sequence. The value must be greater than or equal to 0 when passed. -1 indicates that the parameter is not passed. | int32                   | -    | -                                                                                                                  | -         |
 | max_seqlen_kv      | int           | Optional | Specifies the maximum length of the key k and value v sequences. The value must be greater than or equal to 0 when passed. -1 indicates that the parameter is not passed. | int32                   | -    | -                                                                                                                  | -         |
 | layout_q            | string        | Optional | Defines the layout format of input tensor q. | string                  | -    | -                                                                                                                  | -         |
@@ -322,7 +334,7 @@ The tables list the combined support across products. Use values that satisfy th
 | layout_kv           | string        | Optional | Defines the layout format of input tensors k and v. | string                  | -    | -                                                                                                                  | -         |
 | layout_out          | string        | Optional | Defines the layout format of the output tensor. | string                  | -    | -                                                                                                                  | -         |
 | return_softmax_lse | bool          | Optional | Whether to obtain the LSE result of softmax. | BOOL                    | -    | -                                                                                                                  | -         |
-| dropout_p          | float         | Optional | Dropout probability in the range [0, 1). The default value 0 disables dropout. Supported only on Ascend 950PR&950DT products with HIF8 quantization. | float32                 | -    | -                                                                                                                  | -         |
+| dropout_p          | float         | Optional | Dropout probability in the range `[0, 1)`. The default value `0` disables dropout. | float32                 | -    | -                                                                                                                  | -         |
 | seed                | Tensor        | Optional | Dropout random seed. Pass only when dropout_p > 0. The dtype must be uint64 and the shape must be (1,). | uint64                  | ND   | (1,)                                                                                                               | ×         |
 | offset              | Tensor        | Optional | Dropout random offset. Pass only when dropout_p > 0. The dtype must be uint64 and the shape must be (1,). | uint64                  | ND   | (1,)                                                                                                               | ×         |
 
@@ -377,11 +389,11 @@ The following differences apply to MXFP8 (`quant_mode=1`) during prefill and dec
 <!-- end id28 -->
 
 <!-- npu="960" id29 -->
-- <term>Ascend 960DT products</term>: `D` and `D_v` must be equal and set to 64, 72, 128, or 256. The combination `D=192` and `D_v=128` is unsupported. Set `head_dim_v` to `None` or the same value as `head_dim`. Attention Sink is unsupported. Omit `sinks` or pass `None` to `quant_flash_attn`.
+- <term>Ascend 960DT products</term>: `D` and `D_v` must be equal and set to 64, 72, 128, or 256. The combination `D=192` and `D_v=128` is unsupported. Set `head_dim_v` to `None` or the same value as `head_dim`. Attention Sink is unsupported. Omit `sinks` or pass `None` to `quant_flash_attn`. Mode 4 is unsupported.
 <!-- end id29 -->
 
 <!-- npu="950" id30 -->
-- <term>Ascend 950PR&950DT products</term>: `D` and `D_v` can both be 64, 72, 128, or 256. The asymmetric combination `D=192` and `D_v=128` is also supported. `sinks` is optional.
+- <term>Ascend 950PR&950DT products</term>: `D` and `D_v` can both be 64, 72, 128, or 256. The asymmetric combination `D=192` and `D_v=128` is also supported. `sinks` is optional. Mode 4 is supported.
 <!-- end id30 -->
 
 ### Version Matching Requirements
@@ -454,9 +466,12 @@ When upgrading, you must rebuild and install the custom package and the `cann_op
 - <term>Ascend 950PR&950DT products</term>: Follow the general constraints and those for the selected quantization mode.
 <!-- end id35 -->
 
-<!-- npu="960,950" id23 -->
+<!-- npu="960,950" id50 -->
 For the quantization modes supported by each product, see [Function](#function). For supported head dimension combinations and `sinks` values in MXFP8 mode, see [MXFP8 Specification Differences](#mxfp8-specification-differences).
 
+<!-- end id50 -->
+
+<!-- npu="960,950" id23 -->
 #### Common Parameter Group
 
 - For MXFP8, call `quant_flash_attn_metadata` on the target device to generate `metadata`; `is_grad_enabled` accepts only `False` (the default). Do not reuse `metadata` across products because their core scheduling policies can differ.
@@ -590,6 +605,9 @@ For the quantization modes supported by each product, see [Function](#function).
 </tbody>
 </table>
 
+<!-- end id23 -->
+
+<!-- npu="960,950" id47 -->
 #### Full Quantization Parameter Group
 
 Explanation of the quant_mode parameter:
@@ -1191,14 +1209,14 @@ q/k/v/attn_out shape matching relationship table:<a name="qkv_attn_out_shape-mat
     </tbody>
 </table>
 
+<!-- end id47 -->
+
+<!-- npu="960,950" id48 -->
 #### Mask parameter group
 
-mask_mode parameter description:
+Use the same `mask_mode`, `win_left`, and `win_right` for `quant_flash_attn_metadata` and `quant_flash_attn`. Regenerate `metadata` whenever any of these values changes. Only `quant_flash_attn` takes `attn_mask`.
 
-<ul>
-    <li>mask_mode=0, NO_MASK, full computation mode (default value)</li>
-    <li>mask_mode=3, CAUSAL, Causal mode</li>
-</ul>
+When the selected mode requires `attn_mask`, use a `(2048, 2048)` INT8 mask template. Entries strictly above the main diagonal are 1. All other entries are 0.
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -1222,18 +1240,18 @@ mask_mode parameter description:
             <td>mask_mode</td>
             <td>                <ul>
                     <li>data_type supports int32.</li>
-                    <li>The input supports 0/3.</li>
+                    <li>Supported values are 0, 3 and 4, subject to the product and quantization mode.</li>
                 </ul>
             </td>
             <td>                Optional attribute, default value is 0.
             </td>
             <td rowspan="3">                <ul>
                     <li>Does not support passing attn_mask when mask_mode is 0.</li>
-                    <li>The attn_mask matrix must be passed when mask_mode is 3.</li>
-                    <li>win_left and win_right must be -1.</li>
+                    <li>Modes 3 and 4 require attn_mask.</li>
+                    <li>Modes 0 and 3 require win_left and win_right to be -1.</li>
                 </ul>
             </td>
-            <td rowspan="3">None</td>
+            <td rowspan="3">For <code>mask_mode=4</code>, set <code>quant_mode=1</code> (MXFP8). See <a href="#mxfp8-specification-differences">MXFP8 Specification Differences</a> for availability.</td>
         </tr>
         <tr>
             <td>attn_mask</td>
@@ -1249,17 +1267,33 @@ mask_mode parameter description:
             <td>win_left<br>win_right</td>
             <td>                <ul>
                     <li>data_type supports int32</li>
-                    <li>The value must be ≥ -1</li>
+                    <li>Each distance must be in [-1, INT32_MAX].</li>
                 </ul>
             </td>
             <td>                <ul>
-                    <li>Optional attribute, default value is -1, indicating infinity (an extremely large value). The default value must be kept in the current version.</li>
+                    <li>Optional. The default -1 leaves that side unbounded.</li>
                 </ul>
             </td>
         </tr>
     </tbody>
 </table>
 
+<!-- end id48 -->
+
+<!-- npu="950" id45 -->
+**Sliding window (`mask_mode=4`)**
+
+<term>Ascend 950PR&950DT products</term>: Only MXFP8 (`quant_mode=1`) supports sliding windows. Modes 3 and 4 use the same mask template.
+
+For each batch, `Lq` and `Lkv` are the effective lengths of Q and KV, excluding padding. With zero-based indices, query row `i` aligns with KV position `c = i + Lkv - Lq`. A key at index `j` in the range `0 <= j < Lkv` is visible to that row only when both conditions hold.
+
+- Left boundary: `win_left == -1` or `j >= c - win_left`.
+- Right boundary: `win_right == -1` or `j <= c + win_right`.
+
+Both endpoints are inclusive. A distance of `0` places that boundary at `c`. Setting `(win_left, win_right)` to `(-1, 0)` gives a bottom-right aligned causal mask. With `(-1, -1)`, all valid keys are visible. If the window contains no valid keys, the attention output for that row is zero.
+<!-- end id45 -->
+
+<!-- npu="960,950" id46 -->
 #### SeqLengths parameter group
 
 <table style="undefined;table-layout: fixed; width:1625px">
@@ -1384,6 +1418,9 @@ mask_mode parameter description:
 > 2. When `layout_kv` is neither `TND` nor the PA use case, if `seqused_kv` is not passed, the physical sequence length `KV_S` of k/v is used as the `seqused_kv` of each batch, i.e., `seqused_kv[i] = KV_S`. Ensure that `max(seqused_kv) <= max_seqlen_kv`.
 > 3. In the PA use case, `seqused_kv` must be passed (see <a href="#paged-attention-parameter-group">Paged Attention Parameter Group</a>), and there is no default value. Ensure that `max(seqused_kv) <= max_seqlen_kv`.
 
+<!-- end id46 -->
+
+<!-- npu="960,950" id49 -->
 #### Paged Attention parameter group <a name="paged-attention-parameter-group"></a>
 
 Paged Attention is enabled when block_table is not empty.
@@ -1429,12 +1466,12 @@ Paged Attention is enabled when block_table is not empty.
     </tbody>
 </table>
 
-<!-- end id23 -->
+<!-- end id49 -->
 
 <!-- npu="960,950" id32 -->
 #### V high-precision tail block parameter group
 
-<term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: The table lists head dimensions across products. For the combinations supported on each product, see [MXFP8 Specification Differences](#mxfp8-specification-differences).
+The table lists head dimensions across products. For the combinations supported on each product, see [MXFP8 Specification Differences](#mxfp8-specification-differences).
 
 The high-precision tail block is supported only in the Paged Attention use case with `quant_mode=1`. `layout_kv` supports `PA_BNBD`, `PA_BBND`, and `PA_NZ`, and can be used for both decode and prefill. `layout_q` and `layout_out` support `TND`, `BNSD`, or `BSND` as in the MxFP8 use case (`layout_out` must be the same as `layout_q`); other parameters continue to follow the constraints of the main API.
 
@@ -1472,7 +1509,7 @@ The high-precision tail block is supported only in the Paged Attention use case 
             </td>
             <td rowspan="3">
                 <ul>
-                    <li><code>seqused_kv</code>, the KV length used by metadata generation, and the causal mask position all use the total length <code>L</code> that includes the tail block, and must not be changed to a length that excludes the tail block. The metadata API has not added tail block parameters.</li>
+                    <li><code>seqused_kv</code>, the KV length used by metadata generation, and the causal mask or sliding window position all use the total length <code>L</code> that includes the tail block, and must not be changed to a length that excludes the tail block. The metadata API has not added tail block parameters.</li>
                     <li>Q, K, and their descale still use the original quantization path; the K cache must cover all valid tokens. The main part of V is read from the original quantized cache. The V of the last <code>T</code> tokens is read from <code>v_tail</code> and is not dequantized with <code>v_descale</code>. <code>v</code> and <code>v_descale</code> remain required inputs and retain the shape requirements of the main cache.</li>
                     <li><code>v_tail</code> uses an independent physical block pool and <code>block_table_tail</code>. The tail block of each batch is stored from its tail-block logical position 0. Do not use the absolute position of the tail block in the entire KV sequence as the offset within the tail block pool; the main <code>block_table</code> is still used for the original KV cache.</li>
                     <li>The three tensors should be on the same NPU device as Q/K/V.</li>
@@ -1481,7 +1518,7 @@ The high-precision tail block is supported only in the Paged Attention use case 
             <td rowspan="3">
                 <ul>
                     <li>Only the Paged Attention use case with quant_mode=1 is supported.</li>
-                    <li>The Q/K head dimensions must each belong to <code>{64, 72, 128, 192, 256}</code> (<code>D=192</code> is supported only on Ascend 950), and the V head dimension must belong to <code>{64, 72, 128, 256}</code>, satisfying the dimension matching constraints of the main API. <code>PA_NZ</code> additionally requires that D be divisible by 16, so D=72 is not supported.</li>
+                    <li>The Q/K head dimensions must each belong to <code>{64, 72, 128, 192, 256}</code>, and the V head dimension must belong to <code>{64, 72, 128, 256}</code>, satisfying the dimension matching constraints of the main API. <code>PA_NZ</code> additionally requires that D be divisible by 16, so D=72 is not supported.</li>
                 </ul>
             </td>
         </tr>
@@ -1593,6 +1630,8 @@ The tail block pool must be able to contain at least one 64-token window and pro
 
 #### Dropout parameter group
 
+<term>Ascend 950PR&950DT products</term>: Only the HIF8 (`quant_mode=0`) forward pass with non-paged KV supports dropout. In all other cases, keep `dropout_p` at `0` and omit `seed` and `offset`.
+
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
         <col style="width: 147px">
@@ -1621,12 +1660,7 @@ The tail block pool must be able to contain at least one 64-token window and pro
             </td>
             <td>Optional parameter</td>
             <td>None</td>
-            <td>
-                <ul>
-                    <li>Supported only on Ascend 950PR&950DT products with HIF8 quantization; passing it on other products or other quant modes is intercepted</li>
-                    <li>Paged KV cache (PA_BBND/PA_BNBD/PA_NZ) is not supported</li>
-                </ul>
-            </td>
+            <td rowspan="3">Only HIF8 (<code>quant_mode=0</code>) is supported. Paged KV (PA_BBND, PA_BNBD, PA_NZ) is unsupported.</td>
         </tr>
         <tr>
             <td>seed</td>
@@ -1639,12 +1673,6 @@ The tail block pool must be able to contain at least one 64-token window and pro
             </td>
             <td>Optional parameter; it must not be passed when dropout_p is 0</td>
             <td>None</td>
-            <td>
-                <ul>
-                    <li>Supported only on Ascend 950PR&950DT products with HIF8 quantization; passing it on other products or other quant modes is intercepted</li>
-                    <li>Paged KV cache (PA_BBND/PA_BNBD/PA_NZ) is not supported</li>
-                </ul>
-            </td>
         </tr>
         <tr>
             <td>offset</td>
@@ -1657,12 +1685,6 @@ The tail block pool must be able to contain at least one 64-token window and pro
             </td>
             <td>Optional parameter; it must not be passed when dropout_p is 0</td>
             <td>None</td>
-            <td>
-                <ul>
-                    <li>Supported only on Ascend 950PR&950DT products with HIF8 quantization; passing it on other products or other quant modes is intercepted</li>
-                    <li>Paged KV cache (PA_BBND/PA_BNBD/PA_NZ) is not supported</li>
-                </ul>
-            </td>
         </tr>
     </tbody>
 </table>
@@ -1783,7 +1805,7 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
 <!-- npu="960,950" id19 -->
 ### MXFP8 Examples
 
-<term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: The following examples use `quant_mode=1` and `D=D_v=128` and omit `sinks`.
+The following examples use `quant_mode=1` and `D=D_v=128` and omit `sinks`.
 
 - quant_flash_attn_metadata + quant_flash_attn joint call example (TND, non-PA use case)
 
@@ -1909,7 +1931,7 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
   seqused_kv = torch.tensor([KV_S, KV_S], dtype=torch.int32, device="npu")
 
   # attn_mask (causal, 2048*2048)
-  attn_mask = torch.tril(torch.ones(2048, 2048, dtype=torch.int8, device="npu"))
+  attn_mask = torch.triu(torch.ones(2048, 2048, dtype=torch.int8), diagonal=1).npu()
 
   metadata = cann_ops_transformer.ops.quant_flash_attn_metadata(
       Q_N,
@@ -2075,6 +2097,44 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
   assert torch.isfinite(attn_out.float()).all().item()
   ```
 <!-- end id19 -->
+
+<!-- npu="950" id40 -->
+### MXFP8 sliding window example
+
+<term>Ascend 950PR&950DT products</term>: This example uses `quant_mode=1` and `mask_mode=4`.
+
+For `Lq=3`, `Lkv=5` and `win_left=win_right=1`, the three query rows see keys `[1, 2, 3]`, `[2, 3, 4]` and `[3, 4]`. Q and K are zero, so the visible keys have equal weights. With `V[j] = j`, the expected outputs are `2.0`, `3.0` and `3.5`.
+
+```python
+import torch
+import torch_npu
+from cann_ops_transformer.ops import quant_flash_attn, quant_flash_attn_metadata
+
+torch_npu.npu.set_device(0)
+sq, skv, d = 3, 5, 128
+q = torch.zeros(sq, 1, d).to(torch.float8_e4m3fn).npu()
+k = torch.zeros(skv, 1, d).to(torch.float8_e4m3fn).npu()
+v = torch.arange(skv, dtype=torch.float32).view(skv, 1, 1).repeat(1, 1, d).to(torch.float8_e4m3fn).npu()
+q_descale = torch.ones(sq, 1, d // 64, 2).to(torch.float8_e8m0fnu).npu()
+k_descale = torch.ones(skv, 1, d // 64, 2).to(torch.float8_e8m0fnu).npu()
+v_descale = torch.ones((skv + 63) // 64, 1, d, 2).to(torch.float8_e8m0fnu).npu()
+attn_mask = torch.triu(torch.ones(2048, 2048, dtype=torch.int8), diagonal=1).npu()
+
+params = dict(
+    quant_mode=1, mask_mode=4, win_left=1, win_right=1,
+    cu_seqlens_q=torch.tensor([0, sq], dtype=torch.int32, device="npu"),
+    cu_seqlens_kv=torch.tensor([0, skv], dtype=torch.int32, device="npu"),
+    max_seqlen_q=sq, max_seqlen_kv=skv,
+    layout_q="TND", layout_q_descale="TND", layout_kv="TND", layout_out="TND",
+)
+metadata = quant_flash_attn_metadata(1, 1, d, **params)
+out, _ = quant_flash_attn(
+    q, k, v, q_descale, k_descale, v_descale,
+    metadata=metadata, attn_mask=attn_mask, **params,
+)
+torch.testing.assert_close(out[:, 0, 0].float().cpu(), torch.tensor([2.0, 3.0, 3.5]))
+```
+<!-- end id40 -->
 
 <!-- npu="A3,910b" id20 -->
 ### Atlas A2/A3 INT8 TND Example

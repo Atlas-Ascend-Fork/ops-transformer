@@ -62,7 +62,7 @@
   <term>Ascend 950PR&950DT系列产品</term>当前支持三类量化场景：
 
   - HIF8场景：Q/K/V 均采用 HIFLOAT8 per-tensor 量化，支持 dropout（计算公式与 dropmask 生成语义见下文“计算公式”）。
-  - MxFP8场景：Q/K/V 均采用 MXFP8 量化。支持在Paged Attention的decode/prefill场景下，将最后不足64个token的V保留为BFLOAT16高精尾块，通过三个新增尾块参数传入。
+  - MXFP8场景：Q、K、V均采用MXFP8量化（`quant_mode=1`）。prefill和decode均支持滑动窗口注意力（`mask_mode=4`）。在Paged Attention场景下，V末尾不足64个token的部分可保留为BFLOAT16高精尾块，通过`v_tail`、`block_table_tail`和`seqused_v_tail`传入。
   - FP8场景：Q/K 采用 FP8_E4M3 per-token-head 量化，V 采用 FP8_E4M3 per-head 量化。
 
   <!-- end id7 -->
@@ -109,7 +109,8 @@
   softmax\_lse = log{\sum e^{S-softmax\_max}} + softmax\_max
   $$
 
-  当 **dropout_p > 0** 时，在 Softmax 概率矩阵 $P$ 上按逻辑坐标 $(b, h, s_1, s_2)$ 应用 Inverted Dropout（仅 Ascend 950PR&950DT 系列产品且 `quant_mode` 为 HIF8、非分页 KV 的前向场景支持）：
+  <!-- npu="950" id41 -->
+  <term>Ascend 950PR&950DT系列产品</term>：仅HIF8（`quant_mode=0`）的非分页KV前向计算支持Dropout。当`dropout_p > 0`时，对Softmax概率矩阵$P$中逻辑坐标为$(b, h, s_1, s_2)$的元素应用Inverted Dropout。
 
   $$
   P'_{ij} = \frac{M_{ij}}{1-dropout\_p} \cdot P_{ij},\quad M_{ij}\in\{0,1\}
@@ -135,6 +136,8 @@
 
   - 每个 counter 经 Philox4x32-7 生成 4 个 uint32，按小端字节序拆为 16 个随机字节 $r_j \in [0,255]$，第 $j$ 个字节对应 $s_2 \bmod 16 = j$ 的位置。
   - 保留判定：$M_{ij}=1$ 当且仅当 $r_j \le \lfloor 255 \cdot (1-dropout\_p) \rfloor$，否则 $M_{ij}=0$（丢弃）。
+
+  <!-- end id41 -->
 
 > [!NOTE]
 >
@@ -233,10 +236,19 @@ cann_ops_transformer.ops.quant_flash_attn(
 | :--------------- | :-: | :---------------- |
 | `NO_MASK`        |  0  | 全计算模式（默认值）        |
 | `CAUSAL`         |  3  | Causal 模式         |
+| `SLIDING_WINDOW` |  4  | 右下对齐的滑动窗口 |
 
-> [!NOTE]
->
-> 当前版本仅支持 mask_mode = 0（`NO_MASK`）和 3（`CAUSAL`）。
+<!-- npu="950" id42 -->
+- <term>Ascend 950PR&950DT系列产品</term>：仅MXFP8（`quant_mode=1`）前向计算支持`mask_mode=4`，适用于prefill和decode。窗口范围的计算方法见[Mask参数组](#mask参数组)。
+<!-- end id42 -->
+
+<!-- npu="960" id43 -->
+- <term>Ascend 960DT系列产品</term>：不支持`mask_mode=4`。
+<!-- end id43 -->
+
+<!-- npu="A3,910b" id44 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：仅支持`mask_mode=0`和`mask_mode=3`，两种模式均不传入`attn_mask`。
+<!-- end id44 -->
 
 ## 基准信息说明
 
@@ -261,7 +273,7 @@ cann_ops_transformer.ops.quant_flash_attn(
 下表列出各产品支持范围的并集，取值须满足对应产品和量化模式的约束。
 
 <!-- npu="960,950" id27 -->
-<term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：MXFP8（`quant_mode=1`）支持的头维度组合`(D, D_v)`（对应`head_dim`和`head_dim_v`）及`sinks`的取值见[MXFP8规格差异](#mxfp8规格差异)。
+MXFP8（`quant_mode=1`）支持的头维度组合`(D, D_v)`（对应`head_dim`和`head_dim_v`）及`sinks`、`mask_mode`的取值见[MXFP8规格差异](#mxfp8规格差异)。
 <!-- end id27 -->
 
 ### quant_flash_attn_metadata
@@ -280,9 +292,9 @@ cann_ops_transformer.ops.quant_flash_attn(
 | max_seqlen_q     | int           | 可选    | 指定查询q序列的长度上限                                                                      | INT32  | -    | -      | -         |
 | max_seqlen_kv    | int           | 可选    | 指定键k和值v序列的长度上限                                                                    | INT32  | -    | -      | -         |
 | head_dim_v       | int           | 可选    | V的头维度`D_v`。默认值为`None`，表示与`head_dim`相同 | INT32  | -    | -      | -         |
-| mask_mode         | int/MaskMode  | 可选    | 掩码模式，支持传入枚举或对应 int 值，枚举定义见「mask_mode 枚举」。当前版本仅支持0/3                              | INT32  | -    | -      | -         |
-| win_left          | int           | 可选    | window左界限                                                                         | INT32  | -    | -      | -         |
-| win_right         | int           | 可选    | window右界限                                                                         | INT32  | -    | -      | -         |
+| mask_mode         | int/MaskMode  | 可选    | 掩码模式。可传入`MaskMode`枚举或对应的整数值`0`（默认）、`3`或`4`。取值限制见[mask_mode枚举](#mask_mode-枚举)。 | INT32  | -    | -      | -         |
+| win_left          | int           | 可选    | 左侧窗口距离，单位为token。默认值`-1`表示该侧无界。 | INT32  | -    | -      | -         |
+| win_right         | int           | 可选    | 右侧窗口距离，单位为token。默认值`-1`表示该侧无界。 | INT32  | -    | -      | -         |
 | layout_q          | string        | 可选    | 定义输入q张量的布局格式                                                                      | string | -    | -      | -         |
 | layout_q_descale | string        | 可选    | 定义输入q_descale张量的布局格式                                                             | string | -    | -      | -         |
 | layout_kv         | string        | 可选    | 定义输入k和v张量的布局格式                                                                    | string | -    | -      | -         |
@@ -307,15 +319,15 @@ cann_ops_transformer.ops.quant_flash_attn(
 | seqused_kv          | Tensor        | 可选    | 指定每Batch中实际使用的序列长度，截断冗余运算                            | int32                   | ND   | (B,)                                                                                                               | ×         |
 | p_scale             | Tensor        | 可选    | P的量化参数                                               | float32                 | ND   | (1,)                                                                                                               | ×         |
 | sinks                | Tensor        | 可选    | Attention Sink的可学习输入张量。省略或传入`None`表示不启用Attention Sink。各产品的支持情况见[约束说明](#约束说明) | float32                 | ND   | (Q_N,)                                                                                                            | ×         |
-| attn_mask           | Tensor        | 可选    | 掩码矩阵                                                 | int8                    | ND   | (2048, 2048)                                                                                                       | ×         |
+| attn_mask           | Tensor        | 可选    | 模式0或INT8量化场景不传。其他量化场景使用所支持的模式3或4时，必须传入INT8模板。 | int8                    | ND   | (2048, 2048)                                                                                                       | ×         |
 | metadata             | Tensor        | 可选    | `quant_flash_attn_metadata`生成的任务切分数据，传入后可优化调度        | int32                   | ND   | (2, max_schedule_size)                                                                                             | ×         |
 | v_tail               | Tensor        | 可选    | BFLOAT16高精V尾块；默认None，启用时与另外两个尾块参数一起传入                    | bfloat16                | ND   | 见「V高精尾块参数组」                                                                                                        | 见下文       |
 | block_table_tail     | Tensor        | 可选    | 高精尾块独立块表，索引v_tail的第0维；默认None                         | int32                   | ND   | (B, Bt)                                                                                                            | ×         |
 | seqused_v_tail       | Tensor        | 可选    | 每个batch的有效V尾块长度；默认None                               | int32                   | ND   | (B,)                                                                                                               | ×         |
 | softmax_scale       | float         | 可选    | 可显式设置缩放因子，覆盖默认计算                                     | float32                 | -    | -                                                                                                                  | -         |
-| mask_mode           | int/MaskMode  | 可选    | 掩码模式，支持传入枚举或对应 int 值，枚举定义见「mask_mode 枚举」。当前版本仅支持0/3 | int32                   | -    | -                                                                                                                  | -         |
-| win_left            | int           | 可选    | window左界限                                            | int32                   | -    | -                                                                                                                  | -         |
-| win_right           | int           | 可选    | window右界限                                            | int32                   | -    | -                                                                                                                  | -         |
+| mask_mode           | int/MaskMode  | 可选    | 掩码模式。可传入`MaskMode`枚举或对应的整数值`0`（默认）、`3`或`4`。取值限制见[mask_mode枚举](#mask_mode-枚举)。 | int32                   | -    | -                                                                                                                  | -         |
+| win_left            | int           | 可选    | 左侧窗口距离，单位为token。默认值`-1`表示该侧无界。 | int32                   | -    | -                                                                                                                  | -         |
+| win_right           | int           | 可选    | 右侧窗口距离，单位为token。默认值`-1`表示该侧无界。 | int32                   | -    | -                                                                                                                  | -         |
 | max_seqlen_q       | int           | 可选    | 指定查询q序列的长度上限，传入时必须大于等于0，-1表示未传入                  | int32                   | -    | -                                                                                                                  | -         |
 | max_seqlen_kv      | int           | 可选    | 指定键k和值v序列的长度上限，传入时必须大于等于0，-1表示未传入                  | int32                   | -    | -                                                                                                                  | -         |
 | layout_q            | string        | 可选    | 定义输入q张量的布局格式                                         | string                  | -    | -                                                                                                                  | -         |
@@ -323,7 +335,7 @@ cann_ops_transformer.ops.quant_flash_attn(
 | layout_kv           | string        | 可选    | 定义输入k和v张量的布局格式                                       | string                  | -    | -                                                                                                                  | -         |
 | layout_out          | string        | 可选    | 定义输出张量的布局格式                                          | string                  | -    | -                                                                                                                  | -         |
 | return_softmax_lse | bool          | 可选    | 是否需要获取softmax的LSE结果                                  | BOOL                    | -    | -                                                                                                                  | -         |
-| dropout_p          | float         | 可选    | dropout概率，取值范围[0, 1)，默认0表示不启用dropout。仅Ascend 950PR&950DT系列产品且quant_mode为HIF8时支持 | float32                 | -    | -                                                                                                                  | -         |
+| dropout_p          | float         | 可选    | Dropout概率，取值范围为`[0, 1)`。默认值`0`表示不启用Dropout。 | float32                 | -    | -                                                                                                                  | -         |
 | seed                | Tensor        | 可选    | dropout随机种子。仅dropout_p>0时传入，dtype须为uint64，shape为(1,) | uint64                  | ND   | (1,)                                                                                                               | ×         |
 | offset              | Tensor        | 可选    | dropout随机偏移。仅dropout_p>0时传入，dtype须为uint64，shape为(1,) | uint64                  | ND   | (1,)                                                                                                               | ×         |
 
@@ -378,11 +390,11 @@ cann_ops_transformer.ops.quant_flash_attn(
 <!-- end id28 -->
 
 <!-- npu="960" id29 -->
-- <term>Ascend 960DT系列产品</term>：仅支持`D=D_v`，取值为64、72、128或256，不支持`D=192`、`D_v=128`的组合。`head_dim_v`须为`None`或与`head_dim`相同。不支持Attention Sink，调用`quant_flash_attn`时须省略`sinks`或传入`None`。
+- <term>Ascend 960DT系列产品</term>：仅支持`D=D_v`，取值为64、72、128或256，不支持`D=192`、`D_v=128`的组合。`head_dim_v`须为`None`或与`head_dim`相同。不支持Attention Sink，调用`quant_flash_attn`时须省略`sinks`或传入`None`。不支持`mask_mode=4`。
 <!-- end id29 -->
 
 <!-- npu="950" id30 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持`D=D_v`且取值为64、72、128或256，也支持`D=192`、`D_v=128`的非对称组合。`sinks`为可选参数。
+- <term>Ascend 950PR&950DT系列产品</term>：支持`D=D_v`且取值为64、72、128或256，也支持`D=192`、`D_v=128`的非对称组合。`sinks`为可选参数。支持`mask_mode=4`。
 <!-- end id30 -->
 
 ### 版本配套要求
@@ -455,9 +467,12 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
 - <term>Ascend 950PR&950DT系列产品</term>：请遵循通用约束和所用量化模式对应的约束。
 <!-- end id35 -->
 
-<!-- npu="960,950" id23 -->
+<!-- npu="960,950" id50 -->
 各产品支持的量化模式见[功能说明](#功能说明)。MXFP8场景下的头维度组合和`sinks`的取值见[MXFP8规格差异](#mxfp8规格差异)。
 
+<!-- end id50 -->
+
+<!-- npu="960,950" id23 -->
 #### 公共参数组
 
 - MXFP8场景下，须在目标设备上调用`quant_flash_attn_metadata`生成`metadata`，且`is_grad_enabled`仅支持`False`（默认值）。不同产品的分核策略可能不同，不得跨产品复用`metadata`。
@@ -602,6 +617,9 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
 </tbody>
 </table>
 
+<!-- end id23 -->
+
+<!-- npu="960,950" id47 -->
 #### 全量化参数组
 
 quant_mode参数解释：
@@ -1213,14 +1231,14 @@ q/k/v/attn_out shape匹配关系表：<a name="qkv_attn_out_shape匹配关系表
     </tbody>
 </table>
 
+<!-- end id47 -->
+
+<!-- npu="960,950" id48 -->
 #### Mask参数组
 
-mask_mode参数解释：
+`quant_flash_attn_metadata`和`quant_flash_attn`的`mask_mode`、`win_left`、`win_right`必须一致。修改任一参数后，须重新生成`metadata`。仅`quant_flash_attn`接收`attn_mask`。
 
-<ul>
-    <li>mask_mode=0，NO_MASK，全计算模式（默认值）</li>
-    <li>mask_mode=3，CAUSAL，Causal模式</li>
-</ul>
+需要传入`attn_mask`时，请使用形状为`(2048, 2048)`的INT8掩码模板。严格上三角元素为1，主对角线及下三角元素为0。
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -1245,7 +1263,7 @@ mask_mode参数解释：
             <td>
                 <ul>
                     <li>data_type支持INT32</li>
-                    <li>支持输入为0/3</li>
+                    <li>取值为0、3或4，具体支持范围取决于产品和量化模式。</li>
                 </ul>
             </td>
             <td>
@@ -1254,11 +1272,11 @@ mask_mode参数解释：
             <td rowspan="3">
                 <ul>
                     <li>当mask_mode为0时，不支持传入attn_mask</li>
-                    <li>当mask_mode为3时，必须传入attn_mask矩阵</li>
-                    <li>win_left与win_right必须为-1</li>
+                    <li>当mask_mode为3或4时，必须传入attn_mask矩阵。</li>
+                    <li>当mask_mode为0或3时，win_left与win_right必须均为-1。</li>
                 </ul>
             </td>
-            <td rowspan="3">无</td>
+            <td rowspan="3">当<code>mask_mode=4</code>时，须设置<code>quant_mode=1</code>（MXFP8）。支持范围见<a href="#mxfp8规格差异">MXFP8规格差异</a>。</td>
         </tr>
         <tr>
             <td>attn_mask</td>
@@ -1277,18 +1295,34 @@ mask_mode参数解释：
             <td>
                 <ul>
                     <li>data_type支持INT32</li>
-                    <li>值需要 ≥ -1</li>
+                    <li>两侧独立取值，范围均为[-1, INT32_MAX]。</li>
                 </ul>
             </td>
             <td>
                 <ul>
-                    <li>可选属性，默认值为-1，表示无穷（极大值），当前版本需保持默认值</li>
+                    <li>可选属性，默认值为-1，表示该侧无界。</li>
                 </ul>
             </td>
         </tr>
     </tbody>
 </table>
 
+<!-- end id48 -->
+
+<!-- npu="950" id45 -->
+**滑动窗口（`mask_mode=4`）**
+
+<term>Ascend 950PR&950DT系列产品</term>：仅MXFP8（`quant_mode=1`）支持滑动窗口。模式3和模式4共用同一掩码模板。
+
+对每个batch，`Lq`和`Lkv`分别表示去除padding后Q和KV的有效序列长度。下标从0开始，Q的第`i`行对应的窗口中心为`c = i + Lkv - Lq`。对于满足`0 <= j < Lkv`的KV下标`j`，仅当以下两个条件同时成立时，Q的第`i`行才能关注该位置。
+
+- 左边界：`win_left == -1`或`j >= c - win_left`。
+- 右边界：`win_right == -1`或`j <= c + win_right`。
+
+窗口包含左右端点。某侧距离为`0`时，该侧边界为`c`。`(win_left, win_right)`取`(-1, 0)`时，窗口等价于右下对齐的因果掩码。取`(-1, -1)`时，所有有效KV均可见。窗口内没有有效KV时，该行注意力输出为0。
+<!-- end id45 -->
+
+<!-- npu="960,950" id46 -->
 #### SeqLengths参数组
 
 <table style="undefined;table-layout: fixed; width:1625px">
@@ -1424,6 +1458,9 @@ mask_mode参数解释：
 > 2. `layout_kv` 不为 `TND` 且不为 PA 场景时，若未传入 `seqused_kv`，使用 k/v 的物理序列长度 `KV_S` 作为每个 batch 的 `seqused_kv`，即 `seqused_kv[i] = KV_S`，用户需自行保证 `max(seqused_kv) <= max_seqlen_kv`。
 > 3. PA 场景下 `seqused_kv` 必须传入（见 <a href="#Paged Attention参数组">Paged Attention参数组</a>），不存在缺省取值，用户需自行保证 `max(seqused_kv) <= max_seqlen_kv`。
 
+<!-- end id46 -->
+
+<!-- npu="960,950" id49 -->
 #### Paged Attention参数组 <a name="Paged Attention参数组"></a>
 
 当block_table不为空时，开启Paged Attention。
@@ -1471,12 +1508,12 @@ mask_mode参数解释：
     </tbody>
 </table>
 
-<!-- end id23 -->
+<!-- end id49 -->
 
 <!-- npu="960,950" id32 -->
 #### V高精尾块参数组
 
-<term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：下表列出各产品支持的头维度取值的并集，实际取值须满足[MXFP8规格差异](#mxfp8规格差异)中的约束。
+下表列出各产品支持的头维度取值的并集，实际取值须满足[MXFP8规格差异](#mxfp8规格差异)中的约束。
 
 高精尾块仅支持`quant_mode=1`的Paged Attention场景，`layout_kv`支持`PA_BNBD`、`PA_BBND`和`PA_NZ`，可用于decode和prefill。`layout_q`、`layout_out`按MxFP8场景支持`TND`、`BNSD`或`BSND`（`layout_out`须与`layout_q`一致）；其他参数继续遵循主接口约束。
 
@@ -1514,7 +1551,7 @@ mask_mode参数解释：
             </td>
             <td rowspan="3">
                 <ul>
-                    <li><code>seqused_kv</code>、metadata生成所用的KV长度以及causal mask位置均使用包含尾块在内的总长度<code>L</code>，不能改成不含尾块的长度。metadata接口没有新增尾块参数。</li>
+                    <li><code>seqused_kv</code>、metadata生成所用的KV长度以及因果掩码或滑动窗口的位置均使用包含尾块在内的总长度<code>L</code>，不能改成不含尾块的长度。metadata接口没有新增尾块参数。</li>
                     <li>Q、K及其descale仍使用原量化路径；K cache必须覆盖全部有效token。V主体从原量化cache读取，最后<code>T</code>个token的V从<code>v_tail</code>读取，不使用<code>v_descale</code>反量化。<code>v</code>、<code>v_descale</code>仍为必选输入，保持主cache的形状要求。</li>
                     <li><code>v_tail</code>使用独立物理块池和<code>block_table_tail</code>，每个batch的尾块从其尾块逻辑位置0开始存放。不要把尾块在整条KV序列中的绝对位置作为尾块池内偏移；主<code>block_table</code>仍用于原KV cache。</li>
                     <li>三个Tensor应与Q/K/V位于同一NPU设备。</li>
@@ -1523,7 +1560,7 @@ mask_mode参数解释：
             <td rowspan="3">
                 <ul>
                     <li>仅支持quant_mode=1的Paged Attention场景。</li>
-                    <li>Q/K head dimension需分别属于<code>{64, 72, 128, 192, 256}</code>（其中<code>D=192</code>仅Ascend 950支持），V head dimension需分别属于<code>{64, 72, 128, 256}</code>，并满足主接口的维度匹配约束；<code>PA_NZ</code>另外要求D能被16整除，因此不支持D=72。</li>
+                    <li>Q/K head dimension需分别属于<code>{64, 72, 128, 192, 256}</code>，V head dimension需分别属于<code>{64, 72, 128, 256}</code>，并满足主接口的维度匹配约束；<code>PA_NZ</code>另外要求D能被16整除，因此不支持D=72。</li>
                 </ul>
             </td>
         </tr>
@@ -1636,6 +1673,8 @@ mask_mode参数解释：
 
 #### Dropout参数组
 
+<term>Ascend 950PR&950DT系列产品</term>：仅HIF8（`quant_mode=0`）的非分页KV前向计算支持Dropout。其他场景须将`dropout_p`设为`0`，且不传入`seed`和`offset`。
+
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
         <col style="width: 147px">
@@ -1664,12 +1703,7 @@ mask_mode参数解释：
             </td>
             <td>可选参数</td>
             <td>无</td>
-            <td>
-                <ul>
-                    <li>仅Ascend 950PR&950DT系列产品且quant_mode为HIF8时支持；其他产品或其他量化模式传入会拦截</li>
-                    <li>分页KV（PA_BBND/PA_BNBD/PA_NZ）场景不支持</li>
-                </ul>
-            </td>
+            <td rowspan="3">仅支持HIF8（<code>quant_mode=0</code>），不支持分页KV（PA_BBND、PA_BNBD、PA_NZ）。</td>
         </tr>
         <tr>
             <td>seed</td>
@@ -1682,12 +1716,6 @@ mask_mode参数解释：
             </td>
             <td>可选参数；dropout_p为0时不允许传入</td>
             <td>无</td>
-            <td>
-                <ul>
-                    <li>仅Ascend 950PR&950DT系列产品且quant_mode为HIF8时支持；其他产品或其他量化模式传入会拦截</li>
-                    <li>分页KV（PA_BBND/PA_BNBD/PA_NZ）场景不支持</li>
-                </ul>
-            </td>
         </tr>
         <tr>
             <td>offset</td>
@@ -1700,12 +1728,6 @@ mask_mode参数解释：
             </td>
             <td>可选参数；dropout_p为0时不允许传入</td>
             <td>无</td>
-            <td>
-                <ul>
-                    <li>仅Ascend 950PR&950DT系列产品且quant_mode为HIF8时支持；其他产品或其他量化模式传入会拦截</li>
-                    <li>分页KV（PA_BBND/PA_BNBD/PA_NZ）场景不支持</li>
-                </ul>
-            </td>
         </tr>
     </tbody>
 </table>
@@ -1828,7 +1850,7 @@ mask_mode参数解释：
 <!-- npu="960,950" id19 -->
 ### MXFP8示例
 
-<term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：以下示例均使用`quant_mode=1`，`D=D_v=128`，不传入`sinks`。
+以下示例均使用`quant_mode=1`，`D=D_v=128`，不传入`sinks`。
 
 - quant_flash_attn_metadata + quant_flash_attn联合调用示例（TND，非PA场景）
 
@@ -1954,7 +1976,7 @@ mask_mode参数解释：
   seqused_kv = torch.tensor([KV_S, KV_S], dtype=torch.int32, device="npu")
 
   # attn_mask (causal, 2048*2048)
-  attn_mask = torch.tril(torch.ones(2048, 2048, dtype=torch.int8, device="npu"))
+  attn_mask = torch.triu(torch.ones(2048, 2048, dtype=torch.int8), diagonal=1).npu()
 
   metadata = cann_ops_transformer.ops.quant_flash_attn_metadata(
       Q_N,
@@ -2121,6 +2143,44 @@ mask_mode参数解释：
   ```
 
 <!-- end id19 -->
+
+<!-- npu="950" id40 -->
+### MXFP8滑动窗口示例
+
+<term>Ascend 950PR&950DT系列产品</term>：本示例使用`quant_mode=1`和`mask_mode=4`。
+
+取`Lq=3`、`Lkv=5`、`win_left=win_right=1`，三行Q分别能看到下标为`[1, 2, 3]`、`[2, 3, 4]`和`[3, 4]`的KV。Q和K均为0，每行内可见的KV权重相等。令`V[j] = j`，三行输出的期望值分别为`2.0`、`3.0`和`3.5`。
+
+```python
+import torch
+import torch_npu
+from cann_ops_transformer.ops import quant_flash_attn, quant_flash_attn_metadata
+
+torch_npu.npu.set_device(0)
+sq, skv, d = 3, 5, 128
+q = torch.zeros(sq, 1, d).to(torch.float8_e4m3fn).npu()
+k = torch.zeros(skv, 1, d).to(torch.float8_e4m3fn).npu()
+v = torch.arange(skv, dtype=torch.float32).view(skv, 1, 1).repeat(1, 1, d).to(torch.float8_e4m3fn).npu()
+q_descale = torch.ones(sq, 1, d // 64, 2).to(torch.float8_e8m0fnu).npu()
+k_descale = torch.ones(skv, 1, d // 64, 2).to(torch.float8_e8m0fnu).npu()
+v_descale = torch.ones((skv + 63) // 64, 1, d, 2).to(torch.float8_e8m0fnu).npu()
+attn_mask = torch.triu(torch.ones(2048, 2048, dtype=torch.int8), diagonal=1).npu()
+
+params = dict(
+    quant_mode=1, mask_mode=4, win_left=1, win_right=1,
+    cu_seqlens_q=torch.tensor([0, sq], dtype=torch.int32, device="npu"),
+    cu_seqlens_kv=torch.tensor([0, skv], dtype=torch.int32, device="npu"),
+    max_seqlen_q=sq, max_seqlen_kv=skv,
+    layout_q="TND", layout_q_descale="TND", layout_kv="TND", layout_out="TND",
+)
+metadata = quant_flash_attn_metadata(1, 1, d, **params)
+out, _ = quant_flash_attn(
+    q, k, v, q_descale, k_descale, v_descale,
+    metadata=metadata, attn_mask=attn_mask, **params,
+)
+torch.testing.assert_close(out[:, 0, 0].float().cpu(), torch.tensor([2.0, 3.0, 3.5]))
+```
+<!-- end id40 -->
 
 <!-- npu="A3,910b" id20 -->
 ### Atlas A2/A3 INT8 TND 示例
