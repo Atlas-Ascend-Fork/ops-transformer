@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                     |  Supported   |
 | :----------------------------------------------------------- |:-------:|
+| <term>Ascend 960DT products</term>                             |    √    |
 | <term>Ascend 950DT products</term>                             |    √    |
 | <term>Atlas A3 products</term>       |    √    |
 | <term>Atlas A2 products</term> |    √    |
@@ -73,6 +74,7 @@ Here, $emax$ indicates the exponent value corresponding to the largest normal nu
 
 - <term>Atlas A2 products</term>: This operator must be used together with `MoeDistributeCombineV2`.
 - <term>Atlas A3 products</term> and <term>Ascend 950DT products</term>: This operator must be used together with `MoeDistributeCombineV2` or `MoeDistributeCombineAddRmsNorm`.
+- <term>Ascend 960DT products</term>: This operator must be used together with `MoeDistributeCombineV2` or `MoeDistributeCombineAddRmsNorm`.
 
 > Note: MoeDistributeCombineV2 and MoeDistributeCombineAddRmsNorm are collectively referred to as the CombineV2 series operators in the following text.
 
@@ -341,6 +343,15 @@ For details, see the following parameter description.
     * You can pass a valid tensor or a null pointer to `expertScalesOptional`. When a valid tensor is passed, the expertScales expert weight function is enabled. The valid tensor is a 2D tensor with shape (BS, K). When a null pointer is passed, the expertScales expert weight function is disabled. Empty tensors are not supported.
     * When the expertScales expert weight function is enabled, the `expandScalesOut` output is valid. When the function is disabled, this output is invalid.
 
+* <term>Ascend 960DT products</term>:
+    * Only the EP domain is supported and there is no TP domain. The `groupTp`, `tpWorldSize`, and `tpRankId` attributes are not supported, and the `tpRecvCounts` output has no valid content.
+    * `commAlg` supports "", "fullmesh_v1", and "fullmesh_v2". "" is the default. When the communication window meets the capacity requirement of `fullmesh_v2`, `fullmesh_v2` is selected. Otherwise, `fullmesh_v1` is selected.
+    * `epWorldSize` is in the range [2, 1024], `moeExpertNum` is in the range (0, 2048], `sharedExpertNum` is in the range [0, 4], `sharedExpertRankNum` is in the range [0, `epWorldSize`), and only 0 is supported for `expertShardType`.
+    * The shape of `epRecvCountsOut` is (`epWorldSize` * `localExpertNum`,). `expandScalesOut` has valid output when the expertScales expert weight function is enabled.
+    * `quantMode` supports 0 (non-quantization), 1 (static quantization), 2 (per-token dynamic quantization), 3 (per-group dynamic quantization), 4 (MX_QUANT), and 5 (MX_QUANT_CLIP).
+    * `H` is in the range [1024, 8192], `BS` is in the range (0, 1024], and 0 < `localExpertNum` * `epWorldSize` ≤ 4096 must be satisfied.
+    * `elasticInfoOptional` and `performanceInfoOptional` are not supported in the current version. Pass null pointers.
+
 ## Constraints
 
 - The `MoeDistributeDispatchV2` operator must be used together with the `CombineV2` series operators. For details, see the invocation example.
@@ -357,6 +368,7 @@ For details, see the following parameter description.
         - For MoE experts, if `globalBs` is 0, `A` >= `BS` *`epWorldSize`* min(`localExpertNum`, `K`) must be satisfied; if `globalBs` is not 0, `A` >= `globalBs` * min(`localExpertNum`, `K`) must be satisfied.
     - `K`: Number of selected topK experts. The value range is 0 < `K` ≤ 16, and 0 < `K` ≤ `moeExpertNum` + `zeroExpertNum` + `copyExpertNum` + `constExpertNum`. See the product-specific constraints below.
         - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 12.
+        - On <term>Ascend 960DT products</term>, Dispatch supports 0 < K ≤ 32 when `commAlg` is `"fullmesh_v2"` or is an empty string and the communication window meets the `fullmesh_v2` capacity requirement. If an empty `commAlg` falls back to `"fullmesh_v1"`, K remains limited to 0 < K ≤ 16. The limits on expert count and communication window size still apply.
         - K: <term>Ascend 950PR&950DT products</term>: The ordinary fullmesh_v2 path (`commAlg` is "fullmesh_v2", non-hierarchical and non-RoCE) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16. For K > 16, `commAlg` must remain "fullmesh_v2", the paired Combine operator must use the default empty `commAlg` (ordinary MTE path), and AddRmsNorm fusion must not be used for the paired Combine.
     - `localExpertNum`: Number of experts on the current device.
         - For a shared expert device, `localExpertNum` = 1
@@ -373,6 +385,7 @@ For details, see the following parameter description.
     - TP domain communication is not supported currently.
 
 - Communication mode constraints:
+    - <term>Ascend 960DT products</term>: Only UB Memory communication is supported.
     - <term>Ascend 950DT products</term>: UB Memory is used by default. Setting `commAlg="hierarchy"` selects the A5 RoCE path, which uses UB Memory within each UB domain and RoCE between domains. This path is different from `hierarchy` on Atlas A3.
         - Topology: The EP communication domain must contain multiple UB domains of equal size. Ranks must be numbered consecutively within each UB domain, and ranks with the same local rank number in different domains must have RoCE connectivity. A single UB domain is not supported, and this path does not fall back to UB Memory.
         - `globalBs`: If `BS` differs across ranks, pass the same non-zero capacity, `globalBs = epWorldSize * maxBS`, to both Dispatch and Combine on all ranks. `maxBS` must be at least the largest `BS` across all ranks and must not exceed 512.

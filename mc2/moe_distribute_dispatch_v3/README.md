@@ -4,6 +4,7 @@
 
 | 产品                                                         |  是否支持   |
 | :----------------------------------------------------------- |:-------:|
+| <term>Ascend 960DT系列产品</term>                             |    √    |
 | <term>Ascend 950DT系列产品</term>                             |    √    |
 | <term>Atlas A3系列产品</term>       |    √    |
 | <term>Atlas A2系列产品</term> |    ×    |
@@ -37,6 +38,7 @@ $$
 其中，$emax$表示该类型最大正规数对应的指数部分的值。
 
 - <term>Atlas A3系列产品</term>  ：该算子必须与`MoeDistributeCombineV3`一起使用。
+- <term>Ascend 960DT系列产品</term>：该算子必须与`MoeDistributeCombineV3`一起使用。
 
 相较于`MoeDistributeDispatchV2`算子，该算子变更如下：
 
@@ -301,6 +303,7 @@ $$
         - 对于共享专家，要满足`A` = `BS` *`ep_world_size`* `shared_expert_num` / `shared_expert_rank_num`。
         - 对于MoE专家，当`global_bs`为0时，要满足`A` >= `BS` *`ep_world_size`* min(`local_expert_num`, `K`)；当`global_bs`非0时，要满足`A` >= `global_bs` * min(`local_expert_num`, `K`)。
     - `K`：表示选取topK个专家，取值范围为0 < `K` ≤ 16同时满足0 < `K` ≤ `moe_expert_num` + `zero_expert_num` + `copy_expert_num` + `const_expert_num`。
+        - 在<term>Ascend 960DT系列产品</term>上，当`comm_alg`为`"fullmesh_v2"`，或为空字符串且通信窗口满足`fullmesh_v2`容量要求时，Dispatch支持0 < K ≤ 32；当空字符串回退到`"fullmesh_v1"`时，K仍为0 < K ≤ 16。K仍受专家总数和通信窗口容量限制。
     - `local_expert_num`：表示本卡专家数量。
         - 对于共享专家卡，`local_expert_num` = 1
         - 对于MoE专家卡，`local_expert_num` = `moe_expert_num` / (`ep_world_size` - `shared_expert_rank_num`)，`local_expert_num` > 1时，不支持TP域通信。
@@ -316,7 +319,16 @@ $$
     - 当前不支持TP域通信。
 
 - 通信方式约束：
+    - <term>Ascend 960DT系列产品</term>：仅支持UB Memory通信。
     - <term>Ascend 950DT系列产品</term>：仅支持UB Memory通信。
+
+- <term>Ascend 960DT系列产品</term>：
+    - 仅支持EP域，无TP域，`tp_world_size`和`tp_rank_id`为预留参数，当前版本不支持TP域通信。
+    - `comm_alg`支持""、"fullmesh_v1"、"fullmesh_v2"。""为默认值，通信窗口满足`fullmesh_v2`容量要求时选择`fullmesh_v2`，否则选择`fullmesh_v1`。
+    - `ep_world_size`取值范围[2, 1024]，`moe_expert_num`取值范围(0, 2048]，`shared_expert_num`取值范围[0, 4]，`shared_expert_rank_num`取值范围[0, `ep_world_size`)，`expert_shard_type`仅支持0。
+    - `ep_recv_count_out`的shape为(`ep_world_size` * `local_expert_num`,)，`ccl_buffer_size`需使用get_low_latency_ccl_buffer_size接口获取。
+    - `H`取值范围[1024, 8192]，`BS`取值范围[1, 1024]。`quant_mode`沿用接口支持的0、1、2、3、4、5取值。
+    - `elastic_info_optional`和`performance_info_optional`当前版本不支持，传空指针即可。
 
 - <term>Atlas A3系列产品</term>  ：
     - 该场景下单卡包含双DIE（简称为“晶粒”或“裸片”），因此参数说明里的“本卡”均表示单DIE。

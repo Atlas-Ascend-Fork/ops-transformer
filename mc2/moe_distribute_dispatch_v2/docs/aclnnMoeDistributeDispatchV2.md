@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id40 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id40 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -96,6 +99,9 @@
 <!-- npu="910b" id7 -->
 - <term>Atlas A2系列产品</term>：该接口必须与`aclnnMoeDistributeCombineV2`配套使用。
 <!-- end id7 -->
+<!-- npu="960" id41 -->
+- <term>Ascend 960DT系列产品</term>：该接口必须与`aclnnMoeDistributeCombineV2`或`aclnnMoeDistributeCombineAddRmsNorm`配套使用。
+<!-- end id41 -->
 <!-- npu="950,A3" id8 -->
 - <term>Atlas A3系列产品</term>、Ascend 950DT系列产品：该接口必须与`aclnnMoeDistributeCombineV2`或`aclnnMoeDistributeCombineAddRmsNorm`配套使用。
 
@@ -498,6 +504,16 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
         - `quantMode`支持0（非量化）、2（动态量化）。
 
     <!-- end id10 -->
+    <!-- npu="960" id42 -->
+    - <term>Ascend 960DT系列产品</term>：
+        - 仅支持EP域，无TP域，`groupTp`、`tpWorldSize`、`tpRankId`为预留参数，当前版本不支持TP域通信。
+        - `commAlg`支持""、"fullmesh_v1"、"fullmesh_v2"。""为默认值，通信窗口满足`fullmesh_v2`容量要求时选择`fullmesh_v2`，否则选择`fullmesh_v1`。
+        - `xActiveMaskOptional`支持1D或2D Tensor，`expertScalesOptional`可传有效Tensor或空指针，Tensor的shape均为(BS, K)。
+        - `epWorldSize`取值范围[2, 1024]，`moeExpertNum`取值范围(0, 2048]，`sharedExpertNum`取值范围[0, 4]，`sharedExpertRankNum`取值范围[0, `epWorldSize`)，`expertShardType`仅支持0。
+        - `epRecvCountsOut`的shape为(`epWorldSize` * `localExpertNum`,)，`expandScalesOut`在启用expertScales专家权重功能时有效。
+        - `quantMode`支持0、1、2、3、4、5。`H`取值范围[1024, 8192]，`BS`取值范围(0, 1024]，且0 < `localExpertNum` * `epWorldSize` ≤ 4096。
+        - `elasticInfoOptional`和`performanceInfoOptional`当前版本不支持，传空指针即可。
+    <!-- end id42 -->
     <!-- npu="950" id11 -->
     - <term>Ascend 950DT系列产品</term>：
         - `dynamicScalesOut`quantMode取值为2、3、4、5时有输出；quantMode取值为0且<code>x</code>的数据类型为<code>HIFLOAT8</code>、`FLOAT8_E5M2`、`FLOAT8_E4M3FN`、`FLOAT4_E2M1`、`FLOAT4_E1M2`时也有输出。
@@ -642,6 +658,9 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
   <!-- npu="A3" id34 -->
   - K：<term>Atlas A3系列产品</term>：当commAlg为"fullmesh_v2"时，取值范围为0 < K ≤ 12。
   <!-- end id34 -->
+  <!-- npu="960" id36 -->
+  - 在<term>Ascend 960DT系列产品</term>上，当`commAlg`为`"fullmesh_v2"`，或为空字符串且通信窗口满足`fullmesh_v2`容量要求时，Dispatch支持0 < K ≤ 32；当空字符串回退到`"fullmesh_v1"`时，K仍为0 < K ≤ 16。K仍受专家总数和通信窗口容量限制。
+  <!-- end id36 -->
   <!-- npu="950" id35 -->
   - K：<term>Ascend 950DT系列产品</term>：普通fullmesh_v2路径（commAlg为"fullmesh_v2"，非分层且非RoCE）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，须保持commAlg为"fullmesh_v2"，配套Combine接口使用默认空commAlg（普通MTE路径），且不支持与AddRmsNorm融合Combine配套。
   <!-- end id35 -->
@@ -766,6 +785,9 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
 
 - **通信方式约束**：
 
+  <!-- npu="960" id43 -->
+  - <term>Ascend 960DT系列产品</term>：仅支持UB Memory通信。
+  <!-- end id43 -->
   <!-- npu="950" id22 -->
   - <term>Ascend 950DT系列产品</term>：仅支持UB Memory通信。
 

@@ -4,6 +4,7 @@
 
 | 产品                                                         |  是否支持   |
 | :----------------------------------------------------------- |:-------:|
+| <term>Ascend 960DT系列产品</term>                             |    √    |
 | <term>Ascend 950DT系列产品</term>                             |    √    |
 | <term>Atlas A3系列产品</term>       |    √    |
 | <term>Atlas A2系列产品</term> |    √    |
@@ -71,6 +72,7 @@ $$
 
 - <term>Atlas A2系列产品</term>：该算子必须与`MoeDistributeCombineV2`配套使用。
 - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：该算子必须与`MoeDistributeCombineV2`或`MoeDistributeCombineAddRmsNorm`配套使用。
+- <term>Ascend 960DT系列产品</term>：该算子必须与`MoeDistributeCombineV2`或`MoeDistributeCombineAddRmsNorm`配套使用。
 
 > 说明：MoeDistributeCombineV2、MoeDistributeCombineAddRmsNorm算子在后续文档中统称为CombineV2系列算子。
 
@@ -339,6 +341,15 @@ $$
     * `expertScalesOptional`可传有效Tensor或空指针。传有效Tensor时使能expertScales专家权重功能，有效Tensor为2D Tensor，shape为(BS, K)；传空指针时不使能expertScales专家权重功能。不支持空Tensor。
     * 使能expertScales专家权重功能时，`expandScalesOut`输出有效；不使能时，该输出无效。
 
+* <term>Ascend 960DT系列产品</term>：
+    * 仅支持EP域，无TP域，不支持`groupTp`、`tpWorldSize`、`tpRankId`属性，且`tpRecvCounts`输出无有效内容。
+    * `commAlg`支持""、"fullmesh_v1"、"fullmesh_v2"。""为默认值，通信窗口满足`fullmesh_v2`容量要求时选择`fullmesh_v2`，否则选择`fullmesh_v1`。
+    * `epWorldSize`取值范围[2, 1024]，`moeExpertNum`取值范围(0, 2048]，`sharedExpertNum`取值范围[0, 4]，`sharedExpertRankNum`取值范围[0, `epWorldSize`)，`expertShardType`仅支持0。
+    * `epRecvCountsOut`的shape为(`epWorldSize` * `localExpertNum`,)，`expandScalesOut`在启用expertScales专家权重功能时有效。
+    * `quantMode`支持0（非量化）、1（静态量化）、2（pertoken动态量化）、3（pergroup动态量化）、4（MX_QUANT）、5（MX_QUANT_CLIP）。
+    * `H`取值范围[1024, 8192]，`BS`取值范围(0, 1024]，`localExpertNum`需满足0 < `localExpertNum` * `epWorldSize` ≤ 4096。
+    * `elasticInfoOptional`和`performanceInfoOptional`当前版本不支持，传空指针即可。
+
 ## 约束说明
 
 - `MoeDistributeDispatchV2`与`CombineV2`系列算子必须配套使用，具体参考调用示例。
@@ -355,6 +366,7 @@ $$
         - 对于MoE专家，当`globalBs`为0时，要满足`A` >= `BS` *`epWorldSize`* min(`localExpertNum`, `K`)；当`globalBs`非0时，要满足`A` >= `globalBs` * min(`localExpertNum`, `K`)。
     - `K`：表示选取topK个专家，取值范围为0 < `K` ≤ 16，且0 < `K` ≤ `moeExpertNum` + `zeroExpertNum` + `copyExpertNum` + `constExpertNum`。具体产品差异见下方说明。
         - K：<term>Atlas A3系列产品</term>：当commAlg为"fullmesh_v2"时，取值范围为0 < K ≤ 12。
+        - 在<term>Ascend 960DT系列产品</term>上，当`commAlg`为`"fullmesh_v2"`，或为空字符串且通信窗口满足`fullmesh_v2`容量要求时，Dispatch支持0 < K ≤ 32；当空字符串回退到`"fullmesh_v1"`时，K仍为0 < K ≤ 16。K仍受专家总数和通信窗口容量限制。
         - K：<term>Ascend 950DT系列产品</term>：普通fullmesh_v2路径（commAlg为"fullmesh_v2"，非分层且非RoCE）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，须保持commAlg为"fullmesh_v2"，配套Combine接口使用默认空commAlg（普通MTE路径），且不支持与AddRmsNorm融合Combine配套。
     - `localExpertNum`：表示本卡专家数量。
         - 对于共享专家卡，`localExpertNum` = 1
@@ -371,6 +383,7 @@ $$
     - 当前不支持TP域通信。
 
 - 通信方式约束：
+    - <term>Ascend 960DT系列产品</term>：仅支持UB Memory通信。
     - <term>Ascend 950DT系列产品</term>：默认支持 UB Memory。设置 `commAlg="hierarchy"` 时走 A5 RoCE 路径，域内使用 UB Memory，域间使用 RoCE，与 Atlas A3 的 `hierarchy` 路径不同。
         - 拓扑：EP 通信域必须包含多个等规模 UB 域，各域内 rank 连续编号，跨域相同局部 rank 之间必须有可用的 RoCE 链路。只包含一个 UB 域时不支持此路径，不会自动回退到 UB Memory。
         - `globalBs`：各 rank 的 `BS` 不一致时，Dispatch 和 Combine 均需配置相同的非零容量 `globalBs = epWorldSize * maxBS`。`maxBS` 须覆盖所有 rank 的 `BS`，且不超过 512。

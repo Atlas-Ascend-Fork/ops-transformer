@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id40 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id40 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -98,6 +101,9 @@
 <!-- npu="910b" id7 -->
 - <term>Atlas A2 products</term>: This API must be used together with `aclnnMoeDistributeCombineV2`.
 <!-- end id7 -->
+<!-- npu="960" id41 -->
+- <term>Ascend 960DT products</term>: This API must be used together with `aclnnMoeDistributeCombineV2` or `aclnnMoeDistributeCombineAddRmsNorm`.
+<!-- end id41 -->
 <!-- npu="950,A3" id8 -->
 - <term>Atlas A3 products</term>, Ascend 950PR&950DT products: This API must be used together with `aclnnMoeDistributeCombineV2` or `aclnnMoeDistributeCombineAddRmsNorm`.
 
@@ -497,6 +503,16 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
         - `quantMode` supports 0 (non-quantized) and 2 (dynamic quantization).
 
     <!-- end id10 -->
+    <!-- npu="960" id42 -->
+    - <term>Ascend 960DT products</term>:
+        - Only the EP domain is supported. `groupTp`, `tpWorldSize`, and `tpRankId` are reserved parameters, and TP domain communication is not supported in the current version.
+        - `commAlg` supports "", "fullmesh_v1", and "fullmesh_v2". "" is the default. When the communication window meets the capacity requirement of `fullmesh_v2`, `fullmesh_v2` is selected. Otherwise, `fullmesh_v1` is selected.
+        - `xActiveMaskOptional` supports a 1D or 2D tensor. `expertScalesOptional` can be a valid tensor or a null pointer. The tensor shape is (BS, K).
+        - `epWorldSize` is in the range [2, 1024], `moeExpertNum` is in the range (0, 2048], `sharedExpertNum` is in the range [0, 4], `sharedExpertRankNum` is in the range [0, `epWorldSize`), and only 0 is supported for `expertShardType`.
+        - The shape of `epRecvCountsOut` is (`epWorldSize` * `localExpertNum`,). `expandScalesOut` has valid output when the expertScales expert weight function is enabled.
+        - `quantMode` supports 0, 1, 2, 3, 4, and 5. `H` is in the range [1024, 8192], `BS` is in the range (0, 1024], and 0 < `localExpertNum` * `epWorldSize` ≤ 4096 must be satisfied.
+        - `elasticInfoOptional` and `performanceInfoOptional` are not supported in the current version. Pass null pointers.
+    <!-- end id42 -->
     <!-- npu="950" id11 -->
     - <term>Ascend 950PR&950DT products</term>:
         - `dynamicScalesOut` has an output when quantMode is 2, 3, 4, or 5. It also has an output when quantMode is 0 and the data type of `x` is `HIFLOAT8`, `FLOAT8_E5M2`, `FLOAT8_E4M3FN`, `FLOAT4_E2M1`, or `FLOAT4_E1M2`.
@@ -641,6 +657,9 @@ aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../
   <!-- npu="A3" id27 -->
   - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 12.
   <!-- end id27 -->
+  <!-- npu="960" id29 -->
+  - On <term>Ascend 960DT products</term>, Dispatch supports 0 < K ≤ 32 when `commAlg` is `"fullmesh_v2"` or is an empty string and the communication window meets the `fullmesh_v2` capacity requirement. If an empty `commAlg` falls back to `"fullmesh_v1"`, K remains limited to 0 < K ≤ 16. The limits on expert count and communication window size still apply.
+  <!-- end id29 -->
   <!-- npu="950" id28 -->
   - K: <term>Ascend 950PR&950DT products</term>: The ordinary fullmesh_v2 path (`commAlg` is "fullmesh_v2", non-hierarchical and non-RoCE) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16. For K > 16, the paired Combine operator must not use AddRmsNorm fusion.
   <!-- end id28 -->
@@ -740,6 +759,9 @@ aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../
 
 - **Communication mode constraints**:
 
+  <!-- npu="960" id43 -->
+  - <term>Ascend 960DT products</term>: Only UB Memory communication is supported.
+  <!-- end id43 -->
   <!-- npu="950" id22 -->
   - <term>Ascend 950PR&950DT products</term>: Only UB Memory communication is supported.
 

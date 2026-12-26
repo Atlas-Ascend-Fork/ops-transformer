@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                      |  Supported   |
 | :----------------------------------------------------------- |:-------:|
+| <term>Ascend 960DT products</term>                           |    √    |
 | <term>Ascend 950DT products</term>                           |    √    |
 | <term>Atlas A3 products</term>                               |    √    |
 | <term>Atlas A2 products</term>                               |    ×    |
@@ -39,6 +40,7 @@ $$
 Here, $emax$ indicates the value of the exponent part corresponding to the maximum normal number of the type.
 
 - <term>Atlas A3 products</term>: This operator must be used together with `MoeDistributeCombineV3`.
+- <term>Ascend 960DT products</term>: This operator must be used together with `MoeDistributeCombineV3`.
 
 Compared with the `MoeDistributeDispatchV2` operator, this operator has the following changes:
 
@@ -303,6 +305,7 @@ For details, see the following parameter descriptions.
         - For shared experts, `A` = `BS` *`ep_world_size`* `shared_expert_num` / `shared_expert_rank_num` must be satisfied.
         - For MoE experts, when `global_bs` is 0, `A` >= `BS` *`ep_world_size`* min(`local_expert_num`, `K`) must be satisfied; when `global_bs` is not 0, `A` >= `global_bs` * min(`local_expert_num`, `K`) must be satisfied.
     - `K`: Indicates the selection of topK experts. The value range is 0 < `K` ≤ 16, and 0 < `K` ≤ `moe_expert_num` + `zero_expert_num` + `copy_expert_num` + `const_expert_num` must also be satisfied.
+        - On <term>Ascend 960DT products</term>, Dispatch supports 0 < K ≤ 32 when `comm_alg` is `"fullmesh_v2"` or is an empty string and the communication window meets the `fullmesh_v2` capacity requirement. If an empty `comm_alg` falls back to `"fullmesh_v1"`, K remains limited to 0 < K ≤ 16. The limits on expert count and communication window size still apply.
     - `local_expert_num`: Indicates the number of experts on the current card.
         - For shared expert cards, `local_expert_num` = 1
         - For MoE expert cards, `local_expert_num` = `moe_expert_num` / (`ep_world_size` - `shared_expert_rank_num`). When `local_expert_num` > 1, TP domain communication is not supported.
@@ -318,7 +321,16 @@ For details, see the following parameter descriptions.
     - TP domain communication is currently not supported.
 
 - Communication mode constraints:
+    - <term>Ascend 960DT products</term>: Only UB Memory communication is supported.
     - <term>Ascend 950DT products</term>: Only UB Memory communication is supported.
+
+- <term>Ascend 960DT products</term>:
+    - Only the EP domain is supported. `tp_world_size` and `tp_rank_id` are reserved parameters, and TP domain communication is not supported in the current version.
+    - `comm_alg` supports "", "fullmesh_v1", and "fullmesh_v2". "" is the default. When the communication window meets the capacity requirement of `fullmesh_v2`, `fullmesh_v2` is selected. Otherwise, `fullmesh_v1` is selected.
+    - `ep_world_size` is in the range [2, 1024], `moe_expert_num` is in the range (0, 2048], `shared_expert_num` is in the range [0, 4], `shared_expert_rank_num` is in the range [0, `ep_world_size`), and only 0 is supported for `expert_shard_type`.
+    - The shape of `ep_recv_count_out` is (`ep_world_size` * `local_expert_num`,). Obtain `ccl_buffer_size` through the get_low_latency_ccl_buffer_size API.
+    - `H` is in the range [1024, 8192], `BS` is in the range [1, 1024]. `quant_mode` uses the interface-supported values 0, 1, 2, 3, 4, and 5.
+    - `elastic_info_optional` and `performance_info_optional` are not supported in the current version. Pass null pointers.
 
 - <term>Atlas A3 products</term>:
     - In this scenario, a single card contains dual dies (referred to as "grains" or "bare dies" for short). Therefore, "the current card" in the parameter descriptions refers to a single die.
