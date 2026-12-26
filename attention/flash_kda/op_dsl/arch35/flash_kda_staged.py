@@ -245,11 +245,15 @@ def _stage1_constants_for(
 ) -> _Stage1Constants:
     device_type, device_index = _resolved_device_key(ref)
     key = (device_type, device_index, identity_dtype)
-    cached = _STAGE1_CONSTANTS_CACHE.get(key)
-    if cached is not None:
-        return cached
+    # 在当前图中录制 eye，避免复用静态编译捕图时创建的单位阵。
+    capturing = device_type in {"npu", "privateuseone"} and torch.npu.is_current_stream_capturing()
+    if not capturing:
+        cached = _STAGE1_CONSTANTS_CACHE.get(key)
+        if cached is not None:
+            return cached
     constants = _Stage1Constants(identity16=torch.eye(NEUMANN_BLOCK_SIZE, dtype=identity_dtype, device=ref.device).contiguous())
-    _STAGE1_CONSTANTS_CACHE[key] = constants
+    if not capturing:
+        _STAGE1_CONSTANTS_CACHE[key] = constants
     return constants
 
 
