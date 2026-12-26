@@ -147,13 +147,14 @@ jobs:
           # 观察期：周更镜像里的 host tiling 与新编 kernel 版本尚未对齐，ST 失败只报告
           # 不拦截；待 host/kernel 版本一致后删除该变量，恢复“失败即失败”。
           CI_ONLINE_MODE: "1"
-          # 单条用例上限 10 分钟；全表总预算上限 25 分钟（脚本内按此收尾），
-          # step 超时 30 分钟，留 5 分钟给汇总和复现命令。
-          ST_CASE_TIMEOUT: "600"
+          # 单表不设独立超时，可一直运行到总预算耗尽；总预算 25 分钟从本 step 开始计时，
+          # 包含 pip/MindSpeed/ttk/依赖安装等准备时间（准备越久，用例可用时间越短），
+          # step 超时 30 分钟，留出 5 分钟给汇总和复现命令。
           ST_MAX_TOTAL_TIMEOUT: "1500"
           # mainline / experimental package only contains its own operators
           ST_OP_SCOPE: ${{ inputs.op_scope }}
         run: |
+          export ST_STEP_START_TIME=$(date +%s)
           export WORKSPACE=${{ steps.process_checkout.outputs.path }}
           cd ${{ steps.process_checkout.outputs.path }}
           source /usr/local/Ascend/cann/bin/setenv.bash 2>/dev/null || true

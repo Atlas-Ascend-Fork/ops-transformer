@@ -11,6 +11,13 @@
 
 set -euo pipefail
 
+# Total-budget start timestamp. CI exports ST_STEP_START_TIME at the start of
+# the run_st_test step so pre-test setup (pip/MindSpeed/ttk/deps) counts against
+# the total budget; local runs default to script start time.
+if [[ ! "${ST_STEP_START_TIME:-}" =~ ^[0-9]+$ ]]; then
+    ST_STEP_START_TIME="$(date +%s)"
+fi
+
 # Map soc version to arch-specific ST case directory name
 declare -A SOC_TO_ST_ARCH
 SOC_TO_ST_ARCH=(["ascend910b"]="arch22" ["ascend950"]="arch35" ["ascend350"]="arch35")
@@ -31,34 +38,25 @@ is_op_in_kernel_dyn_whitelist() {
 
 dotted_line="----------------------------------------------------------------"
 
-# Per-case watchdog in seconds. A hung ttk would otherwise be killed by the CI
-# step timeout without ever reaching the failure branch, which loses the run
-# log. Set ST_CASE_TIMEOUT=0 to disable.
-ST_CASE_TIMEOUT="${ST_CASE_TIMEOUT:-600}"
-# Total run budget = planned_cases * ST_CASE_TIMEOUT + reserve, capped by
-# ST_MAX_TOTAL_TIMEOUT so the script always terminates before the CI step
-# timeout and can still emit the summary / reproduction commands.
+# Total run budget in seconds. There is no independent per-table watchdog:
+# a single table may run until the total budget is exhausted. The timeout
+# wrapper is therefore bounded only by the remaining total budget, so a hung
+# ttk cannot outlive it while a long table can still use all time left.
 ST_MAX_TOTAL_TIMEOUT="${ST_MAX_TOTAL_TIMEOUT:-5400}"
-ST_CASE_STARTUP_RESERVE="${ST_CASE_STARTUP_RESERVE:-600}"
 ST_TOTAL_DEADLINE=""
 
-# Effective per-case timeout, bounded by the remaining total budget. Returns a
-# positive number so the case is always killed; 1 means the budget is gone.
+# Remaining seconds of the total run budget. Returns a positive number so the
+# case is always killed; 1 means the budget is (almost) gone.
 effective_case_timeout() {
-    local limit="${ST_CASE_TIMEOUT}"
-    if [[ -n "${ST_TOTAL_DEADLINE}" ]]; then
-        local remaining=$(( ST_TOTAL_DEADLINE - $(date +%s) ))
-        if (( remaining < limit )); then
-            limit="${remaining}"
-        fi
-    fi
-    (( limit > 0 )) || limit=1
-    echo "${limit}"
+    local remaining=$(( ST_TOTAL_DEADLINE - $(date +%s) ))
+    (( remaining > 0 )) || remaining=1
+    echo "${remaining}"
 }
 
-# Build the timeout prefix for a single case, see effective_case_timeout.
+# Build the timeout prefix for a single case, bounded by the remaining total
+# budget rather than by a per-table cap.
 case_timeout_prefix() {
-    if [[ ! "${ST_CASE_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
+    if [[ -z "${ST_TOTAL_DEADLINE}" ]]; then
         echo ""
         return 0
     fi
@@ -71,65 +69,42 @@ budget_exhausted() {
     [[ -n "${ST_TOTAL_DEADLINE}" ]] && (( $(date +%s) >= ST_TOTAL_DEADLINE ))
 }
 
+# True when a failed command was cut by the total-budget timeout wrapper.
+# Only timeout(1)'s own 124 status is used: 137 can also come from OOM or
+# node-eviction SIGKILL, and rc=124 can come from the test itself before the
+# deadline, so require the total deadline to have been reached as well.
+budget_timed_out() {
+    local rc="$1"
+    [[ -n "${ST_TOTAL_DEADLINE}" ]] || return 1
+    [[ "${rc}" == "124" ]] || return 1
+    budget_exhausted || (( $(date +%s) + 2 >= ST_TOTAL_DEADLINE ))
+}
+
 # Array form of case_timeout_prefix, so callers can pass it to "$@" instead of
 # rebuilding a command string and handing it to eval (paths may contain spaces).
 case_timeout_cmd() {
     CASE_TIMEOUT_CMD=()
-    if [[ "${ST_CASE_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
+    if [[ -n "${ST_TOTAL_DEADLINE}" ]]; then
         CASE_TIMEOUT_CMD=(timeout --signal=TERM --kill-after=30 "$(effective_case_timeout)")
     fi
 }
 
-# Derive the total budget from the number of discovered cases.
+# Start the total run budget. There is no per-table watchdog; every table is
+# bounded only by the remaining total budget.
 init_case_budget() {
-    local planned=0
-    local arch="${SOC_TO_ST_ARCH[${soc_version}]:-}"
-    local mc2_ops_in_run=""
-    local probe
-    for probe in "${op_name_array[@]}"; do
-        if [[ "${probe}" == mc2/* || "${probe}" == */mc2/* ]]; then
-            mc2_ops_in_run="${probe}"
-            break
-        fi
-    done
-    local op_name code_path op_type ops_test_path cases
-    for op_name in "${op_name_array[@]}"; do
-        code_path=$(find_op_code_path "${op_name}" 2>/dev/null) || continue
-        op_type=$(get_op_type "${code_path}")
-        ops_test_path=$(get_ops_test_path "${code_path}" 2>/dev/null) || continue
-        cases=$(find_test_cases "${op_name}" "${op_type}" "${arch}")
-        planned=$(( planned + $(wc -w <<< "${cases}") ))
-        if [[ -n "${test_type_list}" ]]; then
-            case ",${test_type_list}," in
-                *,e2e,*|*,pta,*)
-                    cases=$(find_assets_cases "${ops_test_path}")
-                    planned=$(( planned + $(wc -w <<< "${cases}") ));;
-            esac
-        else
-            cases=$(find_assets_cases "${ops_test_path}")
-            planned=$(( planned + $(wc -w <<< "${cases}") ))
-        fi
-    done
-
-    if [[ ! "${ST_CASE_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
-        print_msg "case budget: per-case watchdog disabled, no total budget"
+    if [[ ! "${ST_MAX_TOTAL_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
+        print_msg "case budget: total timeout disabled, no total budget"
         return 0
     fi
-
-    # planned counts case tables, and an MC2 table costs two watchdog windows
-    # (cpu pass + graph pass), so charge two per table.
-    local per_table="${ST_CASE_TIMEOUT}"
-    if [[ -n "${mc2_ops_in_run:-}" ]]; then
-        per_table=$(( ST_CASE_TIMEOUT * 2 ))
+    local now
+    now=$(date +%s)
+    local prep_elapsed=$(( now - ST_STEP_START_TIME ))
+    ST_TOTAL_DEADLINE=$(( ST_STEP_START_TIME + ST_MAX_TOTAL_TIMEOUT ))
+    if (( prep_elapsed >= ST_MAX_TOTAL_TIMEOUT )); then
+        print_msg "case budget: total budget ${ST_MAX_TOTAL_TIMEOUT}s already exhausted by ${prep_elapsed}s of setup"
+    else
+        print_msg "case budget: total budget ${ST_MAX_TOTAL_TIMEOUT}s from step start (setup ${prep_elapsed}s, remaining $(( ST_MAX_TOTAL_TIMEOUT - prep_elapsed ))s)"
     fi
-    local budget=$(( planned * per_table + ST_CASE_STARTUP_RESERVE ))
-    local capped=""
-    if (( budget > ST_MAX_TOTAL_TIMEOUT )); then
-        budget="${ST_MAX_TOTAL_TIMEOUT}"
-        capped=" (capped)"
-    fi
-    ST_TOTAL_DEADLINE=$(( $(date +%s) + budget ))
-    print_msg "case budget: ${planned} table(s) x ${per_table}s + ${ST_CASE_STARTUP_RESERVE}s reserve -> ${budget}s${capped} (cap ${ST_MAX_TOTAL_TIMEOUT}s)"
 }
 
 # Python modules imported by the selected operators' TTK test code (assets/st/
@@ -1044,6 +1019,12 @@ run_kernel_test() {
     local log_op_dir="${log_path}/${op_name}"
     mkdir -p "${log_op_dir}"
 
+    if budget_exhausted; then
+        print_warning "kernel ${op_name}: total budget exhausted, skipping ${testcase_name}"
+        record_run_failure "${op_name}" "kernel" "${testcase_name}" "${test_csv}" "" "budget exhausted, case not run"
+        return 1
+    fi
+
     print_msg "Running kernel test for ${op_name}, testcase: ${testcase_name}"
 
     cd "${ttk_path}"
@@ -1070,7 +1051,11 @@ run_kernel_test() {
 
     if [[ ${test_failed} -ne 0 ]]; then
         print_error "kernel test failed for ${op_name}, testcase: ${testcase_name}, elapsed: ${elapsed}s"
-        record_run_failure "${op_name}" "kernel" "${testcase_name}" "${test_csv}" "${cmd}" "exit_code_${test_failed}"
+        local fail_reason="exit_code_${test_failed}"
+        if budget_timed_out "${test_failed}"; then
+            fail_reason="budget exhausted during run (exit_code_${test_failed}, elapsed ${elapsed}s)"
+        fi
+        record_run_failure "${op_name}" "kernel" "${testcase_name}" "${test_csv}" "${cmd}" "${fail_reason}"
         dump_run_log "${log_op_dir}/${testcase_name}_run.log"
     else
         print_msg "kernel test completed for ${op_name}, testcase: ${testcase_name}, elapsed: ${elapsed}s"
@@ -1108,6 +1093,12 @@ run_aclnn_test() {
     local log_op_dir="${log_path}/${op_name}"
     mkdir -p "${log_op_dir}"
 
+    if budget_exhausted; then
+        print_warning "aclnn ${op_name}: total budget exhausted, skipping ${testcase_name}"
+        record_run_failure "${op_name}" "aclnn" "${testcase_name}" "${test_csv}" "" "budget exhausted, case not run"
+        return 1
+    fi
+
     print_msg "Running aclnn test for ${op_name}, testcase: ${testcase_name}"
 
     cd "${ttk_path}"
@@ -1127,7 +1118,11 @@ run_aclnn_test() {
 
     if [[ ${test_failed} -ne 0 ]]; then
         print_error "aclnn test failed for ${op_name}, testcase: ${testcase_name}, elapsed: ${elapsed}s"
-        record_run_failure "${op_name}" "aclnn" "${testcase_name}" "${test_csv}" "${cmd}" "exit_code_${test_failed}"
+        local fail_reason="exit_code_${test_failed}"
+        if budget_timed_out "${test_failed}"; then
+            fail_reason="budget exhausted during run (exit_code_${test_failed}, elapsed ${elapsed}s)"
+        fi
+        record_run_failure "${op_name}" "aclnn" "${testcase_name}" "${test_csv}" "${cmd}" "${fail_reason}"
         dump_run_log "${log_op_dir}/${testcase_name}_run.log"
     else
         print_msg "aclnn test completed for ${op_name}, testcase: ${testcase_name}, elapsed: ${elapsed}s"
@@ -1299,7 +1294,11 @@ PYEOF
     local cpu_rc=$?
     if (( cpu_rc != 0 )); then
         print_error "mc2 cpu pass failed for ${op_name}, testcase: ${testcase_name}"
-        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "${cmd_cpu[*]}" "cpu pass failed"
+        local cpu_reason="cpu pass failed"
+        if budget_timed_out "${cpu_rc}"; then
+            cpu_reason="budget exhausted during cpu pass (exit_code_${cpu_rc})"
+        fi
+        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "${cmd_cpu[*]}" "${cpu_reason}"
         dump_run_log "${log_op_dir}/${testcase_name}_cpu.log"
         return 1
     fi
@@ -1325,7 +1324,11 @@ PYEOF
     local graph_rc=$?
     if (( graph_rc != 0 )); then
         print_error "mc2 graph pass failed for ${op_name}, testcase: ${testcase_name}"
-        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "${cmd_graph[*]}" "graph pass failed"
+        local graph_reason="graph pass failed"
+        if budget_timed_out "${graph_rc}"; then
+            graph_reason="budget exhausted during graph pass (exit_code_${graph_rc})"
+        fi
+        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "${cmd_graph[*]}" "${graph_reason}"
         dump_run_log "${log_op_dir}/${testcase_name}_graph.log"
         return 1
     fi
@@ -1482,6 +1485,12 @@ run_e2e_test() {
     local log_op_dir="${log_path}/${op_name}"
     mkdir -p "${log_op_dir}"
 
+    if budget_exhausted; then
+        print_warning "e2e ${op_name}: total budget exhausted, skipping ${testcase_name}"
+        record_run_failure "${op_name}" "e2e" "${testcase_name}" "${test_csv}" "" "budget exhausted, case not run"
+        return 1
+    fi
+
     print_msg "Running e2e test for ${op_name}, testcase: ${testcase_name}"
 
     cd "${ttk_path}"
@@ -1519,7 +1528,11 @@ run_e2e_test() {
 
     if [[ ${test_failed} -ne 0 ]]; then
         print_error "e2e test failed for ${op_name}, testcase: ${testcase_name}, elapsed: ${elapsed}s"
-        record_run_failure "${op_name}" "e2e" "${testcase_name}" "${test_csv}" "${cmd}" "exit_code_${test_failed}"
+        local fail_reason="exit_code_${test_failed}"
+        if budget_timed_out "${test_failed}"; then
+            fail_reason="budget exhausted during run (exit_code_${test_failed}, elapsed ${elapsed}s)"
+        fi
+        record_run_failure "${op_name}" "e2e" "${testcase_name}" "${test_csv}" "${cmd}" "${fail_reason}"
         dump_run_log "${log_op_dir}/${testcase_name}_run.log"
     else
         print_msg "e2e test completed for ${op_name}, testcase: ${testcase_name}, elapsed: ${elapsed}s"
@@ -1556,6 +1569,12 @@ run_assets_test() {
     local log_op_dir="${log_path}/${op_name}"
     mkdir -p "${log_op_dir}"
 
+    if budget_exhausted; then
+        print_warning "assets e2e ${op_name}: total budget exhausted, skipping ${testcase_name}"
+        record_run_failure "${op_name}" "e2e" "${testcase_name}" "${test_csv}" "" "budget exhausted, case not run"
+        return 1
+    fi
+
     print_msg "Running assets e2e test for ${op_name}, testcase: ${testcase_name}"
 
     cd "${ttk_path}"
@@ -1575,7 +1594,11 @@ run_assets_test() {
 
     if [[ ${test_failed} -ne 0 ]]; then
         print_error "assets e2e test failed for ${op_name}, testcase: ${testcase_name}, elapsed: ${elapsed}s"
-        record_run_failure "${op_name}" "e2e" "${testcase_name}" "${test_csv}" "${cmd}" "exit_code_${test_failed}"
+        local fail_reason="exit_code_${test_failed}"
+        if budget_timed_out "${test_failed}"; then
+            fail_reason="budget exhausted during run (exit_code_${test_failed}, elapsed ${elapsed}s)"
+        fi
+        record_run_failure "${op_name}" "e2e" "${testcase_name}" "${test_csv}" "${cmd}" "${fail_reason}"
         dump_run_log "${log_op_dir}/${testcase_name}_run.log"
     else
         print_msg "assets e2e test completed for ${op_name}, testcase: ${testcase_name}, elapsed: ${elapsed}s"
