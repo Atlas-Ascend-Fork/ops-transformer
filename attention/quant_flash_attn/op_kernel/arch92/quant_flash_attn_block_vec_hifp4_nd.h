@@ -65,6 +65,8 @@ public:
     static constexpr int32_t EVENT_ID_MASK_MTE2_V = 0;
     // V消费完attenMaskUb后通知MTE2可复用该UB，避免下一subLoop搬运mask时踩踏上一subLoop仍在读取的mask
     static constexpr int32_t EVENT_ID_MASK_V_MTE2 = 0;
+    // FD 写出前标量读取 UB（sum/max/rowSum）需要与 Vector 写同步
+    static constexpr int32_t EVENT_ID_V_TO_S = 0;
 
     static constexpr ActualSeqLensMode Q_MODE = GetQActSeqMode<layout>();
 
@@ -466,6 +468,8 @@ public:
         if (unlikely(runInfo.actVecMSize == 0)) {
             return;
         }
+        SetFlag<HardEvent::V_S>(EVENT_ID_V_TO_S);
+        WaitFlag<HardEvent::V_S>(EVENT_ID_V_TO_S);
         const uint32_t rows = runInfo.actVecMSize;
         const int64_t calculateSize = static_cast<int64_t>(rows) * QFA_FD_BROADCAST_ELEMENTS;
         const int64_t gmOffset = static_cast<int64_t>(runInfo.faTmpOutWsPos) * mBaseSize * QFA_FD_BROADCAST_ELEMENTS +
@@ -582,6 +586,8 @@ public:
     __aicore__ inline void Bmm2ResForFDCopyOut(const RunInfoX& runInfo, LocalTensor<float>& vec2ResUb,
                                                uint32_t mStartVec, uint32_t mDealSize)
     {
+        SetFlag<HardEvent::V_S>(EVENT_ID_V_TO_S);
+        WaitFlag<HardEvent::V_S>(EVENT_ID_V_TO_S);
         int64_t dSizeAligned64 = (int64_t)dVTemplateType;
         for (uint32_t i = 0; i < mDealSize; ++i) {
             if (rowSumOldUB.GetValue(i) == 0.0f) {

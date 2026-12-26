@@ -165,7 +165,7 @@ __simd_vf__ inline void ProcessVec1Hif4NoUpdateVF(__ubuf__ fp8_e4m3fn_t* x_exp, 
         Muls(vreg_src_max, vreg_src_max, LN2, preg_b16);
         // 此刻为 unshifted rounded max: 先单独存一份供 pscale/exp_max 使用, 再减 ln 得 shifted max 供 P 用。
         Compare<half, CMPMODE::LE>(preg_all_masked, vreg_src_max, vreg_mask_thresh_u, preg_b16);
-        Select(vreg_src_max, vreg_ln_p_scale, vreg_src_max, preg_all_masked);
+        Select(vreg_src_max, vreg_mask_neg, vreg_src_max, preg_all_masked);
         StoreUnAlign<half, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)max_unshift_tmp), vreg_src_max,
                                                                ureg_max_unshift, 1);
         Sub(vreg_src_max, vreg_src_max, vreg_ln_p_scale, preg_b16); // shifted max (P 用)
@@ -503,7 +503,7 @@ __simd_vf__ inline void ProcessVec1Hif4UpdateVF(__ubuf__ fp8_e4m3fn_t* x_exp, __
         Muls(vreg_src_max, vreg_src_max, LN2, preg_b16);
         // 此刻为 unshifted rounded max: 先单独存一份供 pscale/exp_max 使用, 再减 ln 得 shifted max 供 P 用。
         Compare<half, CMPMODE::LE>(preg_all_masked, vreg_src_max, vreg_mask_thresh_u, preg_b16);
-        Select(vreg_src_max, vreg_ln_p_scale, vreg_src_max, preg_all_masked);
+        Select(vreg_src_max, vreg_mask_neg, vreg_src_max, preg_all_masked);
         StoreUnAlign<half, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)max_unshift_tmp), vreg_src_max,
                                                                ureg_max_unshift, 1);
         Sub(vreg_src_max, vreg_src_max, vreg_ln_p_scale, preg_b16); // shifted max (P 用)

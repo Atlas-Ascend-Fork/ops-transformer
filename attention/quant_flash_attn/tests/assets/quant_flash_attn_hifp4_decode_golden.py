@@ -192,9 +192,7 @@ ENABLE_LSE = False
 
 # 仿真环境直接从该 .pt 文件加载 metadata (torch.load); 文件路径可自行填写。
 # 置空字符串则回退使用主算子 metadata 输入槽。
-METADATA_PT_PATH = (
-    "Decode_HIF4_HIF4_BF16_L0_23_16_2_4_996_128_128_TND_PA_000013_metadata.pt"
-)
+METADATA_PT_PATH = ""
 
 # csv precision_tolerances / absolute_precision 由 impl/golden.py 暂存
 _csv_precision_tolerances = None
@@ -956,9 +954,10 @@ def _np_pfaattention_act_fp4_new(
     p_scale_val = (
         p_scale.item() if isinstance(p_scale, torch.Tensor) else float(p_scale)
     )
-    p_scale_val = _hifp4_ai_float32(p_scale_val)
     ln_p_scale = (
-        np.float16(math.log(p_scale_val)) if p_scale_val != 1.0 else np.float16(0.0)
+        np.float16(math.log(float(np.float16(p_scale_val))))
+        if p_scale_val != 1.0
+        else np.float16(0.0)
     )
     EPSILON = 1e-20
 
@@ -1303,7 +1302,7 @@ def _fd_load_metadata_pt(path):
 
 
 def _fd_is_simulation():
-    return True
+    return False
 
 
 def _fd_derive_cu(seq_list):
@@ -1553,7 +1552,7 @@ def _get_hifp4_fd_section_info(actual_seq_q, actual_seq_kv, kv_layout_u, block_s
     仿真环境不调用 ``quant_flash_attn_metadata``, 也不依赖调用方传入
     metadata_t; 直接 ``torch.load`` 由 ``METADATA_PT_PATH`` 指定的文件。
     """
-    del kv_layout_u, block_size  # 仅用于 cache key 的旧签名参数, 保留兼容
+    del block_size  # 仅用于 cache key 的旧签名参数, 保留兼容
     seq_q = (
         [int(x) for x in actual_seq_q]
         if SEQUSED_Q is None
@@ -1707,7 +1706,15 @@ def _fd_run_segments(
             np.full((nrows,), np.inf, dtype=np.float32),
         )
     sum_arr = np.stack(sum_list, axis=0)  # (S, nrows)
-    max_arr = np.stack(max_list, axis=0)  # (S, nrows)
+    _ps_val = p_scale.item() if hasattr(p_scale, "item") else float(p_scale)
+    _ln_ps = (
+        np.float16(math.log(float(np.float16(_ps_val))))
+        if _ps_val != 1.0
+        else np.float16(0.0)
+    )
+    max_arr = np.stack(
+        [(m.astype(np.float16) - _ln_ps).astype(np.float32) for m in max_list], axis=0
+    )  # kernel exports shifted max (half)
     valid = np.isfinite(max_arr)  # 全 mask 段 max=-inf -> 不参与
     g_max = np.where(valid, max_arr, -np.inf).max(axis=0)  # (nrows,)
     diff = np.where(valid, max_arr - g_max[None, :], -np.inf).astype(np.float32)
