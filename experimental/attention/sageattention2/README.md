@@ -155,7 +155,7 @@ mkdir -p build/performance_batch/aclnn
 
 ### msprof op
 
-采集单个完整算子；应用只调用一次目标算子，预热和重放由 msprof op 默认配置处理。不设置 `--warm-up`、`--aic-metrics` 或 `--launch-count`，保留默认指标。
+采集单个完整算子；应用只调用一次目标算子，预热和重放由 msprof op 默认配置处理。不设置 `--warmup`、`--aic-metrics` 或 `--launch-count`，保留默认指标。
 
 ```bash
 msprof op --kernel-name=SageAttention2 --output=build/msprof/P-01/sage \
