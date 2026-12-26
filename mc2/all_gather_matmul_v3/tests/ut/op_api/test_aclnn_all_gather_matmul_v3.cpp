@@ -118,7 +118,7 @@ TEST_F(TestAclnnAllGatherMatmulV3, X2ScaleTransposedTest)
 {
     TensorDesc contextDesc = TensorDesc({100}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc x1Desc = TensorDesc({2048, 4096}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
-    TensorDesc x2Desc = TensorDesc({2560, 4096}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    TensorDesc x2Desc = TensorDesc({4096, 2560}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND, {1, 4096}, 0, {2560, 4096});
     TensorDesc x1ScaleDesc = TensorDesc({2048, 64, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
     TensorDesc x2ScaleDesc = TensorDesc({64, 2560, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND, {2, 128, 1}, 0, {2560, 64, 2});
     TensorDesc outputDesc = TensorDesc({8192, 2560}, ACL_BF16, ACL_FORMAT_ND);
@@ -137,7 +137,7 @@ TEST_F(TestAclnnAllGatherMatmulV3, X2ScaleLastDimInvalidTest)
 {
     TensorDesc contextDesc = TensorDesc({100}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc x1Desc = TensorDesc({2048, 4096}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
-    TensorDesc x2Desc = TensorDesc({2560, 4096}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    TensorDesc x2Desc = TensorDesc({4096, 2560}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND, {1, 4096}, 0, {2560, 4096});
     TensorDesc x1ScaleDesc = TensorDesc({2048, 64, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
     TensorDesc x2ScaleDesc = TensorDesc({2560, 64, 1}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
     TensorDesc outputDesc = TensorDesc({8192, 2560}, ACL_BF16, ACL_FORMAT_ND);

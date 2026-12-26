@@ -309,15 +309,16 @@ extern "C" aclnnStatus aclnnAllGatherQuantMatmulV3GetWorkspaceSize(
 
     constexpr bool kIsTransA = false;
     constexpr bool kIsTransB = true;
-    auto transX2 = x2;
-    auto transX2Scale = x2ScaleOptional;
-    if (Ops::Transformer::IsTransposeLastTwoDims(x2)) {
-        OP_LOGI("x2 is a transposed [K,N] view, transpose back to [N,K].");
-        transX2 = TransX2Tensor(x2);
-        if (transX2 == nullptr) {
-            return ACLNN_ERR_INNER_NULLPTR;
-        }
+    // x2 is a [K, N] transpose view of contiguous [N, K] storage.
+    if (!Ops::Transformer::IsTransposeLastTwoDims(x2)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAllGatherQuantMatmulV3", "x2", x2->ToString().GetString(),
+                                              "x2 must be a transposed view of [N, K] storage, e.g. x2_nk.t()");
+        return ACLNN_ERR_PARAM_INVALID;
     }
+    auto transX2 = TransX2Tensor(x2);
+    CHECK_RET(transX2 != nullptr, ACLNN_ERR_INNER_NULLPTR);
+
+    auto transX2Scale = x2ScaleOptional;
     if ((x2ScaleOptional != nullptr) && MC2Aclnn::IsNeedScaleTrans(x2ScaleOptional)) {
         transX2Scale = TransX2Tensor(x2ScaleOptional);
         if (transX2Scale == nullptr) {
