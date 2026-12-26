@@ -38,7 +38,7 @@
   <!-- npu="A3,910b" id8 -->
   <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: TurboQuant TQ4 is supported. It is enabled through the existing quantization mode parameter `quant_mode=3`, and only the CSA path is supported. The DeepSeek V4 framework currently enables this capability only for C4 compressed KV.
 
-  <term>Atlas A2 products</term> and <term>Atlas A3 products</term> newly support the INT8 CSA use case. For details, see [INT8 CSA Usage](#int8-csa-usage). The type combinations and storage protocol of the newly added INT8 use case are defined in that section.
+  <term>Atlas A2 products</term> and <term>Atlas A3 products</term> newly support the INT8 CSA use case. For details, see [Parameter Group Constraints](#parameter-group-constraints). The type combinations and storage protocol of the newly added INT8 use case are defined by the INT8 CSA constraints in [Parameter Group Constraints](#parameter-group-constraints).
   <!-- end id8 -->
 
   <!-- npu="950,960" id9 -->
@@ -209,7 +209,7 @@ For INT8 CSA, pass `quant_mode=1` to the metadata API and use the same layouts, 
 | Name | Type | Type | Description | data type | data format | Dimension |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | q | tensor | Required | Represents q in the formula. | float16, bfloat16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul>
-| quant_mode | int | Required | Supports modes 1, 2, 3, and 4. Q is not quantized. Mode 1 supports signed INT8 records for CSA and pure SWA (see [INT8 CSA Usage](#int8-csa-usage)) or FP8 records. For FP8 in mode 1, the quantized KV is concatenated in the following order: rope (64, bfloat16), nope (448, float8_e4m3fn), scale (7, bfloat16), and pad (18B). When quant_mode is 2, the quantized KV is concatenated in the following order: nope (448, float8_e4m3fn), rope (64, bfloat16), scale (7, float8_e8m0), and pad (1B). For FP8 in modes 1 and 2, UINT8 and FLOAT8_E4M3FN storage views preserve the underlying byte content. Mode 3 uses TurboQuant TQ4 for CSA. Mode 4 uses BFLOAT16 q, FP8 E4M3FN ori_kv, and FP4 E2M1 cmp_kv. Both packed KV inputs are passed as UINT8. Each token stores nope (448 values), rope (64 values), and BFLOAT16 scales in that order. For ori_kv, nope and rope use FP8 E4M3FN in groups of 32 values, with 512 bytes of quantized data and 16 BFLOAT16 scales, so kv_d=544. For cmp_kv, nope and rope use FP4 E2M1 in groups of 16 values, with 256 bytes of quantized data and 32 BFLOAT16 scales, so kv_d=320. Each FP4 byte stores the even-indexed value in its low four bits and the odd-indexed value in its high four bits. | int32 | - | -
+| quant_mode | int | Required | Supports modes 1, 2, 3, and 4. Q is not quantized. Mode 1 supports signed INT8 records for CSA and pure SWA (see [Parameter Group Constraints](#parameter-group-constraints)) or FP8 records. For FP8 in mode 1, the quantized KV is concatenated in the following order: rope (64, bfloat16), nope (448, float8_e4m3fn), scale (7, bfloat16), and pad (18B). When quant_mode is 2, the quantized KV is concatenated in the following order: nope (448, float8_e4m3fn), rope (64, bfloat16), scale (7, float8_e8m0), and pad (1B). For FP8 in modes 1 and 2, UINT8 and FLOAT8_E4M3FN storage views preserve the underlying byte content. Mode 3 uses TurboQuant TQ4 for CSA. Mode 4 uses BFLOAT16 q, FP8 E4M3FN ori_kv, and FP4 E2M1 cmp_kv. Both packed KV inputs are passed as UINT8. Each token stores nope (448 values), rope (64 values), and BFLOAT16 scales in that order. For ori_kv, nope and rope use FP8 E4M3FN in groups of 32 values, with 512 bytes of quantized data and 16 BFLOAT16 scales, so kv_d=544. For cmp_kv, nope and rope use FP4 E2M1 in groups of 16 values, with 256 bytes of quantized data and 32 BFLOAT16 scales, so kv_d=320. Each FP4 byte stores the even-indexed value in its low four bits and the odd-indexed value in its high four bits. | int32 | - | -
 | ori_kv | tensor | Optional | Original KV shared by Key and Value. Mode 1 supports `int8` and `fp8_e4m3`, both with `kv_d=608`. Mode 2 uses `fp8_e4m3`. Mode 3 requires ori_kv to have the same dtype as q and `kv_d=512`. For `quant_mode=4`, ori_kv stores `float8_e4m3` records in a `uint8` tensor with `kv_d=544`. | fp8_e4m3, float16, bfloat16, int8, uint8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul>
 | cmp_kv | tensor | Optional | Compressed KV. Mode 1 supports `int8` and `fp8_e4m3`. Mode 2 uses `fp8_e4m3`. Mode 3 requires `uint8` TQ4 records with `kv_d=258`. For `quant_mode=4`, cmp_kv stores `fp4_e2m1` values in a `uint8` tensor with `kv_d=320`. | fp8_e4m3, uint8, int8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul>
 | ori_sparse_indices | tensor | Optional | Represents the topK indices of the original KV. -1 is filled at invalid positions. | int32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul>
@@ -283,7 +283,7 @@ For INT8 CSA, pass `quant_mode=1` to the metadata API and use the same layouts, 
 
 <!-- npu="A3,910b" id12 -->
 - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
-  - For INT8, set `quant_mode=1` and `kv_d=608`. CSA requires both `ori_kv` and `cmp_kv`. Pure SWA requires only `ori_kv` and `layout_kv=PA_BBND`. See [INT8 CSA Usage](#int8-csa-usage). The following constraints apply to TurboQuant.
+  - For INT8, set `quant_mode=1` and `kv_d=608`. CSA requires both `ori_kv` and `cmp_kv`. Pure SWA requires only `ori_kv` and `layout_kv=PA_BBND`. See [Parameter Group Constraints](#parameter-group-constraints). The following constraints apply to TurboQuant.
   - The TurboQuant path with `quant_mode=3` is supported.
   - q and attention_out: `layout_q` is TND. The data type is float16 or bfloat16 and must be consistent. q_n is a multiple of 4 from 4 to 128, q_d is 512, and q_t is allowed to be 0.
   - ori_kv and cmp_kv: both must be passed in, and `layout_kv` is PA_BBND. The data type of ori_kv is consistent with q and kv_d is 512. The data type of cmp_kv is uint8 and kv_d is 258. The block_size of both is a multiple of 16 from 16 to 1024.
@@ -323,6 +323,14 @@ For `quant_mode=4`, supply at least one of `ori_kv` and `cmp_kv`. Supply the cor
   - An empty tensor indicates that the shape size of a required input, or an input or output that must be passed in a specific call use case, is 0, that is, any axis is 0.
   - All use cases that trigger an empty tensor are intercepted and an error is reported.
 
+<!-- npu="A3,910b" id14 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: INT8 CSA is enabled with quant_mode=1 in the INT8 CSA scenario, and both KV inputs must be INT8 (last dimension of 608, the INT8 mixed record packing). INT8 inputs do not support quant_mode=2/3. For INT8 inputs, the presence of cmp_kv determines the routing: passing cmp_kv is handled as INT8 CSA, and omitting cmp_kv is handled as pure SWA (in the pure SWA scenario, no other cmp-side parameters are passed, cmp_ratio=1, cmp_mask_mode=0, and the metadata must be generated with the same input set, that is, hasCmpKv=false). Mixing other cmp-side parameters across the two paths is not allowed. In the INT8 CSA scenario, cmp_mask_mode supports 0 or 3: when cmp_mask_mode=0, cmp_sparse_indices is mandatory, and cmp_topk_length must then be passed in to mark the length of the sparse indices actually participating in computation; when cmp_mask_mode=3 and cmp_ratio!=1, cmp_residual_kv must be passed in, and it is not passed when cmp_mask_mode=0 or cmp_ratio=1.
+- The INT8 CSA and pure SWA paths do not support batch consistency. When the effective KV is empty, attention_out and the valid Softmax LSE are both 0. Padding queries also output 0. Physical Tensors must still satisfy the non-empty shape constraints. See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-parameter-constraints) for the complete parameter and byte protocol constraints.
+<!-- end id14 -->
+<!-- npu="A3,910b" id13 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: For the quant_mode=3 TurboQuant use case, no new positional parameters are added; the newly added Tensor data types and layouts take effect only for quant_mode=3. `sinks` and Softmax LSE continue to use the original parameters and return forms. It is recommended to explicitly use `quant_mode=3` when calling. The original Torch implementation also retains the `key_dtype=None` and `value_dtype=None` parameters, which existed before the TurboQuant adaptation. The preceding function prototype follows the baseline document; the complete registered signature is subject to `torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla.default._schema`.
+<!-- end id13 -->
+
 - Validation of q, ori_kv, cmp_kv, and attention_out
 
 <table style="undefined;table-layout: fixed; width:1625px"><colgroup>
@@ -345,7 +353,7 @@ For `quant_mode=4`, supply at least one of `ori_kv` and `cmp_kv`. Supply the cor
     <tr>
         <td>q</td>
         <td>            <ul>
-                <li>dtype supports bfloat16.</li>
+                <li>dtype supports bfloat16; in the INT8 CSA use case (quant_mode=1), float16 or bfloat16 is supported.</li>
                 <li>For <code>quant_mode=4</code>, the query dtype must be <code>bfloat16</code>.</li>
                 <li>If layout_q is BSND, the shape of q is (b, q_s, q_n, q_d).</li>
                 <li>If layout_q is TND, the shape of q is (q_t, q_n, q_d).</li>
@@ -355,7 +363,7 @@ For `quant_mode=4`, supply at least one of `ori_kv` and `cmp_kv`. Supply the cor
         </td>
         <td rowspan="4">            <ul>
                 <li>q and attention_out must have the same dtype and shape.</li>
-                <li>For <code>quant_mode=1/2</code>, ori_kv and cmp_kv must have the same dtype when cmp_kv is supplied. For <code>quant_mode=3</code>, q, ori_kv, and attention_out must have the same dtype, and cmp_kv must be uint8</li>
+                <li>For <code>quant_mode=1/2</code>, ori_kv and cmp_kv must have the same dtype when cmp_kv is supplied; in the INT8 CSA use case, both ori_kv and cmp_kv must be int8. For <code>quant_mode=3</code>, q, ori_kv, and attention_out must have the same dtype, and cmp_kv must be uint8</li>
                 <li>If layout_kv is not PA_BBND, layout_q must be the same as layout_kv.</li>
                 <li>If layout_kv is PA_BBND, layout_q can be BSND or TND.</li>
             </ul>
@@ -364,10 +372,11 @@ For `quant_mode=4`, supply at least one of `ori_kv` and `cmp_kv`. Supply the cor
             <ul>
                 <li>b > 0</li>
                 <li>q_s > 0</li>
-                <li>0 < q_n <= 128</li>
+                <li>0 < q_n <= 128; for quant_mode=3, q_n must also be a multiple of 4</li>
                 <li>For <code>quant_mode=4</code>, the number of query heads <code>q_n</code> (N1) must be from 1 to 64</li>
                 <li>q_d = 512</li>
-                <li>q_t > 0</li>
+                <li>q_t > 0; for quant_mode=3, q_t >= 0</li>
+                <li>for quant_mode=3, layout_q is TND and layout_kv is PA_BBND</li>
                 <li>ori_kv_s > 0</li>
                 <li>cmp_kv_s > 0</li>
                 <li>kv_n = 1</li>
@@ -384,7 +393,7 @@ For `quant_mode=4`, supply at least one of `ori_kv` and `cmp_kv`. Supply the cor
     <tr>
         <td>ori_kv</td>
         <td>            <ul>
-                <li>Modes 1 and 2 support float8_e4m3fn or uint8. For mode 3, the dtype must match q (float16 or bfloat16)</li>
+                <li>Modes 1 and 2 support float8_e4m3fn or uint8. In the INT8 CSA use case (quant_mode=1), int8 is supported (last dimension of 608, the INT8 mixed record packing: each token stores 64 BFLOAT16 RoPE values, 448 signed int8 nope values, seven BFLOAT16 scales, and 18 padding bytes in sequence). For mode 3, the dtype must match q (float16 or bfloat16)</li>
                 <li>For <code>quant_mode=4</code>, the dtype must be <code>uint8</code></li>
                 <li>If layout_kv is BSND, the shape of ori_kv is (b, ori_kv_s, kv_n, kv_d).</li>
                 <li>If layout_kv is TND, the shape of ori_kv is (ori_kv_t, kv_n, kv_d).</li>
@@ -394,6 +403,8 @@ For `quant_mode=4`, supply at least one of `ori_kv` and `cmp_kv`. Supply the cor
         <td>
             <ul>
                 <li>Required in the current version for <code>quant_mode=1/2</code></li>
+                <li>Required for quant_mode=3; the dtype must match q, and kv_d is 512.</li>
+                <li>In the INT8 CSA use case, <code>ori_kv</code> is mandatory; whether <code>ori_kv</code> and <code>cmp_kv</code> are supplied together determines the routing (supplying <code>cmp_kv</code> means INT8 CSA, omitting it means INT8 pure SWA)</li>
                 <li>For <code>quant_mode=4</code>, supply at least one of <code>ori_kv</code> and <code>cmp_kv</code>. When supplying <code>ori_kv</code>, also supply <code>ori_sparse_indices</code></li>
             </ul>
         </td>
@@ -412,14 +423,14 @@ For `quant_mode=4`, supply at least one of `ori_kv` and `cmp_kv`. Supply the cor
     <tr>
         <td>cmp_kv</td>
         <td>            <ul>
-                <li>Modes 1 and 2 support float8_e4m3fn or uint8. Mode 3 requires uint8.</li>
+                <li>Modes 1 and 2 support float8_e4m3fn or uint8. In the INT8 CSA use case (quant_mode=1), int8 is supported (last dimension of 608; the record protocol is the same as that of ori_kv). Mode 3 requires uint8.</li>
                 <li>For <code>quant_mode=4</code>, the dtype must be <code>uint8</code>.</li>
                 <li>If layout_kv is BSND, the shape of cmp_kv is (b, cmp_kv_s, kv_n, kv_d).</li>
                 <li>If layout_kv is TND, the shape of cmp_kv is (cmp_kv_t, kv_n, kv_d).</li>
                 <li>If layout_kv is PA_BBND, the shape of cmp_kv is (cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d).</li>
             </ul>
         </td>
-        <td>Optional. For <code>quant_mode=4</code>, supplying <code>cmp_kv</code> also requires <code>cmp_sparse_indices</code>.</td>
+        <td>Optional. Required for quant_mode=3 with uint8 TQ4 data. In the INT8 CSA use case (quant_mode=1), the presence of <code>cmp_kv</code> determines the routing: passing it is handled as INT8 CSA, and omitting it is handled as INT8 pure SWA (in that case, no cmp-side parameters are passed). For <code>quant_mode=4</code>, supplying <code>cmp_kv</code> also requires <code>cmp_sparse_indices</code>.</td>
     </tr>
 </tbody>
 </table>
@@ -479,6 +490,7 @@ metadata validation
             <td>                <ul>
                     <li>dtype only supports int32.</li>
                     <li>The shape is dynamically computed by mixed_quant_sparse_flash_mla_metadata.</li>
+                    <li>In the INT8 CSA and quant_mode=3 use cases, the shape is (ceil((9 × AIC + 8 × AIV) / 1024) × 1024,), generated by the real Metadata API with consistent attributes.</li>
                 </ul>
             </td>
             <td>Must be passed in for the current version.</td>
@@ -530,6 +542,7 @@ metadata validation
             </td>
             <td>                <ul>
                      <li>In SWA use cases, ori_mask_mode must be 0, 3, or 4.</li>
+                 <li>For quant_mode=3, ori_mask_mode must be 4.</li>
                  </ul>
              </td>
          </tr>
@@ -537,7 +550,7 @@ metadata validation
              <td>cmp_mask_mode</td>
              <td>                 <ul>
                      <li>dtype: int32</li>
-                     <li>The supported input range is only 0 and 3. Default value is 0.</li>
+                     <li>The supported input range is only 0 and 3. Default value is 0; for quant_mode=3, cmp_mask_mode must be 3.</li>
                      <li>For <code>quant_mode=4</code>, the value must be <code>0</code>.</li>
                  </ul>
              </td>
@@ -556,7 +569,7 @@ metadata validation
             <td>ori_win_left/ori_win_right</td>
             <td>                <ul>
                     <li>dtype: int32</li>
-                    <li>The supported input range is only -1 or a non-negative integer.</li>
+                    <li>The supported input range is only -1 or a non-negative integer; for quant_mode=3, ori_win_left must be a non-negative value and ori_win_right must be 0.</li>
                     <li>For <code>quant_mode=4</code>, both <code>ori_win_left</code> and <code>ori_win_right</code> must be <code>-1</code>.</li>
                 </ul>
             </td>
@@ -601,6 +614,7 @@ metadata validation
                     <li>shape is (b,).</li>
                     <li>Value only supports non-negative integers.</li>
                     <li>The value in seqused_q must be less than or equal to q_s.</li>
+                    <li>Not supported to pass in for quant_mode=3.</li>
                 </ul>
             </td>
             <td>None</td>
@@ -721,7 +735,7 @@ metadata validation
             <td>cmp_ratio</td>
             <td>                <ul>
                     <li>data_type supports int32.</li>
-                    <li>Represents the compression ratio of cmp_kv relative to the KV length before compression. Value must be greater than 0.</li>
+                    <li>Represents the compression ratio of cmp_kv relative to the KV length before compression. Value must be greater than 0; for quant_mode=3, 4 or 128 is supported.</li>
                     <li>Default value is 1.</li>
                 </ul>
             </td>
@@ -748,6 +762,7 @@ metadata validation
                     <li>Optional</li>
                     <li>Must be passed in when cmp_mask_mode=3 and cmp_ratio!=1.</li>
                     <li>Cannot be passed in when cmp_mask_mode=0 or cmp_ratio=1.</li>
+                    <li>Not supported to pass in for quant_mode=3.</li>
                     <li>For <code>quant_mode=4</code>, omit <code>cmp_residual_kv</code> or pass <code>None</code>.</li>
                 </ul>
             </td>
@@ -760,6 +775,7 @@ metadata validation
                     <li>dtype supports int32.</li>
                     <li>The shape is (q_t, kv_n, ori_kv_k) or (b, q_s, kv_n, ori_kv_k).</li>
                     <li>Invalid positions are filled with -1, and the rest are non-negative integers.</li>
+                    <li>Not supported to pass in for quant_mode=3 or the INT8 CSA use case (quant_mode=1).</li>
                 </ul>
             </td>
             <td>                <ul>
@@ -779,6 +795,7 @@ metadata validation
                     <li>dtype supports int32.</li>
                     <li>shape is (q_t, kv_n, cmp_kv_k) or (b, q_s, kv_n, cmp_kv_k).</li>
                     <li>Invalid positions are filled with -1, and other values are non-negative integers.</li>
+                    <li>For quant_mode=3, only (q_t, 1, 512) or (q_t, 1, 1024) is supported; in the INT8 CSA use case (quant_mode=1), it must be passed in; it is not passed in the INT8 pure SWA scenario.</li>
                 </ul>
             </td>
             <td>                <ul>
@@ -840,6 +857,7 @@ metadata validation
             <td>                <ul>
                     <li>data_type: int32</li>
                     <li>topK index value mode. Default value is 1.</li>
+                    <li>For quant_mode=3, only 1 is supported.</li>
                     <li>For <code>quant_mode=4</code>, the value must be <code>1</code>.</li>
                 </ul>
             </td>
@@ -853,6 +871,9 @@ metadata validation
 #### PagedAttention Parameter Group
 
 PagedAttention is enabled when layout_kv is PA_BBND.
+<!-- npu="A3,910b" id17 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: In the INT8 CSA and quant_mode=3 scenarios, KV records are contiguous internally, and the stride of axis 0 must cover a complete physical block; the INT8 CSA scenario additionally requires 32-byte alignment.
+<!-- end id17 -->
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
         <col style="width: 147px">
@@ -940,6 +961,7 @@ PagedAttention is enabled when layout_kv is PA_BBND.
             <td>
                 <ul>
                     <li>Required in the current version for <code>quant_mode=1/2/3</code>.</li>
+                    <li>In the INT8 CSA use case (quant_mode=1), float32 with shape <code>(q_n,)</code> is mandatory and cannot be omitted.</li>
                     <li>Optional for <code>quant_mode=4</code>. The default is <code>None</code>.</li>
                 </ul>
             </td>
@@ -996,42 +1018,6 @@ PagedAttention is enabled when layout_kv is PA_BBND.
     </tbody>
 </table>
 
-<!-- npu="A3,910b" id13 -->
-#### INT8 CSA Usage
-
-On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, enable INT8 CSA with `quant_mode=1` and both KV inputs using INT8. Each token uses the 608-byte record described below. INT8 inputs do not support `quant_mode=2/3`. q and attention_out use float16 or bfloat16, with matching types and shapes. The Q head dimension is 512, the number of Q heads is 1 to 128, and the number of KV heads is 1. For INT8 CSA, ori_kv and cmp_kv are both mandatory torch.int8 Tensors with a last dimension of 608; cmp_sparse_indices is mandatory, ori_sparse_indices must not be passed in, and `topk_value_mode=1`. For INT8 pure SWA, use the PA_BBND KV layout and pass only ori_kv and its associated parameters. Omit cmp_kv, the compressed KV parameters, and ori_sparse_indices.
-
-- `layout_q`/`layout_kv` supports BSND/BSND, TND/TND, BSND/PA_BBND, and TND/PA_BBND.
-- Each token stores 64 BFLOAT16 RoPE values, 448 signed INT8 nope values, seven BFLOAT16 scales, and 18 padding bytes, totaling 608 bytes. Every 64 nope dimensions share one scale. Scales are embedded in the KV record, with no separate scale Tensor. RoPE and scale remain BFLOAT16 when q is FLOAT16. The quantization producer must follow the same byte protocol.
-- PA_BBND requires both KV block tables and effective lengths (seqused). Records must be internally contiguous; stride0 must cover a complete physical block and be aligned to 32 bytes. TND requires the corresponding cumulative sequence lengths (cu_seqlens). `metadata` is mandatory INT32 with shape `(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)`, generated by the preceding Metadata API using the same mode, layouts, lengths, and attributes.
-- `cmp_residual_kv` is mandatory when `cmp_mask_mode=3` and `cmp_ratio!=1`; it must not be passed in when `cmp_mask_mode=0` or `cmp_ratio=1`. `cmp_topk_length` is mandatory when `cmp_mask_mode=0`.
-- `sinks` retains its optional parameter position, but the current Host implementation requires float32 with shape `(q_n,)`; it cannot be omitted.
-- Batch consistency is not supported. When the effective KV is empty, attention_out and valid Softmax LSE are both 0. Padding queries also output 0. Physical KV Tensors must still satisfy the non-empty shape constraints.
-
-See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-parameter-constraints) for the complete parameter and byte protocol constraints.
-<!-- end id13 -->
-
-<!-- npu="A3,910b" id14 -->
-#### Quantization Mode 3 Usage
-
-<term>Atlas A2 products</term> and <term>Atlas A3 products</term>: the following constraints apply to the `quant_mode=3` use case. The following fields are all existing parameters, and no new positional parameters are added. The newly added Tensor data types and layouts take effect only under `quant_mode=3`.
-
-| Parameter | Constraint for `quant_mode=3` |
-| --- | --- |
-| `quant_mode` | 3 |
-| `q`, `attention_out` | FLOAT16 or BFLOAT16, with consistent type and shape. TND layout, with shape `(q_t, q_n, 512)`. `q_n` is a multiple of 4 from 4 to 128, and `q_t` is allowed to be 0. |
-| `ori_kv` | Mandatory. For the data type, layout, and shape, see the `quant_mode` description. |
-| `cmp_kv` | Mandatory. For the data type, layout, and shape, see the `quant_mode` description. |
-| `layout_q`, `layout_kv` | TND and PA_BBND, respectively. The block_size of both KV inputs is a multiple of 16 from 16 to 1024, and the axis-0 stride must cover a complete physical block. |
-| `cmp_sparse_indices` | Mandatory INT32, with shape `(q_t, 1, 512)` or `(q_t, 1, 1024)`. Invalid positions are filled with -1. |
-| `ori_block_table`, `cmp_block_table`, `cu_seqlens_q`, `seqused_ori_kv` | All mandatory, using the original INT32 type and parameter meanings. |
-| `ori_sparse_indices`, `ori_topk_length`, `cmp_topk_length`, `cu_seqlens_ori_kv`, `cu_seqlens_cmp_kv`, `seqused_q`, `seqused_cmp_kv`, `cmp_residual_kv` | Not supported. The original optional parameter positions are retained. |
-| `ori_mask_mode`, `cmp_mask_mode`, `ori_win_left`, `ori_win_right` | 4, 3, a non-negative value, and 0, respectively. |
-| `cmp_ratio`, `rope_head_dim`, `topk_value_mode` | 4 or 128, 64, and 1, respectively. The supported compression ratio range of the operator does not mean that the framework quantizes all compressed KV. |
-| `metadata` | Mandatory, generated by the preceding Metadata API using the same `quant_mode=3` and the same input attributes. INT32, with shape `(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)`. |
-
-`sinks` and Softmax LSE continue to use the original parameters and return forms. It is recommended to explicitly use `quant_mode=3` when calling. The original Torch implementation also retains the `key_dtype=None` and `value_dtype=None` parameters, which existed before the TurboQuant adaptation. The function prototype above follows the baseline document. The complete registration signature is subject to `torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla.default._schema`.
-<!-- end id14 -->
 
 ## Example<a name="zh-cn_topic_0000002168254826_section14459801435"></a>
 

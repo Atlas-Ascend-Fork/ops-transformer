@@ -38,7 +38,7 @@
   <!-- npu="A3,910b" id8 -->
   <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: TurboQuant TQ4 is supported. It is enabled through the original quantization mode parameter `quantMode=3` and only supports the CSA path. The DeepSeek V4 framework currently enables this capability only for C4 compressed KV.
 
-  <term>Atlas A2 products</term> and <term>Atlas A3 products</term> newly support the INT8 CSA scenario. For details, see [INT8 CSA Usage](#int8-csa-usage). The type combination and storage protocol of the new INT8 scenario are subject to that section.
+  <term>Atlas A2 products</term> and <term>Atlas A3 products</term> newly support the INT8 CSA scenario. For details, see [Parameter Group Constraints](#parameter-group-constraints). The type combination and storage protocol of the new INT8 scenario are subject to the INT8 CSA scenario constraints in [Parameter Group Constraints](#parameter-group-constraints).
   <!-- end id8 -->
 
   <!-- npu="950,960" id9 -->
@@ -703,7 +703,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
 
 <!-- npu="A3,910b" id12 -->
 - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
-  - Use `quantMode=1` for INT8 CSA. Both KV inputs require INT8 records with `kvD=608`. See "INT8 CSA Usage" below for the constraints; the following items are the constraints of the original TurboQuant path.
+  - Use `quantMode=1` for INT8 CSA. Both KV inputs require INT8 records with `kvD=608`. See [Parameter Group Constraints](#parameter-group-constraints) for the constraints; the following items are the constraints of the original TurboQuant path.
   - The `quantMode=3` TurboQuant path is supported.
   - q and attnOut: `layoutQOptional` is TND; the data type is FLOAT16 or BFLOAT16 and must be consistent; qN is a multiple of 4 from 4 to 128, qD is 512, and qT is allowed to be 0.
   - oriKvOptional and cmpKvOptional: both must be passed in, and `layoutKvOptional` is PA_BBND. The data type of oriKvOptional is consistent with q, and kvD is 512; the data type of cmpKvOptional is UINT8, and kvD is 258. The blockSize of both is a multiple of 16 from 16 to 1024.
@@ -740,6 +740,14 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
     - An empty tensor means a required input, an input that must be passed in under a specific use case, or an output has a shape size of 0, that is, any axis is 0.
     - All use cases that trigger empty tensors are intercepted with errors.
 
+<!-- npu="A3,910b" id14 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: INT8 CSA is enabled with quantMode=1 in the INT8 CSA scenario, and both KV inputs must be INT8 (last dimension of 608, the INT8 mixed record packing). INT8 inputs do not support quantMode=2/3. For INT8 inputs, the presence of cmpKvOptional determines the routing: passing cmpKvOptional is handled as INT8 CSA, and omitting cmpKvOptional is handled as pure SWA (in the pure SWA scenario, no other cmp-side parameters are passed, cmpRatio=1, cmpMaskMode=0, and the metadata must be generated with the same input set, that is, hasCmpKv=false). Mixing other cmp-side parameters across the two paths is not allowed. In the INT8 CSA scenario, cmpMaskMode supports 0 or 3: when cmpMaskMode=0, cmpSparseIndicesOptional is mandatory, and cmpTopkLengthOptional must then be passed in to mark the length of the sparse indices actually participating in computation; when cmpMaskMode=3 and cmpRatio!=1, cmpResidualKvOptional must be passed in, and it is not passed when cmpMaskMode=0 or cmpRatio=1.
+- The INT8 CSA and pure SWA paths do not support batch consistency. When the effective KV is empty, attnOut and the valid Softmax LSE are both 0. Padding queries also output 0. Physical Tensors must still satisfy the non-empty shape constraints. See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-parameter-constraints) for the complete parameter and byte protocol constraints.
+<!-- end id14 -->
+<!-- npu="A3,910b" id13 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: For the quantMode=3 TurboQuant scenario, no new positional parameters are added, and the new Tensor data types and layouts take effect only when quantMode=3. sinksOptional and Softmax LSE continue to use the original parameters and return forms.
+<!-- end id13 -->
+
 - Verification of q, oriKvOptional, cmpKvOptional, and attnOut
 
 <table style="undefined;table-layout: fixed; width:1625px"><colgroup>
@@ -762,7 +770,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
     <tr>
         <td>q</td>
         <td>            <ul>
-                <li>dtype supports FLOAT16 and BFLOAT16, where quantMode=1/2 only supports BFLOAT16.</li>
+                <li>dtype supports FLOAT16 and BFLOAT16, where quantMode=1/2 only supports BFLOAT16; the INT8 CSA scenario (quantMode=1) supports FLOAT16 or BFLOAT16.</li>
                 <li>When layoutQ is BSND, the shape of q is (b, qS, qN, qD).</li>
                 <li>When layoutQ is TND, the shape of q is (qT, qN, qD).</li>
             </ul>
@@ -780,9 +788,10 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
             <ul>
                 <li>b > 0</li>
                 <li>qS > 0</li>
-                <li>0 < qN <= 128</li>
+                <li>0 < qN <= 128; for quantMode=3, qN must also be a multiple of 4</li>
                 <li>qD = 512</li>
                 <li>For quantMode=1/2, qT > 0; for quantMode=3, qT >= 0</li>
+                <li>For quantMode=3, layoutQOptional is TND and layoutKvOptional is PA_BBND</li>
                 <li>oriKvS > 0</li>
                 <li>cmpKvS > 0</li>
                 <li>kvN = 1</li>
@@ -798,10 +807,12 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
     <tr>
         <td>oriKvOptional</td>
         <td>            <ul>
-                <li>dtype supports FLOAT8_E4M3FN, FLOAT16, and BFLOAT16. For quantMode=3, FLOAT16 and BFLOAT16 are supported and must be consistent with q.</li>
+                <li>dtype supports FLOAT8_E4M3FN, FLOAT16, and BFLOAT16. For quantMode=3, FLOAT16 and BFLOAT16 are supported and must be consistent with q; the INT8 CSA scenario (quantMode=1) supports INT8.</li>
+                <li>In the INT8 CSA scenario (quantMode=1), each KV is an INT8 mixed record with a last dimension of 608: each token stores 64 BFLOAT16 RoPE values, 448 signed INT8 nope values, 7 BFLOAT16 scale values, and 18 bytes of padding in sequence. Every 64 nope dimensions share one scale. The scale is embedded in the record, and there is no separate scale parameter (when q is FLOAT16, the scale and RoPE in the record are still BFLOAT16). The quantization side must follow the same byte protocol.</li>
                 <li>When layoutKv is BSND, the shape of oriKvOptional is (b, oriKvS, kvN, kvD).</li>
                 <li>When layoutKv is TND, the shape of oriKvOptional is (oriKvT, kvN, kvD).</li>
                 <li>When layoutKv is PA_BBND, the shape of oriKvOptional is (oriKvBlockNums, oriKvBlockSize, kvN, kvD).</li>
+                <li>In the INT8 pure SWA scenario (cmpKvOptional not passed), layoutKvOptional supports only PA_BBND.</li>
             </ul>
         </td>
         <td>            Must be passed in the current version
@@ -821,13 +832,13 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
     <tr>
         <td>cmpKvOptional</td>
         <td>            <ul>
-                <li>dtype supports FLOAT8_E4M3FN and UINT8. For quantMode=3, it is fixed to UINT8.</li>
+                <li>dtype supports FLOAT8_E4M3FN and UINT8. For quantMode=3, it is fixed to UINT8; in the INT8 CSA scenario (quantMode=1), it is an INT8 mixed record with a last dimension of 608, and the record protocol is the same as that of oriKvOptional (each token stores 64 BFLOAT16 RoPE values, 448 signed INT8 nope values, 7 BFLOAT16 scale values, and 18 bytes of padding).</li>
                 <li>When layoutKv is BSND, the shape of cmpKvOptional is (b, cmpKvS, kvN, kvD)</li>
                 <li>When layoutKv is TND, the shape of cmpKvOptional is (cmpKvT, kvN, kvD)</li>
                 <li>When layoutKv is PA_BBND, the shape of cmpKvOptional is (cmpKvBlockNums, cmpKvBlockSize, kvN, kvD)</li>
             </ul>
         </td>
-        <td>            optional input
+        <td>            Optional input; in the quantMode=3 and INT8 CSA scenario (quantMode=1), it must be passed in. For INT8 inputs, omitting cmpKvOptional is handled as pure SWA.
         </td>
     </tr>
 </tbody>
@@ -884,7 +895,7 @@ metadataOptional Checks
             <td>metadataOptional</td>
             <td>                <ul>
                     <li>dtype only supports INT32.</li>
-                    <li>shape is dynamically calculated by aclnnMixedQuantSparseFlashMlaMetadata.</li>
+                    <li>shape is dynamically calculated by aclnnMixedQuantSparseFlashMlaMetadata; in the INT8 CSA and quantMode=3 scenarios, it is (ceil((9 × AIC + 8 × AIV) / 1024) × 1024,).</li>
                 </ul>
             </td>
             <td>Required in the current version.</td>
@@ -934,7 +945,7 @@ metadataOptional Checks
                 </ul>
             </td>
             <td>                <ul>
-                     <li>oriMaskMode supports 0, 3, and 4.</li>
+                     <li>oriMaskMode supports 0, 3, and 4; for quantMode=3, only 4 is supported.</li>
                  </ul>
              </td>
          </tr>
@@ -951,7 +962,7 @@ metadataOptional Checks
                      <li>None</li>
                  </ul>
              </td>
-             <td>                    <li>When cmpKvOptional is not passed, cmpMaskMode must be 0 </li>
+             <td>                    <li>When cmpKvOptional is not passed, cmpMaskMode must be 0; for quantMode=3, only 3 is supported. </li>
             </td>
         </tr>
         <tr>
@@ -967,7 +978,7 @@ metadataOptional Checks
                     None
                 </ul>
             </td>
-            <td>                    <li>oriWinLeft/oriWinRight can be >=0 only when oriMaskMode is 4.</li>
+            <td>                    <li>oriWinLeft/oriWinRight can be >=0 only when oriMaskMode is 4; for quantMode=3, oriWinLeft >= 0 and oriWinRight = 0.</li>
             </td>
         </tr>
     </tbody>
@@ -1002,7 +1013,7 @@ metadataOptional Checks
                     <li>value in sequsedQOptional must be less than or equal to qS.</li>
                 </ul>
             </td>
-            <td>None</td>
+            <td>Not supported to pass in for quantMode=3.</td>
             <td>None</td>
             <td>None</td>
         </tr>
@@ -1037,6 +1048,7 @@ metadataOptional Checks
                     <li>Optional when layoutKv is BSND.</li>
                     <li>Must be passed in when layoutKv is PA_BBND and cmpKvOptional is passed.</li>
                     <li>Can be omitted when cmpTopkLengthOptional is passed.</li>
+                    <li>Not supported to pass in for quantMode=3.</li>
                 </ul>
             </td>
             <td>None</td>
@@ -1121,7 +1133,7 @@ metadataOptional Checks
             <td>                <ul>
                     <li>data_type supports INT32.</li>
                     <li>Indicates the compression ratio of cmpKvOptional relative to the KV length before compression. The value must be greater than 0.</li>
-                    <li>The default value is 1.</li>
+                    <li>The recommended value is 1; for quantMode=3, only 4 or 128 is supported.</li>
                 </ul>
             </td>
             <td>                <ul>
@@ -1146,6 +1158,7 @@ metadataOptional Checks
                     <li>Checked only when cmpKvOptional is passed in</li>
                     <li>Optional</li>
                     <li>Must be passed in when cmpMaskMode=3 and cmpRatio!=1</li>
+                    <li>Not passed when cmpMaskMode=0 or cmpRatio=1; not supported to pass in for quantMode=3.</li>
                 </ul>
             </td>
             <td>                <ul>None</ul>
@@ -1162,6 +1175,7 @@ metadataOptional Checks
             </td>
             <td>                <ul>
                     <li>Optional</li>
+                    <li>Not supported to pass in for quantMode=3 or the INT8 CSA scenario.</li>
                 </ul>
             </td>
             <td>                <ul>
@@ -1176,7 +1190,7 @@ metadataOptional Checks
             <td>                <ul>
                     <li>dtype: INT32.</li>
                     <li>shape: (qT, kvN, cmpKvK) or (b, qS, kvN, cmpKvK).</li>
-                    <li>Invalid positions are filled with -1, and the rest are non-negative integers.</li>
+                    <li>Invalid positions are filled with -1, and the rest are non-negative integers; for quantMode=3, only (qT, 1, 512) or (qT, 1, 1024) is supported; in the INT8 CSA scenario, it must be passed in with shape (qT, kvN, cmpKvK) or (b, qS, kvN, cmpKvK).</li>
                 </ul>
             </td>
             <td>                <ul>
@@ -1237,7 +1251,7 @@ metadataOptional Checks
             <td>topkValueMode</td>
             <td>                <ul>
                     <li>data_type supports INT32.</li>
-                    <li>Supports 1 and 2.</li>
+                    <li>Supports 1 and 2; for quantMode=3 and the INT8 CSA scenario, only 1 is supported.</li>
                 </ul>
             </td>
             <td>Optional attribute. The default value is 1.</td>
@@ -1250,6 +1264,9 @@ metadataOptional Checks
 #### PagedAttention Parameter Group
 
 PagedAttention is enabled when layoutKv is PA_BBND.
+<!-- npu="A3,910b" id15 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: In the INT8 CSA and quantMode=3 scenarios, KV records are contiguous internally, and the stride of axis 0 must cover a complete physical block; the INT8 CSA scenario additionally requires 32-byte alignment.
+<!-- end id15 -->
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -1277,7 +1294,7 @@ PagedAttention is enabled when layoutKv is PA_BBND.
                     <li>The value must be a positive integer.</li>
                 </ul>
             </td>
-            <td>Optional</td>
+            <td>Optional; for quantMode=3, it must be passed in.</td>
             <td>None</td>
             <td>                <ul>
                     <li>When oriBlockTableOptional exists, sequsedOriKvOptional must be passed in.</li>
@@ -1295,7 +1312,7 @@ PagedAttention is enabled when layoutKv is PA_BBND.
             </td>
             <td>                <ul>
                     <li>Checked only when cmpKvOptional is passed in.</li>
-                    <li>Optional.</li>
+                    <li>Optional; for quantMode=3, it must be passed in.</li>
                 </ul>
             </td>
             <td>None</td>
@@ -1389,55 +1406,10 @@ PagedAttention is enabled when layoutKv is PA_BBND.
     </tbody>
 </table>
 
-<!-- npu="A3,910b" id13 -->
-#### INT8 CSA Usage
-
-On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, enable INT8 CSA with `quantMode=1` and both KV inputs using INT8. The 608-byte packing below references A5 mode 1. INT8 inputs do not support `quantMode=2/3`. q and attnOut use FLOAT16 or BFLOAT16, with matching types and shapes. The Q head dimension is 512, the number of Q heads is 1 to 128, and the number of KV heads is 1. oriKvOptional and cmpKvOptional are both mandatory INT8 Tensors with a last dimension of 608; cmpSparseIndicesOptional is mandatory, oriSparseIndicesOptional must not be passed in, and `topkValueMode=1`.
-
-- `layoutQOptional`/`layoutKvOptional` supports BSND/BSND, TND/TND, BSND/PA_BBND, and TND/PA_BBND.
-- Each token stores 64 BFLOAT16 RoPE values, 448 signed INT8 nope values, seven BFLOAT16 scales, and 18 padding bytes, totaling 608 bytes. Every 64 nope dimensions share one scale. Scales are embedded in the KV record, with no separate scale Tensor. RoPE and scale remain BFLOAT16 when q is FLOAT16. The quantization producer must follow the same byte protocol.
-- PA_BBND requires both KV block tables and effective lengths (seqused). Records must be internally contiguous; stride0 must cover a complete physical block and be aligned to 32 bytes. TND requires the corresponding cumulative sequence lengths (cu_seqlens). `metadataOptional` is mandatory INT32 with shape `(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)`, generated by the preceding Metadata API using the same mode, layouts, lengths, and attributes.
-- `cmpResidualKvOptional` is mandatory when `cmpMaskMode=3` and `cmpRatio!=1`; it must not be passed in when `cmpMaskMode=0` or `cmpRatio=1`. `cmpTopkLengthOptional` is mandatory when `cmpMaskMode=0`.
-- `sinksOptional` retains its optional parameter position, but the current Host implementation requires FLOAT with shape `(qN,)`; it cannot be omitted.
-- Batch consistency is not supported. When the effective KV is empty, attnOut and valid Softmax LSE are both 0. Padding queries also output 0. Physical KV Tensors must still satisfy the non-empty shape constraints.
-
-In the pure SWA scenario, only `oriKvOptional` is passed for sliding-window attention (pure SWA and INT8 CSA are distinguished by whether `cmpKvOptional` is passed: absent means pure SWA, present means INT8 CSA; the metadata must be generated with the same input set, i.e. hasCmpKv=false). The KV record protocol, data types, layout, and stride constraints are the same as those of INT8 CSA. The differences are as follows:
-
-- `cmpKvOptional`, `cmpSparseIndicesOptional`, `cmpBlockSizeOptional`, `cuSeqlensCmpKvOptional`, `sequsedCmpKvOptional`, `cmpBlockTableOptional`, and `cmpResidualKvOptional` must not be passed in.
-- `cmpRatio=1`, `cmpMaskMode=0`, and `layoutKvOptional` supports only PA_BBND.
-- For INT8 input, the presence of `cmpKvOptional` alone determines the routing: omitting `cmpKvOptional` is handled as pure SWA, passing `cmpKvOptional` is handled as INT8 CSA, and mixing other cmp-side parameters across the two paths is not allowed.
-- The constraints on `oriKvOptional`, `oriMaskMode`, and windows are the same as those of INT8 CSA.
-- In the pure SWA scenario, the `cmpKvOptional` record protocol is identical to that of CSA (608 bytes), and the metadata computation for the compressed KV path is automatically skipped. The output semantics with an empty effective KV are the same as those of CSA.
-
-See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-parameter-constraints) for the complete parameter and byte protocol constraints.
-
-<!-- end id13 -->
-
-<!-- npu="A3,910b" id14 -->
-#### Quantization Mode 3 Usage
-
-<term>Atlas A2 products</term> and <term>Atlas A3 products</term>: The following constraints apply to the `quantMode=3` use case. All the following fields are existing parameters, and no new positional parameters are added. The newly added Tensor data types and layouts take effect only under `quantMode=3`.
-
-| Parameter | `quantMode=3` Constraint |
-| --- | --- |
-| quantMode | 3 |
-| `q`, `attnOut` | FLOAT16 or BFLOAT16, with matching type and shape. TND layout, shape `(qT, qN, 512)`. `qN` is a multiple of 4 from 4 to 128, and `qT` is allowed to be 0 |
-| oriKvOptional | Mandatory. See the quantMode description for the data type, layout, and shape |
-| cmpKvOptional | Mandatory. See the quantMode description for the data type, layout, and shape |
-| `layoutQOptional`, `layoutKvOptional` | TND and PA_BBND, respectively. The blockSize of both KV inputs is a multiple of 16 from 16 to 1024, and the stride of axis 0 must cover a complete physical block |
-| cmpSparseIndicesOptional | Mandatory INT32, shape `(qT, 1, 512)` or `(qT, 1, 1024)`. Invalid positions are filled with -1 |
-| `oriBlockTableOptional`, `cmpBlockTableOptional`, `cuSeqlensQOptional`, `sequsedOriKvOptional` | All mandatory, using the original INT32 type and parameter semantics |
-| `oriSparseIndicesOptional`, `oriTopkLengthOptional`, `cmpTopkLengthOptional`, `cuSeqlensOriKvOptional`, `cuSeqlensCmpKvOptional`, `sequsedQOptional`, `sequsedCmpKvOptional`, `cmpResidualKvOptional` | Must not be passed in, retaining the original optional parameter positions |
-| `oriMaskMode`, `cmpMaskMode`, `oriWinLeft`, `oriWinRight` | 4, 3, a non-negative value, and 0, respectively |
-| `cmpRatio`, `ropeHeadDim`, `topkValueMode` | Support 4 or 128, 64, and 1, respectively. The compression ratio range supported by the operator does not mean that the framework quantizes all the compressed KV |
-| metadataOptional | Mandatory, generated by the preceding Metadata API using the same `quantMode=3` and the same input attributes. INT32, shape `(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)` |
-
-`sinksOptional` and Softmax LSE continue to use the original parameters and return format.
-<!-- end id14 -->
 
 ## Example
 
-The example below uses FP8 records. For INT8 CSA, prepare the packed records and inputs described in [INT8 CSA Usage](#int8-csa-usage).
+The example below uses FP8 records. For INT8 CSA, prepare the packed records and inputs described in [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-parameter-constraints).
 
 The sample code is as follows, for reference only. For details about the compilation and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 

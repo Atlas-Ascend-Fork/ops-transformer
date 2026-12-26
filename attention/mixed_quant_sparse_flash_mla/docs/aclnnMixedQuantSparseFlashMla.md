@@ -36,7 +36,7 @@
   <!-- npu="A3,910b" id8 -->
   <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持TurboQuant TQ4，通过原有量化模式参数`quantMode=3`启用，仅支持CSA路径。DeepSeek V4框架当前仅对C4压缩KV启用此能力。
 
-  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#int8-csa使用说明)。新增INT8场景的类型组合和存储协议以该小节为准。
+  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，约束详见[参数组约束](#参数组约束)章节。新增INT8场景的类型组合和存储协议以[参数组约束](#参数组约束)中的INT8 CSA场景约束为准。
   <!-- end id8 -->
 
   <!-- npu="950,960" id9 -->
@@ -709,7 +709,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
 
 <!-- npu="A3,910b" id12 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - INT8 CSA场景使用`quantMode=1`，两路KV均须使用INT8记录，`kvD=608`。约束见下文“INT8 CSA使用说明”；以下各项为原有TurboQuant路径的约束。
+  - INT8 CSA场景使用`quantMode=1`，两路KV均须使用INT8记录，`kvD=608`。约束见[参数组约束](#参数组约束)；以下各项为原有TurboQuant路径的约束。
   - 支持`quantMode=3`的TurboQuant路径。
   - q、attnOut：`layoutQOptional`为TND；数据类型为FLOAT16或BFLOAT16且保持一致；qN为4到128的4的倍数，qD为512，qT允许为0。
   - oriKvOptional、cmpKvOptional：均必须传入，`layoutKvOptional`为PA_BBND。oriKvOptional的数据类型与q一致且kvD为512；cmpKvOptional的数据类型为UINT8且kvD为258。两者blockSize均为16到1024的16的倍数。
@@ -746,6 +746,14 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
     - 空tensor指必选输入、某调用场景下必传输入和输出的shape size为0，即有任意轴为0。
     - 触发空tensor的用例将全部拦截报错。
 
+<!-- npu="A3,910b" id14 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：INT8 CSA场景通过`quantMode=1`启用，两路KV均须为INT8（尾维608，INT8混合记录排布），INT8输入不支持`quantMode=2/3`。INT8输入下cmpKvOptional的存在性决定路由：传入cmpKvOptional即按INT8 CSA处理，不传即按纯SWA处理（纯SWA场景cmp侧参数均不传、cmpRatio=1、cmpMaskMode=0，metadata须以相同输入集合即hasCmpKv=false生成），两种路径不允许混传其他cmp侧参数。INT8 CSA场景下cmpMaskMode支持0或3：cmpMaskMode=0时必传cmpSparseIndicesOptional，此时须传入cmpTopkLengthOptional标识实际参与计算的稀疏索引长度；cmpMaskMode=3且cmpRatio!=1时必传cmpResidualKvOptional，cmpMaskMode=0或cmpRatio=1时不传。
+- INT8 CSA与纯SWA路径不支持batch一致性；空有效KV时attnOut和有效Softmax LSE均为0，padding query也输出0，物理Tensor仍需满足非空shape约束。完整参数及记录协议见[README中的INT8 CSA参数约束](../README.md#int8-csa参数约束)。
+<!-- end id14 -->
+<!-- npu="A3,910b" id13 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：quantMode=3 TurboQuant场景下不增加新的位置参数，新增的Tensor数据类型和布局仅在quantMode=3下生效；sinksOptional和Softmax LSE继续使用原有参数及返回形式。
+<!-- end id13 -->
+
 - q、oriKvOptional、cmpKvOptional、attnOut校验
 
 <table style="undefined;table-layout: fixed; width:1625px"><colgroup>
@@ -769,7 +777,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
         <td>q</td>
         <td>
             <ul>
-                <li>dtype支持FLOAT16、BFLOAT16，其中quantMode=1/2仅支持BFLOAT16</li>
+                <li>dtype支持FLOAT16、BFLOAT16，其中quantMode=1/2仅支持BFLOAT16；INT8 CSA场景（quantMode=1）支持FLOAT16或BFLOAT16</li>
                 <li>layoutQOptional为BSND时，q的shape为(b, qS, qN, qD)</li>
                 <li>layoutQOptional为TND时，q的shape为(qT, qN, qD)</li>
             </ul>
@@ -790,9 +798,10 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
             <ul>
                 <li>b > 0</li>
                 <li>qS > 0</li>
-                <li>0 < qN <= 128</li>
+                <li>0 < qN <= 128；quantMode=3时qN还需为4的倍数</li>
                 <li>qD = 512</li>
                 <li>quantMode=1/2时qT > 0，quantMode=3时qT >= 0</li>
+                <li>quantMode=3时layoutQOptional为TND、layoutKvOptional为PA_BBND</li>
                 <li>oriKvS > 0</li>
                 <li>cmpKvS > 0</li>
                 <li>kvN = 1</li>
@@ -809,10 +818,12 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
         <td>oriKvOptional</td>
         <td>
             <ul>
-                <li>dtype支持FLOAT8_E4M3FN、FLOAT16、BFLOAT16；quantMode=3时支持FLOAT16、BFLOAT16且与q一致</li>
+                <li>dtype支持FLOAT8_E4M3FN、FLOAT16、BFLOAT16；quantMode=3时支持FLOAT16、BFLOAT16且与q一致；INT8 CSA场景（quantMode=1）支持INT8</li>
+                <li>INT8 CSA场景（quantMode=1）时为INT8混合记录，尾维608：每token依次为64个BFLOAT16 RoPE、448个signed INT8 nope、7个BFLOAT16 scale和18字节padding，每64维nope共用一个scale；scale内嵌于记录、没有独立scale参数（q为FLOAT16时scale和RoPE仍为BFLOAT16），量化端需按相同字节协议对接</li>
                 <li>layoutKvOptional为BSND时，oriKvOptional的shape为(b, oriKvS, kvN, kvD)</li>
                 <li>layoutKvOptional为TND时，oriKvOptional的shape为(oriKvT, kvN, kvD)</li>
                 <li>layoutKvOptional为PA_BBND时，oriKvOptional的shape为(oriKvBlockNums, oriKvBlockSize, kvN, kvD)</li>
+                <li>INT8纯SWA场景（不传cmpKvOptional）layoutKvOptional仅支持PA_BBND</li>
             </ul>
         </td>
         <td>
@@ -836,14 +847,14 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
         <td>cmpKvOptional</td>
         <td>
             <ul>
-                <li>dtype支持FLOAT8_E4M3FN、UINT8；quantMode=3时固定为UINT8</li>
+                <li>dtype支持FLOAT8_E4M3FN、UINT8；quantMode=3时固定为UINT8；INT8 CSA场景（quantMode=1）为INT8混合记录，尾维608，记录协议与oriKvOptional一致（每token依次为64个BFLOAT16 RoPE、448个signed INT8 nope、7个BFLOAT16 scale和18字节padding）</li>
                 <li>layoutKvOptional为BSND时，cmpKvOptional的shape为(b, cmpKvS, kvN, kvD)</li>
                 <li>layoutKvOptional为TND时，cmpKvOptional的shape为(cmpKvT, kvN, kvD)</li>
                 <li>layoutKvOptional为PA_BBND时，cmpKvOptional的shape为(cmpKvBlockNums, cmpKvBlockSize, kvN, kvD)</li>
             </ul>
         </td>
         <td>
-            可选输入
+            可选输入；quantMode=3及INT8 CSA场景（quantMode=1）必传，INT8输入下不传cmpKvOptional即按纯SWA处理
         </td>
     </tr>
 </tbody>
@@ -903,7 +914,7 @@ metadataOptional校验：
             <td>
                 <ul>
                     <li>dtype仅支持INT32</li>
-                    <li>shape由aclnnMixedQuantSparseFlashMlaMetadata动态计算</li>
+                    <li>shape由aclnnMixedQuantSparseFlashMlaMetadata动态计算；INT8 CSA与quantMode=3场景为(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li>
                 </ul>
             </td>
             <td>当前版本必传</td>
@@ -957,7 +968,7 @@ metadataOptional校验：
             </td>
             <td>
                 <ul>
-                     <li>oriMaskMode支持0、3、4</li>
+                     <li>oriMaskMode支持0、3、4；quantMode=3时仅支持4</li>
                  </ul>
              </td>
          </tr>
@@ -978,7 +989,7 @@ metadataOptional校验：
                  </ul>
              </td>
              <td>
-                    <li>cmpKvOptional未传入时，cmpMaskMode必须为0 </li>
+                    <li>cmpKvOptional未传入时，cmpMaskMode必须为0；quantMode=3时仅支持3 </li>
             </td>
         </tr>
         <tr>
@@ -998,7 +1009,7 @@ metadataOptional校验：
                 </ul>
             </td>
             <td>
-                    <li>只有oriMaskMode为4时，oriWinLeft/oriWinRight可以>=0</li>
+                    <li>只有oriMaskMode为4时，oriWinLeft/oriWinRight可以>=0；quantMode=3时oriWinLeft>=0且oriWinRight=0</li>
             </td>
         </tr>
     </tbody>
@@ -1034,7 +1045,7 @@ metadataOptional校验：
                     <li>sequsedQOptional中的值需小于等于qS</li>
                 </ul>
             </td>
-            <td>无</td>
+            <td>quantMode=3时不支持传入</td>
             <td>无</td>
             <td>无</td>
         </tr>
@@ -1073,6 +1084,7 @@ metadataOptional校验：
                     <li>当layoutKvOptional为BSND时，可选传入</li>
                     <li>当layoutKvOptional为PA_BBND且cmpKvOptional传入时，必须传入</li>
                     <li>当cmpTopkLengthOptional传入时，可以不传</li>
+                    <li>quantMode=3时不支持传入</li>
                 </ul>
             </td>
             <td>无</td>
@@ -1164,7 +1176,7 @@ metadataOptional校验：
                 <ul>
                     <li>data_type支持INT32</li>
                     <li>表示cmpKvOptional相对于压缩前KV长度的压缩倍率，需大于0</li>
-                    <li>默认值为1</li>
+                    <li>建议值为1；quantMode=3时仅支持4或128</li>
                 </ul>
             </td>
             <td>
@@ -1193,6 +1205,7 @@ metadataOptional校验：
                     <li>只有cmpKvOptional传入才校验</li>
                     <li>可选</li>
                     <li>当cmpMaskMode=3且cmpRatio!=1时，必传</li>
+                    <li>cmpMaskMode=0或cmpRatio=1时不传；quantMode=3时不支持传入</li>
                 </ul>
             </td>
             <td>
@@ -1212,6 +1225,7 @@ metadataOptional校验：
             <td>
                 <ul>
                     <li>可选</li>
+                    <li>quantMode=3及INT8 CSA场景不支持传入</li>
                 </ul>
             </td>
             <td>
@@ -1229,7 +1243,7 @@ metadataOptional校验：
                     <li>dtype支持INT32</li>
                     <li>shape为(qT, kvN, cmpKvK)或(b, qS, kvN, cmpKvK)</li>
                     <li>无效位置填-1，其余为非负整数</li>
-                    <li>quantMode=3时仅支持(qT, 1, 512)或(qT, 1, 1024)</li>
+                    <li>quantMode=3时仅支持(qT, 1, 512)或(qT, 1, 1024)；INT8 CSA场景必传，shape为(qT, kvN, cmpKvK)或(b, qS, kvN, cmpKvK)</li>
                 </ul>
             </td>
             <td>
@@ -1300,7 +1314,7 @@ metadataOptional校验：
             <td>
                 <ul>
                     <li>data_type支持INT32</li>
-                    <li>支持1和2</li>
+                    <li>支持1和2；quantMode=3及INT8 CSA场景仅支持1</li>
                 </ul>
             </td>
             <td>可选属性，默认值为1</td>
@@ -1313,6 +1327,9 @@ metadataOptional校验：
 #### PagedAttention参数组
 
 当layoutKvOptional为PA_BBND时，开启PagedAttention。
+<!-- npu="A3,910b" id15 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：INT8 CSA与quantMode=3场景，KV记录内部连续，0轴stride须覆盖一个完整物理块，其中INT8 CSA还须按32字节对齐。
+<!-- end id15 -->
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -1341,7 +1358,7 @@ metadataOptional校验：
                     <li>值只能为正整数</li>
                 </ul>
             </td>
-            <td>可选</td>
+            <td>可选；quantMode=3时必传</td>
             <td>无</td>
             <td>
                 <ul>
@@ -1362,7 +1379,7 @@ metadataOptional校验：
             <td>
                 <ul>
                     <li>只有cmpKvOptional传入才校验</li>
-                    <li>可选</li>
+                    <li>可选；quantMode=3时必传</li>
                 </ul>
             </td>
             <td>无</td>
@@ -1461,51 +1478,6 @@ metadataOptional校验：
     </tbody>
 </table>
 
-<!-- npu="A3,910b" id13 -->
-#### INT8 CSA使用说明
-
-<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通过`quantMode=1`启用INT8 CSA路径，两路KV均须为INT8；使用下述参考A5 mode 1的608字节排布，INT8输入不支持`quantMode=2/3`。Q和attnOut均为FLOAT16或BFLOAT16且类型、shape一致；Q头维512、头数1到128，KV头数为1。oriKvOptional、cmpKvOptional均必传INT8 Tensor，尾维608；cmpSparseIndicesOptional必传，oriSparseIndicesOptional不传，`topkValueMode=1`。
-
-- 支持layoutQOptional/layoutKvOptional为BSND/BSND、TND/TND、BSND/PA_BBND、TND/PA_BBND四种组合。
-- 每token记录依次为64个BFLOAT16 RoPE、448个signed INT8 nope、7个BFLOAT16 scale和18字节padding，共608字节。每64维nope共用一个scale；scale内嵌于记录，没有独立scale参数，Q为FLOAT16时也不改变scale和RoPE的字段类型。量化端需按相同字节协议对接。
-- PA_BBND下两路blockTable和seqused均必传；记录内部连续，0轴stride须覆盖完整物理块并按32字节对齐；TND下需传对应cuSeqlens。metadataOptional为必传INT32 Tensor、shape为(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)，使用相同输入属性的前置Metadata接口生成。
-- cmpMaskMode=3且cmpRatio!=1时必须传cmpResidualKvOptional；cmpMaskMode=0或cmpRatio=1时不传；cmpMaskMode=0时需传cmpTopkLengthOptional。
-- `sinksOptional`沿用可选参数位置，但当前版本Host要求必传FLOAT、shape为`(qN,)`，不能省略。
-- 本路径不支持batch一致性。空有效KV时attnOut和有效Softmax LSE均为0；padding query也输出0。物理Tensor仍需满足非空shape约束。
-
-纯SWA场景仅传入`oriKvOptional`做滑动窗口注意力（纯SWA与INT8 CSA由是否传入`cmpKvOptional`区分：不传即按纯SWA处理，传入即按INT8 CSA处理；metadata须用相同输入集合即hasCmpKv=false生成），KV记录协议、数据类型、布局与stride约束均与INT8 CSA一致，差异点如下：
-
-- `cmpKvOptional`、`cmpSparseIndicesOptional`、`cmpBlockSizeOptional`、`cuSeqlensCmpKvOptional`、`sequsedCmpKvOptional`、`cmpBlockTableOptional`、`cmpResidualKvOptional`均不传。
-- `cmpRatio=1`、`cmpMaskMode=0`，且`layoutKvOptional`仅支持PA_BBND。
-- INT8输入下`cmpKvOptional`的存在性即决定路由：不传`cmpKvOptional`按纯SWA处理，传入`cmpKvOptional`按INT8 CSA处理，两种路径不允许混传其他cmp侧参数。
-- `oriKvOptional`、`oriMaskMode`及窗口约束与INT8 CSA一致。
-- 纯SWA场景下`cmpKvOptional`记录协议与CSA完全相同（608字节），压缩KV相关的metadata计算自动跳过；空有效KV时输出语义与CSA一致。
-
-完整参数及记录协议见[README中的INT8 CSA参数约束](../README.md#INT8-csa参数约束)。
-
-<!-- end id13 -->
-
-<!-- npu="A3,910b" id14 -->
-#### 量化模式3使用说明
-
-<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：以下约束适用于`quantMode=3`场景。以下字段均为原有参数，不增加新的位置参数；新增的Tensor数据类型和布局仅在`quantMode=3`下生效。
-
-| 参数 | `quantMode=3`约束 |
-| --- | --- |
-| quantMode | 3 |
-| `q`、`attnOut` | FLOAT16或BFLOAT16，类型和shape一致；TND布局，shape为`(qT, qN, 512)`；`qN`为4到128的4的倍数，`qT`允许为0 |
-| oriKvOptional | 必传；数据类型、布局和shape详见quantMode描述 |
-| cmpKvOptional | 必传；数据类型、布局和shape详见quantMode描述 |
-| `layoutQOptional`、`layoutKvOptional` | 分别为TND、PA_BBND；两路KV的blockSize均为16到1024的16的倍数，0轴stride必须覆盖一个完整物理块 |
-| cmpSparseIndicesOptional | 必传INT32，shape为`(qT, 1, 512)`或`(qT, 1, 1024)`；无效位置填-1 |
-| `oriBlockTableOptional`、`cmpBlockTableOptional`、`cuSeqlensQOptional`、`sequsedOriKvOptional` | 均必传，沿用原有INT32类型和参数含义 |
-| `oriSparseIndicesOptional`、`oriTopkLengthOptional`、`cmpTopkLengthOptional`、`cuSeqlensOriKvOptional`、`cuSeqlensCmpKvOptional`、`sequsedQOptional`、`sequsedCmpKvOptional`、`cmpResidualKvOptional` | 不支持传入，保留原有可选参数位置 |
-| `oriMaskMode`、`cmpMaskMode`、`oriWinLeft`、`oriWinRight` | 分别为4、3、非负值、0 |
-| `cmpRatio`、`ropeHeadDim`、`topkValueMode` | 分别支持4或128、64、1；算子的压缩倍率支持范围不代表框架会量化全部压缩KV |
-| metadataOptional | 必传，由前置Metadata接口以相同`quantMode=3`及相同输入属性生成，INT32、shape为`(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)` |
-
-`sinksOptional`和Softmax LSE继续使用原有参数及返回形式。
-<!-- end id14 -->
 
 ## 调用示例
 
