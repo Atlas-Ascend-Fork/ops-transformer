@@ -37,7 +37,7 @@ struct FfnWorkerBatchingArch35TilingData {
     int64_t sortSegNum{0};         // 序列切成多少段
     int64_t sortPerSegElements{0}; // 每段元素数
     int64_t sortLenPerSeg{0};      // 每段 proposal 对区的 float 个数
-    int64_t expertStart{0};        // >= 此值的 expert_id 视为被 mask（上游置大值）
+    int64_t expertStart{0}; // 有效 expert_id 的上界（= expert_num），不在 [0, expertStart) 内者视为被 mask
 
     // ---- 段间归并（VMS）----
     int64_t mergeRounds{0};          // 归并轮数 = ceil(log4(sortSegNum))

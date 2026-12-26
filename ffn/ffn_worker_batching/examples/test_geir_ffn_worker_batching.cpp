@@ -98,7 +98,8 @@ struct ScheduleContext {
         uint32_t attn_to_ffn_token_size;
         uint32_t ffn_to_attn_token_size;
         int32_t schedule_mode;
-        int8_t reserve0[96];
+        uint32_t world_size;
+        int8_t reserve0[92];
     };
     struct ControlArea {
         int32_t run_flag;
@@ -128,7 +129,10 @@ struct ScheduleContext {
         uint64_t token_data_buf;
         uint64_t token_data_buf_size;
         uint32_t micro_batch_id;
-        int8_t reserve5[92];
+        int8_t reserve7[4]; // Keep ffn_worker_flag_buf 8-byte aligned.
+        uint64_t ffn_worker_flag_buf;
+        uint64_t ffn_worker_flag_buf_size;
+        int8_t reserve5[72];
     };
     CommonArea common;
     ControlArea control;
@@ -216,16 +220,24 @@ int CreateOppInGraph(std::vector<ge::Tensor>& input, std::vector<Operator>& inpu
     std::vector<int32_t> session_ids(session_num, 0);
     std::vector<int32_t> micro_batch_ids(session_num, 0);
     std::vector<int32_t> layer_ids(session_num, 0);
-    // FfnArea 六个二级指针必须全部落真：need_schedule=1 时 kernel 会解引用 token_info_buf，
-    // 留 0 址会推迟到设备侧 MTE 越界才暴露。每条记录为 [flag, layer_id, expert_ids...]。
-    constexpr int64_t token_info_words_per_record = 2 + micro_batch_size * selected_expert_num;
+    // FfnArea六个二级指针必须全部落真：need_schedule=1时kernel会解引用token_info_buf，
+    // 留0址会推迟到设备侧MTE越界才暴露。每条记录为描述符 [flag区, layer_id, expert_ids...]，
+    // flag区长度随描述符布局不同，按运行环境的SoC选择（布局与产品的对应关系见接口文档「约束说明」）。
+    const char* soc_name = aclrtGetSocName();
+    const bool use_desc_v2 = (soc_name != nullptr && (strncmp(soc_name, "Ascend950", strlen("Ascend950")) == 0 ||
+                                                      strncmp(soc_name, "Ascend960", strlen("Ascend960")) == 0));
+    constexpr int64_t flag_word_num_v2 = 8;
+    const int64_t flag_word_num = use_desc_v2 ? flag_word_num_v2 : 1;
+    const int64_t token_info_words_per_record = flag_word_num + 1 + micro_batch_size * selected_expert_num;
     std::vector<int32_t> token_info(session_num * micro_batch_num * token_info_words_per_record, 0);
     for (int64_t record = 0; record < session_num * micro_batch_num; ++record) {
         int32_t* desc = token_info.data() + record * token_info_words_per_record;
-        desc[0] = 1; // flag: 数据就绪
-        desc[1] = 0; // layer_id
+        for (int64_t f = 0; f < flag_word_num; ++f) {
+            desc[f] = 1; // flags[f]：就绪标志
+        }
+        desc[flag_word_num] = 0; // layer_id
         for (int64_t i = 0; i < micro_batch_size * selected_expert_num; ++i) {
-            desc[2 + i] = static_cast<int32_t>(i % expert_num);
+            desc[flag_word_num + 1 + i] = static_cast<int32_t>(i % expert_num);
         }
     }
 

@@ -95,9 +95,6 @@ constexpr int64_t GL_UB_FRACTION = 16;                                          
 constexpr int64_t ONE_BLK_BYTES = 32;
 // MrgSort 单轮归并路数：由 MrgSortSrcList 的 4 个入参与 validBit 的 4 个有效位决定。
 constexpr int64_t MRG_LIST_NUM = 4;
-// 被 mask 的 token 由上游置为不小于该值的大数，排序前据此压缩剔除。
-// 与 kernel 侧判据同源（见 op_kernel/ffn_wb_sort_base.h 的 expertStart_ 及算子文档 mask 约定）。
-constexpr int64_t EXPERT_ID_MASK_START = 1000000;
 
 // region proposal 对：fp32 键 + uint32 索引，占 SORT_PAIR_FLOATS 个 float。
 constexpr int64_t SORT_PAIR_FLOATS =
@@ -509,7 +506,7 @@ ge::graphStatus FfnWorkerBatchingTilingArch35::DoOpTiling()
     tilingDataPtr_->expertNum = expertNum_;
     tilingDataPtr_->coreNum = coreNum_;
     tilingDataPtr_->ubSize = static_cast<int64_t>(ubSize_);
-    tilingDataPtr_->expertStart = EXPERT_ID_MASK_START;
+    tilingDataPtr_->expertStart = expertNum_;
 
     // 扁平序列长度：RECV 的 expert_id 来自 token_info 的 FfnDataDesc，逐 session 取出后按数据块补齐，
     // 故为 A*align(BS*K)；NORM 的 expert_ids_buf 本就连续，长度即 Y。

@@ -25,8 +25,8 @@ using namespace AscendC;
 constexpr int64_t FLAG_WORD_NUM = 8;
 struct FfnDataDescV2 {
     volatile int32_t flags[FLAG_WORD_NUM];
-    volatile int32_t layer_id;
-    volatile int32_t expert_ids[0];
+    volatile int32_t layerId;
+    volatile int32_t expertIds[0];
 };
 static_assert(sizeof(FfnDataDescV2) == (FLAG_WORD_NUM + 1) * static_cast<int64_t>(sizeof(int32_t)),
               "FfnDataDescV2 head must be 9 int32 words (36 bytes)");
@@ -38,8 +38,8 @@ static_assert(sizeof(FfnDataDescV2) == (FLAG_WORD_NUM + 1) * static_cast<int64_t
 constexpr int64_t READY_FLAG_FULL_VALUE = FLAG_WORD_NUM;
 // flag 区字节数:kFlagWordNum 个 int32,恰好等于一个数据块(ONE_BLK_SIZE)。
 constexpr int64_t FLAG_REGION_BYTES = READY_FLAG_FULL_VALUE * static_cast<int64_t>(sizeof(int32_t));
-// V2 描述符内 expert_ids 的起始字偏移,由契约结构 offsetof 派生。
-constexpr int64_t DESC_ID_WORD = offsetof(FfnDataDescV2, expert_ids) / static_cast<int64_t>(sizeof(int32_t));
+// V2 描述符内 expertIds 的起始字偏移,由契约结构 offsetof 派生。
+constexpr int64_t DESC_ID_WORD = offsetof(FfnDataDescV2, expertIds) / static_cast<int64_t>(sizeof(int32_t));
 
 // ===================== RECV:选择本次消费的 micro batch 和 session =====================
 // 同步：只轮询入口 polling_index 指向的 micro batch，等 A 个 flag 的累加和达到 A*8。
@@ -57,7 +57,7 @@ public:
         ctx_ = ctx;
         readyGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(readyWs));
         pipe_ = pipe;
-        // FfnDataDescV2 每块的 int32 个数:flags[8] + layer_id + expert_ids[BS*K],头长由本地 V2 结构给出。
+        // FfnDataDescV2 每块的 int32 个数:flags[8] + layerId + expertIds[BS*K],头长由本地 V2 结构给出。
         descWords_ = static_cast<int64_t>(sizeof(FfnDataDescV2)) / static_cast<int64_t>(sizeof(int32_t)) +
                      static_cast<int64_t>(ctx_->BS) * ctx_->K;
         tokenInfoGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(tokenInfoBuf),
@@ -210,7 +210,7 @@ __aicore__ inline void LoadSelectedMicroBatch(GM_ADDR readyWs, ScheduleContextIn
 }
 
 // ===================== expert_id 归一 + 握手回写 =====================
-// 补位/失效标记:>= sort 的 expertStart_(1000000),排序后落到末尾并被 mask 判据剔除。
+// 补位/失效标记:不在 [0, expertNum) 内(此处取 INT32_MAX),排序后落到末尾并被 mask 判据剔除。
 constexpr int32_t MASK_SENTINEL = INT32_MAX;
 
 class FfnWbPrepareArch35 {
@@ -227,8 +227,8 @@ public:
         pipe_ = pipe;
         totalLen_ = totalLen;
         bsk_ = static_cast<int64_t>(contextInfo_->BS) * contextInfo_->K;
-        // FfnDataDescV2 头长(flags[8] + layer_id)由本地 V2 结构 offsetof 派生,不写裸常量。
-        F_ = offsetof(FfnDataDescV2, expert_ids) / static_cast<int64_t>(sizeof(int32_t)) + bsk_;
+        // FfnDataDescV2 头长(flags[8] + layerId)由本地 V2 结构 offsetof 派生,不写裸常量。
+        F_ = offsetof(FfnDataDescV2, expertIds) / static_cast<int64_t>(sizeof(int32_t)) + bsk_;
         // 每 session 行在扁平缓冲中的跨度(RECV 含补位;NORM 无补位时即为 bsk)
         rowSpan_ = (activeRows > 0) ? (totalLen_ / activeRows) : bsk_;
         // 异步 ready session 可不连续，因此每轮处理一行，先查快照再决定是否读取并清理该行。
@@ -384,11 +384,11 @@ public:
     }
 
 private:
-    // layer_id follows the flags region (word 8 in V2). Reuse the snapshot scratch block:
+    // layerId follows the flags region (word 8 in V2). Reuse the snapshot scratch block:
     // IsSelected has already consumed its scalar before this DMA overwrites it.
     __aicore__ inline int32_t ReadLayerOffset(GlobalTensor<int32_t>& info, int64_t descriptorBase)
     {
-        constexpr int64_t LAYER_WORD = offsetof(FfnDataDescV2, layer_id) / sizeof(int32_t);
+        constexpr int64_t LAYER_WORD = offsetof(FfnDataDescV2, layerId) / sizeof(int32_t);
         LocalTensor<int32_t> layer = readyBuf_.Get<int32_t>();
         SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
         DataCopyExtParams cp{1, static_cast<uint32_t>(sizeof(int32_t)), 0, 0, 0};
@@ -406,7 +406,7 @@ private:
     __aicore__ inline void EncodeLayerExperts(const LocalTensor<int32_t>& buf, int64_t count, int32_t offset)
     {
         // Transform only the private sort key, never the original gather position.
-        // Unsigned comparison rejects negative IDs, >=1000000 masks and padding
+        // Unsigned comparison rejects negative IDs, out-of-range IDs and padding
         // before addition. INT32_MAX must not be added to a layer offset.
         SetWaitFlag<HardEvent::MTE2_V>(HardEvent::MTE2_V);
         constexpr uint32_t LANES = GetVecLen() / sizeof(uint32_t);

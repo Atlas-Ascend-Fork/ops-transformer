@@ -47,8 +47,8 @@ int Init(int32_t deviceId, aclrtStream* stream)
     return 0;
 }
 
-// 失败路径提前 return 时同样要释放已申请的资源：设备内存、aclTensor 与 stream
-// 统一登记到该守卫，由析构一次性回收，避免 CHECK_RET 直接 return 造成泄漏。
+// 失败路径提前return时同样要释放已申请的资源：设备内存、aclTensor与stream
+// 统一登记到该守卫，由析构一次性回收，避免CHECK_RET直接return造成泄漏。
 struct ExampleCleanup {
     ~ExampleCleanup()
     {
@@ -147,11 +147,17 @@ inline uint64_t AlignUp(uint64_t num, uint64_t align)
 }
 
 #pragma pack(push, 1)
-constexpr int32_t K_FLAG_WORD_NUM = 8; // 仅Ascend 950 RECV链路的V2描述符使用
-struct FfnDataDesc {
-    volatile int32_t flags[K_FLAG_WORD_NUM]; // words 0-7：就绪标志，每字0/1
-    volatile int32_t layer_id;               // word 8：层号
-    volatile int32_t expert_ids[0];          // words 9..9+BS*K-1：专家号
+// 接收描述符有两种布局，仅flag区长度不同；本示例运行时按SoC选择，布局与产品的对应关系见接口文档「约束说明」。
+constexpr int32_t K_FLAG_WORD_NUM_V2 = 8; // 多字flag区布局：flag区的int32字数
+struct FfnDataDesc {                      // 单字flag布局
+    volatile int32_t flag;                // word 0：就绪标志，1表示该描述符已发布
+    volatile int32_t layer_id;            // word 1：层号
+    volatile int32_t expert_ids[0];       // words 2..2+BS*(K+1)-1：专家号
+};
+struct FfnDataDescV2 {                          // 多字flag区布局
+    volatile int32_t flags[K_FLAG_WORD_NUM_V2]; // words 0-7：就绪标志，8字行和为8表示该描述符已发布
+    volatile int32_t layer_id;                  // word 8：层号
+    volatile int32_t expert_ids[0];             // words 9..9+BS*(K+1)-1：专家号
 };
 
 struct ScheduleContext {
@@ -164,7 +170,8 @@ struct ScheduleContext {
         uint32_t attn_to_ffn_token_size;
         uint32_t ffn_to_attn_token_size;
         int32_t schedule_mode; // 0: Ffn only 1: Attention only
-        int8_t reserve0[96];
+        uint32_t world_size;
+        int8_t reserve0[92];
     };
     struct ControlArea {
         int32_t run_flag; // 0 : exited  1 : running
@@ -194,7 +201,10 @@ struct ScheduleContext {
         uint64_t token_data_buf;
         uint64_t token_data_buf_size;
         uint32_t micro_batch_id;
-        int8_t reserve5[92];
+        int8_t reserve7[4]; // Keep ffn_worker_flag_buf 8-byte aligned.
+        uint64_t ffn_worker_flag_buf;
+        uint64_t ffn_worker_flag_buf_size;
+        int8_t reserve5[72];
     };
     CommonArea common;
     ControlArea control;
@@ -212,7 +222,7 @@ int main()
     auto ret = Init(deviceId, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
-    // 此后的所有 return（含失败路径）都经由该守卫完成释放。
+    // 此后的所有return（含失败路径）都经由该守卫完成释放。
     ExampleCleanup cleanup;
     cleanup.deviceId = deviceId;
     cleanup.stream = stream;
@@ -243,8 +253,13 @@ int main()
     int64_t needSchedule = 0; // 仅做batching
     int64_t layerNum = 1;
 
-    // 初始化Ffn token_info_buf
-    uint64_t flagAndLayerIdSize = sizeof(FfnDataDesc);
+    // 初始化Ffn token_info_buf：两种描述符布局的头部长度不同，先按运行环境的SoC选定布局（Ascend 950、Ascend
+    // 960均走arch35，使用多字flag布局）。
+    const char* socName = aclrtGetSocName();
+    const bool useDescV2 = (socName != nullptr && (std::strncmp(socName, "Ascend950", std::strlen("Ascend950")) == 0 ||
+                                                   std::strncmp(socName, "Ascend960", std::strlen("Ascend960")) == 0));
+    const int64_t flagWordNum = useDescV2 ? K_FLAG_WORD_NUM_V2 : 1;
+    uint64_t flagAndLayerIdSize = useDescV2 ? sizeof(FfnDataDescV2) : sizeof(FfnDataDesc);
     uint64_t tokenInfoSize = (sizeof(int32_t) * static_cast<uint64_t>(KPlus1) * BS + flagAndLayerIdSize) *
                              static_cast<uint64_t>(scheduleContext.common.micro_batch_num) *
                              static_cast<uint64_t>(scheduleContext.common.session_num);
@@ -255,13 +270,13 @@ int main()
     cleanup.Track(tokenInfoBuf);
     scheduleContext.ffn.token_info_buf = reinterpret_cast<uint64_t>(tokenInfoBuf);
 
-    // 填充token_info_buf(仅Ascend 950 RECV链路)：flags[8]各置1(就绪，每字0/1)，layer_id，expert_ids
+    // 填充token_info_buf：flag区各字置1（多字布局行和为8、单字布局为1，均表示就绪），layer_id，expert_ids
     std::vector<int32_t> hostTokenInfo(tokenInfoSize / sizeof(int32_t), 0);
     int32_t* pInt = hostTokenInfo.data();
     for (uint32_t s = 0; s < scheduleContext.common.session_num; ++s) {
         for (uint32_t m = 0; m < scheduleContext.common.micro_batch_num; ++m) {
-            for (int32_t f = 0; f < K_FLAG_WORD_NUM; ++f) {
-                *pInt++ = 1; // flags[f]:RECV就绪，每字0/1
+            for (int64_t f = 0; f < flagWordNum; ++f) {
+                *pInt++ = 1; // flag区：就绪标志
             }
             *pInt++ = 0; // layer_id
             for (uint32_t i = 0; i < BS * KPlus1; ++i) {
@@ -288,10 +303,10 @@ int main()
     std::vector<int64_t> scheduleContextShape = {1024};
     void* scheduleContextDeviceAddr = nullptr;
     aclTensor* scheduleContextRef = nullptr;
-    // ==== FfnArea 中的扁平 id 缓冲 ====
-    // 这四个字段是二级指针:context 里存的是 device 地址,由 kernel 自行解引用。框架看不到内层缓冲,
-    // 不填也能通过 tiling 校验,只在 kernel 访存时暴露为 errcode:(95) MTE 访问 DDR 越界。
-    // NORM 路径(needSchedule=0)两代实现都会读它们,必须提供。
+    // ==== FfnArea中的扁平id缓冲 ====
+    // 这四个字段是二级指针:context里存的是device地址,由kernel自行解引用。框架看不到内层缓冲,
+    // 不填也能通过tiling校验,只在kernel访存时表现为errcode:(95) MTE访问DDR越界。
+    // NORM路径(needSchedule=0)两代实现都会读它们,必须提供。
     std::vector<int32_t> hostExpertIds(Y);
     for (int64_t i = 0; i < Y; ++i) {
         hostExpertIds[i] = static_cast<int32_t>(i % expertNum);
@@ -339,12 +354,12 @@ int main()
     std::memcpy(hostCtxData.data(), &scheduleContext, sizeof(ScheduleContext));
     ret = CreateAclTensor(hostCtxData, scheduleContextShape, &scheduleContextDeviceAddr, aclDataType::ACL_INT8,
                           &scheduleContextRef);
-    // helper 内部 malloc 成功后 memcpy 仍可能失败，先登记再判返回值。
+    // helper内部malloc成功后memcpy仍可能失败，先登记再判返回值。
     cleanup.Track(scheduleContextDeviceAddr);
     cleanup.Track(scheduleContextRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    // 创建输出 aclTensor
+    // 创建输出aclTensor
     std::vector<int64_t> yShape = {Y, H};
     void* yDeviceAddr = nullptr;
     aclTensor* yRef = nullptr;
@@ -460,6 +475,6 @@ int main()
     CHECK_RET(yHost == hostTokenData, LOG_PRINT("unexpected token data\n"); return 1);
     LOG_PRINT("PASS: token count, expert groups and token data\n");
 
-    // 6. 张量、设备内存与 stream 由 ExampleCleanup 在 return 时统一回收。
+    // 6. 张量、设备内存与stream由ExampleCleanup在return时统一回收。
     return 0;
 }

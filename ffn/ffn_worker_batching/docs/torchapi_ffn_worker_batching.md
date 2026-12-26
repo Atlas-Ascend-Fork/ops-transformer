@@ -2,25 +2,40 @@
 
 ## 产品支持情况
 
-<!-- npu="960" id2 -->
+<!-- npu="960" id1 -->
 - <term>Ascend 960DT系列产品</term>：支持
-<!-- end id2 -->
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- end id2 -->
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：不支持
+<!-- end id3 -->
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：不支持
+<!-- end id4 -->
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- end id5 -->
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
+<!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
-根据调度上下文中的专家号排序，重排 token、scale 和来源索引，并统计各专家的 token 数。算子只搬运数据，不执行 FFN 矩阵计算或量化计算。
+根据调度上下文中的专家号排序，重排token、scale和来源索引，并统计各专家的token数。算子只搬运数据，不执行FFN矩阵计算或量化计算。
 
-异步接收（`need_schedule=1`、`sync_flag=True`）允许同一 micro batch 中已就绪的不同 session 属于不同层，使用跨层专家号：
+异步接收（`need_schedule=1`、`sync_flag=True`）允许同一micro batch中已就绪的不同session属于不同层，使用跨层专家号：
 
 ```text
 experts_per_layer = expert_num / layer_num
 new_expert_id = layer_id * experts_per_layer + expert_id
 ```
 
-`expert_num`为本卡参与层的专家总数；`expert_id`为层内本卡专家号。`layer_id`位于各 session 的`FfnDataDesc`描述符中。
+`expert_num`为本卡参与层的专家总数；`expert_id`为层内本卡专家号。`layer_id`位于各session的`FfnDataDesc`描述符中。描述符按int32依次为flags[8]、layer_id、expert_ids[BS*K]，其中K为每token的专家选择数；flags的8个字为就绪标志，行和为8表示该session已就绪。
 
 ## 函数原型
 
@@ -41,31 +56,31 @@ cann_ops_transformer.ffn_worker_batching(
 
 ## 参数说明
 
-| 参数名 | 类型 | 必选/可选 | 描述 |
-| --- | --- | --- | --- |
-| schedule_context | Tensor | 必选 | 连续一维 NPU INT8 张量，至少1千字节（1KB），按`ScheduleContext`布局保存维度及有效Device地址。 |
-| expert_num | int | 必选 | 专家数，范围[1,8192]。异步混层模式表示本卡所有参与层的专家总数。 |
-| max_out_shape | List[int] | 必选 | `[A, BS, K, H]`，分别为session容量、micro batch大小、每token的专家选择数、逻辑hidden维度。 |
-| token_dtype | int | 可选 | 0：FLOAT16；1：BFLOAT16；2：INT8；3：FLOAT8_E5M2；4：FLOAT8_E4M3FN；5：FLOAT4_E2M1。示例使用0。输出dtype与shape随token_dtype变化，全面信息见[返回值说明](#返回值说明)。 |
-| need_schedule | int | 可选 | 0：NORM；1：RECV。示例使用1，直接消费接收描述符。 |
-| layer_num | int | 可选 | 参与层数。异步RECV必须大于0且整除`expert_num`；示例使用2。 |
-| sync_flag | bool | 可选 | False：同步接收，等待全部session；True：异步接收，处理ready快照选中的session。仅RECV解析该属性。 |
-| mx_output_uint8 | bool | 可选 | 默认False。True时token_dtype≥3的`dynamic_scale`以uint8类型返回（E8M0原始指数字节），token_dtype=5的`y`也以uint8返回（实际存放float4_e2m1fn_x2类型的数据），均不做数值转换，FP8的`y`保留原生dtype。aclgraph（`npugraph_ex`）图模式下MX（token_dtype≥3）须设为True，原生float8_e8m0fnu/float4_e2m1fn_x2输出无法通过aclgraph图编译；GE图模式下FP4须设为True，或使用支持float4_e2m1fn_x2映射的TorchAir。 |
+| 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
+| --- | --- | --- | --- | --- | --- |
+| schedule_context | Tensor | 必选 | 连续一维NPU INT8张量，至少1千字节（1KB），按`ScheduleContext`布局保存维度及有效Device地址。 | int8 | 1 |
+| expert_num | int | 必选 | 专家数，范围[1,8192]。异步混层模式表示本卡所有参与层的专家总数。 | int | - |
+| max_out_shape | List[int] | 必选 | `[A, BS, K, H]`，分别为session容量、micro batch大小、每token的专家选择数、逻辑hidden维度。 | List[int] | 4 |
+| token_dtype | int | 可选 | 0：float16；1：bfloat16；2：int8；3：float8_e5m2；4：float8_e4m3fn；5：float4_e2m1fn_x2。示例使用0。输出dtype与shape随token_dtype变化，全面信息见[返回值说明](#返回值说明)。 | int | - |
+| need_schedule | int | 可选 | 0：NORM；1：RECV。示例使用1，直接消费接收描述符。 | int | - |
+| layer_num | int | 可选 | 参与层数。异步RECV必须大于0且整除`expert_num`；示例使用2。 | int | - |
+| sync_flag | bool | 可选 | False：同步接收，等待全部session；True：异步接收，处理ready快照选中的session。仅RECV解析该属性。 | bool | - |
+| mx_output_uint8 | bool | 可选 | 默认False。True时token_dtype≥3的`dynamic_scale`以uint8类型返回（E8M0原始指数字节），token_dtype=5的`y`也以uint8返回（实际存放float4_e2m1fn_x2类型的数据），均不做数值转换，FP8的`y`保留原生dtype。aclgraph（`npugraph_ex`）图模式下MX（token_dtype≥3）须设为True，原生float8_e8m0fnu/float4_e2m1fn_x2输出无法通过aclgraph图编译；TorchAir图模式下FP4须设为True，或使用支持float4_e2m1fn_x2映射的TorchAir。 | bool | - |
 
 ## 返回值说明
 
 令`Y=A*BS*K`，`H`为`max_out_shape[3]`（逻辑hidden维度），返回8个输出。**`y`与`dynamic_scale`的dtype、shape随`token_dtype`及`mx_output_uint8`取值变化**，逐场景说明如下（其余输出在全部`token_dtype`下相同）：
 
-| 返回值 | dtype | shape | 描述 |
-| --- | --- | --- | --- |
-| y | token_dtype为0时类型为FLOAT16；为1时为BFLOAT16；为2时为INT8；为3时为float8_e5m2；为4时为float8_e4m3fn；为5且`mx_output_uint8=False`时为float4_e2m1fn_x2（H须为偶数）；为5且`mx_output_uint8=True`时为uint8（实际存放float4_e2m1fn_x2类型的数据，H须为偶数） | token_dtype为0~4时为`[Y,H]`；为5时为`[Y,H/2]` | 按跨层专家号排序后的token。 |
-| group_list | int64 | `[expert_num,2]` | 每个非空专家占一行，内容为`[跨层专家号, token数]`，其余行补零。 |
-| session_ids | int32 | `[Y]` | 原始session编号。 |
-| micro_batch_ids | int32 | `[Y]` | 原始micro batch编号。 |
-| token_ids | int32 | `[Y]` | 原始micro batch内的token编号。 |
-| expert_offsets | int32 | `[Y]` | token的专家选择位置，范围[0,K)。 |
-| dynamic_scale | token_dtype为0/1/2时类型为float32；为3/4/5且`mx_output_uint8=False`时类型为float8_e8m0fnu；为3/4/5且`mx_output_uint8=True`时类型为uint8（存放float8_e8m0fnu的原始指数字节） | token_dtype为0/1/2时`[Y]`；为3/4/5时`[Y,⌈H/32⌉]` | token_dtype为0/1时无有效含义（占位）；为2时为每token的动态量化scale；为3/4/5时每32个元素一个scale。 |
-| actual_token_num | int64 | `[1]` | 本次有效输出行数。 |
+| 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
+| --- | --- | --- | --- | --- | --- |
+| y | Tensor | 必选 | 按跨层专家号排序后的token。 | token_dtype为0时类型为float16；为1时为bfloat16；为2时为int8；为3时为float8_e5m2；为4时为float8_e4m3fn；为5且`mx_output_uint8=False`时为float4_e2m1fn_x2（H须为偶数）；为5且`mx_output_uint8=True`时为uint8（实际存放float4_e2m1fn_x2类型的数据，H须为偶数） | token_dtype为0~4时为`[Y,H]`；为5时为`[Y,H/2]` |
+| group_list | Tensor | 必选 | 每个非空专家占一行，内容为`[跨层专家号, token数]`，其余行补零。 | int64 | `[expert_num,2]` |
+| session_ids | Tensor | 必选 | 原始session编号。 | int32 | `[Y]` |
+| micro_batch_ids | Tensor | 必选 | 原始micro batch编号。 | int32 | `[Y]` |
+| token_ids | Tensor | 必选 | 原始micro batch内的token编号。 | int32 | `[Y]` |
+| expert_offsets | Tensor | 必选 | token的专家选择位置，范围[0,K)。 | int32 | `[Y]` |
+| dynamic_scale | Tensor | 必选 | token_dtype为0/1时无有效含义（占位）；为2时为每token的动态量化scale；为3/4/5时每32个元素一个scale。 | token_dtype为0/1/2时为float32；为3/4/5且`mx_output_uint8=False`时为float8_e8m0fnu；为3/4/5且`mx_output_uint8=True`时为uint8（存放float8_e8m0fnu的原始指数字节） | token_dtype为0/1/2时`[Y]`；为3/4/5时`[Y,⌈H/32⌉]` |
+| actual_token_num | Tensor | 必选 | 本次有效输出行数。 | int64 | `[1]` |
 
 `y`、来源索引及有意义的scale只读取前`actual_token_num`行，不读取未使用的输出容量。
 
@@ -73,10 +88,16 @@ cann_ops_transformer.ffn_worker_batching(
 
 - 各层在本卡的专家数相同。`layer_id`为[0,layer_num)内的连续编号，输入专家号必须为层内局部编号，不能预先加层偏移。
 - 非法层号使该已选中描述符的token全部被mask；专家号不在[0,experts_per_layer)内时被mask，保留原有mask值。
-- 上下文中的地址必须来自Device分配，不能直接填CPU指针。上下文以及它引用的token、描述符缓冲区必须保持存活，直到执行完成。
+- 同步RECV和NORM下，仅[0, expert_num)内的专家号为有效token，其余专家号（含负数、大于等于`expert_num`及掩码大值）按mask处理，不计入`actual_token_num`，不写入`y`和`group_list`。
+- NORM模式（`need_schedule=0`）下，有效session数由`schedule_context.ffn.out_num`指定，取值范围为[0, `schedule_context.common.session_num`]：算子仅处理前out_num个session的数据，out_num为0时输出为空且`actual_token_num`为0；out_num大于session_num时算子报错。
+- 上下文中的地址必须来自Device分配，不能直接填CPU侧地址。上下文以及它引用的token、描述符缓冲区必须保持存活，直到执行完成。
 - 接收过程会清理已选中描述符的flag及expert_ids，并推进轮询游标。重复调用或图replay前必须重新发布数据；没有ready数据时算子会继续等待。
 - 示例在同一stream上先准备数据再调用消费者，以演示异步选择语义。实际跨stream或跨设备生产者应遵守“先完成数据写入，再发布ready”的接收协议。
 - 同步RECV和NORM保留原专家编号规则，不使用该跨层公式。
+
+## 确定性计算
+
+- 默认支持确定性计算。
 
 ## 调用示例
 
@@ -140,7 +161,7 @@ class AsyncLayerExample:
             (self.sessions, self.batches, 9 + self.bs * self.k), dtype=torch.int32
         )
         for session, layer in enumerate(self.layer_ids):
-            # FfnDataDescV2 (Ascend 950/960 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
+            # FfnDataDesc (Ascend 950/960 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
             self.descriptors_cpu[session, :, 8] = layer
             self.descriptors_cpu[session, :, 9:] = self.local_ids.flatten()
         # Batch 0 is empty. Only two of three sessions are ready in batch 1.
@@ -304,7 +325,7 @@ class AsyncLayerExample:
             (self.sessions, self.batches, 9 + self.bs * self.k), dtype=torch.int32
         )
         for session, layer in enumerate(self.layer_ids):
-            # FfnDataDescV2 (Ascend 950/960 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
+            # FfnDataDesc (Ascend 950/960 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
             self.descriptors_cpu[session, :, 8] = layer
             self.descriptors_cpu[session, :, 9:] = self.local_ids.flatten()
         # Batch 0 is empty. Only two of three sessions are ready in batch 1.

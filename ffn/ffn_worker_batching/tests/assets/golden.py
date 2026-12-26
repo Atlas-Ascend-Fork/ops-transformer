@@ -225,13 +225,15 @@ class FfnWbTorchRef:
             .to(torch.int32)
             .to(dev)
         )
+        # 与 kernel 判据一致：0 <= expert_id < expert_num 才有效，越界/负数/mask 值剔除。
+        valid_mask = (flat >= 0) & (flat < expert_num)
         sort_key = torch.where(
-            flat < mask_value,
+            valid_mask,
             flat,
             torch.tensor(torch.iinfo(torch.int32).max, dtype=torch.int32, device=dev),
         ).to(torch.int64)
         order = torch.argsort(sort_key, stable=True)
-        valid = int((flat < mask_value).sum().item())
+        valid = int(valid_mask.sum().item())
         gidx = order[:valid]
 
         bsk = BS * K
@@ -837,6 +839,16 @@ def _generate_test_data(
         mask = rng.random(expert_ids.shape) < 0.15
         expert_ids[mask] = _MASK_VALUE
 
+    if "expert_range" in testcase_name:
+        # 越界（[expertNum, 1e6)）与负专家号穿插在合法专家号之间：kernel 须按 mask
+        # 处理（不计入 actual_token_num、不进 y/group_list），golden 同步剔除。
+        # 仅用于 NORM 与同步接收；异步接收会先按层取模重映射专家号。
+        probes = np.array([expertNum, expertNum + 1, 999999, -1, -5], dtype=np.int32)
+        flat_ids = expert_ids.reshape(-1)
+        if flat_ids.size > 1:
+            picked = flat_ids[1::3]
+            flat_ids[1::3] = probes[np.arange(picked.size) % probes.size]
+
     token_shape = (A, M, BS, K, H)
     token_scales = None
     if tokenDtype < 2:
@@ -971,7 +983,6 @@ def _build_token_info_buf(expert_ids, A, M, BS, K):
 
 # ==================== Golden helpers ====================
 
-EXPERT_MASK_VALUE = 1000000
 # ScheduleContext ABI v1, defined by common/include/op_kernel/attention_ffn_schedule.h.
 _SCHEDULE_CONTEXT_BYTES = 1024
 _CONTEXT_ARCHIVE_VERSION = 1
@@ -1009,12 +1020,15 @@ def _get_cached_data(testcase_name, **gen_kwargs):
     return _DATA_CACHE[testcase_name]
 
 
-def _sort_expert_ids(expert_ids_flat):
-    sort_key = np.where(
-        expert_ids_flat < EXPERT_MASK_VALUE, expert_ids_flat, np.iinfo(np.int32).max
-    ).astype(np.int64)
+def _sort_expert_ids(expert_ids_flat, expert_num):
+    # 与 kernel 判据一致：0 <= expert_id < expert_num 才是有效 token；
+    # 越界、负数与 >= 1000000 的 mask 值一律剔除，不计入 valid_count。
+    valid_mask = (expert_ids_flat >= 0) & (expert_ids_flat < expert_num)
+    sort_key = np.where(valid_mask, expert_ids_flat, np.iinfo(np.int32).max).astype(
+        np.int64
+    )
     sorted_order = np.argsort(sort_key, kind="stable")
-    valid_count = int(np.sum(expert_ids_flat < EXPERT_MASK_VALUE))
+    valid_count = int(np.sum(valid_mask))
     sorted_valid_ids = expert_ids_flat[sorted_order[:valid_count]]
     return sorted_order, valid_count, sorted_valid_ids
 
@@ -1377,7 +1391,9 @@ class AclnnFfnWorkerBatchingTestSpec:
             expert_ids_flat = ids.reshape(-1).astype(np.int32)
         else:
             expert_ids_flat = expert_ids.reshape(-1).astype(np.int32)
-        sorted_order, valid_count, sorted_valid_ids = _sort_expert_ids(expert_ids_flat)
+        sorted_order, valid_count, sorted_valid_ids = _sort_expert_ids(
+            expert_ids_flat, expertNum
+        )
 
         y_out = np.zeros((Y, H), dtype=out_np_dtype)
         session_ids_out = np.zeros(Y, dtype=np.int32)

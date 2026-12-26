@@ -18,13 +18,16 @@
 namespace FfnWbBatchingArch35 {
 using namespace AscendC;
 
+constexpr int64_t BITS_PER_BYTE = 8;
+constexpr int64_t BITS_PER_UINT16 = BITS_PER_BYTE * static_cast<int64_t>(sizeof(uint16_t));
+
 // ===================== 段内排序 =====================
 // 段内排序的切分参数,全部由 host tiling 计算后下发。
 struct A5SortSegParam {
     int64_t segNum = 0;         // 序列被切成多少段
     int64_t perSegElements = 0; // 每段元素数(末段可不足)
     int64_t totalElements = 0;  // 序列总元素数
-    int64_t expertStart = 0;    // 有效 expert_id 的上界:>= 该值者视为被 mask
+    int64_t expertStart = 0;    // 有效 expert_id 的上界(= expertNum):不在 [0, expertStart) 内者视为被 mask
     int64_t sortLenPerSeg = 0;  // 每段 proposal 对区的 float 个数(host 按对齐后段长算)
 };
 
@@ -59,6 +62,9 @@ public:
         pipe_->InitBuffer(tmpBuf_, param_.sortLenPerSeg * sizeof(float) + ONE_BLK_SIZE);
         pipe_->InitBuffer(sortedBuf_, param_.sortLenPerSeg * sizeof(float) + ONE_BLK_SIZE);
         pipe_->InitBuffer(maskBuf_, alignSeg * sizeof(uint32_t) + ONE_BLK_SIZE);
+        // 下界掩码复用 maskBuf_ 尾部:上界掩码只占 alignSeg/8 字节,按块对齐后放第二份,
+        // 两份合计仍远小于按 uint32 预留的容量,不新增 UB 缓冲。
+        lowerMaskOffset_ = Ceil(alignSeg / BITS_PER_BYTE, ONE_BLK_SIZE) * ONE_BLK_SIZE;
     }
 
     __aicore__ inline void Process()
@@ -70,7 +76,8 @@ public:
 
 private:
     // 取负 + 判定有效位。取负让降序排序等价于 expert_id 升序;判定阈值同样取负后比较,
-    // 于是"有效"= 键 > -expertStart。这一段是纯规则的逐元素向量运算,用 Reg 写。
+    // 于是"有效"= -expertStart < key <= 0,即 0 <= expert_id < expertStart。这一段是纯规则的
+    // 逐元素向量运算,用 Reg 写。
     __aicore__ inline void PrepareKeys(const LocalTensor<float>& keys, const LocalTensor<uint32_t>& maskBits,
                                        int64_t count)
     {
@@ -86,7 +93,7 @@ private:
         // 之前：UpdateMask<float>(remain) 通过引用参数做 POST_UPDATE，每轮最多消费 64 个
         // FP32。因此 Muls 及其回写全程只打开 [0, count) 的真实 id，哨兵不会被取反；
         // CompareScalar 看到的尾部始终是 SORT_FILL_VALUE。它小于 -expertStart，对应的
-        // 有效位恒为 false，不会被 GatherMask 收进有效 expert 序列。
+        // 上界有效位恒为 false，不会被 GatherMask 收进有效 expert 序列。
         const int64_t compareLen = Ceil(count, ONE_REPEAT_COMPARE_NUM) * ONE_REPEAT_COMPARE_NUM;
         if (compareLen > count) {
             const int64_t repeatBegin = count / ONE_REPEAT_COMPARE_NUM * ONE_REPEAT_COMPARE_NUM;
@@ -114,10 +121,18 @@ private:
             }
         }
         PipeBarrier<PIPE_V>();
-        // 有效位:键 > -expertStart(即原 expert_id < expertStart)。上面的 tail 填充保证
-        // CompareScalar 按 compareLen 读取时，所有 lane 都有确定值。
-        LocalTensor<uint8_t> maskU8 = maskBits.template ReinterpretCast<uint8_t>();
-        CompareScalar(maskU8, keys, static_cast<float>(-param_.expertStart), CMPMODE::GT, compareLen);
+        // 有效位:0 <= expert_id < expertStart,取负后即 -expertStart < key <= 0。
+        // 上界、下界各比较一次再按位与:负的 expert_id 只做上界比较会被误判为有效。
+        // 上面的 tail 填充保证两次 CompareScalar 按 compareLen 读取时,所有 lane 都有确定值。
+        LocalTensor<uint16_t> maskU16 = maskBits.template ReinterpretCast<uint16_t>();
+        CompareScalar(maskU16.template ReinterpretCast<uint8_t>(), keys, static_cast<float>(-param_.expertStart),
+                      CMPMODE::GT, compareLen);
+        LocalTensor<uint16_t> lowerMaskU16 =
+            maskBits[lowerMaskOffset_ / static_cast<int64_t>(sizeof(uint32_t))].template ReinterpretCast<uint16_t>();
+        CompareScalar(lowerMaskU16.template ReinterpretCast<uint8_t>(), keys, static_cast<float>(0), CMPMODE::LE,
+                      compareLen);
+        PipeBarrier<PIPE_V>();
+        And(maskU16, maskU16, lowerMaskU16, static_cast<int32_t>(compareLen / BITS_PER_UINT16));
         PipeBarrier<PIPE_V>();
     }
 
@@ -238,6 +253,7 @@ private:
     TBuf<TPosition::VECCALC> sortedBuf_;
     TBuf<TPosition::VECCALC> maskBuf_;
 
+    int64_t lowerMaskOffset_ = 0; // 下界掩码在 maskBuf_ 中的字节偏移(块对齐)
     int64_t vecId_ = 0;
     int64_t vecNum_ = 0;
 };

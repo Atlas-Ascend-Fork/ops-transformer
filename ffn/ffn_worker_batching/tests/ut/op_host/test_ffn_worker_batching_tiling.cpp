@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
 #include <iostream>
 #include <gtest/gtest.h>
 #include "tiling_context_faker.h"
@@ -144,7 +145,7 @@ void CheckArch35WithInput(gert::StorageShape scShape, int64_t dtype, int64_t mod
     EXPECT_EQ(d.ubSize, ub - 32768);
     EXPECT_EQ(d.sortSegNum, expectedSegments);
     EXPECT_EQ(d.sortPerSegElements, expectedPerSegment);
-    EXPECT_EQ(d.expertStart, 1000000);
+    EXPECT_EQ(d.expertStart, experts);
     // 各工作区不重叠且分配覆盖最后一个 gather 索引。
     EXPECT_LE(d.wsFlatIds + d.flatElements, d.wsPairA);
     EXPECT_LE(d.wsPairA + d.sortSegNum * d.sortLenPerSeg, d.wsPairB);
@@ -939,4 +940,121 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_recv_aligned_index_over
             ExecuteTestCase(para, ge::GRAPH_FAILED);
         }
     }
+}
+
+namespace {
+void ExecuteArch35Case(ge::DataType contextDtype, const gert::StorageShape& contextShape,
+                       const std::vector<gert::TilingContextPara::OpAttr>& attrs, ge::graphStatus expected)
+{
+    FfnWorkerBatchingCompileInfo compileInfo = {};
+    gert::TilingContextPara para("FfnWorkerBatching", {{contextShape, contextDtype, ge::FORMAT_ND}},
+                                 MakeA5OutputDesc(16, 8, 9, 4096, 8, 0), attrs, &compileInfo, "Ascend950", kAivNum64,
+                                 kArch35Ub248K);
+    ExecuteTestCase(para, expected);
+}
+
+using Arch35Attrs = std::vector<gert::TilingContextPara::OpAttr>;
+
+Arch35Attrs WithIntAttr(Arch35Attrs attrs, const std::string& name, int64_t value)
+{
+    for (auto& attr : attrs) {
+        if (attr.attrName_ == name) {
+            attr.attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(value);
+        }
+    }
+    return attrs;
+}
+
+Arch35Attrs WithListAttr(Arch35Attrs attrs, const std::string& name, const std::vector<int64_t>& value)
+{
+    for (auto& attr : attrs) {
+        if (attr.attrName_ == name) {
+            attr.attr_ = Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(value);
+        }
+    }
+    return attrs;
+}
+
+Arch35Attrs WithoutAttr(Arch35Attrs attrs, const std::string& name)
+{
+    attrs.erase(std::remove_if(attrs.begin(), attrs.end(),
+                               [&name](const gert::TilingContextPara::OpAttr& attr) { return attr.attrName_ == name; }),
+                attrs.end());
+    return attrs;
+}
+} // namespace
+
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_context_dtype_fail)
+{
+    const Arch35Attrs attrs = MakeArch35Attrs(0, 0, 16, 8, 9, 4096);
+    for (ge::DataType dtype : {ge::DT_INT32, ge::DT_UINT8, ge::DT_FLOAT16}) {
+        SCOPED_TRACE(::testing::Message() << "context dtype " << dtype);
+        ExecuteArch35Case(dtype, {{1024}, {1024}}, attrs, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_context_dim_fail)
+{
+    const Arch35Attrs attrs = MakeArch35Attrs(0, 0, 16, 8, 9, 4096);
+    for (const auto& shape : std::vector<gert::StorageShape>{{{1024, 1}, {1024, 1}}, {{2, 512}, {2, 512}}}) {
+        SCOPED_TRACE(::testing::Message() << "context dim num " << shape.GetStorageShape().GetDimNum());
+        ExecuteArch35Case(ge::DT_INT8, shape, attrs, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_expert_num_lower_bound_fail)
+{
+    for (int64_t expertNum : {0, -1}) {
+        SCOPED_TRACE(::testing::Message() << "expert_num " << expertNum);
+        const Arch35Attrs attrs = WithIntAttr(MakeArch35Attrs(0, 0, 16, 8, 9, 4096), "expert_num", expertNum);
+        ExecuteArch35Case(ge::DT_INT8, {{1024}, {1024}}, attrs, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_max_out_shape_lower_bound_fail)
+{
+    for (const auto& maxOutShape : std::vector<std::vector<int64_t>>{{0, 8, 9, 4096},
+                                                                     {-1, 8, 9, 4096},
+                                                                     {16, 0, 9, 4096},
+                                                                     {16, -1, 9, 4096},
+                                                                     {16, 8, 0, 4096},
+                                                                     {16, 8, -1, 4096},
+                                                                     {16, 8, 9, 0},
+                                                                     {16, 8, 9, -1}}) {
+        SCOPED_TRACE(::testing::Message() << "max_out_shape " << maxOutShape[0] << " " << maxOutShape[1] << " "
+                                          << maxOutShape[2] << " " << maxOutShape[3]);
+        const Arch35Attrs attrs = WithListAttr(MakeArch35Attrs(0, 0, 16, 8, 9, 4096), "max_out_shape", maxOutShape);
+        ExecuteArch35Case(ge::DT_INT8, {{1024}, {1024}}, attrs, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_optional_attr_negative_fail)
+{
+    const std::vector<std::pair<std::string, int64_t>> invalidAttrs = {
+        {"token_dtype", -1}, {"need_schedule", -1}, {"layer_num", -1}, {"layer_num", 9}};
+    for (const auto& invalidAttr : invalidAttrs) {
+        SCOPED_TRACE(::testing::Message() << invalidAttr.first << " " << invalidAttr.second);
+        const Arch35Attrs attrs =
+            WithIntAttr(MakeArch35Attrs(0, 0, 16, 8, 9, 4096), invalidAttr.first, invalidAttr.second);
+        ExecuteArch35Case(ge::DT_INT8, {{1024}, {1024}}, attrs, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_optional_attrs_default_pass)
+{
+    FfnWorkerBatchingCompileInfo compileInfo = {};
+    const Arch35Attrs attrs = WithoutAttr(
+        WithoutAttr(WithoutAttr(MakeArch35Attrs(0, 0, 16, 8, 9, 4096), "token_dtype"), "need_schedule"), "layer_num");
+    gert::StorageShape contextShape = {{1024}, {1024}};
+    gert::TilingContextPara para("FfnWorkerBatching", {{contextShape, ge::DT_INT8, ge::FORMAT_ND}},
+                                 MakeA5OutputDesc(16, 8, 9, 4096, 8, 0), attrs, &compileInfo, "Ascend950", kAivNum64,
+                                 kArch35Ub248K);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(para, info));
+    ASSERT_EQ(info.tilingDataSize, sizeof(FfnWorkerBatchingArch35TilingData));
+    const auto& d = *reinterpret_cast<const FfnWorkerBatchingArch35TilingData*>(info.tilingData.get());
+    EXPECT_EQ(info.tilingKey, 100);
+    EXPECT_EQ(d.tokenDtype, 0);
+    EXPECT_EQ(d.layerNum, 0);
+    EXPECT_FALSE(d.syncFlag);
 }

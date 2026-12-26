@@ -215,6 +215,8 @@ __aicore__ inline void ScheduleContextParse(GM_ADDR schedule_context, const Tili
                    "ffn.micro_batch_ids_buf must be a valid device address, got 0");
         ASSERT_MSG(ctx.bufferPtr.expertIdsBuf != 0, "ffn.expert_ids_buf must be a valid device address, got 0");
         ctx.outNum = val[FFN_WB_CTX_OFFSET(ffn.out_num)].template ReinterpretCast<uint32_t>().GetValue(0);
+        // NORM 按 outNum*BS*K 处理行,输出容量却按 A*BS*K 分配;超出 A 会越界写 y/索引输出。
+        ASSERT_MSG(ctx.outNum <= ctx.A, "ffn.out_num:%u must not exceed session_num:%u", ctx.outNum, ctx.A);
     }
 }
 

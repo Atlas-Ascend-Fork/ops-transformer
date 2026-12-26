@@ -28,11 +28,11 @@
 
 - 接口功能：Attention与FFN分离部署场景下，FFN worker侧的token重排算子。Attention将token按专家路由发送到对应FFN worker的预分配数据区，本接口从该数据区中扫描调度信息，按专家维度聚合并重排token，产出各专家对应的连续token数据块。
 
-  1. 接收Attention侧发送的数据。该数据以ScheduleContext结构体内存排布方式存储。其具体定义参见[调用示例](#调用示例)。该结构体包含CommonArea、ControlArea、AttentionArea、FfnArea域。本接口从FfnArea中读取token_info_buf和token_data_buf获取待重排的token数据与描述信息，并获取layer_id、session_id、micro_batch_id、expert_ids等路由信息。
+  1. 接收Attention侧发送的数据。该数据以ScheduleContext结构体内存排布方式存储。其具体定义参见[调用示例](#调用示例)。该结构体包含CommonArea、ControlArea、AttentionArea、FfnArea域。本接口读取`scheduleContext.ffn.token_info_buf`和`scheduleContext.ffn.token_data_buf`获取待重排的token数据与描述信息，并获取layer_id、session_id、micro_batch_id、expert_ids等路由信息。
 
-  2. 对`expert_ids_in`中所有token的专家ID进行排序（被mask的token初始化为大值），生成gather索引。
+  2. 对`scheduleContext.ffn.token_info_buf`内各token的专家ID（expert_ids）进行排序（被mask的token初始化为大值），生成gather索引。
 
-  3. 多核并行按gather索引从`token_data`中提取token的hidden states和dynamic scale，同时查表得到对应的session_id、micro_batch_id、token_id。
+  3. 多核并行按gather索引从`scheduleContext.ffn.token_data_buf`中提取token的hidden states和dynamic scale，同时查表得到对应的session_id、micro_batch_id、token_id。
 
   4. 单核扫描排序后的专家ID序列，查找跳变点，生成`groupList`（每个专家处理的token数）。
 
@@ -102,8 +102,8 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     <tr>
       <td>scheduleContext</td>
       <td>输入</td>
-      <td>FFN侧接收的调度上下文，内含CommonArea、ControlArea、AttentionArea、FfnArea。算子从FfnArea中读取token_info_buf和token_data_buf获取待重排的token数据与描述信息。</td>
-      <td>其包含的缓冲区地址必须为有效Device地址，生命周期见约束说明。</td>
+      <td>FFN侧接收的调度上下文，内含CommonArea、ControlArea、AttentionArea、FfnArea。算子读取`scheduleContext.ffn.token_info_buf`和`scheduleContext.ffn.token_data_buf`获取待重排的token数据与描述信息。</td>
+      <td>其包含的缓冲区地址必须为有效Device地址，生命周期见<a href="#约束说明">约束说明</a>。不支持空Tensor。</td>
       <td>INT8</td>
       <td>ND</td>
       <td>1维，长度至少1KB</td>
@@ -124,7 +124,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
       <td>输入</td>
       <td>输出shape上限，格式为 {A, BS, topK+1, H}，用于推导y输出的shape上限Y = A × BS × (topK+1)，以及H值。</td>
       <td>数组长度必须为4。其中A取值范围为(0, 1024]，BS大于0，topK+1取值范围为(0, 64]，H大于0。tokenDtype=5时H须为偶数。</td>
-      <td>LIST_INT64</td>
+      <td>INT64</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -132,7 +132,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     <tr>
       <td>tokenDtype</td>
       <td>输入</td>
-      <td>输入token的数据类型：0为FP16；1为BF16；2为INT8动态量化，每行一个FP32 scale；3为FLOAT8_E5M2；4为FLOAT8_E4M3FN（float8_e4m3fn）；5为FLOAT4_E2M1。3、4、5每32个逻辑hidden state元素对应一个FLOAT8_E8M0 scale，全部scale紧跟整行token数据。</td>
+      <td>输入token的数据类型：0为FLOAT16；1为BF16；2为INT8动态量化，每行一个FLOAT scale；3为FLOAT8_E5M2；4为FLOAT8_E4M3FN（float8_e4m3fn）；5为FLOAT4_E2M1。3、4、5每32个逻辑hidden state元素对应一个FLOAT8_E8M0 scale，全部scale紧跟整行token数据。</td>
       <td>取值为0～5。y与dynamicScale的数据类型及shape须与tokenDtype对应，见下方映射表。</td>
       <td>INT64</td>
       <td>-</td>
@@ -173,8 +173,8 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
       <td>y</td>
       <td>输出</td>
       <td>重排后的token hidden states，按专家ID排序后连续存放。</td>
-      <td>数据类型由tokenDtype决定；FP4的逻辑shape仍为(Y, H)，两个元素打包为一个字节。</td>
-      <td>FP16、BF16、INT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1</td>
+      <td>数据类型由tokenDtype决定；FP4的逻辑shape仍为(Y, H)，两个元素打包为一个字节。不支持空Tensor。</td>
+      <td>FLOAT16、BF16、INT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1</td>
       <td>ND</td>
       <td>2维，(Y, H)，其中Y = A × BS × (topK+1)</td>
       <td>×</td>
@@ -183,7 +183,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
       <td>groupList</td>
       <td>输出</td>
       <td>各非空专家的token数，按专家ID升序紧凑存放。每行为 [expert_id, expert_token_num]，剩余行填 [0, 0]。</td>
-      <td>-</td>
+      <td>不支持空Tensor。</td>
       <td>INT64</td>
       <td>ND</td>
       <td>2维，(expertNum, 2)</td>
@@ -193,7 +193,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
       <td>sessionIds</td>
       <td>输出</td>
       <td>每个输出token对应的Attention session ID。needSchedule=0时，sessionIds取自scheduleContext.ffn.session_ids_buf的查表值；needSchedule=1时，sessionIds取自已就绪token所属的session下标。</td>
-      <td>-</td>
+      <td>不支持空Tensor。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维，(Y)</td>
@@ -203,7 +203,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
       <td>microBatchIds</td>
       <td>输出</td>
       <td>每个输出token对应的micro batch ID。</td>
-      <td>-</td>
+      <td>不支持空Tensor。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维，(Y)</td>
@@ -213,7 +213,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
       <td>tokenIds</td>
       <td>输出</td>
       <td>每个输出token在原始输入中的位置索引。</td>
-      <td>-</td>
+      <td>不支持空Tensor。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维，(Y)</td>
@@ -223,7 +223,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
       <td>expertOffsets</td>
       <td>输出</td>
       <td>每个输出token在原始topK加共享专家选择中的位置索引。</td>
-      <td>-</td>
+      <td>不支持空Tensor。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维，(Y)</td>
@@ -232,9 +232,9 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     <tr>
       <td>dynamicScale</td>
       <td>输出</td>
-      <td>随token重排的scale值。tokenDtype=2时每行一个FP32 scale；tokenDtype=3、4、5时每32个逻辑元素一个FLOAT8_E8M0 scale。</td>
-      <td>tokenDtype=0、1时该输出无有效数据。尾部不足32个元素的分组仍占一个E8M0 scale。</td>
-      <td>FP32、FLOAT8_E8M0</td>
+      <td>随token重排的scale值。tokenDtype=2时每行一个FLOAT scale；tokenDtype=3、4、5时每32个逻辑元素一个FLOAT8_E8M0 scale。</td>
+      <td>tokenDtype=0、1时该输出无有效数据。尾部不足32个元素的分组仍占一个E8M0 scale。不支持空Tensor。</td>
+      <td>FLOAT、FLOAT8_E8M0</td>
       <td>ND</td>
       <td>tokenDtype=0、1、2：(Y)；tokenDtype=3、4、5：(Y, ceil(H/32))</td>
       <td>×</td>
@@ -243,7 +243,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
       <td>actualTokenNum</td>
       <td>输出</td>
       <td>所有专家有效token数之和。</td>
-      <td>-</td>
+      <td>不支持空Tensor。</td>
       <td>INT64</td>
       <td>ND</td>
       <td>1维，(1)</td>
@@ -262,7 +262,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     <tr>
       <td>executor</td>
       <td>输出</td>
-      <td>返回op执行器，包含了算子计算流程。</td>
+      <td>返回算子执行器，包含了算子计算流程。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -297,7 +297,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>
                 <td>161002</td>
-                <td>输入数据类型不在支持的范围内。</td>
+                <td>输入数据类型不在支持的范围内，scheduleContext或输出为非连续的Tensor，或输出shape与推导值不一致（如y非(Y, H)、groupList非(expertNum, 2)、actualTokenNum非(1)）。</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_INNER_TILING_ERROR</td>
@@ -306,11 +306,6 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
             </tr>
         </tbody>
     </table>
-
-    <!-- npu="950,960" id8 -->
-    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
-      - 输出shape：与推导值不一致时报错（如y非(Y, H)、groupList非(expertNum, 2)、actualTokenNum非(1)）。
-    <!-- end id8 -->
 
 ## aclnnFfnWorkerBatchingV2
 
@@ -341,7 +336,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     <tr>
       <td>executor</td>
       <td>输入</td>
-      <td>op执行器，包含了算子计算流程。</td>
+      <td>算子执行器，包含了算子计算流程。</td>
     </tr>
     <tr>
       <td>stream</td>
@@ -357,7 +352,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
 
 ## 约束说明
 
-- 调度上下文中的缓冲区地址必须是有效Device地址，相关内存在算子执行完成前不得释放或被生产者覆盖；源行字节步长`attn_to_ffn_token_size`必须容纳完整token及scale数据。
+- 调度上下文中的缓冲区地址必须是有效Device地址，相关内存在算子执行完成前不得释放或被生产者覆盖；源行字节步长`scheduleContext.common.attn_to_ffn_token_size`必须容纳完整token及scale数据。
 - 接收模式会更新就绪标志、专家ID及轮询位置；重复调用前须按调度协议准备新数据。
 - 参数A（Attention worker数量）支持 ≤ 1024。
 - 参数topK+1（topK加共享专家数）支持 ≤ 64。
@@ -369,8 +364,11 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
   - 额外支持`tokenDtype=3、4、5`。
   - 额外支持`syncFlag=true`。
   - 令`S=ceil(H/32)`，tokenDtype=3、4、5时的`dynamicScale`为FLOAT8_E8M0，shape为`(Y,S)`。所有scale紧跟整行token数据，以字节计，可包含行尾padding。
-  - 异步接收（`need_schedule=1、sync_flag=true`）场景，要求`layer_num>0`且整除`expert_num`，按`layer_id * (expert_num / layer_num) + expert_id`生成跨层专家号进行排序、token重排和`group_list`统计；其中expert_id必须小于expert_num/layer_num，超出范围的token被视为无效并不计入actualTokenNum。同步接收与NORM仍使用原专家号。
+  - 异步接收（`needSchedule=1、syncFlag=true`）场景，按`layer_id * (expertNum / layerNum) + expert_id`生成跨层专家号进行排序、token重排和`groupList`统计；其中expert_id必须小于expertNum/layerNum，超出范围的token被视为无效并不计入actualTokenNum。同步接收与NORM仍使用原专家号。
+  - NORM模式（`needSchedule=0`）下，有效session数由`scheduleContext.ffn.out_num`指定，取值范围为[0, `scheduleContext.common.session_num`]：算子仅处理前out_num个session的数据，out_num为0时输出为空且`actualTokenNum`为0；out_num大于session_num时算子报错。接收模式（`needSchedule=1`）不使用该字段。
+  - NORM与同步接收模式下，仅`0 <= expert_id < expertNum`的token为有效token，其余专家号（含负数、大于等于`expertNum`及掩码大值）按掩码处理：不计入`actualTokenNum`，不写入`y`与`groupList`。
   - 在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（needSchedule=1）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647。
+  - 接收模式（needSchedule=1）下，`scheduleContext.ffn.token_info_buf`中每个session的每个micro batch对应一个描述符，按int32依次为flags[8]、layer_id、expert_ids[BS×(topK+1)]。flags的8个字为就绪标志，行和为8表示该描述符已发布完成；同步接收等待A个session全部就绪，异步接收至少一个session就绪。消费后算子清零已消费描述符的flags，并将expert_ids覆写为掩码值（INT32_MAX），复用前须重新发布。
 <!-- end id7 -->
 
 - 确定性计算：
@@ -381,6 +379,16 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```cpp
+/**
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ */
+
 #include <iostream>
 #include <vector>
 #include <memory>
@@ -400,7 +408,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
         printf(message, ##__VA_ARGS__); \
     } while (0)
 
-int64_t GetShapeSize(const std::vector<int64_t> &shape)
+int64_t GetShapeSize(const std::vector<int64_t>& shape)
 {
     int64_t shapeSize = 1;
     for (auto i : shape) {
@@ -409,7 +417,7 @@ int64_t GetShapeSize(const std::vector<int64_t> &shape)
     return shapeSize;
 }
 
-int Init(int32_t deviceId, aclrtStream *stream)
+int Init(int32_t deviceId, aclrtStream* stream)
 {
     auto ret = aclInit(nullptr);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
@@ -420,16 +428,56 @@ int Init(int32_t deviceId, aclrtStream *stream)
     return 0;
 }
 
-void Finalize(int32_t deviceId, aclrtStream stream)
-{
-    aclrtDestroyStream(stream);
-    aclrtResetDevice(deviceId);
-    aclFinalize();
-}
+// 失败路径提前return时同样要释放已申请的资源：设备内存、aclTensor与stream
+// 统一登记到该守卫，由析构一次性回收，避免CHECK_RET直接return造成泄漏。
+struct ExampleCleanup {
+    ~ExampleCleanup()
+    {
+        for (aclTensor* tensor : tensors) {
+            aclDestroyTensor(tensor);
+        }
+        for (aclIntArray* array : arrays) {
+            aclDestroyIntArray(array);
+        }
+        for (void* buffer : deviceBuffers) {
+            aclrtFree(buffer);
+        }
+        if (stream != nullptr) {
+            aclrtDestroyStream(stream);
+        }
+        if (deviceId >= 0) {
+            aclrtResetDevice(deviceId);
+            aclFinalize();
+        }
+    }
+    void Track(void* buffer)
+    {
+        if (buffer != nullptr) {
+            deviceBuffers.push_back(buffer);
+        }
+    }
+    void Track(aclTensor* tensor)
+    {
+        if (tensor != nullptr) {
+            tensors.push_back(tensor);
+        }
+    }
+    void Track(aclIntArray* array)
+    {
+        if (array != nullptr) {
+            arrays.push_back(array);
+        }
+    }
+    std::vector<void*> deviceBuffers;
+    std::vector<aclTensor*> tensors;
+    std::vector<aclIntArray*> arrays;
+    aclrtStream stream = nullptr;
+    int32_t deviceId = -1;
+};
 
 template <typename T>
-int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
-                    aclDataType dataType, aclTensor **tensor)
+int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
+                    aclDataType dataType, aclTensor** tensor)
 {
     auto size = GetShapeSize(shape) * sizeof(T);
     auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
@@ -446,8 +494,8 @@ int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &
     return 0;
 }
 
-int CreateAclTensorNoData(const std::vector<int64_t> &shape, void **deviceAddr, aclDataType dataType,
-                          aclTensor **tensor)
+int CreateAclTensorNoData(const std::vector<int64_t>& shape, void** deviceAddr, aclDataType dataType,
+                          aclTensor** tensor)
 {
     auto size = GetShapeSize(shape) * sizeof(int8_t);
     if (dataType == ACL_INT32) {
@@ -480,9 +528,9 @@ inline uint64_t AlignUp(uint64_t num, uint64_t align)
 }
 
 #pragma pack(push, 1)
-constexpr int32_t K_FLAG_WORD_NUM = 8; // 仅Ascend 950 RECV链路的V2描述符使用
+constexpr int32_t K_FLAG_WORD_NUM = 8; // 描述符头部flag区的int32字数
 struct FfnDataDesc {
-    volatile int32_t flags[K_FLAG_WORD_NUM]; // words 0-7：就绪标志，每字0/1
+    volatile int32_t flags[K_FLAG_WORD_NUM]; // words 0-7：就绪标志，8字行和为8表示该描述符已发布
     volatile int32_t layer_id;               // word 8：层号
     volatile int32_t expert_ids[0];          // words 9..9+BS*K-1：专家号
 };
@@ -497,7 +545,8 @@ struct ScheduleContext {
         uint32_t attn_to_ffn_token_size;
         uint32_t ffn_to_attn_token_size;
         int32_t schedule_mode; // 0: Ffn only 1: Attention only
-        int8_t reserve0[96];
+        uint32_t world_size;
+        int8_t reserve0[92];
     };
     struct ControlArea {
         int32_t run_flag; // 0 : exited  1 : running
@@ -527,7 +576,10 @@ struct ScheduleContext {
         uint64_t token_data_buf;
         uint64_t token_data_buf_size;
         uint32_t micro_batch_id;
-        int8_t reserve5[92];
+        int8_t reserve7[4]; // Keep ffn_worker_flag_buf 8-byte aligned.
+        uint64_t ffn_worker_flag_buf;
+        uint64_t ffn_worker_flag_buf_size;
+        int8_t reserve5[72];
     };
     CommonArea common;
     ControlArea control;
@@ -541,9 +593,14 @@ static_assert(sizeof(ScheduleContext) == 1024, "ScheduleContext size must be 102
 int main()
 {
     int32_t deviceId = 0;
-    aclrtStream stream;
+    aclrtStream stream = nullptr;
     auto ret = Init(deviceId, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
+
+    // 此后的所有return（含失败路径）都经由该守卫完成释放。
+    ExampleCleanup cleanup;
+    cleanup.deviceId = deviceId;
+    cleanup.stream = stream;
 
     // 2. 构造输入与输出，需要根据API的接口自定义构造
     ScheduleContext scheduleContext = {};
@@ -577,18 +634,19 @@ int main()
                              static_cast<uint64_t>(scheduleContext.common.micro_batch_num) *
                              static_cast<uint64_t>(scheduleContext.common.session_num);
     scheduleContext.ffn.token_info_buf_size = tokenInfoSize;
-    void *tokenInfoBuf = nullptr;
+    void* tokenInfoBuf = nullptr;
     ret = aclrtMalloc(&tokenInfoBuf, tokenInfoSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc token info buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(tokenInfoBuf);
     scheduleContext.ffn.token_info_buf = reinterpret_cast<uint64_t>(tokenInfoBuf);
 
-    // 填充token_info_buf(仅Ascend 950 RECV链路)：flags[8]各置1(就绪，每字0/1)，layer_id，expert_ids
+    // 填充token_info_buf：flags[8]各置1（8字行和为8，表示就绪），layer_id，expert_ids
     std::vector<int32_t> hostTokenInfo(tokenInfoSize / sizeof(int32_t), 0);
-    int32_t *pInt = hostTokenInfo.data();
+    int32_t* pInt = hostTokenInfo.data();
     for (uint32_t s = 0; s < scheduleContext.common.session_num; ++s) {
         for (uint32_t m = 0; m < scheduleContext.common.micro_batch_num; ++m) {
             for (int32_t f = 0; f < K_FLAG_WORD_NUM; ++f) {
-                *pInt++ = 1; // flags[f]:RECV就绪，每字0/1
+                *pInt++ = 1; // flags[f]：就绪标志
             }
             *pInt++ = 0; // layer_id
             for (uint32_t i = 0; i < BS * K; ++i) {
@@ -602,9 +660,10 @@ int main()
     // 初始化Ffn token_data_buf
     uint64_t tokenDataSize = static_cast<uint64_t>(Y) * H * sizeof(int16_t);
     scheduleContext.ffn.token_data_buf_size = tokenDataSize;
-    void *tokenDataBuf = nullptr;
+    void* tokenDataBuf = nullptr;
     ret = aclrtMalloc(&tokenDataBuf, tokenDataSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc token data buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(tokenDataBuf);
     scheduleContext.ffn.token_data_buf = reinterpret_cast<uint64_t>(tokenDataBuf);
     std::vector<int16_t> hostTokenData(Y * H, 1);
     ret = aclrtMemcpy(tokenDataBuf, tokenDataSize, hostTokenData.data(), tokenDataSize, ACL_MEMCPY_HOST_TO_DEVICE);
@@ -612,15 +671,20 @@ int main()
 
     // 创建scheduleContext aclTensor
     std::vector<int64_t> scheduleContextShape = {1024};
-    void *scheduleContextDeviceAddr = nullptr;
-    aclTensor *scheduleContextRef = nullptr;
+    void* scheduleContextDeviceAddr = nullptr;
+    aclTensor* scheduleContextRef = nullptr;
+    // ==== FfnArea中的扁平id缓冲 ====
+    // 这四个字段是二级指针:context里存的是device地址,由kernel自行解引用。框架看不到内层缓冲,
+    // 不填也能通过tiling校验,只在kernel访存时表现为errcode:(95) MTE访问DDR越界。
+    // NORM路径(needSchedule=0)两代实现都会读它们,必须提供。
     std::vector<int32_t> hostExpertIds(Y);
     for (int64_t i = 0; i < Y; ++i) {
         hostExpertIds[i] = static_cast<int32_t>(i % expertNum);
     }
-    void *expertIdsBuf = nullptr;
+    void* expertIdsBuf = nullptr;
     ret = aclrtMalloc(&expertIdsBuf, hostExpertIds.size() * sizeof(int32_t), ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc expert ids buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(expertIdsBuf);
     ret = aclrtMemcpy(expertIdsBuf, hostExpertIds.size() * sizeof(int32_t), hostExpertIds.data(),
                       hostExpertIds.size() * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("cpy expert ids buf failed. ERROR: %d\n", ret); return ret);
@@ -631,15 +695,18 @@ int main()
     std::vector<int32_t> hostMicroBatchIds(A, 0);
     std::vector<int32_t> hostLayerIds(A, 0);
     const uint64_t idsBufSize = static_cast<uint64_t>(A) * sizeof(int32_t);
-    void *sessionIdsBuf = nullptr;
-    void *microBatchIdsBuf = nullptr;
-    void *layerIdsBuf = nullptr;
+    void* sessionIdsBuf = nullptr;
+    void* microBatchIdsBuf = nullptr;
+    void* layerIdsBuf = nullptr;
     ret = aclrtMalloc(&sessionIdsBuf, idsBufSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc session ids buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(sessionIdsBuf);
     ret = aclrtMalloc(&microBatchIdsBuf, idsBufSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc micro batch ids buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(microBatchIdsBuf);
     ret = aclrtMalloc(&layerIdsBuf, idsBufSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc layer ids buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(layerIdsBuf);
     ret = aclrtMemcpy(sessionIdsBuf, idsBufSize, hostSessionIds.data(), idsBufSize, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("cpy session ids buf failed. ERROR: %d\n", ret); return ret);
     ret = aclrtMemcpy(microBatchIdsBuf, idsBufSize, hostMicroBatchIds.data(), idsBufSize, ACL_MEMCPY_HOST_TO_DEVICE);
@@ -657,59 +724,79 @@ int main()
     std::memcpy(hostCtxData.data(), &scheduleContext, sizeof(ScheduleContext));
     ret = CreateAclTensor(hostCtxData, scheduleContextShape, &scheduleContextDeviceAddr, aclDataType::ACL_INT8,
                           &scheduleContextRef);
+    // helper内部malloc成功后memcpy仍可能失败，先登记再判返回值。
+    cleanup.Track(scheduleContextDeviceAddr);
+    cleanup.Track(scheduleContextRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    // 创建输出 aclTensor
+    // 创建输出aclTensor
     std::vector<int64_t> yShape = {Y, H};
-    void *yDeviceAddr = nullptr;
-    aclTensor *yRef = nullptr;
+    void* yDeviceAddr = nullptr;
+    aclTensor* yRef = nullptr;
     ret = CreateAclTensorNoData(yShape, &yDeviceAddr, aclDataType::ACL_FLOAT16, &yRef);
+    cleanup.Track(yDeviceAddr);
+    cleanup.Track(yRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     std::vector<int64_t> groupListShape = {expertNum, 2};
-    void *groupListDeviceAddr = nullptr;
-    aclTensor *groupListRef = nullptr;
+    void* groupListDeviceAddr = nullptr;
+    aclTensor* groupListRef = nullptr;
     ret = CreateAclTensorNoData(groupListShape, &groupListDeviceAddr, aclDataType::ACL_INT64, &groupListRef);
+    cleanup.Track(groupListDeviceAddr);
+    cleanup.Track(groupListRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     std::vector<int64_t> oneDimShape = {Y};
-    void *sessionIdsAddr = nullptr;
-    aclTensor *sessionIdsRef = nullptr;
+    void* sessionIdsAddr = nullptr;
+    aclTensor* sessionIdsRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &sessionIdsAddr, aclDataType::ACL_INT32, &sessionIdsRef);
+    cleanup.Track(sessionIdsAddr);
+    cleanup.Track(sessionIdsRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    void *microBatchIdsAddr = nullptr;
-    aclTensor *microBatchIdsRef = nullptr;
+    void* microBatchIdsAddr = nullptr;
+    aclTensor* microBatchIdsRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &microBatchIdsAddr, aclDataType::ACL_INT32, &microBatchIdsRef);
+    cleanup.Track(microBatchIdsAddr);
+    cleanup.Track(microBatchIdsRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    void *tokenIdsAddr = nullptr;
-    aclTensor *tokenIdsRef = nullptr;
+    void* tokenIdsAddr = nullptr;
+    aclTensor* tokenIdsRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &tokenIdsAddr, aclDataType::ACL_INT32, &tokenIdsRef);
+    cleanup.Track(tokenIdsAddr);
+    cleanup.Track(tokenIdsRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    void *expertOffsetsAddr = nullptr;
-    aclTensor *expertOffsetsRef = nullptr;
+    void* expertOffsetsAddr = nullptr;
+    aclTensor* expertOffsetsRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &expertOffsetsAddr, aclDataType::ACL_INT32, &expertOffsetsRef);
+    cleanup.Track(expertOffsetsAddr);
+    cleanup.Track(expertOffsetsRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    void *dynamicScaleAddr = nullptr;
-    aclTensor *dynamicScaleRef = nullptr;
+    void* dynamicScaleAddr = nullptr;
+    aclTensor* dynamicScaleRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &dynamicScaleAddr, aclDataType::ACL_FLOAT, &dynamicScaleRef);
+    cleanup.Track(dynamicScaleAddr);
+    cleanup.Track(dynamicScaleRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     std::vector<int64_t> actualTokenNumShape = {1};
-    void *actualTokenNumAddr = nullptr;
-    aclTensor *actualTokenNumRef = nullptr;
+    void* actualTokenNumAddr = nullptr;
+    aclTensor* actualTokenNumRef = nullptr;
     ret = CreateAclTensorNoData(actualTokenNumShape, &actualTokenNumAddr, aclDataType::ACL_INT64, &actualTokenNumRef);
+    cleanup.Track(actualTokenNumAddr);
+    cleanup.Track(actualTokenNumRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     // 创建maxOutShape aclIntArray
-    aclIntArray *maxOutShapeArray = aclCreateIntArray(maxOutShapeValue.data(), maxOutShapeValue.size());
+    aclIntArray* maxOutShapeArray = aclCreateIntArray(maxOutShapeValue.data(), maxOutShapeValue.size());
+    cleanup.Track(maxOutShapeArray);
 
     // 3. 调用CANN算子库API
     uint64_t workspaceSize = 0;
-    aclOpExecutor *executor = nullptr;
+    aclOpExecutor* executor = nullptr;
     ret = aclnnFfnWorkerBatchingV2GetWorkspaceSize(scheduleContextRef, expertNum, maxOutShapeArray, tokenDtype,
                                                    needSchedule, layerNum, false, yRef, groupListRef, sessionIdsRef,
                                                    microBatchIdsRef, tokenIdsRef, expertOffsetsRef, dynamicScaleRef,
@@ -717,10 +804,11 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFfnWorkerBatchingV2GetWorkspaceSize failed. ERROR: %d\n", ret);
               return ret);
 
-    void *workspaceAddr = nullptr;
+    void* workspaceAddr = nullptr;
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
+        cleanup.Track(workspaceAddr);
     }
 
     ret = aclnnFfnWorkerBatchingV2(workspaceAddr, workspaceSize, executor, stream);
@@ -757,39 +845,8 @@ int main()
     CHECK_RET(yHost == hostTokenData, LOG_PRINT("unexpected token data\n"); return 1);
     LOG_PRINT("PASS: token count, expert groups and token data\n");
 
-    // 6. 释放aclTensor与aclIntArray
-    aclDestroyTensor(scheduleContextRef);
-    aclDestroyTensor(yRef);
-    aclDestroyTensor(groupListRef);
-    aclDestroyTensor(sessionIdsRef);
-    aclDestroyTensor(microBatchIdsRef);
-    aclDestroyTensor(tokenIdsRef);
-    aclDestroyTensor(expertOffsetsRef);
-    aclDestroyTensor(dynamicScaleRef);
-    aclDestroyTensor(actualTokenNumRef);
-    aclDestroyIntArray(maxOutShapeArray);
-
-    // 7. 释放device资源
-    aclrtFree(scheduleContextDeviceAddr);
-    aclrtFree(yDeviceAddr);
-    aclrtFree(groupListDeviceAddr);
-    aclrtFree(sessionIdsAddr);
-    aclrtFree(microBatchIdsAddr);
-    aclrtFree(tokenIdsAddr);
-    aclrtFree(expertOffsetsAddr);
-    aclrtFree(dynamicScaleAddr);
-    aclrtFree(actualTokenNumAddr);
-    aclrtFree(tokenInfoBuf);
-    aclrtFree(tokenDataBuf);
-    aclrtFree(expertIdsBuf);
-    aclrtFree(sessionIdsBuf);
-    aclrtFree(microBatchIdsBuf);
-    aclrtFree(layerIdsBuf);
-    if (workspaceSize > 0) {
-        aclrtFree(workspaceAddr);
-    }
-
-    Finalize(deviceId, stream);
+    // 6. 张量、设备内存与stream由ExampleCleanup在return时统一回收。
     return 0;
 }
+
 ```

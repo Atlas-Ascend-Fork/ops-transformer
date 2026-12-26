@@ -343,3 +343,123 @@ TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_dyn_rank)
                                                            {1152},       {1152}, {1152}, {1}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
+
+namespace {
+gert::InfershapeContextPara MakeInfershapePara(const gert::StorageShape& contextShape, int64_t expertNum,
+                                               const std::vector<int64_t>& maxOutShape, int64_t tokenDtype = 0,
+                                               int64_t needSchedule = 0, int64_t layerNum = 1)
+{
+    return gert::InfershapeContextPara(
+        "FfnWorkerBatching",
+        {// input
+         {contextShape, ge::DT_INT8, ge::FORMAT_ND}},
+        {
+            // output
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // y
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},   // group_list
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},   // session_ids
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},   // micro_batch_ids
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},   // token_ids
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},   // expert_offsets
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},   // dynamic_scale
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},   // actual_token_num
+        },
+        {{"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(expertNum)},
+         {"max_out_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(maxOutShape)},
+         {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(tokenDtype)},
+         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(needSchedule)},
+         {"layer_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(layerNum)}});
+}
+
+void ExpectInfershapeStatus(gert::InfershapeContextPara infershapeContextPara, ge::graphStatus expected)
+{
+    ExecuteTestCase(infershapeContextPara, expected);
+}
+} // namespace
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_context_dim_fail)
+{
+    ExpectInfershapeStatus(MakeInfershapePara({{1024, 1}, {1024, 1}}, 8, {16, 8, 9, 4096}), ge::GRAPH_FAILED);
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_context_length_fail)
+{
+    for (int64_t length : {0, 1, 1023}) {
+        SCOPED_TRACE(::testing::Message() << "context length " << length);
+        ExpectInfershapeStatus(MakeInfershapePara({{length}, {length}}, 8, {16, 8, 9, 4096}), ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_expert_num_fail)
+{
+    for (int64_t expertNum : {-1, 0, 8193}) {
+        SCOPED_TRACE(::testing::Message() << "expert_num " << expertNum);
+        ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, expertNum, {16, 8, 9, 4096}), ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_max_out_shape_len_fail)
+{
+    for (const auto& maxOutShape : std::vector<std::vector<int64_t>>{{}, {16, 8, 9}, {16, 8, 9, 4096, 1}}) {
+        SCOPED_TRACE(::testing::Message() << "max_out_shape length " << maxOutShape.size());
+        ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, 8, maxOutShape), ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_max_out_shape_element_fail)
+{
+    for (const auto& maxOutShape : std::vector<std::vector<int64_t>>{{0, 8, 9, 4096},
+                                                                     {-1, 8, 9, 4096},
+                                                                     {16, 0, 9, 4096},
+                                                                     {16, -1, 9, 4096},
+                                                                     {16, 8, 0, 4096},
+                                                                     {16, 8, -1, 4096},
+                                                                     {16, 8, 9, 0},
+                                                                     {16, 8, 9, -1}}) {
+        SCOPED_TRACE(::testing::Message() << "max_out_shape " << maxOutShape[0] << " " << maxOutShape[1] << " "
+                                          << maxOutShape[2] << " " << maxOutShape[3]);
+        ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, 8, maxOutShape), ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_session_out_of_range_fail)
+{
+    ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, 8, {1025, 1, 1, 4096}), ge::GRAPH_FAILED);
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_topk_out_of_range_fail)
+{
+    ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, 8, {16, 8, 65, 4096}), ge::GRAPH_FAILED);
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_h_overflow_fail)
+{
+    ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, 8, {16, 8, 9, 4294967296LL}), ge::GRAPH_FAILED);
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_token_dtype_fail)
+{
+    for (int64_t tokenDtype : {-1, 6}) {
+        SCOPED_TRACE(::testing::Message() << "token_dtype " << tokenDtype);
+        ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, 8, {16, 8, 9, 4096}, tokenDtype), ge::GRAPH_FAILED);
+    }
+    ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, 8, {16, 8, 9, 33}, 5), ge::GRAPH_FAILED);
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_need_schedule_fail)
+{
+    for (int64_t needSchedule : {-1, 2}) {
+        SCOPED_TRACE(::testing::Message() << "need_schedule " << needSchedule);
+        ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, 8, {16, 8, 9, 4096}, 0, needSchedule),
+                               ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FfnWorkerBatchingInfershapeTest, ffn_worker_batching_infershape_layer_num_fail)
+{
+    for (int64_t layerNum : {-1, 9}) {
+        SCOPED_TRACE(::testing::Message() << "layer_num " << layerNum);
+        ExpectInfershapeStatus(MakeInfershapePara({{1024}, {1024}}, 8, {16, 8, 9, 4096}, 0, 0, layerNum),
+                               ge::GRAPH_FAILED);
+    }
+}

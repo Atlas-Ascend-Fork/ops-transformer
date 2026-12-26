@@ -20,6 +20,12 @@ ACLNN_API aclnnStatus aclnnFfnWorkerBatchingV2GetWorkspaceSize(
     const aclTensor* expertOffsets, const aclTensor* dynamicScale, const aclTensor* actualTokenNum,
     uint64_t* workspaceSize, aclOpExecutor** executor)
 {
+    aclnnStatus contigRet =
+        FfnWorkerBatchingCheck::CheckTensorContiguous(scheduleContext, y, groupList, sessionIds, microBatchIds,
+                                                      tokenIds, expertOffsets, dynamicScale, actualTokenNum);
+    if (contigRet != ACLNN_SUCCESS) {
+        return contigRet;
+    }
     aclnnStatus shapeRet =
         FfnWorkerBatchingCheck::CheckOutputShapes(expertNum, maxOutShape, tokenDtype, y, groupList, sessionIds,
                                                   microBatchIds, tokenIds, expertOffsets, dynamicScale, actualTokenNum);
