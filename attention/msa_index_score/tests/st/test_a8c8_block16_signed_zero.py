@@ -75,3 +75,37 @@ def test_signed_zero_tie_selects_smaller_block(api, layout, first_scale, return_
         assert values.shape == (1, 1, 1)
         assert values.item() == 0.0
         assert torch.signbit(values).item() == torch.signbit(score[0, 0, 0]).item()
+
+
+@pytest.mark.parametrize("layout", ["BBND", "BNBD"])
+def test_paged_scale_skips_padding(api, layout):
+    """Consecutive page IDs must not merge scale loads across a storage gap."""
+    device = torch.device("npu", torch.npu.current_device())
+    pages, page_size, dim = 2, 16, 32
+    page = (page_size, 1) if layout == "BBND" else (1, page_size)
+    storage = torch.full((pages, 2, 1, page_size), 8.0, dtype=torch.float32)
+    storage[0, 0].fill_(1.0)
+    storage[1, 0].fill_(2.0)
+    scale = storage.to(device)[:, 0]
+    assert not scale.is_contiguous()
+    score = api(
+        torch.ones((1, 1, dim), dtype=torch.int8, device=device),
+        torch.ones((pages, *page, dim), dtype=torch.int8, device=device),
+        torch.zeros(1, dtype=torch.int32, device=device),
+        block_table=torch.tensor([[0, 1]], dtype=torch.int32, device=device),
+        query_scale=torch.ones((1, 1), dtype=torch.float32, device=device),
+        key_scale=scale,
+        actual_seq_qlen=torch.tensor([0, 1], dtype=torch.int32, device=device),
+        actual_seq_klen=torch.tensor(
+            [pages * page_size], dtype=torch.int32, device=device
+        ),
+        layout_key=layout,
+        sparse_mode=0,
+        init_blocks=0,
+        local_blocks=0,
+        pool_block_size=page_size,
+        compress_factor=1,
+        topk=1,
+        return_choice=0,
+    )
+    assert score[0, 0, :pages].cpu().tolist() == [dim, 2 * dim]

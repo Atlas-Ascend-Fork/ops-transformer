@@ -196,18 +196,54 @@ def test_causal_page_across_signed_zero_ties(
     )
 
 
+def _decode_pages(batch, width, full_pages, shared_pages):
+    pages = full_pages + 1
+    table = torch.full((batch, width), -1, dtype=torch.int32)
+    table[:, :pages] = torch.arange(pages, dtype=torch.int32)
+    key = torch.full(
+        (pages, PAGE_SIZE, 1, PACKED_DIM), PACKED_NEGATIVE_ONE, dtype=torch.uint8
+    )
+    key[:TOPK].zero_()
+    key[-2, -1].fill_(PACKED_POSITIVE_ONE)
+    # This winning key is in the padding for the shortest requests.
+    if shared_pages is None:
+        winner = QUERY_LEN // 2
+        key[-1, winner].fill_(PACKED_POSITIVE_ONE)
+        return key, table, winner
+
+    # Different winners detect a private tail being read from a neighbouring row.
+    tail = key[shared_pages:].repeat(batch, 1, 1, 1)
+    key = torch.cat((key[:shared_pages], tail))
+    requests = torch.arange(batch, dtype=torch.int32)
+    table[:, shared_pages:pages] += requests[:, None] * (pages - shared_pages)
+    winners = requests % (QUERY_LEN // 2)
+    key[table[:, full_pages].long(), winners.long()] = PACKED_POSITIVE_ONE
+    return key, table, winners.repeat_interleave(QUERY_LEN)
+
+
 @pytest.mark.parametrize("local_blocks", [0, 1])
 @pytest.mark.parametrize(
-    "batch,width,full_pages",
+    "batch,width,full_pages,shared_pages",
     [
-        (8, 1040, TOPK),
-        (8, 1040, 1024),
+        (8, 1040, TOPK, None),
+        # The first query sees either side of the first 256-page histogram boundary.
+        (8, 1040, 255, 0),
+        (8, 1040, 256, 0),
+        (8, 1040, 1024, None),
+        # Disjoint rows, one shared window, and a 112K-token shared prefix.
+        (8, 1040, 1024, 0),
+        (8, 1040, 1024, 8),
+        (8, 1040, 1024, 896),
+        # Exactly 1024 pages. The first row of a group may still need a causal mask.
+        (8, 1040, 1023, 896),
         # On 32 cores the final requests share a second wave of KV shards.
-        (33, 128, 127),
-        (34, 512, 511),
+        (33, 128, 127, None),
+        (34, 512, 511, None),
     ],
 )
-def test_decode_queries_straddle_window(msa_v2, local_blocks, batch, width, full_pages):
+def test_decode_queries_straddle_window(
+    msa_v2, local_blocks, batch, width, full_pages, shared_pages
+):
     """Check every request, including the first wave when a short tail is split."""
     device = torch.device("npu", torch.npu.current_device())
     mask_size = 2048
@@ -220,18 +256,7 @@ def test_decode_queries_straddle_window(msa_v2, local_blocks, batch, width, full
     query = torch.full(
         (rows, QUERY_HEADS, PACKED_DIM), PACKED_POSITIVE_ONE, dtype=torch.uint8
     )
-    key = torch.full(
-        (full_pages + 1, PAGE_SIZE, 1, PACKED_DIM),
-        PACKED_NEGATIVE_ONE,
-        dtype=torch.uint8,
-    )
-    key[:TOPK].zero_()
-    key[-2, -1].fill_(PACKED_POSITIVE_ONE)
-    # This winning key is in the padding for the shortest requests.
-    winner = QUERY_LEN // 2
-    key[-1, winner].fill_(PACKED_POSITIVE_ONE)
-    table = torch.full((batch, width), -1, dtype=torch.int32)
-    table[:, : full_pages + 1] = torch.arange(full_pages + 1, dtype=torch.int32)
+    key, table, winner = _decode_pages(batch, width, full_pages, shared_pages)
     mask = torch.triu(torch.ones(mask_size, mask_size, dtype=torch.int8), diagonal=1)
     indices, counts = msa_v2(
         query.to(device),
@@ -269,3 +294,71 @@ def test_decode_queries_straddle_window(msa_v2, local_blocks, batch, width, full
     assert torch.equal(
         counts.cpu(), torch.full((QUERY_HEADS, rows), TOPK, dtype=torch.int32)
     )
+
+
+@pytest.mark.parametrize(
+    "batch,q_len,heads,layout,key_step,local_blocks",
+    [
+        (8, QUERY_LEN, QUERY_HEADS, "BBND", 1, 0),
+        (8, QUERY_LEN, QUERY_HEADS, "BBND", 2, 1),
+        (16, QUERY_LEN, 1, "BNBD", 1, 0),
+        (1, 256, 1, "BBND", 1, 1),
+    ],
+)
+def test_paged_key_scale_stride(
+    msa_v2, batch, q_len, heads, layout, key_step, local_blocks
+):
+    """Poison unused pages so that confusing the two page strides changes TopK."""
+    device = torch.device("npu", torch.npu.current_device())
+    pages, scale_step, unit_scale = 1024, 3, 127
+    rows, kv_len = batch * q_len, pages * PAGE_SIZE
+    page = (PAGE_SIZE, 1) if layout == "BBND" else (1, PAGE_SIZE)
+    query = torch.full(
+        (rows, heads, PACKED_DIM), PACKED_POSITIVE_ONE, dtype=torch.uint8
+    )
+    key = torch.full(
+        (pages * key_step, *page, PACKED_DIM), PACKED_NEGATIVE_ONE, dtype=torch.uint8
+    )
+    key[::key_step].fill_(PACKED_POSITIVE_ONE)
+    scale = torch.full(
+        (pages * scale_step, *page, SCALE_GROUPS), unit_scale + 3, dtype=torch.uint8
+    )
+    # A nonzero storage offset and a page step independent of key.
+    winner = TOPK + 1
+    scale[1::scale_step].fill_(unit_scale)
+    scale[1 + winner * scale_step].fill_(unit_scale + 1)
+    key_view = key.to(device)[::key_step]
+    scale_view = scale.to(device)[1::scale_step]
+    assert not scale_view.is_contiguous()
+    table = torch.arange(pages, dtype=torch.int32).repeat(batch, 1)
+    mask_size = 2048
+    mask = torch.triu(torch.ones(mask_size, mask_size, dtype=torch.int8), diagonal=1)
+    indices, counts = msa_v2(
+        query.to(device),
+        key_view,
+        torch.full((batch,), (kv_len - q_len) // PAGE_SIZE, dtype=torch.int32).to(
+            device
+        ),
+        block_table=table.to(device),
+        query_scale=torch.full(
+            (*query.shape[:-1], SCALE_GROUPS), unit_scale, dtype=torch.uint8
+        ).to(device),
+        key_scale=scale_view,
+        atten_mask=mask.to(device),
+        actual_seq_qlen=torch.arange(0, rows + 1, q_len, dtype=torch.int32).to(device),
+        actual_seq_klen=torch.full((batch,), kv_len, dtype=torch.int32).to(device),
+        layout_key=layout,
+        sparse_mode=3,
+        init_blocks=0,
+        local_blocks=local_blocks,
+        pool_block_size=PAGE_SIZE,
+        topk=TOPK,
+        return_choice=1,
+    )
+    expected = torch.arange(TOPK, dtype=torch.int32).repeat(rows, 1)
+    expected[:, -1 - local_blocks] = winner
+    if local_blocks:
+        pos = kv_len - q_len + torch.arange(q_len)
+        expected[:, -1] = (pos // PAGE_SIZE).repeat(batch)
+    assert torch.equal(indices.cpu(), expected.expand(heads, -1, -1))
+    assert torch.equal(counts.cpu(), torch.full((heads, rows), TOPK, dtype=torch.int32))

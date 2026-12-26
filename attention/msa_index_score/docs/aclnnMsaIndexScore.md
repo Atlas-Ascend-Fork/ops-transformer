@@ -337,7 +337,7 @@ aclnnStatus aclnnMsaIndexScore(
   - `startLoc`：与initBlocks / localBlocks一起生成local_mask。
   - `blockTableOptional`：PageAttention场景下，blockTableOptional需为2维；第二维长度不能小于maxBlockNumPerSeq。
   - `queryScaleOptional`：MXFP4必须提供；非MXFP4传nullptr。
-  - `keyScaleOptional`：MXFP4必须提供；其他路径沿用原有约束。
+  - `keyScaleOptional`：MXFP4必须提供；其他路径沿用原有约束。分页布局仅允许物理页轴（`numBlocks`）非连续，页步长可独立于 `key`，其余长度大于 1 的轴须连续。非分页布局须连续。
   - `attenMaskOptional`：sparseMode=3时必传，固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码；sparseMode=0时传nullptr。
   - `actualSeqQlenOptional`：当传入TND时，该入参必须传入，单调不减（前缀和）。
   - `actualSeqKlenOptional`：TND / BSND / BNSD为单调不减的前缀和[B+1]；其中BSND / BNSD每个请求的长度差不超过S2。PageAttention为各请求可见S2（[B]）。

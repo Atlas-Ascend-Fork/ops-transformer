@@ -180,7 +180,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>FLOAT for A8C8, FLOAT8_E8M0 for MXFP4.</td>
       <td>ND</td>
       <td>For A8C8, [NP,1,P] for paging, where P is the physical page length, and [Tk,1] or [Tk] for TND; same layout as key with the last dimension D/32 for MXFP4.</td>
-      <td>-</td>
+      <td>Only the first axis in paged layouts.</td>
     </tr>
     <tr>
       <td>attenMaskOptional</td>
@@ -513,8 +513,8 @@ aclnnStatus aclnnMsaIndexScoreV2(
 - TND key only supports TND query. BSND / BNSD key supports only TND query for block length 128, and only same-layout query for block length 16. BBND / BNBD keys support all query layouts available on the product.
 - Under BSND / BNSD layout, the query length of each request and the number of key rows converted by $\lceil n_k/c\rceil$ must be within the capacity of the corresponding tensors.
 - The query length encoded by `actualSeqQlenOptional` and the KV length encoded by `actualSeqKlenOptional` can each be zero for a single request or the entire batch. In a prefix sum, equal adjacent entries indicate a zero length for the corresponding request. When there is no visible KV, the score or TopK output is filled according to the formula.
-- For same-type floating-point inputs, both scaling coefficients are passed in as `nullptr`. A8C8 is called through this V2 API. Qscale and Kscale are both FP32, and Kscale is stored contiguously. FLOAT16 query with INT8 key is a reserved combination. MXFP4×MXFP4 only supports $N2=1$ and $D=64$ or 128. Both E8M0 scaling coefficients are required and must not be passed in as `nullptr`.
-- The physical page axis of a paged key may be non-contiguous, and the other axes with length greater than 1 must have compact strides. The scaling coefficient of a paged key must be stored compactly per physical page. A non-paged key must be contiguous.
+- For same-type floating-point inputs, both scaling coefficients are passed in as `nullptr`. A8C8 is called through this V2 API. Qscale and Kscale are both FP32. FLOAT16 query with INT8 key is a reserved combination. MXFP4×MXFP4 only supports $N2=1$ and $D=64$ or 128. Both E8M0 scaling coefficients are required and must not be passed in as `nullptr`.
+- For BBND and BNBD, `key` and `keyScaleOptional` may independently have gaps along the physical page axis (dimension 0, `numBlocks`). Each page stride must be at least the number of elements in one page of that tensor. All other axes of length greater than one must have compact strides. Both tensors must be contiguous for non-paged layouts.
 - When paging, the second dimension $MB$ of `blockTableOptional` may be greater than the number of pages actually used. Each physical page contains $block\_size/(L/c)$ logical blocks. When allocated by page table capacity, the last dimension of score is $\mathrm{RoundUp}(MB\times block\_size/(L/c),16)$. Non-paged allocation is based on the maximum number of logical blocks across requests, aligned upward to 16. When the whole batch has no KV, at least 16 columns are still allocated.
 - For a non-paged TND key, concatenate the compressed rows of each request. Let $n_i$ be the original KV length of request $i$, $c$ be `compressFactor`, and $L$ be `poolBlockSize`. Round up each request separately so that $T2$ is at least $\sum_i \lceil n_i/c\rceil$. Size score for $\max_i \lceil n_i/L\rceil$ logical blocks when the lengths are known. If shape inference cannot read the lengths, it estimates capacity as $\lceil T2/(L/c)\rceil$ logical blocks. Round the last dimension up to a multiple of 16 in both cases.
 - `initBlocks` and `localBlocks` must be non-negative integers, and each must not exceed the logical block upper limit. In TopK mode with block length 16, if any token may see more than `topk` logical blocks, the sum of the two must not exceed `topk`.

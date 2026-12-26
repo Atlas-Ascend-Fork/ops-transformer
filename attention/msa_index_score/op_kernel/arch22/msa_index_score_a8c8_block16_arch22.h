@@ -444,7 +444,8 @@ private:
             Sync<Event::V_MTE2>(EVENT_ID0);
         }
         for (uint32_t row = 0; row < validRows;) {
-            const auto run = DescribeKeyRun<true>(task, tile * TILE_COLS + row, validRows - row, true);
+            const auto run = DescribeKeyRun<true>(task, tile * TILE_COLS + row, validRows - row,
+                                                  tiling_->strideScalePage == tiling_->pageSize);
             MsaCopyScoreScales<true>(scale[row], keyScale_[run.offset], run.rows);
             row += run.rows;
         }

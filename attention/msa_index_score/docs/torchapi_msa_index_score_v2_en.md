@@ -127,7 +127,7 @@ For block length 128, `H=N1` and `score` has dtype float32. For block length 16,
 ## Constraints
 
 - Paged layouts require `block_table`. Pass `None` for non-paged layouts.
-- A8C8 and MXFP4 require `query_scale` and `key_scale`. Pass `None` for other input types. In paged mode, `key_scale` is stored compactly per physical page.
+- A8C8 and MXFP4 require `query_scale` and `key_scale`. Pass `None` for other input types.
 - `sparse_mode=3` requires `atten_mask`. Pass `None` when it is 0. The operator uses a fixed bottom-right-aligned causal rule to determine visibility, does not read the mask content, and does not support custom masks.
 - The prefix sums in `actual_seq_qlen` and non-paged `actual_seq_klen` must start from 0 and be monotonically non-decreasing.
 
@@ -135,7 +135,7 @@ For block length 128, `H=N1` and `score` has dtype float32. For block length 16,
 - `sparse_mode` supports 0 or 3. `pool_block_size` supports 16 or 128.
 - `return_choice` supports 0, 1, and 2. Mode 0 returns score. Mode 1 returns block numbers and valid counts. Mode 2 returns block numbers, scores, and valid counts.
 
-- query must be contiguous. For paged layouts, key may be non-contiguous on the physical page axis, and all other axes with length greater than 1 must have compact strides. For non-paged layouts, key must be contiguous.
+- `query` must be contiguous. For BBND and BNBD, `key` and `key_scale` may independently have gaps along the physical page axis (dimension 0, `numBlocks`). Each page stride must be at least the number of elements in one page of that tensor. All other axes of length greater than one must have compact strides. Both tensors must be contiguous for non-paged layouts.
 - `topk` takes effect when `return_choice=1` or 2 and supports 1 to 128. See the product-specific descriptions below the parameter table.
 
 - `actual_seq_qlen` and `actual_seq_klen` can be on the CPU or on the NPU where query is located. CPU lengths are copied to the device, and the call waits for the current NPU stream to complete before returning. NPU graph capture must use device-side lengths. The other input tensors must be on the NPU where query is located.

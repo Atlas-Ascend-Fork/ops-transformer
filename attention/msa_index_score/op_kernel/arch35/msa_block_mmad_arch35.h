@@ -842,11 +842,11 @@ public:
     template <bool stridedScale = false>
     __aicore__ inline void LoadStridedBPagesToL1(const AscendC::GlobalTensor<ElementB>& gmB,
                                                  const AscendC::GlobalTensor<fp8_e8m0_t>& gmScaleB, uint32_t pages,
-                                                 uint32_t physicalPageStep = 2U)
+                                                 uint64_t keyPageStride, uint64_t scalePageStride)
     {
         static_assert(IS_MXFP4 && sizeof(ElementB) == 1U, "strided copy uses packed MXFP4 bytes");
         constexpr uint32_t packedHead = 64U;
-        constexpr uint32_t packedPageBytes = MSA_BLOCK_SIZE * packedHead;
+        // Strides are in logical FP4 and E8M0 elements. ND uses packed bytes and DN uses half words.
         constexpr uint32_t elementsPerC0 =
             Catlass::BytesToBits(Catlass::BYTE_PER_C0) / Catlass::SizeOfBits<ElementB>::value;
         constexpr auto layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(L1_K, L1_N);
@@ -855,7 +855,7 @@ public:
         params.ndNum = pages;
         params.nValue = MSA_BLOCK_SIZE;
         params.dValue = packedHead;
-        params.srcNdMatrixStride = static_cast<uint64_t>(physicalPageStep) * packedPageBytes;
+        params.srcNdMatrixStride = keyPageStride / 2U;
         params.srcDValue = packedHead;
         params.dstNzC0Stride = layoutBInL1.stride(1) / elementsPerC0;
         params.dstNzNStride = layoutBInL1.stride(Catlass::Gemm::Tile::DIM_IDX_2) / elementsPerC0;
@@ -868,7 +868,7 @@ public:
             scale.dnNum = pages;
             scale.nValue = halfCols;
             scale.dValue = MSA_BLOCK_SIZE;
-            scale.srcDnMatrixStride = static_cast<uint64_t>(physicalPageStep) * halfsPerPage;
+            scale.srcDnMatrixStride = scalePageStride / sizeof(half);
             scale.srcDValue = halfCols;
             scale.dstNzC0Stride = halfCols;
             scale.dstNzNStride = 1U;

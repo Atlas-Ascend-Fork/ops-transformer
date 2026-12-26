@@ -28,6 +28,7 @@
 
 #include "../msa_index_score_common.h"
 #include "../msa_index_score_task.h"
+#include "msa_prefill_topk_arch35.h"
 
 namespace MsaIndexScoreNs {
 
@@ -588,6 +589,30 @@ public:
         ubStage_ = ubStage_[rows * MSA_STAGE_BLOCKS];
     }
 
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__) && defined(ORIG_DTYPE_QUERY) && \
+    defined(ORIG_DTYPE_KEY) && defined(DT_FLOAT4_E2M1) && ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && \
+    ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
+    __aicore__ inline void SetEncodedColumns(uint32_t columns)
+    {
+        encodedCols_ = columns;
+    }
+
+    __aicore__ inline void EncodeReadyScores(uint32_t blk, uint32_t pages, uint32_t end)
+    {
+        constexpr uint32_t stripe = UniformRadixTop16::WORD_LANES;
+        static_assert(MSA_STAGE_BLOCKS == UniformRadixTop16::HISTOGRAM_INPUTS);
+        static_assert(MSA_STAGE_BLOCKS % stripe == 0U && stripe % MSA_BLOCKS_PER_STILE == 0U);
+        if (blk >= encodedCols_ || ((blk + pages) % stripe != 0U && blk + pages != end)) {
+            return;
+        }
+        // At a shard boundary encode the initialized stripe, but flush only the columns this task owns.
+        const uint32_t first = blk - blk % stripe;
+        auto* stage = reinterpret_cast<__ubuf__ uint32_t*>(ubStage_.GetPhyAddr());
+        UniformRadixTop16::EncodeDecodeStripe(stage + (first - stageBlkBase_), static_cast<uint16_t>(mSub_), first);
+        AscendC::PipeBarrier<PIPE_V>();
+    }
+#endif
+
     __aicore__ inline void LimitPrefillWrite(uint32_t readCols)
     {
         writeHi_ = MsaMinU32(writeHi_, readCols);
@@ -660,6 +685,7 @@ public:
         stageBlkEnd_ = 0;
         if constexpr (WINDOW_STAGE) {
             causalDecode_ = task.sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN;
+            encodedCols_ = 0U;
         }
         rowInReqBase_ = task.mStart + mOff_;
         if constexpr (MATCH_PREFILL_ZERO) {
@@ -2302,14 +2328,15 @@ private:
             const uint32_t firstStageRow = firstRow;
             const uint32_t rows = stageRows_ - firstStageRow;
             auto dst = ubStage_[firstStageRow * MSA_STAGE_BLOCKS + ubOff];
+            const bool encoded = WINDOW_STAGE && stageBlkBase_ < encodedCols_;
             if constexpr (DIRECT_PREFILL) {
                 // Each row owns a full, initialized UB stage. Clamp in a single
                 // contiguous pass. The GM transfer still honors lo, hi and firstRow.
                 auto stage = ubStage_[firstStageRow * MSA_STAGE_BLOCKS];
                 AscendC::Maxs<float>(stage, stage, MSA_FILL_VALUE, static_cast<int32_t>(rows * MSA_STAGE_BLOCKS));
-            } else if (count == MSA_STAGE_BLOCKS) {
+            } else if (!encoded && count == MSA_STAGE_BLOCKS) {
                 AscendC::Maxs<float>(dst, dst, MSA_FILL_VALUE, static_cast<int32_t>(rows * count));
-            } else {
+            } else if (!encoded) {
                 constexpr uint16_t rowStride = MSA_STAGE_BLOCKS / MSA_FP32_PER_BLOCK;
                 for (uint32_t col = 0; col < count; col += MSA_FP32_PER_REPEAT) {
                     auto slice = dst[col];
@@ -3257,6 +3284,7 @@ private:
     uint32_t writeHi_ = 0;
     bool stageOn_ = false;
     bool causalDecode_ = false;
+    uint32_t encodedCols_ = 0U;
     bool needTokenLocalMask_ = false;
     bool blockScoreReady_ = false;
     bool fusedHalfStage_ = false;

@@ -46,12 +46,12 @@
 #include "msa_block_mmad_arch35.h"
 #endif
 #include "../msa_index_score_task.h"
-#include "msa_seg_row_max_epilogue_arch35.h"
 #if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
 #include "msa_block16_select_arch35.h"
 #include "msa_index_score_topk_arch35.h"
 #endif
 #include "msa_prefill_topk_arch35.h"
+#include "msa_seg_row_max_epilogue_arch35.h"
 
 namespace MsaIndexScoreNs {
 constexpr uint32_t MSA_LONG_PREFILL_QUERY_ROWS = 1024U;
@@ -370,9 +370,29 @@ public:
             InitPrefillRank(ownsRows, resource);
             ProcessVector(resource);
         }
+#if defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && defined(DT_FLOAT4_E2M1) && \
+    ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
+        if constexpr (WIDE_DECODE && !WINDOW_RANK) {
+            if (tiling_->sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN) {
+                // Only AIVs write and reread these scores. Include idle AIVs in the cross-shard fence.
+                static constexpr AscendC::SyncAllConfig scoreReady = {PIPE_MTE3, PIPE_MTE2};
+                AscendC::SyncAll<true, scoreReady>();
+                RankDecodeGroups(resource.ubBuf.template GetBufferByByte<float>(0));
+                return;
+            }
+        }
+#endif
 #endif
         if constexpr (ENABLE_TOPK) {
             AscendC::PipeBarrier<PIPE_ALL>();
+#if defined(__DAV_C310_CUBE__) || defined(__DAV_310R6_CUBE__)
+            // The AIVs rank these rows independently. The Cube has no further scores to publish.
+            if constexpr (WIDE_DECODE && !WINDOW_RANK) {
+                if (tiling_->sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN) {
+                    return;
+                }
+            }
+#endif
             if constexpr (CAN_STREAM_TOPK) {
                 if (ownsRows) {
                     // All KV producers must publish their disjoint score columns before any cross-core read.
@@ -419,15 +439,6 @@ public:
                 }
             }
             auto ubTrunk = resource.ubBuf.template GetBufferByByte<float>(0);
-#if defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && defined(DT_FLOAT4_E2M1) && \
-    ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
-            if constexpr (WIDE_DECODE && !WINDOW_RANK) {
-                if (tiling_->sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN) {
-                    RankDecodeGroups(ubTrunk);
-                    return;
-                }
-            }
-#endif
             MsaIndexScoreTopk topk;
             if constexpr (MX_GROUPED_PAGES) {
                 if (this->topkPrefixRows_ != 0U) {
@@ -505,6 +516,7 @@ private:
             const uint32_t kv = static_cast<uint32_t>(gActualSeqKlen_.GetValue(request));
             const uint32_t pages = MsaCeilDiv(kv, MSA_BLOCK_SIZE);
             const uint32_t visible = kv - MSA_MXFP4_GROUPED_Q_LEN + 1U + row % MSA_MXFP4_GROUPED_Q_LEN;
+            const uint32_t encoded = USE_C2UB ? UniformRadixTop16::EncodedDecodeColumns(kv) : 0U;
             AscendC::DataCopyExtParams copy{group, pages * static_cast<uint32_t>(sizeof(float)),
                                             (stride - pages) * static_cast<uint32_t>(sizeof(float)),
                                             (width - pages) / MSA_FP32_PER_BLOCK, 0U};
@@ -514,10 +526,14 @@ private:
             AscendC::Mutex::Lock<PIPE_V>(rankMutex);
             if (pages == k) {
                 UniformRadixTop16::KeepAllPages(reinterpret_cast<__ubuf__ int32_t*>(ids.GetPhyAddr()), group);
+            } else if (encoded == pages) {
+                UniformRadixTop16::SelectGroupedRows(reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr()),
+                                                     reinterpret_cast<__ubuf__ uint32_t*>(ids.GetPhyAddr()), pages,
+                                                     group);
             } else {
                 UniformRadixTop16::SelectPrefillRows(reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr()),
                                                      reinterpret_cast<__ubuf__ uint32_t*>(ids.GetPhyAddr()), visible,
-                                                     group);
+                                                     group, encoded);
             }
             AscendC::Mutex::Unlock<PIPE_V>(rankMutex);
             AscendC::Mutex::Lock<PIPE_MTE3>(rankMutex);
@@ -861,6 +877,26 @@ private:
         return pairedEnd;
     }
 
+    struct DecodePeer {
+        uint64_t offset;
+        uint32_t pages;
+    };
+
+    __aicore__ inline DecodePeer GetDecodePeer(const MsaTask& task) const
+    {
+        if constexpr (WINDOW_RANK) {
+            return {};
+        }
+        if (tiling_->sparseMode != MSA_SPARSE_MODE_RIGHT_DOWN || tiling_->keyLayout != MSA_KEY_LAYOUT_BBND ||
+            tiling_->batch < 2U || task.sBlkEnd > tiling_->tableWidth) {
+            return {};
+        }
+        const uint32_t peer = task.batchIdx == 0U ? 1U : task.batchIdx - 1U;
+        const int32_t length = gActualSeqKlen_.GetValue(peer);
+        const uint32_t pages = length > 0 ? MsaCeilDiv(static_cast<uint32_t>(length), MSA_BLOCK_SIZE) : 0U;
+        return {static_cast<uint64_t>(peer) * tiling_->tableWidth, MsaMinU32(pages, tiling_->tableWidth)};
+    }
+
     __aicore__ inline void RunDecodeWindows(Catlass::Arch::Resource<ArchTag>& resource, BlockMmad& mm,
                                             const MsaTask& task, bool first, uint32_t seq, bool nextIsLocal,
                                             bool& primed)
@@ -869,6 +905,7 @@ private:
         // KV shards always start at a whole stile. Load the last physical
         // pages through the same ring, but never extend a transfer past this shard.
         const uint32_t stop = task.sBlkEnd;
+        const DecodePeer peer = GetDecodePeer(task);
         uint32_t ready = task.sBlkBegin + (primed ? pages : 0U);
         primed = false;
         for (uint32_t blk = task.sBlkBegin; blk < stop; blk += pages, ++seq) {
@@ -879,7 +916,11 @@ private:
             while (ready < end) {
                 mm.SetPrefetchSlot((current + (ready - blk) / pages) % BlockMmad::STAGES);
                 const uint32_t load = MsaMinU32(stop - ready, pages) * MSA_BLOCK_SIZE;
-                LoadPageToL1(mm, task, ready, load, load);
+                // One page estimates reuse for this window only. LoadPageToL1 still checks the complete run.
+                const uint32_t sample = ready + MsaMinU32(stop - ready, pages) / 2U;
+                const bool shared = sample < peer.pages &&
+                                    PhysicalPageOfBlock(task, sample) == gBlockTable_.GetValue(peer.offset + sample);
+                LoadPageToL1(mm, task, ready, load, load, shared);
                 ready += pages;
             }
             if constexpr (WINDOW_RANK) {
@@ -1365,7 +1406,8 @@ private:
             // Consecutive page IDs are not contiguous in memory when the PA cache has a dim0 gap.
             const uint64_t compactPageElems =
                 static_cast<uint64_t>(tiling_->pageSize) * tiling_->numKvHeads * tiling_->headDim;
-            if (tiling_->strideKvBlock != compactPageElems) {
+            if (tiling_->strideKvBlock != compactPageElems ||
+                (IS_MXFP4 && tiling_->strideScalePage != compactPageElems / MSA_MX_GROUP)) {
                 return 1U;
             }
             uint32_t run = 1U;
@@ -2224,13 +2266,12 @@ private:
                 return keyElem / MSA_MX_GROUP;
             }
             const uint64_t pageStride = tiling_->strideKvBlock;
-            const uint64_t compactPageElems =
-                static_cast<uint64_t>(tiling_->pageSize) * tiling_->numKvHeads * tiling_->headDim;
-            if (pageStride == compactPageElems) {
+            const uint64_t scaleStride = tiling_->strideScalePage;
+            if (pageStride == scaleStride * MSA_MX_GROUP) {
                 return keyElem / MSA_MX_GROUP;
             }
-            const uint64_t compactElem = (keyElem / pageStride) * compactPageElems + keyElem % pageStride;
-            return compactElem / MSA_MX_GROUP;
+            // Page IDs are shared, but key and key_scale can have unrelated physical strides.
+            return (keyElem / pageStride) * scaleStride + (keyElem % pageStride) / MSA_MX_GROUP;
         }
     }
 
@@ -2518,8 +2559,43 @@ private:
         return (windowInStrip + AscendC::GetBlockIdx()) % bypassPeriod < bypassWindows;
     }
 
+    // A page gap in one tensor need not force both tensors into single-page transfers.
+    __aicore__ inline bool TryLoadStridedPages(BlockMmad& mm, const MsaTask& task, uint32_t blk, uint32_t pages)
+    {
+        constexpr uint32_t keyElems = MSA_BLOCK_SIZE * MSA_K_TILE;
+        constexpr uint32_t scaleElems = keyElems / MSA_MX_GROUP;
+        constexpr int32_t maxStridedCopyKvTokens = 131072;
+        const uint32_t keyStride = tiling_->strideKvBlock;
+        const uint32_t scaleStride = tiling_->strideScalePage;
+        const bool stridedScale = scaleStride != scaleElems;
+        const bool doubledKey = !ENABLE_TOPK && tiling_->numQHeads == 1U && task.kvLen <= maxStridedCopyKvTokens &&
+                                keyStride == 2U * keyElems;
+        if ((!stridedScale && !doubledKey) || tiling_->headDim != MSA_K_TILE || tiling_->strideKvToken != MSA_K_TILE ||
+            tiling_->numKvHeads != 1U || keyStride % 2U != 0U || scaleStride % sizeof(half) != 0U) {
+            return false;
+        }
+        const int32_t first = PhysicalPageOfBlock(task, blk);
+        if (first < 0 || static_cast<uint64_t>(first) + pages > tiling_->numPages) {
+            return false;
+        }
+        for (uint32_t i = 1U; i < pages; ++i) {
+            if (PhysicalPageOfBlock(task, blk + i) != static_cast<int64_t>(first) + i) {
+                return false;
+            }
+        }
+        const uint64_t page = static_cast<uint32_t>(first);
+        const auto key = gKeyFp_[page * keyStride / 2U];
+        const auto scale = gKeyScaleMx_[page * scaleStride];
+        if (stridedScale) {
+            mm.template LoadStridedBPagesToL1<true>(key, scale, pages, keyStride, scaleStride);
+        } else {
+            mm.LoadStridedBPagesToL1(key, scale, pages, keyStride, scaleStride);
+        }
+        return true;
+    }
+
     __aicore__ inline void LoadPageToL1(BlockMmad& blockMmad, const MsaTask& task, uint32_t blk, uint32_t nCols,
-                                        uint32_t loadCols)
+                                        uint32_t loadCols, bool cacheKeys = false)
     {
         if constexpr (MX_GROUPED_PAGES) {
             constexpr uint32_t pages = MSA_BLOCKS_PER_STILE;
@@ -2601,7 +2677,9 @@ private:
                         if (affine) {
                             const uint64_t elem = static_cast<uint64_t>(first) * compactPageElems;
                             blockMmad.template LoadStridedBPagesToL1<true>(
-                                gKeyFp_[elem >> 1U], gKeyScaleMx_[elem / MSA_MX_GROUP], pages, step);
+                                gKeyFp_[elem >> 1U], gKeyScaleMx_[elem / MSA_MX_GROUP], pages,
+                                static_cast<uint64_t>(step) * compactPageElems,
+                                static_cast<uint64_t>(step) * (compactPageElems / MSA_MX_GROUP));
                             return;
                         }
                     }
@@ -2627,7 +2705,9 @@ private:
                                 static_cast<int64_t>(fourthPage) - thirdPage == step) {
                                 const uint64_t elem = static_cast<uint64_t>(firstPage) * compactPageElems;
                                 blockMmad.template LoadStridedBPagesToL1<true>(
-                                    gKeyFp_[elem >> 1U], gKeyScaleMx_[elem / MSA_MX_GROUP], pages, step);
+                                    gKeyFp_[elem >> 1U], gKeyScaleMx_[elem / MSA_MX_GROUP], pages,
+                                    static_cast<uint64_t>(step) * compactPageElems,
+                                    static_cast<uint64_t>(step) * (compactPageElems / MSA_MX_GROUP));
                                 return;
                             }
                             if (DualDecodeWindow(task, blk)) {
@@ -2648,31 +2728,14 @@ private:
                         }
                     }
                 }
-                if constexpr (!ENABLE_TOPK) {
-                    constexpr uint32_t compactPageElems = MSA_BLOCK_SIZE * 128U;
-                    constexpr int32_t maxStridedCopyKvTokens = 131072;
-                    if (headDim == 128U && strideKvToken == 128U && tiling_->numQHeads == 1U &&
-                        tiling_->numKvHeads == 1U && task.kvLen <= maxStridedCopyKvTokens && nLoad == nCols &&
-                        tiling_->strideKvBlock == 2U * compactPageElems) {
-                        const int32_t page = PhysicalPageOfBlock(task, blk);
-                        uint32_t run = 1U;
-                        for (; run < pages; ++run) {
-                            if (PhysicalPageOfBlock(task, blk + run) != static_cast<int64_t>(page) + run) {
-                                break;
-                            }
-                        }
-                        if (run == pages) {
-                            const uint64_t compactKey = static_cast<uint64_t>(page) * compactPageElems;
-                            blockMmad.LoadStridedBPagesToL1(gKeyFp_[compactKey],
-                                                            gKeyScaleMx_[compactKey / MSA_MX_GROUP], pages);
-                            return;
-                        }
-                    }
+                if (nLoad == nCols && TryLoadStridedPages(blockMmad, task, blk, pages)) {
+                    return;
                 }
                 const LayoutK layoutPage(kGemm, MSA_BLOCK_SIZE, strideK);
                 for (uint32_t i = 0U; i < pages; ++i) {
-                    const uint64_t pageKey = KeyBlockGmOffset(task, blk + i);
-                    const uint64_t pageScale = MxKeyScaleOffset(pageKey);
+                    const uint64_t page = static_cast<uint32_t>(PhysicalPageOfBlock(task, blk + i));
+                    const uint64_t pageKey = page * tiling_->strideKvBlock;
+                    const uint64_t pageScale = page * tiling_->strideScalePage;
                     blockMmad.LoadBPageToL1(gKeyFp_[pageKey >> 1], layoutPage, gKeyScaleMx_[pageScale], kGemm,
                                             i * MSA_BLOCK_SIZE, i == 0U, i + 1U == pages);
                 }
@@ -2701,8 +2764,10 @@ private:
         if constexpr (WIDE_DECODE) {
             auto streamKey = gKeyFp_[kOffset >> 1U];
             auto scale = gKeyScaleMx_[kScaleOff];
-            streamKey.template SetL2CacheHint<AscendC::CacheRwMode::READ>(AscendC::CacheMode::CACHE_MODE_DISABLE);
-            scale.template SetL2CacheHint<AscendC::CacheRwMode::READ>(AscendC::CacheMode::CACHE_MODE_DISABLE);
+            if (!cacheKeys) {
+                streamKey.template SetL2CacheHint<AscendC::CacheRwMode::READ>(AscendC::CacheMode::CACHE_MODE_DISABLE);
+                scale.template SetL2CacheHint<AscendC::CacheRwMode::READ>(AscendC::CacheMode::CACHE_MODE_DISABLE);
+            }
             blockMmad.LoadBToL1(streamKey, layoutKGm, scale, shape, nLoad);
             return;
         }
@@ -3087,6 +3152,14 @@ private:
             epilogue.ProcessPageUb(ping, task, blk);
         }
         AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_V>(MSA_A5_FLAG_VC + ping);
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__) && defined(ORIG_DTYPE_QUERY) && \
+    defined(ORIG_DTYPE_KEY) && defined(DT_FLOAT4_E2M1) && ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && \
+    ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
+        if constexpr (WIDE_DECODE && !WINDOW_RANK) {
+            // The ping is free. Only the reduced scores in the separate stage are needed now.
+            epilogue.EncodeReadyScores(blk, nPages, task.sBlkEnd);
+        }
+#endif
         if constexpr (CAN_STREAM_TOPK) {
             this->rank_.Step(pageSeq, task.sChunks);
         }
@@ -3168,6 +3241,16 @@ private:
                 // pages plus the alignment of the last sort vector. Avoid filling the
                 // rest of a large reserved table for a short logical context.
                 epilogue.LimitPrefillWrite(MsaAlignUpPow2(task.sBlkEnd, MSA_TOPK_SORT32_LEN));
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__) && defined(ORIG_DTYPE_QUERY) && \
+    defined(ORIG_DTYPE_KEY) && defined(DT_FLOAT4_E2M1) && ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && \
+    ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
+                if constexpr (!WINDOW_RANK) {
+                    if (task.sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN) {
+                        epilogue.SetEncodedColumns(
+                            UniformRadixTop16::EncodedDecodeColumns(static_cast<uint32_t>(task.kvLen)));
+                    }
+                }
+#endif
             }
             if constexpr (CAN_STREAM_TOPK) {
                 if (task.writeTailFill) {

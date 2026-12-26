@@ -185,9 +185,9 @@ __simd_callee__ inline void PrefillThreshold(__ubuf__ uint32_t* src, uint32_t co
     Reg::Or(d0, d0, d2, all);
 }
 
-template <bool EXTENDED = false>
+template <bool EXTENDED = false, bool FROM_STAGE = false>
 __simd_callee__ inline void PrefillMapColumns(__ubuf__ uint32_t* src, __ubuf__ uint32_t* dst, uint32_t cols,
-                                              uint32_t valid)
+                                              uint32_t valid, uint32_t first = 0U)
 {
     auto all = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
     Reg::RegTensor<uint32_t> sign;
@@ -208,13 +208,22 @@ __simd_callee__ inline void PrefillMapColumns(__ubuf__ uint32_t* src, __ubuf__ u
     Reg::Duplicate(field, EXTENDED ? ((SCORE_MASK << EXTRA_COLUMN_BITS) & ~highMask) : SCORE_MASK);
     Reg::Duplicate(zero, 0U);
     Reg::Arange(offsets, 0);
-    Reg::Duplicate(code, range - 1U);
+    Reg::Duplicate(code, range - 1U - first);
     Reg::Sub(code, code, reinterpret_cast<Reg::RegTensor<uint32_t>&>(offsets), all);
     Reg::ShiftLefts(code, code, COLUMN_SHIFT, all);
     for (uint16_t chunk = 0; chunk < cols / WORD_LANES; ++chunk) {
         auto* row = src + chunk * WORD_LANES;
         auto live = Reg::UpdateMask<uint32_t>(valid);
-        Reg::LoadAlign<uint32_t, Reg::DataCopyMode::DATA_BLOCK_COPY>(bits, row, 1U, live);
+        if constexpr (FROM_STAGE) {
+            // Clamp the raw scores before encoding. The stage flush must not clamp keys as floats.
+            Reg::RegTensor<float> fill;
+            Reg::Duplicate(fill, MSA_FILL_VALUE);
+            Reg::LoadAlign(bits, row);
+            auto& score = reinterpret_cast<Reg::RegTensor<float>&>(bits);
+            Reg::Max(score, score, fill, all);
+        } else {
+            Reg::LoadAlign<uint32_t, Reg::DataCopyMode::DATA_BLOCK_COPY>(bits, row, 1U, live);
+        }
         NormalizeTopkZero(bits, zero, all);
         Reg::ShiftRights(reinterpret_cast<Reg::RegTensor<int32_t>&>(flip),
                          reinterpret_cast<Reg::RegTensor<int32_t>&>(bits), SIGN_SHIFT, all);
@@ -233,7 +242,9 @@ __simd_callee__ inline void PrefillMapColumns(__ubuf__ uint32_t* src, __ubuf__ u
             Reg::And(key, key, field, all);
         }
         Reg::Or(key, key, code, all);
-        Reg::Select(key, key, zero, live);
+        if constexpr (!FROM_STAGE) {
+            Reg::Select(key, key, zero, live);
+        }
         Reg::StoreAlign(dst + chunk * WORD_LANES, key, all);
         Reg::Adds(code, code, 0U - (WORD_LANES << COLUMN_SHIFT), all);
     }
@@ -296,14 +307,17 @@ __simd_callee__ inline void RankEncodedRow(__ubuf__ uint32_t* src, __ubuf__ uint
     Reg::StoreUnAlignPost(ids, store);
 }
 
-__simd_callee__ inline void RankOneRow(__ubuf__ uint32_t* src, __ubuf__ uint32_t* ids, uint32_t valid, uint32_t cols)
+__simd_callee__ inline void RankOneRow(__ubuf__ uint32_t* src, __ubuf__ uint32_t* ids, uint32_t valid, uint32_t cols,
+                                       uint32_t encoded)
 {
     // Invalid columns map to zero. Every visible key is larger, and the
     // reversed column field makes the cutoff unique.
     // Mask padding to zero before the full-width histograms. Rows wholly in the first
     // trunk still need just four batches, even in a request with a partial tail.
-    PrefillMapColumns(src, src, cols, valid);
-    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    if (valid > encoded) {
+        PrefillMapColumns(src + encoded, src + encoded, cols - encoded, valid - encoded, encoded);
+        Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    }
     RankEncodedRow(src, ids, cols);
 }
 
@@ -446,14 +460,38 @@ __simd_vf__ inline void KeepAllPages(__ubuf__ int32_t* ids, uint16_t rows)
 }
 
 __simd_vf__ inline void SelectPrefillRows(__ubuf__ uint32_t* src, __ubuf__ uint32_t* ids, uint32_t visible,
-                                          uint16_t rows)
+                                          uint16_t rows, uint32_t encoded)
 {
     for (uint16_t r = 0; r < rows; ++r) {
         const uint32_t valid = (visible + r + MSA_BLOCK_SIZE - 1U) / MSA_BLOCK_SIZE;
         const uint32_t batches = (valid + HISTOGRAM_INPUTS - 1U) / HISTOGRAM_INPUTS;
-        RankOneRow(src + r * RANK_COLS, ids + r * MSA_TOPK_DEFAULT, valid, batches * HISTOGRAM_INPUTS);
+        RankOneRow(src + r * RANK_COLS, ids + r * MSA_TOPK_DEFAULT, valid, batches * HISTOGRAM_INPUTS, encoded);
     }
 }
+
+// All shards of a request must agree on which columns are encoded.
+// Only complete histograms visible to the very first query can use this representation.
+__aicore__ inline uint32_t EncodedDecodeColumns(uint32_t kv)
+{
+    const uint32_t first = MsaCeilDiv(kv - MSA_MXFP4_GROUPED_Q_LEN + 1U, MSA_BLOCK_SIZE);
+    return first - first % HISTOGRAM_INPUTS;
+}
+
+__simd_vf__ inline void EncodeDecodeStripe(__ubuf__ uint32_t* src, uint16_t rows, uint32_t first)
+{
+    for (uint16_t r = 0; r < rows; ++r) {
+        auto* row = src + r * HISTOGRAM_INPUTS;
+        PrefillMapColumns<false, true>(row, row, WORD_LANES, WORD_LANES, first);
+    }
+}
+
+__simd_vf__ inline void SelectGroupedRows(__ubuf__ uint32_t* src, __ubuf__ uint32_t* ids, uint32_t cols, uint16_t rows)
+{
+    for (uint16_t r = 0; r < rows; ++r) {
+        RankEncodedRow(src + r * RANK_COLS, ids + r * MSA_TOPK_DEFAULT, cols);
+    }
+}
+
 } // namespace UniformRadixTop16
 
 // Rank one completed task at a time. The scratch area follows both wide score pings
@@ -651,7 +689,7 @@ private:
         auto ids = words[GROUP * COLS];
         UniformRadixTop16::SelectPrefillRows(reinterpret_cast<__ubuf__ uint32_t*>(words[row_ * COLS].GetPhyAddr()),
                                              reinterpret_cast<__ubuf__ uint32_t*>(ids[row_ * K].GetPhyAddr()),
-                                             visible_ + row_, static_cast<uint16_t>(rows));
+                                             visible_ + row_, static_cast<uint16_t>(rows), 0U);
         Advance(rows);
     }
 

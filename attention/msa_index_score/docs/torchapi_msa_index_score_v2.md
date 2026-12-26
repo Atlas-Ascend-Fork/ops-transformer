@@ -127,7 +127,7 @@ cann_ops_transformer.msa_index_score_v2(
 ## 约束说明
 
 - 分页布局必须传入 `block_table`，非分页布局传 `None`。
-- A8C8 和 MXFP4 必须传入 `query_scale` 和 `key_scale`，其他输入类型传 `None`。分页的 `key_scale` 按物理页紧凑存储。
+- A8C8 和 MXFP4 必须传入 `query_scale` 和 `key_scale`，其他输入类型传 `None`。
 - `sparse_mode=3` 时必须传入 `atten_mask`，取 0 时传 `None`。算子使用固定的右下对齐因果规则判断可见性，不读取掩码内容，不支持自定义掩码。
 - `actual_seq_qlen` 和非分页的 `actual_seq_klen` 前缀和必须从 0 开始且单调不减。
 
@@ -135,7 +135,7 @@ cann_ops_transformer.msa_index_score_v2(
 - `sparse_mode` 支持 0 或 3，`pool_block_size` 支持 16 或 128。
 - `return_choice` 支持 0、1、2，取 0 返回 score，取 1 返回块号和有效块数，取 2 返回块号、分数和有效块数。
 
-- query 须连续。key 在分页布局下允许物理页轴非连续，其余长度大于 1 的轴须为紧凑步长，非分页布局下须连续。
+- `query` 须连续。BBND 和 BNBD 布局下，`key` 和 `key_scale` 的物理页轴（第 0 维，`numBlocks`）可独立非连续。各自的页步长不得小于该张量单页的元素数，其余长度大于 1 的轴须为紧凑步长。非分页布局下两者均须连续。
 - `topk` 在 `return_choice=1` 或 2 时生效，支持 1 到 128。产品差异见参数表下方的说明。
 
 - `actual_seq_qlen` 和 `actual_seq_klen` 可在 CPU 或 query 所在的 NPU 上。CPU 长度会复制到设备，调用返回前等待当前 NPU 流完成。NPU 图捕获须使用设备侧长度。其余输入张量须位于 query 所在的 NPU。

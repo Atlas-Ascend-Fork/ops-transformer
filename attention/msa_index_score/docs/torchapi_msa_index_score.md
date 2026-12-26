@@ -241,7 +241,7 @@ cann_ops_transformer.msa_index_score(
 - 分页布局必须传入 `block_table`，其他布局传 `None`。
 - MXFP4 输入必须同时传入 `query_scale` 和 `key_scale`，其他类型传 `None`。
 - `sparse_mode` 仅支持 0 或 3。`sparse_mode=3` 时必须传入 `atten_mask`，掩码内容不参与计算，不支持自定义掩码。`sparse_mode=0` 时传 `None`。
-- PageAttention 布局允许 key 的第 0 维非连续。
+- BBND 和 BNBD 布局下，`key` 和 `key_scale` 的物理页轴（第 0 维，`numBlocks`）可独立非连续。各自的页步长不得小于该张量单页的元素数，其余长度大于 1 的轴须为紧凑步长。非分页布局下两者均须连续。
 - `compress_factor` 当前只支持 1。
 - `topk` 在 `return_choice=1` 或 2 时生效，取值范围为 [1, 128]。
 - score 和 sparse_values 的数据类型为 float32，不支持 float16 输出。

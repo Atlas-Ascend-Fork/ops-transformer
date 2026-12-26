@@ -241,7 +241,7 @@ For `score`, `maxBlockNumPerSeq` is the number of block columns allocated per se
 - Paged layouts require `block_table`. Pass `None` for other layouts.
 - MXFP4 inputs require both `query_scale` and `key_scale`. Pass `None` for other types.
 - `sparse_mode` supports only 0 or 3. Mode 3 requires `atten_mask`, whose content does not participate in computation. Custom masks are not supported. Pass `None` in mode 0.
-- PageAttention layouts allow key to be non-contiguous in dimension 0.
+- For BBND and BNBD, `key` and `key_scale` may independently have gaps along the physical page axis (dimension 0, `numBlocks`). Each page stride must be at least the number of elements in one page of that tensor. All other axes of length greater than one must have compact strides. Both tensors must be contiguous for non-paged layouts.
 - `compress_factor` currently supports only 1.
 - `topk` takes effect when `return_choice=1` or 2 and ranges from 1 to 128.
 - score and sparse_values have dtype float32. float16 output is not supported.

@@ -178,7 +178,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>A8C8为FLOAT，MXFP4为FLOAT8_E8M0</td>
       <td>ND</td>
       <td>A8C8 分页为 [NP,1,P]，P 为物理页长，TND 为 [Tk,1] 或 [Tk]；MXFP4 与 key 同布局，末维为 D/32。</td>
-      <td>-</td>
+      <td>分页布局仅支持首轴非连续</td>
     </tr>
     <tr>
       <td>attenMaskOptional</td>
@@ -511,8 +511,8 @@ aclnnStatus aclnnMsaIndexScoreV2(
 - TND key只支持TND query。BSND / BNSD key在块长128时只支持TND query，在块长16时只支持同布局的query。BBND / BNBD key 支持所在产品允许的全部 query 布局。
 - BSND / BNSD布局下，每条请求的query长度和按 $\lceil n_k/c\rceil$ 换算的key行数须分别在对应张量的容量内。
 - 单条请求或整批请求的有效 query 长度（`actualSeqQlenOptional`）和有效 KV 长度（`actualSeqKlenOptional`）均可为 0。使用前缀和时，相邻元素相等表示对应请求的长度为 0。没有可见的 KV 时，按计算公式填充 `score` 或 TopK 输出。
-- 同型浮点输入的两个缩放系数均传 `nullptr`。A8C8通过本V2接口调用，Qscale和Kscale均为FP32，Kscale连续存储。FLOAT16 query配INT8 key为预留组合。MXFP4×MXFP4仅支持 $N2=1$、$D=64$ 或128，两个E8M0缩放系数均必选，禁止传入 `nullptr`。
-- 分页key的物理页轴允许非连续，其余长度大于1的轴须为紧凑步长。分页key的缩放系数须按物理页紧凑存储。非分页key须连续。
+- 同型浮点输入的两个缩放系数均传 `nullptr`。A8C8通过本V2接口调用，Qscale和Kscale均为FP32。FLOAT16 query配INT8 key为预留组合。MXFP4×MXFP4仅支持 $N2=1$、$D=64$ 或128，两个E8M0缩放系数均必选，禁止传入 `nullptr`。
+- BBND 和 BNBD 布局下，`key` 和 `keyScaleOptional` 的物理页轴（第 0 维，`numBlocks`）可独立非连续。各自的页步长不得小于该张量单页的元素数，其余长度大于 1 的轴须为紧凑步长。非分页布局下两者均须连续。
 - 分页时，`blockTableOptional` 的第二维 $MB$ 可以大于实际使用的页数。每个物理页包含 $block\_size/(L/c)$ 个逻辑块，按页表容量分配时，score末维为 $\mathrm{RoundUp}(MB\times block\_size/(L/c),16)$。非分页按各请求逻辑块数的最大值分配，并向上对齐到16。整批无KV时，仍分配至少16列。
 - 非分页 TND key 按请求连续拼接。设第 $i$ 条请求的原始 KV 长度为 $n_i$，$c$ 为 `compressFactor`，$L$ 为 `poolBlockSize`。每条请求单独向上取整，key 的 $T2$ 至少为 $\sum_i \lceil n_i/c\rceil$。已知有效长度时，score 按 $\max_i \lceil n_i/L\rceil$ 个逻辑块分配。形状推导无法读取有效长度时，按 $\lceil T2/(L/c)\rceil$ 个逻辑块估算容量。两种情况下末维均向上对齐到 16。
 - `initBlocks` 和 `localBlocks` 须为非负整数，且各自不超过逻辑块上限。块长 16 的 TopK 模式下，如果任何 token 可能看到超过 `topk` 个逻辑块，两者之和不得超过 `topk`。

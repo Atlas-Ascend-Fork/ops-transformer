@@ -422,6 +422,15 @@ private:
     __aicore__ inline bool HasValidDecodeWindows() const
     {
         constexpr uint32_t tokens = MSA_MXFP4_GROUPED_Q_LEN;
+        if (tiling_->batch >= 2U &&
+            static_cast<uint64_t>(tiling_->batch) * tiling_->kvChunks <= AscendC::GetBlockNum()) {
+            if (reinterpret_cast<uint64_t>(actualSeqKlen_) % alignof(uint64_t) == 0U) {
+                dc_preload(reinterpret_cast<__gm__ uint64_t*>(actualSeqKlen_), 0);
+            }
+            if (tiling_->localBlocks != 0U && reinterpret_cast<uint64_t>(startLoc_) % alignof(uint64_t) == 0U) {
+                dc_preload(reinterpret_cast<__gm__ uint64_t*>(startLoc_), 0);
+            }
+        }
         AscendC::GlobalTensor<int32_t> prefix;
         AscendC::GlobalTensor<int32_t> lengths;
         AscendC::GlobalTensor<int32_t> starts;

@@ -337,7 +337,7 @@ aclnnStatus aclnnMsaIndexScore(
   - `startLoc`: Generates local_mask together with initBlocks and localBlocks.
   - `blockTableOptional`: In the PageAttention scenario, blockTableOptional must be 2D. The second dimension must be at least maxBlockNumPerSeq.
   - `queryScaleOptional`: Required for MXFP4; pass nullptr for other dtypes.
-  - `keyScaleOptional`: Required for MXFP4. Other paths retain their existing constraints.
+  - `keyScaleOptional`: Required for MXFP4. Other paths retain their existing constraints. In paged layouts, this tensor may have its own stride along the physical page axis (`numBlocks`), independent of `key`. All other axes with more than one element must be contiguous. Non-paged layouts require contiguous storage.
   - `attenMaskOptional`: Required for sparseMode=3. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported. Pass nullptr for sparseMode=0.
   - `actualSeqQlenOptional`: Required for TND. Monotonically non-decreasing prefix sum.
   - `actualSeqKlenOptional`: TND / BSND / BNSD use a monotonically non-decreasing prefix sum [B+1]. For BSND / BNSD, each per-request length difference must not exceed S2. PageAttention uses the visible S2 of each request ([B]).

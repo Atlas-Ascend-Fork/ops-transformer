@@ -773,8 +773,8 @@ inline const gert::Stride* GetKeyStrideDesc(gert::TilingContext* context)
 // 对齐 MlaProlog GetCacheStride0：dim1…末维须等于紧凑 stride，仅 dim0 可非连续。
 // size-1 轴不参与寻址：PyTorch / torch_npu 对其 stride 不做连续约束（BBND↔BNBD 且 N2=1
 // 时 permute().contiguous() 仍可能是 dim1 stride=P 而非 N2*P*D），跳过该轴比较。
-inline ge::graphStatus ValidateKeyInnerAxesContiguous(gert::TilingContext* context, const gert::Stride* stride,
-                                                      const gert::Shape& shape)
+inline ge::graphStatus ValidateInnerAxesContiguous(gert::TilingContext* context, const gert::Stride* stride,
+                                                   const gert::Shape& shape, const char* name)
 {
     if (stride == nullptr || stride->GetDimNum() != shape.GetDimNum()) {
         return ge::GRAPH_SUCCESS;
@@ -782,16 +782,58 @@ inline ge::graphStatus ValidateKeyInnerAxesContiguous(gert::TilingContext* conte
     uint64_t expectedStride = 1U;
     for (int64_t dim = static_cast<int64_t>(shape.GetDimNum()) - 1; dim >= 1; --dim) {
         const int64_t dimSize = shape.GetDim(static_cast<size_t>(dim));
-        OP_CHECK_IF(dimSize < 0, OP_LOGE(context, "key dim%ld size is negative.", dim), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(dimSize < 0, OP_LOGE(context, "%s dim%ld size is negative.", name, dim), return ge::GRAPH_FAILED);
         if (dimSize > 1) {
             const uint64_t actualStride = static_cast<uint64_t>(stride->GetStride(static_cast<size_t>(dim)));
             OP_CHECK_IF(actualStride != expectedStride,
                         OP_LOGE_FOR_INVALID_STRIDE(
-                            context->GetNodeName(), (std::string("key.dim") + std::to_string(dim)).c_str(),
+                            context->GetNodeName(), (std::string(name) + ".dim" + std::to_string(dim)).c_str(),
                             std::to_string(actualStride).c_str(), std::to_string(expectedStride).c_str()),
                         return ge::GRAPH_FAILED);
         }
         expectedStride *= static_cast<uint64_t>(dimSize);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+// A sliced scale cache can have more storage pages than logical pages.
+inline const gert::Shape& KeyScaleLogicalShape(const gert::StorageShape& scale)
+{
+    const auto& view = scale.GetOriginShape();
+    return view.GetDimNum() == 0U ? scale.GetStorageShape() : view;
+}
+
+inline ge::graphStatus ResolveScaleStride(gert::TilingContext* context, const MsaIndexScoreInfo& info,
+                                          uint32_t& pageStride)
+{
+    if (!info.isQuant && !info.isMxFp4) {
+        return ge::GRAPH_SUCCESS;
+    }
+    const auto* scale = context->GetOptionalInputShape(MSA_IDX_KEY_SCALE);
+    OP_CHECK_NULL_WITH_CONTEXT(context, scale);
+    const auto& shape = KeyScaleLogicalShape(*scale);
+    const auto* stride = context->GetOptionalInputStride(MSA_IDX_KEY_SCALE);
+    if (stride == nullptr || stride->GetDimNum() == 0U || shape.GetShapeSize() == 0) {
+        return ge::GRAPH_SUCCESS;
+    }
+    OP_CHECK_IF(stride->GetDimNum() != shape.GetDimNum(), OP_LOGE(context, "key_scale stride rank mismatch."),
+                return ge::GRAPH_FAILED);
+    if (ValidateInnerAxesContiguous(context, stride, shape, "key_scale") != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (shape.GetDim(MSA_DIM_0) == 1) {
+        return ge::GRAPH_SUCCESS;
+    }
+    const int64_t step = stride->GetStride(MSA_DIM_0);
+    const uint64_t compact = GetDefaultStride0(shape);
+    const bool paged = MsaIsPaKeyLayout(info.keyLayout);
+    OP_CHECK_IF(
+        step < 0 || static_cast<uint64_t>(step) < compact || (!paged && static_cast<uint64_t>(step) != compact) ||
+            static_cast<uint64_t>(step) > std::numeric_limits<uint32_t>::max(),
+        OP_LOGE(context, "Invalid key_scale dim0 stride %ld, compact stride %lu, paged %d.", step, compact, paged),
+        return ge::GRAPH_FAILED);
+    if (paged) {
+        pageStride = static_cast<uint32_t>(step);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -816,7 +858,7 @@ inline ge::graphStatus ResolveStrideKvBlock(gert::TilingContext* context, const 
                 strideKvBlock);
         return ge::GRAPH_SUCCESS;
     }
-    if (ValidateKeyInnerAxesContiguous(context, stride, kc) != ge::GRAPH_SUCCESS) {
+    if (ValidateInnerAxesContiguous(context, stride, kc, "key") != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 
@@ -1552,7 +1594,7 @@ ge::graphStatus ParseAndCheck(gert::TilingContext* context, MsaIndexScoreInfo& i
                 queryScaleDesc->GetDataType() != ge::DT_FLOAT8_E8M0 || scaleDesc->GetDataType() != ge::DT_FLOAT8_E8M0,
                 OP_LOGE(context, "MXFP4 query_scale and key_scale must be float8_e8m0."), return ge::GRAPH_FAILED);
             const gert::Shape& qs = queryScaleShape->GetStorageShape();
-            const gert::Shape& ks = scaleShape->GetStorageShape();
+            const gert::Shape& ks = KeyScaleLogicalShape(*scaleShape);
             bool qOk =
                 (qs.GetDimNum() == q.GetDimNum()) && (static_cast<uint32_t>(qs.GetDim(qs.GetDimNum() - 1U)) == groups);
             for (size_t d = 0; qOk && d + 1U < q.GetDimNum(); ++d) {
@@ -1572,7 +1614,7 @@ ge::graphStatus ParseAndCheck(gert::TilingContext* context, MsaIndexScoreInfo& i
                         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "key_scale",
                                                                  "an int8 key requires the dequant scale input"),
                         return ge::GRAPH_FAILED);
-            const gert::Shape& sc = scaleShape->GetStorageShape();
+            const gert::Shape& sc = KeyScaleLogicalShape(*scaleShape);
             if (info.keyLayout == MSA_KEY_LAYOUT_TND) {
                 const bool ok2d = (sc.GetDimNum() == MSA_SCALE_TND_DIM_NUM &&
                                    static_cast<uint32_t>(sc.GetDim(MSA_DIM_0)) == info.totalK &&
@@ -1972,18 +2014,15 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
         const uint32_t seqTokenStride =
             (info.keyLayout == MSA_KEY_LAYOUT_BNSD) ? info.headDim : (info.numKvHeads * info.headDim);
         tilingData.set_strideKvToken(seqTokenStride);
-        tilingData.set_strideScalePage(info.numKvHeads);
         tilingData.set_strideScaleHead(1);
     } else if (info.keyLayout == MSA_KEY_LAYOUT_BNBD) {
         // PA 的页内步长按存储页长（key 的页维度）算，与打分块长解耦。
         defaultStrideKvBlock = info.numKvHeads * info.pageSize * info.headDim;
         tilingData.set_strideKvToken(info.headDim);
-        tilingData.set_strideScalePage(info.numKvHeads * info.pageSize);
         tilingData.set_strideScaleHead(info.pageSize);
     } else {
         defaultStrideKvBlock = info.pageSize * info.numKvHeads * info.headDim;
         tilingData.set_strideKvToken(info.numKvHeads * info.headDim);
-        tilingData.set_strideScalePage(info.numKvHeads * info.pageSize);
         tilingData.set_strideScaleHead(info.pageSize);
     }
     uint32_t strideKvBlock = defaultStrideKvBlock;
@@ -1991,6 +2030,14 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
         return ge::GRAPH_FAILED;
     }
     tilingData.set_strideKvBlock(strideKvBlock);
+    // Both strides are in elements of their own tensor. E8M0 stores one scale per MX group.
+    const uint32_t compactScalePage =
+        info.isMxFp4 ? defaultStrideKvBlock / MSA_MX_GROUP : info.numKvHeads * info.pageSize;
+    uint32_t scalePage = MsaIsPaKeyLayout(info.keyLayout) ? compactScalePage : info.numKvHeads;
+    if (ResolveScaleStride(context, info, scalePage) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    tilingData.set_strideScalePage(scalePage);
     const uint32_t outStride = logicalBlock16 && info.returnChoice != MSA_RETURN_SCORE ? info.topk : scoreBlockStride;
     tilingData.set_strideOutHead(info.totalQ * outStride);
     tilingData.set_strideOutToken(outStride);
@@ -2159,7 +2206,8 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
             tilingKey = MSA_TILING_KEY_MXFP4_TOPK;
             if (c2ub && UseMxFp4WindowTopk(info, mxFp4WideN, kvChunks)) {
                 tilingKey = MSA_TILING_KEY_MXFP4_WINDOW_TOPK;
-            } else if (c2ub && UseMxFp4GroupedTopk(context, info, strideKvBlock, mxFp4WideN)) {
+            } else if (c2ub && scalePage == compactScalePage &&
+                       UseMxFp4GroupedTopk(context, info, strideKvBlock, mxFp4WideN)) {
                 tilingKey = MSA_TILING_KEY_MXFP4_GROUPED_TOPK;
             }
         } else if (!info.isAscend950) {
@@ -2278,7 +2326,7 @@ ge::graphStatus CheckMsaIndexScoreQuantInputs(gert::TilingContext* context, MsaI
     if (info.isQuant) {
         OP_CHECK_IF(!IsOptionalProvided(scaleShape), OP_LOGE(context, "int8 key requires dequant scale."),
                     return ge::GRAPH_FAILED);
-        const gert::Shape& sc = scaleShape->GetStorageShape();
+        const gert::Shape& sc = KeyScaleLogicalShape(*scaleShape);
         if (info.keyLayout == MSA_KEY_LAYOUT_TND) {
             const bool ok2d = (sc.GetDimNum() == MSA_SCALE_TND_DIM_NUM &&
                                static_cast<uint32_t>(sc.GetDim(MSA_DIM_0)) == info.totalK &&
