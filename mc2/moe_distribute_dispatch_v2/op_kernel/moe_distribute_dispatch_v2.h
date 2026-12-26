@@ -823,7 +823,7 @@ __aicore__ inline void MoeDistributeDispatchV2<TemplateDispatchV2TypeFunc>::Proc
     LocalTensor<uint8_t> singleByteTok = xInTensor_.template ReinterpretCast<uint8_t>();
     if constexpr ((QuantMode == MX_QUANT) || (QuantMode == MX_QUANT_CLIP) ||
                   (QuantMode == PERGROUP_DYNAMIC_QUANT)) { // 提前填0，避免脏数据
-        Duplicate(singleByteTok, QUANT_PADDING_VALUE, Align128(axisH_) * sizeof(XInType));
+        Duplicate(singleByteTok, QUANT_PADDING_VALUE, hAlignSize_);
     }
 #endif
     SyncFunc<HardEvent::V_MTE2>();

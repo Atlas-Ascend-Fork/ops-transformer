@@ -176,7 +176,7 @@
       $$
 
       $$
-      shared\_exp = ceil(log_2(max\_abs\_clamp / fp8\_max))
+      shared\_exp = min(ceil(log_2(max\_abs\_clamp / dst\_type\_max)), 127)
       $$
 
       $$
@@ -184,8 +184,10 @@
       $$
 
       $$
-      quant\_out = CastToFp8(x / dynamic\_scales\_value)
+      quant\_out = CastToDstType(x / dynamic\_scales\_value)
       $$
+
+      其中，FLOAT8_E8M0 的最大有限编码为 254（对应 shared_exp=127、dynamic_scales_value=2^127，编码 255 表示 NaN）。当输入 x 为 BFLOAT16、输出为 FLOAT4_E1M2 且块内 max_abs 落在 (1.75×2^127, BF16_MAX] 时，shared_exp 封顶为 127，按 2^-127 反缩放并将超出范围的量化元素饱和到 ±1.75。
 
       $$
       alltoall\_x\_out = alltoallv(quant\_out)
@@ -420,8 +422,8 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
                 <li>`quant_mode=1`支持int8、hifloat8。</li>
                 <li>`quant_mode=2`支持int8、float8_e4m3fn、float8_e5m2。</li>
                 <li>`quant_mode=3`支持float8_e4m3fn、float8_e5m2。</li>
-                <li>`quant_mode=4`或`quant_mode=5`支持float8_e4m3fn、float8_e5m2、float4_e2m1、float4_e1m2。</li>
-                <li>传值需使用`cann_ops_transformer.common`中与ACL数据类型对应的整数枚举。</li>
+                <li>`quant_mode=4`或`quant_mode=5`时必须显式指定`y_dtype`（支持float8_e4m3fn、float8_e5m2、float4_e2m1、float4_e1m2），并将`x_smooth_scale`设为None；输出为float4_e2m1或float4_e1m2时，`H`必须为偶数。</li>
+                <li>传值需使用与ACL数据类型对应的整数枚举（如`torch_npu.float4_e2m1fn_x2`、`torch_npu.float4_e1m2fn_x2`，或`cann_ops_transformer.common`中的对应枚举值）。</li>
             </ul>
         </td>
         <td>int</td>

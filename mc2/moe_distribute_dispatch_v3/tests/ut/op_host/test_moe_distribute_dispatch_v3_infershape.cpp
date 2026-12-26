@@ -1641,4 +1641,74 @@ TEST(V3PlatformStateGuardContract, RestoresExistingAndAbsentCacheEntries)
     EXPECT_EQ(manager.platform_info_map_.at("Ascend910B").str_info.short_soc_version, "owner_original");
 }
 
+static void RunV3MxClipInferDtypeCase(int64_t yDtype, ge::graphStatus expectResult, ge::DataType expectExpandXDtype)
+{
+    V3PlatformStateGuard guard;
+    SetRtSocSpecShortVersion("Ascend950");
+    SetRtSocSpecNpuArch("3510");
+
+    ge::DataType contextType = ge::DT_INT32;
+    ge::DataType xType = ge::DT_FLOAT16;
+    ge::DataType expertIdsType = ge::DT_INT32;
+    auto contextHolder =
+        gert::InferDataTypeContextFaker()
+            .NodeIoNum(3, 7)
+            .NodeAttrs({{"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(288)},
+                        {"ep_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                        {"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(256)},
+                        {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                        {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                        {"tp_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                        {"expert_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                        {"shared_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                        {"shared_expert_rank_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(32)},
+                        {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(5)},
+                        {"global_bs", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                        {"expert_token_nums_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                        {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
+                        {"zero_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                        {"copy_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                        {"const_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                        {"y_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(yDtype)}})
+            .NodeInputTd(0, contextType, ge::FORMAT_ND, ge::FORMAT_ND)
+            .NodeInputTd(1, xType, ge::FORMAT_ND, ge::FORMAT_ND)
+            .NodeInputTd(2, expertIdsType, ge::FORMAT_ND, ge::FORMAT_ND)
+            .InputDataTypes({&contextType, &xType, &expertIdsType})
+            .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+            .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
+            .NodeOutputTd(2, ge::FORMAT_ND, ge::FORMAT_ND)
+            .NodeOutputTd(3, ge::FORMAT_ND, ge::FORMAT_ND)
+            .NodeOutputTd(4, ge::FORMAT_ND, ge::FORMAT_ND)
+            .NodeOutputTd(5, ge::FORMAT_ND, ge::FORMAT_ND)
+            .NodeOutputTd(6, ge::FORMAT_ND, ge::FORMAT_ND)
+            .Build();
+
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("MoeDistributeDispatchV3");
+    ASSERT_NE(opImpl, nullptr);
+    EXPECT_EQ(opImpl->infer_datatype(contextHolder.GetContext<gert::InferDataTypeContext>()), expectResult);
+    if (expectResult == ge::GRAPH_SUCCESS) {
+        EXPECT_EQ(contextHolder.GetContext<gert::InferDataTypeContext>()->GetOutputDataType(0), expectExpandXDtype);
+        EXPECT_EQ(contextHolder.GetContext<gert::InferDataTypeContext>()->GetOutputDataType(1), ge::DT_FLOAT8_E8M0);
+    }
+    SetRtSocSpecShortVersion("Ascend910B");
+    SetRtSocSpecNpuArch("");
+}
+
+TEST_F(MoeDistributeDispatchV3InfershapeTest, InferDtype_A5_MxClip_E2M1)
+{
+    RunV3MxClipInferDtypeCase(static_cast<int64_t>(ge::DT_FLOAT4_E2M1), ge::GRAPH_SUCCESS, ge::DT_FLOAT4_E2M1);
+}
+
+TEST_F(MoeDistributeDispatchV3InfershapeTest, InferDtype_A5_MxClip_E1M2)
+{
+    RunV3MxClipInferDtypeCase(static_cast<int64_t>(ge::DT_FLOAT4_E1M2), ge::GRAPH_SUCCESS, ge::DT_FLOAT4_E1M2);
+}
+
+TEST_F(MoeDistributeDispatchV3InfershapeTest, InferDtype_A5_BadYdtypeMxClip)
+{
+    RunV3MxClipInferDtypeCase(static_cast<int64_t>(ge::DT_FLOAT16), ge::GRAPH_FAILED, ge::DT_UNDEFINED);
+}
+
 } // namespace MoeDistributeDispatchV3InfershapeUT

@@ -106,6 +106,7 @@ constexpr int64_t CEIL_ALIGN32 = 8;
 constexpr uint64_t STATIC_SCALE_DIM_0 = 1;
 constexpr uint64_t ONE_DIM_SCALE_COL_NUM = 1;
 constexpr uint64_t MX_BLOCK_SIZE = 32U;
+constexpr uint64_t MX_INPUT_ELEM_ALIGN = 256U;
 constexpr uint64_t PERGROUP_BLOCK_SIZE = 128U;
 constexpr uint32_t FULLMESH_K_RED_LINE = 12U;
 constexpr uint32_t FULLMESH_CHUNK_BYTES = 16U * 1024U;
@@ -2053,8 +2054,13 @@ static uint32_t CalculateAllToAllInputBuffer(const gert::TilingContext* context,
         hAlignSize = CeilAlign(hInBytes, UB_ALIGN, nodeName);
     } else {
         const uint32_t inputTypeSize = ge::GetSizeByDataType(inputType);
-        hAlignSize = (isMxQuant || isPerGroupQuant) ? CeilAlign(hSize, PERGROUP_BLOCK_SIZE, nodeName) * inputTypeSize :
-                                                      CeilAlign(hSize * inputTypeSize, UB_ALIGN, nodeName);
+        if (isMxQuant) {
+            hAlignSize = CeilAlign(hSize, MX_INPUT_ELEM_ALIGN, nodeName) * inputTypeSize;
+        } else if (isPerGroupQuant) {
+            hAlignSize = CeilAlign(hSize, PERGROUP_BLOCK_SIZE, nodeName) * inputTypeSize;
+        } else {
+            hAlignSize = CeilAlign(hSize * inputTypeSize, UB_ALIGN, nodeName);
+        }
     }
     if (!isArch22 && !isArch35 && quantMode == static_cast<uint32_t>(QuantModeA5::NON_QUANT)) {
         const auto& info = tilingData.moeDistributeDispatchV2Info;
@@ -2254,8 +2260,13 @@ static uint32_t CalcA5TokenInAlignSize(const gert::TilingContext* context, const
         hAlignSize = CeilAlign(hInBytes, UB_ALIGN, nodeName);
     } else {
         const uint32_t inputTypeSize = ge::GetSizeByDataType(inputType);
-        hAlignSize = (isMxQuant || isPerGroupQuant) ? CeilAlign(info.h, PERGROUP_BLOCK_SIZE, nodeName) * inputTypeSize :
-                                                      CeilAlign(info.h * inputTypeSize, UB_ALIGN, nodeName);
+        if (isMxQuant) {
+            hAlignSize = CeilAlign(info.h, MX_INPUT_ELEM_ALIGN, nodeName) * inputTypeSize;
+        } else if (isPerGroupQuant) {
+            hAlignSize = CeilAlign(info.h, PERGROUP_BLOCK_SIZE, nodeName) * inputTypeSize;
+        } else {
+            hAlignSize = CeilAlign(info.h * inputTypeSize, UB_ALIGN, nodeName);
+        }
     }
 
     if (quantMode == static_cast<uint32_t>(QuantModeA5::NON_QUANT)) {

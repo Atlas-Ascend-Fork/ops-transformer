@@ -471,15 +471,16 @@ static ge::graphStatus CheckQuantMode(const gert::InferDataTypeContext* context,
                                       "INT8 or FLOAT8_E4M3FN or FLOAT8_E5M2");
             return ge::GRAPH_FAILED;
         }
-    } else if ((static_cast<QuantMode>(*quantMode) == QuantMode::QUANT_MODE_PERGROUP) ||
-               (static_cast<QuantMode>(*quantMode) == QuantMode::QUANT_MODE_MX_CLIP)) {
+    } else if (static_cast<QuantMode>(*quantMode) == QuantMode::QUANT_MODE_PERGROUP) {
         if ((yDtype != static_cast<int64_t>(ge::DT_FLOAT8_E4M3FN)) &&
             (yDtype != static_cast<int64_t>(ge::DT_FLOAT8_E5M2))) {
             OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "y_dtype", std::to_string(yDtype).c_str(),
                                       "FLOAT8_E4M3FN, FLOAT8_E5M2");
             return ge::GRAPH_FAILED;
         }
-    } else if (static_cast<QuantMode>(*quantMode) == QuantMode::QUANT_MODE_MX) {
+    } else if ((static_cast<QuantMode>(*quantMode) == QuantMode::QUANT_MODE_MX) ||
+               (static_cast<QuantMode>(*quantMode) == QuantMode::QUANT_MODE_MX_CLIP)) {
+        // MX_QUANT_CLIP 与 MX_QUANT 支持相同的 y_dtype 集合（含 FP4）
         if ((yDtype != static_cast<int64_t>(ge::DT_FLOAT8_E4M3FN)) &&
             (yDtype != static_cast<int64_t>(ge::DT_FLOAT8_E5M2)) &&
             (yDtype != static_cast<int64_t>(ge::DT_FLOAT4_E2M1)) &&

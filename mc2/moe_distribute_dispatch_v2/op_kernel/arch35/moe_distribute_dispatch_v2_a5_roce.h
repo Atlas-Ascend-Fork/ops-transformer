@@ -676,10 +676,6 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitEx
     hOutSize_ = copyOutAxisH_ * sizeof(XOutType);
     quantInst_.QuantInit(hAlignSize_, hOutSize_, scaleInBytes_, tokenQuantAlign_, hScaleIdxSize_, scaleOutBytes_,
                          axisH_);
-    if constexpr (QuantMode == MX_QUANT || QuantMode == MX_QUANT_CLIP) {
-        // MX loads two vector registers (256 FP16/BF16 elements) even on the last iteration.
-        hAlignSize_ = Align256(axisH_) * sizeof(XInType);
-    }
     hScaleIdxSize_ = Align32(hScaleIdxSize_);
     expertScaleAlign_ = hScaleIdxSize_ / sizeof(uint32_t);
     tokenAlign_ = hScaleIdxSize_ + UB_ALIGN;

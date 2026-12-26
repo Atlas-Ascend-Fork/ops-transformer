@@ -232,13 +232,13 @@ tensor_list NpuMoeDistributeDispatch(
     {
         auto localDevice = c10::Device(x.device());
         const c10::OptionalDeviceGuard deviceGuard(localDevice);
-        expandX = at::empty({std::max(a, a * tpWorldSize), h}, x.options().dtype(outputDtype));
-        if (yDtype.has_value() && IsPackedFloat4(outputAclDtype) && !HasTensor(scales)) {
+        const bool isPackedFp4Out = yDtype.has_value() && IsPackedFloat4(outputAclDtype) && !HasTensor(scales);
+        if (isPackedFp4Out) {
             TORCH_CHECK(h % PACKED_FLOAT4_ELEMENTS_PER_BYTE == 0,
                         "The last dim input shape must be divisible by 2 if y dtype is packed float4.");
-            expandX = at::empty({std::max(a, a * tpWorldSize), h / PACKED_FLOAT4_ELEMENTS_PER_BYTE},
-                                x.options().dtype(outputDtype));
         }
+        const int64_t expandXCols = isPackedFp4Out ? (h / PACKED_FLOAT4_ELEMENTS_PER_BYTE) : h;
+        expandX = at::empty({std::max(a, a * tpWorldSize), expandXCols}, x.options().dtype(outputDtype));
 
         aclDataType dynamicScalesAclDtype = GetDynamicScalesDtype(x, scales, scalesDtype, quantMode);
         auto dynamicScalesDtype = GetStorageScalarType(dynamicScalesAclDtype);

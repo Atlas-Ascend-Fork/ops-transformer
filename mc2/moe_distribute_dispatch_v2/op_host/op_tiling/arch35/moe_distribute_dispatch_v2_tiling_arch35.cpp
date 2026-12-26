@@ -207,16 +207,29 @@ static bool CheckQuantModeAndExpandXType(const gert::TilingContext* context, con
     auto quantModePtr = attrs->GetAttrPointer<int64_t>(config.attrQuantModeIndex);
     auto expandXDesc = context->GetOutputDesc(OUTPUT_EXPAND_X_INDEX);
     QuantModeA5 quantMode = static_cast<QuantModeA5>(*quantModePtr);
-    auto modeToFind = QUANT_MODE_MAP.find({quantMode, static_cast<ge::DataType>(expandXDesc->GetDataType())});
-    OP_TILING_CHECK(modeToFind == QUANT_MODE_MAP.end(),
-                    OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-                        nodeName, "expandX", Ops::Base::ToString(expandXDesc->GetDataType()).c_str(),
-                        (std::string("The dtype of expandX is not supported by quantMode=") +
-                         std::to_string(static_cast<uint32_t>(quantMode)))
-                            .c_str()),
-                    return false);
+    ge::DataType expandXDataType = static_cast<ge::DataType>(expandXDesc->GetDataType());
+    auto modeToFind = QUANT_MODE_MAP.find({quantMode, expandXDataType});
+    OP_TILING_CHECK(
+        modeToFind == QUANT_MODE_MAP.end(),
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(nodeName, "expandX", Ops::Base::ToString(expandXDataType).c_str(),
+                                               (std::string("The dtype of expandX is not supported by quantMode=") +
+                                                std::to_string(static_cast<uint32_t>(quantMode)))
+                                                   .c_str()),
+        return false);
+    const bool isMxClipFp4 = (quantMode == QuantModeA5::MX_QUANT_CLIP) &&
+                             ((expandXDataType == ge::DT_FLOAT4_E2M1) || (expandXDataType == ge::DT_FLOAT4_E1M2));
+    if (isMxClipFp4) {
+        const NpuArch npuArch = mc2tiling::GetNpuArch(context);
+        OP_TILING_CHECK(npuArch != Ops::Base::DAV_3510,
+                        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                            nodeName, "expandX", Ops::Base::ToString(expandXDataType).c_str(),
+                            (std::string("MX_QUANT_CLIP with FLOAT4 is only supported on Ascend950(A5), but npuArch=") +
+                             std::to_string(static_cast<int32_t>(npuArch)))
+                                .c_str()),
+                        return false);
+    }
     OP_LOGD(nodeName, "quantMode=%u, expandx datatype=%s, get realMode=%u\n", static_cast<uint32_t>(quantMode),
-            Ops::Base::ToString(expandXDesc->GetDataType()).c_str(), static_cast<uint32_t>(modeToFind->second));
+            Ops::Base::ToString(expandXDataType).c_str(), static_cast<uint32_t>(modeToFind->second));
     return true;
 }
 

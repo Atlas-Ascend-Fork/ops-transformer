@@ -42,6 +42,8 @@ constexpr float FP8_E5M2_MAX_VALUE = 57344.0f;
 constexpr float FP8_E4M3_MAX_VALUE = 448.0f;
 constexpr uint32_t FP8_E5M2_MAX = 0x37924925; // 1/57344的float32表示 57344是E5M2所能表示的最大值
 constexpr uint32_t FP8_E4M3_MAX = 0x3b124925; // 1/448的float32表示 448是E4M3所能表示的最大值
+constexpr uint32_t FP4_E2M1_MAX = 0x3e2aaaab; // 1/6.0 的 float32 表示，6.0 是 E2M1 所能表示的最大值
+constexpr uint32_t FP4_E1M2_MAX = 0x3f124925; // 1/1.75 的 float32 表示，1.75 是 E1M2 所能表示的最大值
 constexpr uint32_t NUMBER_ZERO = 0x00000000;
 constexpr uint32_t FP32_BIASED_EXP_MAX_NORMAL = 0x000000fe;
 constexpr uint32_t FP32_MANTISSA_HALF = 0x00400000;
@@ -256,11 +258,15 @@ __aicore__ inline void ComputeScaleClip(__ubuf__ uint16_t* maxExpAddr, __ubuf__ 
 {
     uint32_t vlForHalfNumber = GetVRegSizeDispatch() / sizeof(uint32_t);
     uint16_t loopNumScale = CeilDiv(totalScaleInUB, vlForHalfNumber);
-    uint32_t dtypeMax;
+    uint32_t dtypeMax = 0;
     if constexpr (Std::IsSame<T, fp8_e4m3fn_t>::value) {
         dtypeMax = FP8_E4M3_MAX;
     } else if constexpr (Std::IsSame<T, fp8_e5m2_t>::value) {
         dtypeMax = FP8_E5M2_MAX;
+    } else if constexpr (Std::IsSame<T, fp4x2_e2m1_t>::value) {
+        dtypeMax = FP4_E2M1_MAX;
+    } else if constexpr (Std::IsSame<T, fp4x2_e1m2_t>::value) {
+        dtypeMax = FP4_E1M2_MAX;
     }
     __VEC_SCOPE__
     {
@@ -268,7 +274,6 @@ __aicore__ inline void ComputeScaleClip(__ubuf__ uint16_t* maxExpAddr, __ubuf__ 
         Reg::RegTensor<uint32_t> max32;
         Reg::RegTensor<uint32_t> exp32;
         Reg::RegTensor<uint32_t> man32;
-        Reg::RegTensor<uint32_t> normalExp32;
         Reg::RegTensor<uint32_t> expAddOne32;
         Reg::RegTensor<uint32_t> extractExp;
         Reg::RegTensor<uint16_t> expOut;
@@ -352,6 +357,15 @@ __aicore__ inline void ComputeScaleClip(__ubuf__ uint16_t* maxExpAddr, __ubuf__ 
 
             Reg::ShiftLefts(extractExp, extractExp, SHR_NUM_FOR_BF16, maskFloat);
             Reg::Sub(halfScale, scaleBias, extractExp, maskFloat);
+            // E1M2 + BF16 极大值(>= 1.75*2^127)时 extractExp<<7 == scaleBias(0x7f00)，若直接相减
+            // 得 0 会把整块清零；改用 BF16 次正规 2^-127(0x0040)，让元素饱和到 E1M2 最大值
+            if constexpr (Std::IsSame<T, fp4x2_e1m2_t>::value) {
+                Reg::RegTensor<uint32_t> specialExpRegTensor;
+                Reg::Duplicate(specialExpRegTensor, static_cast<uint32_t>(BF16_SPECIAL_EXP_THRESHOLD));
+                Reg::MaskReg specialExpMask;
+                Reg::Compare<uint32_t, CMPMODE::EQ>(specialExpMask, extractExp, scaleBias, maskFloat);
+                Reg::Select<uint32_t>(halfScale, specialExpRegTensor, halfScale, specialExpMask);
+            }
             Reg::Select<uint32_t>(halfScale, halfScale, nanRegTensor, cmpResult);
             Reg::Select<uint32_t>(halfScale, halfScale, zeroRegTensor32, zeroMask);
             Reg::Pack<uint16_t, uint32_t, Reg::HighLowPart::LOWEST>(recExpOut, halfScale);

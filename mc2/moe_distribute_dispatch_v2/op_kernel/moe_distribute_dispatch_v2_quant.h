@@ -102,7 +102,8 @@ public:
             } else {
                 hOutSizeAlign_ = Align256(axisH_) * sizeof(XOutType);
             }
-            hAlignSize_ = Align128(axisH_) * sizeof(XInType); // MX量化计算scale时每次搬入128个数据
+            // MX 量化每轮双向量寄存器交织加载固定整读 256 个 16-bit 元素
+            hAlignSize_ = Align256(axisH_) * sizeof(XInType);
             hOutSizeAlign_ += Align2(Ceil32(axisH_));
             scaleOutBytes =
                 Align2(Ceil32(axisH_)) * sizeof(fp8_e8m0_t); // MX量化每32个值生成一个scale，且scale数量需为偶数
@@ -319,12 +320,14 @@ public:
         __ubuf__ uint16_t* maxExpAddr = (__ubuf__ uint16_t*)floatLocalTemp_.GetPhyAddr();
         __ubuf__ uint16_t* halfScaleLocalAddr = (__ubuf__ uint16_t*)floatLocalTemp_[Align32(mxScaleNum)].GetPhyAddr();
         __ubuf__ int8_t* outLocalAddr = (__ubuf__ int8_t*)outLocal.GetPhyAddr();
-        __ubuf__ uint16_t* mxScaleLocalAddr = (__ubuf__ uint16_t*)outLocal[Align256<uint32_t>(axisH_)].GetPhyAddr();
+        uint32_t mxScaleOffset = 0;
         if constexpr (Std::IsSame<ExpandXOutType, fp4x2_e2m1_t>::value ||
                       Std::IsSame<ExpandXOutType, fp4x2_e1m2_t>::value) {
-            mxScaleLocalAddr =
-                (__ubuf__ uint16_t*)outLocal[Align256<uint32_t>(Ceil(axisH_, FP4_ELEMS_PER_BYTE))].GetPhyAddr();
+            mxScaleOffset = Align256<uint32_t>(Ceil(axisH_, FP4_ELEMS_PER_BYTE));
+        } else {
+            mxScaleOffset = Align256<uint32_t>(axisH_);
         }
+        __ubuf__ uint16_t* mxScaleLocalAddr = (__ubuf__ uint16_t*)outLocal[mxScaleOffset].GetPhyAddr();
 
         Quant::ComputeMaxExp(srcAddr, maxExpAddr, axisH_); // 计算最大Exp
         // 计算scales并填充
@@ -343,21 +346,41 @@ public:
 
     __aicore__ inline void QuantDynamicMxClip(LocalTensor<XOutType>& outLocal, LocalTensor<XInType>& inLocal)
     {
-        uint32_t mxScaleNum = Align2(Ceil32(axisH_));
-        __ubuf__ XInType* srcAddr = (__ubuf__ XInType*)inLocal.GetPhyAddr();
-        __ubuf__ uint16_t* maxExpAddr = (__ubuf__ uint16_t*)floatLocalTemp_.GetPhyAddr();
-        __ubuf__ uint16_t* halfScaleLocalAddr = (__ubuf__ uint16_t*)floatLocalTemp_[Align32(mxScaleNum)].GetPhyAddr();
-        __ubuf__ int8_t* outLocalAddr = (__ubuf__ int8_t*)outLocal.GetPhyAddr();
-        __ubuf__ uint16_t* mxScaleLocalAddr = (__ubuf__ uint16_t*)outLocal[Align256<uint32_t>(axisH_)].GetPhyAddr();
-
-        Quant::ComputeMaxExpClip(srcAddr, maxExpAddr, axisH_); // 计算最大Exp
-        // 计算scales并填充
-        Quant::ComputeScaleClip<ExpandXOutType, XInType>(maxExpAddr, mxScaleLocalAddr, halfScaleLocalAddr, mxScaleNum);
+        // 与 QuantDynamicPerGroup 一致，隔离 tiling key 矩阵中的非 MX 输出类型（如 hif8/int8）实例化
         if constexpr (Std::IsSame<ExpandXOutType, fp8_e4m3fn_t>::value ||
-                      Std::IsSame<ExpandXOutType, fp8_e5m2_t>::value) {
-            // 计算量化后的expandx并填充
-            Quant::ComputeFp8Data<XInType, ExpandXOutType, AscendC::RoundMode::CAST_TRUNC,
-                                  AscendC::RoundMode::CAST_RINT>(srcAddr, halfScaleLocalAddr, outLocalAddr, axisH_);
+                      Std::IsSame<ExpandXOutType, fp8_e5m2_t>::value ||
+                      Std::IsSame<ExpandXOutType, fp4x2_e2m1_t>::value ||
+                      Std::IsSame<ExpandXOutType, fp4x2_e1m2_t>::value) {
+            uint32_t mxScaleNum = Align2(Ceil32(axisH_));
+            __ubuf__ XInType* srcAddr = (__ubuf__ XInType*)inLocal.GetPhyAddr();
+            __ubuf__ uint16_t* maxExpAddr = (__ubuf__ uint16_t*)floatLocalTemp_.GetPhyAddr();
+            __ubuf__ uint16_t* halfScaleLocalAddr =
+                (__ubuf__ uint16_t*)floatLocalTemp_[Align32(mxScaleNum)].GetPhyAddr();
+            __ubuf__ int8_t* outLocalAddr = (__ubuf__ int8_t*)outLocal.GetPhyAddr();
+            // FP4 输出每 2 元素占 1 字节，先按类型确定 scale 偏移再统一取址，避免 CPU Debug 下先按 FP8 偏移越界
+            uint32_t mxScaleOffset = 0;
+            if constexpr (Std::IsSame<ExpandXOutType, fp4x2_e2m1_t>::value ||
+                          Std::IsSame<ExpandXOutType, fp4x2_e1m2_t>::value) {
+                mxScaleOffset = Align256<uint32_t>(Ceil(axisH_, FP4_ELEMS_PER_BYTE));
+            } else {
+                mxScaleOffset = Align256<uint32_t>(axisH_);
+            }
+            __ubuf__ uint16_t* mxScaleLocalAddr = (__ubuf__ uint16_t*)outLocal[mxScaleOffset].GetPhyAddr();
+
+            Quant::ComputeMaxExpClip(srcAddr, maxExpAddr, axisH_); // 计算最大Exp
+            // 计算scales并填充
+            Quant::ComputeScaleClip<ExpandXOutType, XInType>(maxExpAddr, mxScaleLocalAddr, halfScaleLocalAddr,
+                                                             mxScaleNum);
+            if constexpr (Std::IsSame<ExpandXOutType, fp8_e4m3fn_t>::value ||
+                          Std::IsSame<ExpandXOutType, fp8_e5m2_t>::value) {
+                // 计算量化后的expandx并填充
+                Quant::ComputeFp8Data<XInType, ExpandXOutType, AscendC::RoundMode::CAST_TRUNC,
+                                      AscendC::RoundMode::CAST_RINT>(srcAddr, halfScaleLocalAddr, outLocalAddr, axisH_);
+            } else {
+                // 计算量化后的expandx并填充（FP16 输入由 ComputeFp4Data 内部先 FP16Convert 再转 BF16 乘 2^-e）
+                Quant::ComputeFp4Data<XInType, ExpandXOutType, AscendC::RoundMode::CAST_TRUNC,
+                                      AscendC::RoundMode::CAST_RINT>(srcAddr, halfScaleLocalAddr, outLocalAddr, axisH_);
+            }
         }
     }
 #if (__NPU_ARCH__ != 3510)
@@ -394,30 +417,30 @@ public:
     {
         if constexpr (((QuantMode > UNQUANT) && (QuantMode != STATIC_QUANT)) ||
                       ((QuantMode == UNQUANT) && IsSmoothScaleExist)) {
-            auto scaleLT = quantTok[(Ceil(axisH_, UB_ALIGN) * UB_ALIGN)].template ReinterpretCast<uint8_t>();
+            uint32_t scaleOffset = Ceil(axisH_, UB_ALIGN) * UB_ALIGN;
 #if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
-            if constexpr ((QuantMode == MX_QUANT) && (Std::IsSame<ExpandXOutType, fp4x2_e2m1_t>::value ||
-                                                      Std::IsSame<ExpandXOutType, fp4x2_e1m2_t>::value)) {
-                scaleLT =
-                    quantTok[Align256<uint32_t>(Ceil(axisH_, FP4_ELEMS_PER_BYTE))].template ReinterpretCast<uint8_t>();
+            if constexpr (((QuantMode == MX_QUANT) || (QuantMode == MX_QUANT_CLIP)) &&
+                          (Std::IsSame<ExpandXOutType, fp4x2_e2m1_t>::value ||
+                           Std::IsSame<ExpandXOutType, fp4x2_e1m2_t>::value)) {
+                // FP4 两种 MX 模式的 scale 起始偏移均为 Align256(Ceil(axisH_, 2))，与 QuantInit / QuantDynamicMx* 一致
+                scaleOffset = Align256<uint32_t>(Ceil(axisH_, FP4_ELEMS_PER_BYTE));
             } else if constexpr (((QuantMode == MX_QUANT) || (QuantMode == MX_QUANT_CLIP)) &&
                                  (Std::IsSame<ExpandXOutType, fp8_e5m2_t>::value ||
                                   Std::IsSame<ExpandXOutType, fp8_e4m3fn_t>::value)) {
-                scaleLT = quantTok[Align256<uint32_t>(axisH_)].template ReinterpretCast<uint8_t>();
+                scaleOffset = Align256<uint32_t>(axisH_);
             } else if constexpr (QuantMode == PERGROUP_DYNAMIC_QUANT) {
-                scaleLT = quantTok[Align128<uint32_t>(axisH_)].template ReinterpretCast<uint8_t>();
+                scaleOffset = Align128<uint32_t>(axisH_);
             } else if constexpr ((QuantMode == UNQUANT) && (Std::IsSame<ExpandXOutType, fp4x2_e2m1_t>::value ||
                                                             Std::IsSame<ExpandXOutType, fp4x2_e1m2_t>::value)) {
-                scaleLT = quantTok[(Ceil(Ceil(axisH_, FP4_ELEMS_PER_BYTE), UB_ALIGN) * UB_ALIGN)]
-                              .template ReinterpretCast<uint8_t>();
+                scaleOffset = Ceil(Ceil(axisH_, FP4_ELEMS_PER_BYTE), UB_ALIGN) * UB_ALIGN;
             }
 #if (__NPU_ARCH__ != 3510)
             else if constexpr (Std::IsSame<ExpandXOutType, hifloat4x2_t>::value) {
-                scaleLT = quantTok[(Ceil(Ceil(axisH_, FP4_ELEMS_PER_BYTE), UB_ALIGN) * UB_ALIGN)]
-                              .template ReinterpretCast<uint8_t>();
+                scaleOffset = Ceil(Ceil(axisH_, FP4_ELEMS_PER_BYTE), UB_ALIGN) * UB_ALIGN;
             }
 #endif
 #endif
+            auto scaleLT = quantTok[scaleOffset].template ReinterpretCast<uint8_t>();
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
             DataCopyPad(dynamicScalesOutGMTensor_[static_cast<uint64_t>(currentTokenIndex) * scaleOutBytes], scaleLT,
                         scaleOutParams);

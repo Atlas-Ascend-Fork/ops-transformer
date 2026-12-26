@@ -87,6 +87,8 @@ const std::map<std::pair<QuantModeA5, ge::DataType>, RealModeA5> QUANT_MODE_MAP 
     {{QuantModeA5::MX_QUANT, ge::DT_FLOAT4_E1M2}, RealModeA5::MX_SCALES},
     {{QuantModeA5::MX_QUANT_CLIP, ge::DT_FLOAT8_E5M2}, RealModeA5::MX_SCALES},
     {{QuantModeA5::MX_QUANT_CLIP, ge::DT_FLOAT8_E4M3FN}, RealModeA5::MX_SCALES},
+    {{QuantModeA5::MX_QUANT_CLIP, ge::DT_FLOAT4_E2M1}, RealModeA5::MX_SCALES},
+    {{QuantModeA5::MX_QUANT_CLIP, ge::DT_FLOAT4_E1M2}, RealModeA5::MX_SCALES},
     {{QuantModeA5::HIF4_QUANT, Ops::Transformer::DT_HIFLOAT4}, RealModeA5::HIF4_SCALES}};
 
 // Supported x datatype in nonquant mode, the same as expandX

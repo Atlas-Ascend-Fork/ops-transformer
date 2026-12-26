@@ -264,7 +264,22 @@ class MoeDistributeBuffer:
         x_dtype=None,
         x_smooth_scales_dtype=None,
     ):
+        """Dispatch tokens to experts in the EP group.
+
+        For MXFP4 CLIP, pass quant_mode=5 and set y_dtype to
+        torch_npu.float4_e2m1fn_x2 or torch_npu.float4_e1m2fn_x2,
+        leaving x_smooth_scale as None.
+        """
         _check_low_latency_comm_alg(self._is_a5, comm_alg)
+        if quant_mode in (4, 5):
+            if y_dtype is None:
+                raise ValueError(
+                    f"quant_mode={quant_mode} requires an explicit y_dtype (FP8 or FP4)."
+                )
+            if x_smooth_scale is not None:
+                raise ValueError(
+                    f"x_smooth_scale must be None when quant_mode={quant_mode}."
+                )
         dispatch_kwargs = dict(
             x=x,
             expert_ids=topk_idx,

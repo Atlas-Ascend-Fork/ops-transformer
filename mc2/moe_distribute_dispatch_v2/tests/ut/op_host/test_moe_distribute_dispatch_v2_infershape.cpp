@@ -1371,4 +1371,123 @@ TEST_F(MoeDistributeDispatchV2Infershape, InferDtype_A5_BadYdtypeMx)
     SetRtSocSpecNpuArch("");
 }
 
+// ---------------------------------------------------------------------------
+// quantMode = 5 (MX_QUANT_CLIP) 新增 FLOAT4 输出：InferDataType 放行 E2M1 / E1M2，FLOAT16 反例报错；
+// InferShape 的 dynamicScales 维度与 MX_QUANT 相同：(A, ((H + 31) / 32 + 1) / 2 * 2)
+// 参数化：quant_mode=5 + 给定 y_dtype，期望 infer_datatype 返回 expectResult
+static void RunMxClipInferDtypeCase(int64_t yDtype, ge::graphStatus expectResult, ge::DataType expectExpandXDtype)
+{
+    SetRtSocSpecShortVersion("Ascend950");
+    SetRtSocSpecNpuArch("3510");
+    ge::DataType xType = ge::DT_FLOAT16;
+    ge::DataType expertIdsType = ge::DT_INT32;
+    auto contextHolder = gert::InferDataTypeContextFaker()
+                             .NodeIoNum(2, 6)
+                             .NodeAttrs({{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("ep_group")},
+                                         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+                                         {"ep_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64)},
+                                         {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("tp_group")},
+                                         {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"tp_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"expert_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"shared_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"shared_expert_rank_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(5)},
+                                         {"global_bs", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"expert_token_nums_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                         {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
+                                         {"zero_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"copy_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"const_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                         {"y_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(yDtype)}})
+                             .InputDataTypes({&xType, &expertIdsType})
+                             .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(2, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(3, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(4, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(5, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .Build();
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("MoeDistributeDispatchV2");
+    ASSERT_NE(opImpl, nullptr);
+    EXPECT_EQ(opImpl->infer_datatype(contextHolder.GetContext<gert::InferDataTypeContext>()), expectResult);
+    if (expectResult == ge::GRAPH_SUCCESS) {
+        EXPECT_EQ(contextHolder.GetContext<gert::InferDataTypeContext>()->GetOutputDataType(0), expectExpandXDtype);
+        EXPECT_EQ(contextHolder.GetContext<gert::InferDataTypeContext>()->GetOutputDataType(1), ge::DT_FLOAT8_E8M0);
+    }
+    SetRtSocSpecShortVersion("Ascend910B");
+    SetRtSocSpecNpuArch("");
+}
+
+TEST_F(MoeDistributeDispatchV2Infershape, InferDtype_A5_MxClip_E2M1)
+{
+    RunMxClipInferDtypeCase(static_cast<int64_t>(ge::DT_FLOAT4_E2M1), ge::GRAPH_SUCCESS, ge::DT_FLOAT4_E2M1);
+}
+
+TEST_F(MoeDistributeDispatchV2Infershape, InferDtype_A5_MxClip_E1M2)
+{
+    RunMxClipInferDtypeCase(static_cast<int64_t>(ge::DT_FLOAT4_E1M2), ge::GRAPH_SUCCESS, ge::DT_FLOAT4_E1M2);
+}
+
+// quantMode=5 下 FLOAT16 输出仍不被允许（MX 分支的 y_dtype 校验）
+TEST_F(MoeDistributeDispatchV2Infershape, InferDtype_A5_BadYdtypeMxClip)
+{
+    RunMxClipInferDtypeCase(static_cast<int64_t>(ge::DT_FLOAT16), ge::GRAPH_FAILED, ge::DT_UNDEFINED);
+}
+
+// A5 平台 InferShape quantMode=5：expandXOut 与 dynamicScalesOut 形状均与 MX_QUANT 一致
+TEST_F(MoeDistributeDispatchV2Infershape, InferShape_A5_MxClip)
+{
+    SetRtSocSpecShortVersion("Ascend950");
+    SetRtSocSpecNpuArch("3510");
+
+    gert::StorageShape xShape = {{32, 7168}, {}};
+    gert::StorageShape expertIdsShape = {{32, 8}, {}};
+    gert::StorageShape elasticInfoShape = {{1, 1}, {}};
+
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeDistributeDispatchV2",
+        {{xShape, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {expertIdsShape, ge::DT_INT32, ge::FORMAT_ND},
+         {{}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{}, ge::DT_BOOL, ge::FORMAT_ND},
+         {{}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {elasticInfoShape, ge::DT_INT64, ge::FORMAT_ND}},
+        {{{}, ge::DT_INT32, ge::FORMAT_ND},
+         {{}, ge::DT_INT32, ge::FORMAT_ND},
+         {{}, ge::DT_INT32, ge::FORMAT_ND},
+         {{}, ge::DT_INT32, ge::FORMAT_ND},
+         {{}, ge::DT_INT32, ge::FORMAT_ND},
+         {{}, ge::DT_INT32, ge::FORMAT_ND},
+         {{}, ge::DT_INT32, ge::FORMAT_ND}},
+        {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("ep_group")},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+         {"ep_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64)},
+         {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("tp_group")},
+         {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"tp_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"expert_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"shared_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"shared_expert_rank_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(5)},
+         {"global_bs", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"expert_token_nums_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
+         {"zero_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"copy_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"const_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}});
+
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    // a = bs * ep_world_size * k = 32 * 8 * 8 = 2048；dynamicScales 列数 = ((7168 + 31) / 32 + 1) / 2 * 2 = 224
+    std::vector<std::vector<int64_t>> expectedOutputShape = {{2048, 7168}, {2048, 224}};
+    Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectedOutputShape);
+
+    SetRtSocSpecShortVersion("Ascend910B");
+    SetRtSocSpecNpuArch("");
+}
+
 } // namespace MoeDistributeDispatchV2
