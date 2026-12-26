@@ -23,8 +23,11 @@ Registers both:
 at spec discovery time so forked TTK workers initialize NPU cleanly.
 """
 
+from functools import partial
 import importlib.util
+import logging
 from pathlib import Path
+import re
 import sys
 
 _IMPL_DIR = Path(__file__).with_name("impl")
@@ -37,7 +40,8 @@ def _ensure_impl_package():
     spec = importlib.util.spec_from_file_location(
         _PACKAGE_NAME,
         _IMPL_DIR / "__init__.py",
-        submodule_search_locations=[str(_IMPL_DIR)],
+        # Resolve op_dsl.<arch> from this checkout without importing the NPU extension.
+        submodule_search_locations=[str(_IMPL_DIR), str(_IMPL_DIR.parents[2])],
     )
     module = importlib.util.module_from_spec(spec)
     sys.modules[_PACKAGE_NAME] = module
@@ -53,6 +57,16 @@ def _load_impl(stem):
 def __getattr__(name):
     if name == "flash_kda":
         return _load_impl("kda_ttk_ops").flash_kda
+    pattern = (
+        r"flash_kda_(op|adapter)_(arch35_dt|arch35_default|arch92)_aic([1-9][0-9]?)"
+    )
+    match = re.fullmatch(pattern, name)
+    if match:
+        kind, profile, count = match.groups()
+        arch = profile.split("_")[0]
+        if int(count) <= _load_impl("arch_config").arch_profile(arch)[2]:
+            peer = getattr(_load_impl("golden"), f"{kind}_third_party")
+            return partial(peer, route_target=(profile, int(count)))
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -141,6 +155,75 @@ def third_party_flash_kda_adapter(*args, **kwargs):
     return _load_impl("golden").adapter_third_party(*args, **kwargs)
 
 
+def _xpu_target():
+    """Bind the resolved client device to TTK's X-API before dynamic metadata exists."""
+    from ttk.core_modules.common.device import get_npu_hw_info
+
+    config = _load_impl("arch_config")
+    sw = config.get_ttk_switches()
+    plat = sw.dev_plat
+    arch = config.parse_plat_alias(plat)
+    if arch and plat.lower() == arch:
+        # A family alias alone cannot distinguish 950DT from other A5 profiles.
+        import torch
+
+        plat = torch.npu.get_device_name()
+    if not arch or config.parse_plat_alias(plat) != arch:
+        raise ValueError(f"FlashKDA XPU requires a resolved device model, got {plat!r}")
+    physical = int(get_npu_hw_info(plat)["cube_core_cnt"])
+    limit = getattr(sw, "core_limit", None)
+    cores = limit[0] if limit and limit[0] is not None else physical
+    if not 0 < cores <= physical:
+        raise ValueError(f"Invalid Cube count {cores} for {plat} ({physical})")
+    profile = arch
+    if arch == "arch35":
+        dt = plat.upper().startswith("ASCEND950DT")
+        profile = "arch35_dt" if dt else "arch35_default"
+    return profile, min(cores, config.arch_profile(arch)[2])
+
+
+class _PeerForDevice:
+    """TTK dispatches XPU before npu_preprocess can fill dynamic metadata."""
+
+    def __init__(self, kind, local):
+        self.kind = kind
+        self.local = local
+
+    def __get__(self, instance, owner):
+        if not _use_remote_cross_check():
+            return {"torch": self.local}
+        profile, cores = _xpu_target()
+        return {"torch": f"spec.flash_kda_{self.kind}_{profile}_aic{cores}"}
+
+
+def _prepare(run, *args, **kwargs):
+    """Check the actual Cube count, since TTK can apply a limit after preprocessing."""
+    updates = run(*args, **kwargs)
+    if not _use_remote_cross_check():
+        return updates
+    # Dynamic metadata is returned in updates. A preallocated slot is filled in place.
+    md = (updates or kwargs).get("metadata", args[5] if len(args) > 5 else None)
+    case = _load_impl("npu_preprocess").get_active_case()
+    if md is None or not case or case[1]["suite"] != "accuracy":
+        return updates
+    arch, _ = case
+    attr = "_flash_kda_schedule" if arch == "arch35" else "_flash_kda_arch92_schedule"
+    route = getattr(md, attr, None)
+    if route:
+        cores, template = route["core_num"], route["template"]
+    else:
+        fields = _load_impl("inputs").HEADER_FIELDS
+        header = dict(zip(fields, md[: len(fields)].tolist()))
+        cores, template = header["cores"], header["template"]
+    logging.info("FlashKDA DUT arch=%s cores=%d template=%d", arch, cores, template)
+    profile, expected = _xpu_target()
+    if arch != profile.split("_")[0] or cores != expected:
+        raise RuntimeError(
+            f"XPU {profile}/{expected} disagrees with DUT {arch}/{cores}"
+        )
+    return updates
+
+
 def _local_compare_op(*outputs, compare_context=None, **kwargs):
     return _load_impl("cross_check").compare_op(
         *outputs, compare_context=compare_context, **kwargs
@@ -173,7 +256,7 @@ class FlashKdaOpTestSpec:
             "float32": {"level": "L2"},
         },
     )
-    third_party = {"torch": third_party_flash_kda}
+    third_party = _PeerForDevice("op", third_party_flash_kda)
     compare = _CompareHook(_local_compare_op)
     torch_graph = _LazyAttrHook("graph", "FlashKdaAclGraph")
 
@@ -183,7 +266,7 @@ class FlashKdaOpTestSpec:
 
     @staticmethod
     def npu_preprocess(*args, **kwargs):
-        return _load_impl("npu_preprocess").run(*args, **kwargs)
+        return _prepare(_load_impl("npu_preprocess").run, *args, **kwargs)
 
     @staticmethod
     def pre_compare(*outputs):
@@ -214,7 +297,7 @@ class FlashKdaAdapterTestSpec:
             "bool": {"standard": "binary_equal"},
         },
     )
-    third_party = {"torch": third_party_flash_kda_adapter}
+    third_party = _PeerForDevice("adapter", third_party_flash_kda_adapter)
     compare = _CompareHook(_local_compare_adapter)
 
     @staticmethod
@@ -223,7 +306,7 @@ class FlashKdaAdapterTestSpec:
 
     @staticmethod
     def npu_preprocess(*args, **kwargs):
-        return _load_impl("npu_preprocess").run_adapter(*args, **kwargs)
+        return _prepare(_load_impl("npu_preprocess").run_adapter, *args, **kwargs)
 
     @staticmethod
     def golden(*args, **kwargs):
