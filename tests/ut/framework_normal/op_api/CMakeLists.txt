@@ -29,6 +29,11 @@ if(UT_TEST_ALL OR OP_API_UT)
   ## add opapi ut cases object: transformer_op_tiling_ut_cases_obj
   add_opapi_ut_modules(${OP_API_MODULE_NAME})
 
+  ## add common host api ut cases for util/tensor_util.cpp
+  target_sources(${OP_API_MODULE_NAME}_cases_obj PRIVATE
+          ${CMAKE_CURRENT_SOURCE_DIR}/test_tensor_util.cpp
+          )
+
   ## add opapi source so: libopapi_transformer_ut.so
   add_library(${OPAPI_NAME}_ut SHARED
           $<TARGET_OBJECTS:${OPHOST_NAME}_opapi_obj>

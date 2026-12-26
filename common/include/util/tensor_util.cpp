@@ -18,6 +18,7 @@
 #include "level0/squeeze.h"
 #include "level0/fill.h"
 #include "aclnn/aclnn_base.h"
+#include "opdev/op_log.h"
 
 namespace op {
 const aclIntArray* getAllDims(const aclTensor* self, aclOpExecutor* executor)
@@ -213,16 +214,33 @@ aclTensor* FillVector(const op::Shape dstShape, const aclTensor* src, float valu
     const aclTensor* valueTensor = executor->ConvertToTensor(valueScalar, src->GetDataType());
     auto fillTensor = l0op::Fill(dimTensor, valueTensor, shapes, executor);
     if (fillTensor == nullptr) {
+        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "FillVector failed to Fill tensor.");
         return nullptr;
     }
     fillTensor = l0op::ReFormat(fillTensor, op::Format::FORMAT_ND);
+    if (fillTensor == nullptr) {
+        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "FillVector failed to ReFormat fill tensor.");
+        return nullptr;
+    }
     return const_cast<aclTensor*>(fillTensor);
 }
 
 aclnnStatus ProcessEmptyTensorWithValue(aclTensor* src, float initValue, aclOpExecutor* executor)
 {
+    if (src == nullptr) {
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "ProcessEmptyTensorWithValue failed: src is nullptr.");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    if (executor == nullptr) {
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "ProcessEmptyTensorWithValue failed: executor is nullptr.");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
     auto srcShape = src->GetViewShape();
     auto dst = FillVector(srcShape, src, initValue, executor);
+    if (dst == nullptr) {
+        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "FillVector failed to create fill tensor.");
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
     auto dstCopyResult = l0op::ViewCopy(dst, src, executor);
     CHECK_RET(dstCopyResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
     return ACLNN_SUCCESS;
