@@ -339,7 +339,6 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
 
 ## Constraints
 
-- This operator is supported only on Ascend 950 AI Processor.
 - This operator supports only contiguous tensors. Non-contiguous tensors are not supported.
 - **The current version of this operator supports only the interleave mode (`rotary_mode=1`)**. The half (0), quarter (2), and interleave-half (3) modes are not implemented yet.
 
