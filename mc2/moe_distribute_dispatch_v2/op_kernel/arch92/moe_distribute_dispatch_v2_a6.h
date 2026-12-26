@@ -56,6 +56,8 @@ constexpr uint32_t SERIAL_MODE_BS_THRESHOLD = 32U;
 constexpr uint32_t SERIAL_MODE_EP_WORLD_SIZE_THRESHOLD = 16U;
 // MOE 发送路 inQueue 预取深度：把 token 的 MTE2 搬入提前发出，与前序 token 的 V/S/MTE3 重叠
 constexpr uint32_t SEND_IN_DEPTH = 2U;
+constexpr int32_t MAX_SEND_OFFSET_RUN = 16;
+constexpr int32_t MIN_HISTOGRAM_ROUTES = 4;
 constexpr uint32_t SEND_GROUP_RANK_NUM = 4U;
 constexpr uint32_t RSW_BUFFER_CHOICES = 8U;
 constexpr uint32_t RSW_BUFFER_MIN_SIZE = 16U * 1024U;
@@ -124,6 +126,7 @@ private:
     __aicore__ inline void CalCumSum();
     __aicore__ inline void WaitCumSumFlag();
     __aicore__ inline int32_t CalExpertCnt(uint32_t expertId);
+    __aicore__ inline bool PrepareSendOffsets(int32_t runStart, int32_t runEnd, int32_t* offsets);
     __aicore__ inline void CalExpertCntByHistogram(uint32_t calCnt, uint32_t startExpertId, uint32_t endExpertId);
     __aicore__ inline void CalAndSendCntByExp(uint32_t startExpertId, uint32_t endExpertId);
     __aicore__ inline void CalAndSendCntByRankAndExpert(uint32_t startExpertId, uint32_t endExpertId);
@@ -1221,6 +1224,8 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
         int32_t runLen = runEnd - runStart;
         int32_t firstSlot = runStart - tokenId * axisK_;
         int32_t rot = (static_cast<int32_t>(phaseSeed) + tokenId) % runLen;
+        int32_t offsets[MAX_SEND_OFFSET_RUN];
+        bool useOffsets = false;
         for (int32_t j = 0; j < runLen; ++j) {
             int32_t topKId = firstSlot + ((rot + j) % runLen);
             int32_t index = tokenId * axisK_ + topKId;
@@ -1254,7 +1259,16 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
                 }
             }
 
-            CalTokenSendExpertCnt(expertId, index, dstTokenIdx);
+            if (isNeedCopyIn) {
+                useOffsets = PrepareSendOffsets(runStart, runEnd, offsets);
+            }
+            if (useOffsets) {
+                // The scalar metadata writer still needs the previous vector pack to finish.
+                SyncFunc<AscendC::HardEvent::V_S>();
+                dstTokenIdx = offsets[index - runStart];
+            } else {
+                CalTokenSendExpertCnt(expertId, index, dstTokenIdx);
+            }
 
             uint64_t tokenOffset = GetTokenOffsetInDataSection(dstTokenIdx);
             dstWinGMTensor.SetGlobalBuffer(
@@ -1673,6 +1687,53 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     } else {
         curExpertCnt = 0;
     }
+}
+
+template <DISPATCH_V2_A6_TEMPLATE_PARAMS>
+__aicore__ inline bool MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::PrepareSendOffsets(int32_t runStart,
+                                                                                                   int32_t runEnd,
+                                                                                                   int32_t* offsets)
+{
+    const int32_t runLen = runEnd - runStart;
+    if (runStart < axisK_ || runLen < MIN_HISTOGRAM_ROUTES || runLen > MAX_SEND_OFFSET_RUN ||
+        moeExpertNum_ > EXPERT_PER_HISTO_GROUP) {
+        return false;
+    }
+    // Reuse the shift scratch after Cast has consumed it. GetExpertFreq loads whole vectors of byte bins.
+    LocalTensor<uint16_t> frequencies = dstExpBuf_.Get<uint16_t>();
+    if (frequencies.GetSize() < EXPERT_HISTO_BIN_NUM ||
+        subExpBuf_.Get<uint8_t>().GetSize() < Align256(static_cast<uint32_t>(runStart))) {
+        return false;
+    }
+    int32_t validRoutes = 0;
+    for (int32_t i = 0; i < runLen; ++i) {
+        offsets[i] = validExpertIdsTensor_(runStart + i);
+        if (static_cast<uint32_t>(offsets[i]) < moeExpertNum_) {
+            ++validRoutes;
+        }
+    }
+    if (validRoutes < MIN_HISTOGRAM_ROUTES) {
+        return false;
+    }
+    LocalTensor<int32_t> shiftTensor = dstExpBuf_.Get<int32_t>();
+    LocalTensor<uint8_t> binTensor = subExpBuf_.Get<uint8_t>();
+    Subs(shiftTensor, validExpertIdsTensor_, -1, runStart);
+    Mins(shiftTensor, shiftTensor, static_cast<int32_t>(moeExpertNum_ + 1), runStart);
+    Maxs(shiftTensor, shiftTensor, 0, runStart);
+    Cast(binTensor, shiftTensor, RoundMode::CAST_NONE, runStart);
+    Duplicate<uint16_t>(frequencies, 0, EXPERT_HISTO_BIN_NUM);
+    GetExpertFreq(frequencies, binTensor, runStart);
+    SyncFunc<AscendC::HardEvent::V_S>();
+    // Assign slots in original route order, including duplicates, before rotating the top-k sends.
+    for (int32_t i = 0; i < runLen; ++i) {
+        if (static_cast<uint32_t>(offsets[i]) < moeExpertNum_) {
+            const uint32_t bin = static_cast<uint32_t>(offsets[i]) + 1U;
+            offsets[i] = frequencies.GetValue(bin);
+            frequencies.SetValue(bin, static_cast<uint16_t>(offsets[i] + 1));
+        }
+    }
+    SyncFunc<AscendC::HardEvent::S_V>();
+    return true;
 }
 
 template <DISPATCH_V2_A6_TEMPLATE_PARAMS>
