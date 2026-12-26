@@ -501,10 +501,12 @@ def prepare_reference(
         statistic_shape = (batch, kv_heads, query.shape[1], group)
     else:
         statistic_shape = (kv_heads, query.shape[0], group)
-    statistics = padding_statistics(statistic_shape, output.device, arch=arch)
     sink_values = None if sinks is None else sinks.detach().cpu().float()
     if sink_values is not None and sink_values.shape != (heads,):
         raise ValueError("sinks must match query heads")
+    statistics = padding_statistics(
+        statistic_shape, output.device, arch=arch, sinks=sink_values
+    )
 
     def rows(mixed=False):
         latent, rope, scale = key_parts
@@ -528,8 +530,7 @@ def prepare_reference(
                     if sparse_mode == 0
                     else max(0, kv_lengths[b] - length + row + 1)
                 )
-                # A5 and A6 skip these rows before reading indices or applying sinks.
-                if arch in ("arch35", "arch92") and visible == 0:
+                if visible == 0:
                     continue
                 for head in range(kv_heads):
                     positions = []
@@ -629,8 +630,6 @@ def reference_from_inputs(
     rope = kwargs.get("rope_head_dim", 64)
     for q, k, v, sink, out_index, stat_index in rows(mixed=not promote):
         if not k.shape[0]:
-            if arch == "arch22" and sink is not None:
-                statistics[0][stat_index], statistics[1][stat_index] = sink, 1.0
             continue
         result, maximum, total = compute_golden_row(
             q,

@@ -147,8 +147,13 @@ def softmax_reference_arch(soc_hint=None):
     return ""
 
 
-def padding_statistics(shape, device, *, arch):
+def padding_statistics(shape, device, *, arch, sinks=None):
     """Initialize untouched rows as the target kernel does, in both precision modes."""
+    if sinks is not None:
+        initial_max = sinks.reshape(shape[-3], 1, shape[-1])
+        return initial_max.expand(shape).clone(), torch.ones(
+            shape, dtype=torch.float32, device=device
+        )
     maximum = ARCH22_EMPTY_MAX if arch == "arch22" else float("-inf")
     total = 1.0 if arch == "arch22" else 0.0
     return (
@@ -1231,7 +1236,7 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
         lse_shape = [numKeyValueHeads, total_t1, g]
     arch = softmax_reference_arch()
     softmax_max_all, softmax_sum_all = padding_statistics(
-        lse_shape, y.device, arch=arch
+        lse_shape, y.device, arch=arch, sinks=sinks_tensor
     )
 
     t_offset = 0
@@ -1248,10 +1253,6 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
                     if layout_query == "BSND"
                     else (n2Idx, t_offset + s1Idx)
                 )
-                # Only arch22 writes the sink for an empty row. Nonempty rows overwrite it below.
-                if arch == "arch22" and cur_sinks is not None:
-                    softmax_max_all[stat_index] = cur_sinks
-                    softmax_sum_all[stat_index] = 1.0
                 if curr_actualSeq == 0 or (
                     sparse_mode == 3 and s1Idx < curr_actualSeq_q - curr_actualSeq
                 ):

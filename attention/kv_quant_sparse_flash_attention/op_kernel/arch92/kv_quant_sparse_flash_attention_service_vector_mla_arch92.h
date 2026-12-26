@@ -76,14 +76,12 @@ public:
     // 初始化attentionOutGM
 #if KVQSFA_VERSION >= 2
     __aicore__ inline void CleanOutput(__gm__ uint8_t* attentionOut, __gm__ uint8_t* softmaxMax,
-                                       __gm__ uint8_t* softmaxSum, ConstInfo& constInfo);
-    __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t* key, __gm__ uint8_t* value, __gm__ uint8_t* sparseIndices,
-                                            __gm__ uint8_t* blockTable, __gm__ uint8_t* sinks);
+                                       __gm__ uint8_t* softmaxSum, __gm__ uint8_t* sinks, ConstInfo& constInfo);
 #else
     __aicore__ inline void CleanOutput(__gm__ uint8_t* attentionOut, ConstInfo& constInfo);
+#endif
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t* key, __gm__ uint8_t* value, __gm__ uint8_t* sparseIndices,
                                             __gm__ uint8_t* blockTable);
-#endif
     __aicore__ inline void InitOutputSingleCore(ConstInfo& constInfo);
     __aicore__ inline void ProcessVec0(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputL1,
                                        Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD>& v0ResGm,
@@ -825,17 +823,39 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::InitOutputSingleCore(Co
                 GlobalTensor<float> softmaxSumEodGm = this->softmaxSumGm[constInfo.aivIdx * singleCoreLseSize];
                 GlobalTensor<float> softmaxMaxEodGm = this->softmaxMaxGm[constInfo.aivIdx * singleCoreLseSize];
                 WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-                AscendC::Fill<float>(softmaxSumEodGm, singleInitLseSize, static_cast<float>(0.0));
+                AscendC::Fill<float>(softmaxSumEodGm, singleInitLseSize, isSinks ? 1.0f : 0.0f);
                 SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-                WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-                AscendC::Fill<float>(softmaxMaxEodGm, singleInitLseSize,
-                                     static_cast<float>(-std::numeric_limits<float>::infinity()));
-                SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
+                if (!isSinks) {
+                    WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
+                    AscendC::Fill<float>(softmaxMaxEodGm, singleInitLseSize,
+                                         static_cast<float>(-std::numeric_limits<float>::infinity()));
+                    SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
+                }
+            }
+            if (isSinks) {
+                const auto eventId = GetTPipePtr()->FetchEventID(HardEvent::MTE2_MTE3);
+                SetFlag<HardEvent::MTE2_MTE3>(eventId);
+                WaitFlag<HardEvent::MTE2_MTE3>(eventId);
+                const uint32_t heads = constInfo.gSize;
+                const uint64_t rows = totalLseSize / heads;
+                const uint64_t rowsPerCore = (rows + CV_RATIO * coreNum - 1U) / (CV_RATIO * coreNum);
+                const uint64_t startRow = constInfo.aivIdx * rowsPerCore;
+                const uint64_t endRow = Min(startRow + rowsPerCore, rows);
+                LocalTensor<float> sinksUb = sinksBuf.template Get<float>();
+                DataCopyExtParams copy{1, static_cast<uint32_t>(heads * sizeof(float)), 0, 0, 0};
+                // Zero source stride repeats the same head values for each row.
+                LoopModeParams loop{0, 1, 0, copy.blockLen, 0, 0};
+                constexpr uint32_t maxLoopSize = (1U << 21) - 1U; // loop1Size is a 21-bit field.
+                for (uint64_t row = startRow; row < endRow; row += maxLoopSize) {
+                    loop.loop1Size = endRow - row < maxLoopSize ? endRow - row : maxLoopSize;
+                    SetLoopModePara(loop, DataCopyMVType::UB_TO_OUT);
+                    DataCopyPad(this->softmaxMaxGm[row * heads], sinksUb, copy);
+                }
+                ResetLoopModePara(DataCopyMVType::UB_TO_OUT);
             }
         }
     }
 #endif
-    SyncAll();
 }
 
 #if KVQSFA_VERSION >= 2
@@ -874,36 +894,33 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::CopyFALseToGm(RunInfo& 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::CleanOutput(__gm__ uint8_t* attentionOut,
                                                                      __gm__ uint8_t* softmaxMax,
-                                                                     __gm__ uint8_t* softmaxSum, ConstInfo& constInfo)
+                                                                     __gm__ uint8_t* softmaxSum, __gm__ uint8_t* sinks,
+                                                                     ConstInfo& constInfo)
 {
     if ASCEND_IS_AIV {
+        isSinks = sinks != nullptr;
+        if (isSinks) {
+            sinksGm.SetGlobalBuffer((__gm__ T*)sinks);
+        }
         this->attentionOutGm.SetGlobalBuffer((__gm__ OUTPUT_T*)attentionOut);
         this->softmaxSumGm.SetGlobalBuffer((__gm__ float*)softmaxSum);
         this->softmaxMaxGm.SetGlobalBuffer((__gm__ float*)softmaxMax);
         if (constInfo.needInit == 1) {
+            const bool initSinks = isSinks && constInfo.returnSoftmaxLse && constInfo.gSize > 0;
+            if (initSinks) {
+                GetTPipePtr()->InitBuffer(sinksBuf, constInfo.gSize * sizeof(float));
+                InitSinksBuffer(constInfo);
+            }
             initOutputEventId = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
             SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId); // 释放剩余ub
             InitOutputSingleCore(constInfo);
             WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
             GetTPipePtr()->ReleaseEventID<AscendC::HardEvent::MTE3_V>(initOutputEventId);
+            SyncAll();
+            if (initSinks) {
+                GetTPipePtr()->Reset();
+            }
         }
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::InitGlobalBuffer(__gm__ uint8_t* key, __gm__ uint8_t* value,
-                                                                          __gm__ uint8_t* sparseIndices,
-                                                                          __gm__ uint8_t* blockTable,
-                                                                          __gm__ uint8_t* sinks)
-{
-    keyGm.SetGlobalBuffer((__gm__ KV_T*)(key));
-    SparseIndicesGm.SetGlobalBuffer((__gm__ int32_t*)sparseIndices);
-    if constexpr (isPa) {
-        blockTableGm.SetGlobalBuffer((__gm__ int32_t*)blockTable);
-    }
-    if (sinks != nullptr) {
-        sinksGm.SetGlobalBuffer((__gm__ T*)sinks);
-        this->isSinks = true;
     }
 }
 #else
@@ -918,9 +935,11 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::CleanOutput(__gm__ uint
             InitOutputSingleCore(constInfo);
             WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
             GetTPipePtr()->ReleaseEventID<AscendC::HardEvent::MTE3_V>(initOutputEventId);
+            SyncAll();
         }
     }
 }
+#endif
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::InitGlobalBuffer(__gm__ uint8_t* key, __gm__ uint8_t* value,
@@ -933,7 +952,6 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::InitGlobalBuffer(__gm__
         blockTableGm.SetGlobalBuffer((__gm__ int32_t*)blockTable);
     }
 }
-#endif
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::SoftmaxInitBuffer()
@@ -967,8 +985,6 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::InitSinksBuffer(ConstIn
     dataCopyParams.dstStride = 0U;
     DataCopyPadExtParams<T> padParams;
     DataCopyPad(sinksUb, this->sinksGm, dataCopyParams, padParams);
-    SetFlag<AscendC::HardEvent::MTE2_V>(SYNC_SINKS_BUF_FLAG);
-    WaitFlag<AscendC::HardEvent::MTE2_V>(SYNC_SINKS_BUF_FLAG);
 }
 #endif
 
@@ -997,6 +1013,8 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::InitLocalBuffer(TPipe* 
     tPipe->InitBuffer(sinksBuf, 512); // sinksBuf内存申请512B
     if (this->isSinks) {
         InitSinksBuffer(constInfo);
+        SetFlag<AscendC::HardEvent::MTE2_V>(SYNC_SINKS_BUF_FLAG);
+        WaitFlag<AscendC::HardEvent::MTE2_V>(SYNC_SINKS_BUF_FLAG);
     }
 #endif
 }
@@ -1561,17 +1579,14 @@ public:
     __aicore__ inline QSFAVectorServiceDummy(){};
 #if KVQSFA_VERSION >= 2
     __aicore__ inline void CleanOutput(__gm__ uint8_t* attentionOut, __gm__ uint8_t* softmaxMax,
-                                       __gm__ uint8_t* softmaxSum, ConstInfo& constInfo)
-    {}
-    __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t* key, __gm__ uint8_t* value, __gm__ uint8_t* sparseIndices,
-                                            __gm__ uint8_t* blockTable, __gm__ uint8_t* sinks)
+                                       __gm__ uint8_t* softmaxSum, __gm__ uint8_t* sinks, ConstInfo& constInfo)
     {}
 #else
     __aicore__ inline void CleanOutput(__gm__ uint8_t* attentionOut, ConstInfo& constInfo) {}
+#endif
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t* key, __gm__ uint8_t* value, __gm__ uint8_t* sparseIndices,
                                             __gm__ uint8_t* blockTable)
     {}
-#endif
     __aicore__ inline void InitVecBlock(TPipe* pipe, const KvQuantSparseFlashAttentionTilingDataMla* __restrict tiling,
                                         CVSharedParams& sharedParams, int32_t aicIdx, uint8_t subBlockIdx,
                                         __gm__ uint8_t* actualSeqLengthsQ, __gm__ uint8_t* actualSeqLengths) {};
