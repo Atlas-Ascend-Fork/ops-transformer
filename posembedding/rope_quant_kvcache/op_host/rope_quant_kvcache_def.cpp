@@ -12,6 +12,7 @@
  * \file rope_quant_kvcache_def.cpp
  * \brief
  */
+#include "op_common/op_host/util/op_arch_helper.h"
 #include "register/op_def_registry.h"
 namespace ops {
 class RopeQuantKvcache : public OpDef
@@ -100,7 +101,9 @@ public:
         this->Attr("layout").AttrType(OPTIONAL).String("BSND");
         this->Attr("kv_output").AttrType(OPTIONAL).Bool(false);
         this->AICore().AddConfig("ascend910b");
-        this->AICore().AddConfig("ascend950");
+        opbase::ArchConfigHelper::AddConfigByArch(this->AICore(), Ops::Base::DAV_3510);
+        opbase::ArchConfigHelper::AddConfigByArch(this->AICore(), Ops::Base::DAV_9201);
+        opbase::ArchConfigHelper::AddConfigByArch(this->AICore(), Ops::Base::DAV_9202);
         this->AICore().AddConfig("kirinx90");
         this->AICore().AddConfig("kirin9030");
     }
