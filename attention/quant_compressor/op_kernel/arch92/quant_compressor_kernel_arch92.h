@@ -54,6 +54,13 @@ private:
     __aicore__ inline void SplitK();
     // 获取基本块数量（NORMAL独有）
     __aicore__ inline uint32_t GetLoopTimes();
+    // 尾部无效 batch 裁剪后，按运行时 batchSize 重算 FULL_LOAD 的 vec 分核参数
+    __aicore__ inline void RecalcFullLoadVecParams();
+    // NORMAL 小 S（BSH 且 s<=4）: vec 按整 batch 分核，轮次按 batch 收尾
+    __aicore__ inline bool IsVecSplitByBatch() const;
+    __aicore__ inline uint32_t GetLoopTimesByTIdx();
+    __aicore__ inline uint32_t CalcTotalDataSize(uint64_t loopStartTIdx);
+    __aicore__ inline void CalcCubeParamsByTIdx(RunInfo& info, uint64_t& loopStartTIdx);
     __aicore__ inline void SkipInvalidBatch(BatchInfo& batchInfo);
     // 更新当前组信息（NORMAL独有）
     __aicore__ inline void UpdateCurGroup(BasicBlockInfo& basicBlockInfo, BatchInfo batchInfo, uint32_t& curGroupQuota,
@@ -156,6 +163,12 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::Init(
         return;
     }
 
+    if constexpr (IS_FULL_LOAD) {
+        // host 预计算基于原始 batchSize；仅在尾部 batch 被裁剪时按运行时 batchSize 重算
+        if (constInfo.batchSize != tilingData_->baseParams.batchSize) {
+            RecalcFullLoadVecParams();
+        }
+    }
     // 0. 计算最后一个Tc块的起始位置
     constInfo.bIdxOfLastTc = constInfo.batchSize - 1;
     // 1. 计算head_dim的切分大小, 构建ConstInfo的其他信息
@@ -164,7 +177,7 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::Init(
         // 2. 运行时K轴切分
         SplitK();
         // 3. 计算循环次数
-        loopTimes = GetLoopTimes();
+        loopTimes = IsVecSplitByBatch() ? GetLoopTimesByTIdx() : GetLoopTimes();
     } else {
         // 2. FULL_LOAD整块加载, 主循环只跑一次
         loopTimes = 1;
@@ -182,9 +195,47 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::Init(
         blockVec_.InitParams(constInfo, tools_, cvRatio_);
         blockVec_.Init(x, wKv, wGate, stateCache, ape, xDescale, wKvDescale, wGateDescale, stateBlockTable, cuSeqlens,
                        seqUsed, startPos, cmpKvOut);
-        blockVec_.InitBuffers(pipe_);
+        blockVec_.InitBuffers();
         blockVec_.InitVec1GlobalTensor(vec1InputKvGm_, vec1InputScoreGm_, vec1KvCacheGm, vec1ScoreCacheGm);
     }
+}
+
+template <typename COMP, bool IS_FULL_LOAD>
+__aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::RecalcFullLoadVecParams()
+{
+    const uint32_t aiCoreNum = constInfo.usedCoreNum;
+    const uint32_t batchSize = constInfo.batchSize > 0U ? constInfo.batchSize : 1U;
+    const uint32_t coffVal = static_cast<uint32_t>(COMP::coff);
+    uint32_t dBaseSize =
+        constInfo.headDim / min(FloorPow2(aiCoreNum), CeilPow2((aiCoreNum + batchSize - 1U) / batchSize));
+    const uint32_t maxDealColNum =
+        BUFFER_SIZE_BYTE_64K / (constInfo.cmpRatio * coffVal * static_cast<uint32_t>(sizeof(float)));
+    const uint32_t truncColNum = (maxDealColNum / FP32_BLOCK_ELEMENT_NUM) * FP32_BLOCK_ELEMENT_NUM;
+    dBaseSize = min(dBaseSize, FloorPow2(truncColNum));
+    if (constInfo.kBaseNum > 1U) {
+        dBaseSize = max(dBaseSize, FP32_REPEAT_ELEMENT_NUM);
+    }
+    dBaseSize = max(dBaseSize, FP16_BLOCK_ELEMENT_NUM);
+    const uint32_t vecGroupSize = max(constInfo.headDim / dBaseSize, 1U);
+    const uint32_t vecGroupNum = max(min(aiCoreNum / vecGroupSize, batchSize), 1U);
+    const uint32_t seq = max(constInfo.sSize, 1U);
+    const uint32_t singleLoopElemNum = seq * dBaseSize * coffVal;
+    uint32_t vecGroupSizeShift = 0U;
+    while ((1U << vecGroupSizeShift) < vecGroupSize) {
+        ++vecGroupSizeShift;
+    }
+    constInfo.vecCoreNum = aiCoreNum;
+    constInfo.vecDBaseSize = dBaseSize;
+    constInfo.vecGroupSize = vecGroupSize;
+    constInfo.vecGroupSizeShift = vecGroupSizeShift;
+    constInfo.vecGroupNum = vecGroupNum;
+    constInfo.vecBatchBase = batchSize / vecGroupNum;
+    constInfo.vecBatchRem = batchSize % vecGroupNum;
+    constInfo.fullLoadSingleLoopBatchNum =
+        max(BUFFER_SIZE_BYTE_32K / (singleLoopElemNum * static_cast<uint32_t>(sizeof(float))), 1U);
+    constInfo.fullLoadIsApeFullLoad =
+        (coffVal * constInfo.cmpRatio * dBaseSize * static_cast<uint32_t>(sizeof(float)) <= BUFFER_SIZE_BYTE_32K) ? 1U :
+                                                                                                                    0U;
 }
 
 template <typename COMP, bool IS_FULL_LOAD>
@@ -208,6 +259,17 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::InitTilingData
     constInfo.vec1TailCacheSize = tilingData_->workspaceParams.vec1TailCacheSize;
     constInfo.dbWorkspaceRatio = tilingData_->workspaceParams.dbWorkspaceRatio;
     constInfo.batchConsistency = tilingData_->baseParams.batchConsistency;
+    constInfo.kSplitLegacy = tilingData_->baseParams.kSplitLegacy;
+    constInfo.cmpRatioShift = tilingData_->baseParams.cmpRatioShift;
+    constInfo.vecCoreNum = tilingData_->baseParams.vecCoreNum;
+    constInfo.vecDBaseSize = tilingData_->baseParams.vecDBaseSize;
+    constInfo.vecGroupSize = tilingData_->baseParams.vecGroupSize;
+    constInfo.vecGroupSizeShift = tilingData_->baseParams.vecGroupSizeShift;
+    constInfo.vecGroupNum = tilingData_->baseParams.vecGroupNum;
+    constInfo.vecBatchBase = tilingData_->baseParams.vecBatchBase;
+    constInfo.vecBatchRem = tilingData_->baseParams.vecBatchRem;
+    constInfo.fullLoadSingleLoopBatchNum = tilingData_->baseParams.fullLoadSingleLoopBatchNum;
+    constInfo.fullLoadIsApeFullLoad = tilingData_->baseParams.fullLoadIsApeFullLoad;
 
     if constexpr (IS_FULL_LOAD) {
         constInfo.mStart = tilingData_->baseParams.splitCoreParam[constInfo.aiCoreIdx].mStart;
@@ -229,17 +291,24 @@ template <typename COMP, bool IS_FULL_LOAD>
 __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::SplitK()
 {
     // 每轮固定不变，预计算后主循环直接复用
-    if (constInfo.kBaseNum > 1) {
+    if (constInfo.kSplitLegacy != 0U && constInfo.kBaseNum > 1) {
         kStartIdx_ = constInfo.curGroupIdx % constInfo.kBaseNum;
-        if (kStartIdx_ + 1 < constInfo.kBaseNum) {
-            dealKSize_ = constInfo.kBaseSize;
-        } else {
-            dealKSize_ = constInfo.hSize - kStartIdx_ * constInfo.kBaseSize;
-        }
+        hStart_ = kStartIdx_ * constInfo.kBaseSize;
+        dealKSize_ = (kStartIdx_ + 1 < constInfo.kBaseNum) ?
+                         constInfo.kBaseSize :
+                         (hStart_ < constInfo.hSize ? constInfo.hSize - hStart_ : 0U);
         if (constInfo.curGroupIdx >= constInfo.mGroupNum * constInfo.kBaseNum) {
             dealKSize_ = 0;
         }
-        hStart_ = kStartIdx_ * constInfo.kBaseSize;
+    } else if (constInfo.kBaseNum > 1) {
+        kStartIdx_ = constInfo.curGroupIdx % constInfo.kBaseNum;
+        const uint32_t largerSlices =
+            (constInfo.hSize - constInfo.kBaseNum * constInfo.kBaseSize) / COMPRESSOR_K_SPLIT_ALIGNMENT;
+        hStart_ = kStartIdx_ * constInfo.kBaseSize + min(kStartIdx_, largerSlices) * COMPRESSOR_K_SPLIT_ALIGNMENT;
+        dealKSize_ = constInfo.kBaseSize + (kStartIdx_ < largerSlices ? COMPRESSOR_K_SPLIT_ALIGNMENT : 0U);
+        if (constInfo.curGroupIdx >= constInfo.mGroupNum * constInfo.kBaseNum) {
+            dealKSize_ = 0;
+        }
     } else {
         kStartIdx_ = 0;
         dealKSize_ = constInfo.hSize;
@@ -356,6 +425,7 @@ __aicore__ inline BasicBlockInfo QuantCompressorKernel<COMP, IS_FULL_LOAD>::Skip
         }
     }
     uint32_t totalDataSize = constInfo.mGroupNum * constInfo.mBaseSize - quota;
+    basicBlockInfo.windowSeqCnt = totalDataSize;
     // 2. 当前组的起始偏移
     uint32_t currentGroupStart = constInfo.mCurGroupIdx * constInfo.mBaseSize;
 
@@ -382,6 +452,55 @@ __aicore__ inline uint32_t QuantCompressorKernel<COMP, IS_FULL_LOAD>::GetLoopTim
         SkipOneLoop(batchInfo);
     }
     return loopTimes;
+}
+
+template <typename COMP, bool IS_FULL_LOAD>
+__aicore__ inline bool QuantCompressorKernel<COMP, IS_FULL_LOAD>::IsVecSplitByBatch() const
+{
+    if constexpr (IS_FULL_LOAD) {
+        return false;
+    }
+    return COMP::xLayout == X_LAYOUT::BSH && constInfo.sSize > 0 && constInfo.sSize <= VEC_BATCH_SPLIT_MAX_SEQ_SIZE;
+}
+
+template <typename COMP, bool IS_FULL_LOAD>
+__aicore__ inline uint32_t QuantCompressorKernel<COMP, IS_FULL_LOAD>::GetLoopTimesByTIdx()
+{
+    // BSH 小 S：每轮最多推进 batchCapacity 个 batch，轮次只由 shape 决定
+    uint32_t batchCapacity = constInfo.mGroupNum * constInfo.mBaseSize / constInfo.sSize;
+    return CeilDivT(constInfo.batchSize, batchCapacity);
+}
+
+template <typename COMP, bool IS_FULL_LOAD>
+__aicore__ inline uint32_t QuantCompressorKernel<COMP, IS_FULL_LOAD>::CalcTotalDataSize(uint64_t loopStartTIdx)
+{
+    uint32_t batchCapacity = constInfo.mGroupNum * constInfo.mBaseSize / constInfo.sSize;
+    uint32_t startBatch = static_cast<uint32_t>(loopStartTIdx / constInfo.sSize);
+    uint32_t remainBatch = startBatch < constInfo.batchSize ? constInfo.batchSize - startBatch : 0U;
+    return min(batchCapacity, remainBatch) * constInfo.sSize;
+}
+
+template <typename COMP, bool IS_FULL_LOAD>
+__aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::CalcCubeParamsByTIdx(RunInfo& info,
+                                                                                       uint64_t& loopStartTIdx)
+{
+    uint32_t totalDataSize = CalcTotalDataSize(loopStartTIdx);
+    info.cubeDbIdx = (cubeLoop++ & (constInfo.dbWorkspaceRatio - 1));
+    info.kStartIdx = kStartIdx_;
+    info.dealKSize = dealKSize_;
+    info.hStart = hStart_;
+    uint32_t groupStart = constInfo.mBaseSize * constInfo.mCurGroupIdx;
+    if (groupStart >= totalDataSize) {
+        info.bStart = constInfo.batchSize; // 本核组本轮无数据，置到 batchSize 让 IsNeedExcuteC1 判 false
+        info.sStart = 0;
+        info.dealSeqCnt = 0;
+    } else {
+        info.dealSeqCnt = min(totalDataSize - groupStart, constInfo.mBaseSize);
+        uint64_t groupStartTIdx = loopStartTIdx + groupStart;
+        info.bStart = static_cast<uint32_t>(groupStartTIdx / constInfo.sSize);
+        info.sStart = static_cast<uint32_t>(groupStartTIdx % constInfo.sSize);
+    }
+    loopStartTIdx += totalDataSize;
 }
 
 template <typename COMP, bool IS_FULL_LOAD>
@@ -532,6 +651,7 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::CalcC1V1Params
     info.hStart = hStart_;
     vec1Info.dealTcNum = basicBlockInfo.dealTcNum;
     vec1Info.dealScSize = basicBlockInfo.compressedTcNum;
+    vec1Info.windowSeqCnt = basicBlockInfo.windowSeqCnt;
 }
 
 template <typename COMP, bool IS_FULL_LOAD>
@@ -544,19 +664,39 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::CalcCubeParams
 template <typename COMP, bool IS_FULL_LOAD>
 __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::ProcessNormalLoop()
 {
-    BatchInfo batchInfo{};
+    if (!IsVecSplitByBatch()) {
+        BatchInfo batchInfo{};
+        SkipInvalidBatch(batchInfo);
+        for (uint32_t i = 0; i < loopTimes; ++i) {
+            RunInfo info{};
+            Vec1RunInfo vec1Info{};
+            CalcC1V1Params(info, vec1Info, batchInfo, i);
+            bool isNeedExcuteC1 = IsNeedExcuteC1(info);
+            if ASCEND_IS_AIC {
+                ComputeMm1(info, isNeedExcuteC1);
+            } else {
+                ComputeVec1(vec1Info);
+            }
+        }
+        return;
+    }
 
-    RunInfo extraInfo[1];
-    Vec1RunInfo vec1Info{};
-    SkipInvalidBatch(batchInfo);
-    for (uint32_t i = 0; i < loopTimes; ++i) {
-        RunInfo& extraInfo0 = extraInfo[0];
-        CalcC1V1Params(extraInfo0, vec1Info, batchInfo, i);
-        bool isNeedExcuteC1 = IsNeedExcuteC1(extraInfo0);
-
-        if ASCEND_IS_AIC {
-            ComputeMm1(extraInfo0, isNeedExcuteC1);
-        } else {
+    // BSH 小 S：AIC/AIV 按同一 shape 公式独立计算轮次起点，vec 按整 batch 分核
+    if ASCEND_IS_AIC {
+        RunInfo info{};
+        uint64_t loopStartTIdx = 0;
+        for (uint32_t i = 0; i < loopTimes; ++i) {
+            CalcCubeParamsByTIdx(info, loopStartTIdx);
+            ComputeMm1(info, IsNeedExcuteC1(info));
+        }
+    } else {
+        Vec1RunInfo vec1Info{};
+        uint32_t batchCapacity = constInfo.mGroupNum * constInfo.mBaseSize / constInfo.sSize;
+        for (uint32_t i = 0; i < loopTimes; ++i) {
+            vec1Info.bStart = i * batchCapacity;
+            vec1Info.sStart = 0;
+            vec1Info.c1v1DbIdx = (vec1Loop++ & (constInfo.dbWorkspaceRatio - 1));
+            vec1Info.windowSeqCnt = min(batchCapacity, constInfo.batchSize - vec1Info.bStart) * constInfo.sSize;
             ComputeVec1(vec1Info);
         }
     }
@@ -566,14 +706,12 @@ template <typename COMP, bool IS_FULL_LOAD>
 __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::ProcessFullLoadLoop()
 {
     RunInfo extraInfo[1];
-    for (uint32_t i = 0; i < loopTimes; ++i) {
-        RunInfo& extraInfo0 = extraInfo[0];
-        if ASCEND_IS_AIC {
-            CalcCubeParams(extraInfo0);
-            ComputeMm1(extraInfo0);
-        } else {
-            ComputeVec1(Vec1RunInfo{});
-        }
+    RunInfo& extraInfo0 = extraInfo[0];
+    if ASCEND_IS_AIC {
+        CalcCubeParams(extraInfo0);
+        ComputeMm1(extraInfo0);
+    } else {
+        ComputeVec1(Vec1RunInfo{});
     }
 }
 

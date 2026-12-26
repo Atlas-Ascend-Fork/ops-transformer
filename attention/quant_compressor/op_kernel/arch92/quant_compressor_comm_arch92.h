@@ -140,6 +140,7 @@ struct BasicBlockInfo {
     uint32_t compressedTcNum = 0;
     uint32_t dealSeqCnt = 0;
     uint32_t dealTcNum = 0;
+    uint32_t windowSeqCnt = 0; // 本轮 T 轴行数（所有核组共享），vec 按 batch 分核时用于算 batch 总数
 };
 
 struct BatchInfo {
@@ -187,6 +188,17 @@ struct ConstInfo {
     uint32_t mCurGroupIdx = 0;
     uint32_t mRowBase = 0;
     uint32_t batchConsistency = 0;
+    uint32_t kSplitLegacy = 0;
+    uint32_t cmpRatioShift = 0;
+    uint32_t vecCoreNum = 0;
+    uint32_t vecDBaseSize = 0;
+    uint32_t vecGroupSize = 0;
+    uint32_t vecGroupSizeShift = 0;
+    uint32_t vecGroupNum = 0;
+    uint32_t vecBatchBase = 0;
+    uint32_t vecBatchRem = 0;
+    uint32_t fullLoadSingleLoopBatchNum = 0;
+    uint32_t fullLoadIsApeFullLoad = 0;
 
     // shape及参数
     uint32_t batchSize = 0;
@@ -262,6 +274,7 @@ struct Vec1RunInfo {
     uint32_t sStart = 0;
     uint32_t dealTcNum = 0;
     uint32_t dealScSize = 0;
+    uint32_t windowSeqCnt = 0; // 本轮 T 轴行数，按 batch 分核时用于算 batch 总数
 };
 
 struct MSplitInfo {
@@ -346,6 +359,7 @@ inline constexpr uint32_t BUFFER_SIZE_BYTE_64K = 65536;
 // BLOCK和REPEAT的字节数
 inline constexpr uint32_t BYTE_BLOCK = 32UL;
 inline constexpr uint32_t REPEAT_BLOCK_BYTE = 256U;
+inline constexpr uint32_t COMPRESSOR_K_SPLIT_ALIGNMENT = REPEAT_BLOCK_BYTE / sizeof(uint8_t);
 
 template <typename T>
 __aicore__ inline constexpr uint32_t BlockElementNum()

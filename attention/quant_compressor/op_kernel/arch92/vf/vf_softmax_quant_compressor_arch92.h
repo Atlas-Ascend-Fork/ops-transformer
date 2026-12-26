@@ -1753,6 +1753,87 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
     }
 }
 
+template <typename T>
+__simd_vf__ inline void SoftmaxDndReg8(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t rowSize,
+                                       const uint32_t reduceSize, const uint32_t vScRealSize)
+{
+    RegTensor<float> x0;
+    RegTensor<float> x1;
+    RegTensor<float> x2;
+    RegTensor<float> x3;
+    RegTensor<float> x4;
+    RegTensor<float> x5;
+    RegTensor<float> x6;
+    RegTensor<float> x7;
+    RegTensor<float> vmax;
+    RegTensor<float> vsum;
+    MaskReg pregAll;
+    pregAll = CreateMask<T, MaskPattern::ALL>();
+
+    const uint32_t seqStride = reduceSize * rowSize;
+    const uint32_t colVecNum = rowSize / VF_FLOAT_REP_SIZE;
+    for (uint32_t seqIdx = 0; seqIdx < vScRealSize; ++seqIdx) {
+        __ubuf__ float* srcBase = outputAddr + seqIdx * seqStride;
+        __ubuf__ T* dstBase = inputAddr + seqIdx * seqStride;
+        for (uint32_t colVecIdx = 0; colVecIdx < colVecNum; ++colVecIdx) {
+            __ubuf__ float* srcPtr = srcBase + colVecIdx * VF_FLOAT_REP_SIZE;
+            __ubuf__ T* dstPtr = dstBase + colVecIdx * VF_FLOAT_REP_SIZE;
+
+            LoadAlign(x0, srcPtr);
+            LoadAlign(x1, srcPtr + rowSize);
+            LoadAlign(x2, srcPtr + 2 * rowSize);
+            LoadAlign(x3, srcPtr + 3 * rowSize);
+            LoadAlign(x4, srcPtr + 4 * rowSize);
+            LoadAlign(x5, srcPtr + 5 * rowSize);
+            LoadAlign(x6, srcPtr + 6 * rowSize);
+            LoadAlign(x7, srcPtr + 7 * rowSize);
+
+            Max(vmax, x0, x1, pregAll);
+            Max(vmax, vmax, x2, pregAll);
+            Max(vmax, vmax, x3, pregAll);
+            Max(vmax, vmax, x4, pregAll);
+            Max(vmax, vmax, x5, pregAll);
+            Max(vmax, vmax, x6, pregAll);
+            Max(vmax, vmax, x7, pregAll);
+
+            FusedExpSub(x0, x0, vmax, pregAll);
+            FusedExpSub(x1, x1, vmax, pregAll);
+            FusedExpSub(x2, x2, vmax, pregAll);
+            FusedExpSub(x3, x3, vmax, pregAll);
+            FusedExpSub(x4, x4, vmax, pregAll);
+            FusedExpSub(x5, x5, vmax, pregAll);
+            FusedExpSub(x6, x6, vmax, pregAll);
+            FusedExpSub(x7, x7, vmax, pregAll);
+
+            Add(vsum, x0, x1, pregAll);
+            Add(vsum, vsum, x2, pregAll);
+            Add(vsum, vsum, x3, pregAll);
+            Add(vsum, vsum, x4, pregAll);
+            Add(vsum, vsum, x5, pregAll);
+            Add(vsum, vsum, x6, pregAll);
+            Add(vsum, vsum, x7, pregAll);
+
+            Div(x0, x0, vsum, pregAll);
+            Div(x1, x1, vsum, pregAll);
+            Div(x2, x2, vsum, pregAll);
+            Div(x3, x3, vsum, pregAll);
+            Div(x4, x4, vsum, pregAll);
+            Div(x5, x5, vsum, pregAll);
+            Div(x6, x6, vsum, pregAll);
+            Div(x7, x7, vsum, pregAll);
+
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(dstPtr, x0, pregAll);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(dstPtr + rowSize, x1, pregAll);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(dstPtr + 2 * rowSize, x2, pregAll);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(dstPtr + 3 * rowSize, x3, pregAll);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(dstPtr + 4 * rowSize, x4, pregAll);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(dstPtr + 5 * rowSize, x5, pregAll);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(dstPtr + 6 * rowSize, x6, pregAll);
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(dstPtr + 7 * rowSize, x7, pregAll);
+        }
+    }
+}
+
 /*
  * @ingroup ProcessVec1Vf
  * @brief compute max = reducemax, exp(x-max)/sum(exp(x-max))
@@ -1772,6 +1853,13 @@ __aicore__ inline void SoftmaxDnVF(const LocalTensor<T>& dstTensor, const LocalT
 {
     __ubuf__ T* inputAddr = (__ubuf__ T*)srcTensor.GetPhyAddr();
     __ubuf__ T* outputAddr = (__ubuf__ T*)dstTensor.GetPhyAddr();
+    if (reduceSize == VF_D_SIZE_8 &&
+        (dDealSize == VF_D_SIZE_64 || dDealSize == VF_D_SIZE_128 || dDealSize == VF_D_SIZE_256 ||
+         dDealSize == VF_D_SIZE_512) &&
+        (dDealSize % VF_FLOAT_REP_SIZE) == 0) {
+        SoftmaxDndReg8<T>(inputAddr, outputAddr, rowSize, reduceSize, vScRealSize);
+        return;
+    }
     if (dDealSize == VF_D_SIZE_8) {
         SoftmaxDndBase8<T>(inputAddr, outputAddr, rowSize, reduceSize, vScRealSize, minValue);
     } else if (dDealSize == VF_D_SIZE_16) {

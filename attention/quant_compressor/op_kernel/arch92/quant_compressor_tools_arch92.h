@@ -197,11 +197,18 @@ private:
 template <typename COMP>
 __aicore__ inline void QuantCompressorVec1SliceIterator<COMP>::Reset(uint32_t bIdx, uint32_t sIdx)
 {
+    if (batchSize_ == 0U) {
+        return;
+    }
+    if (bIdx >= batchSize_) {
+        bIdx = batchSize_ - 1U;
+        sIdx = 0U;
+    }
     sliceInfo_.bIdx = bIdx;
     sliceInfo_.sIdx = sIdx;
     while (tools_.GetSeqLength(sliceInfo_.bIdx) == 0) {
         sliceInfo_.bIdx++;
-        if (sliceInfo_.bIdx == batchSize_) {
+        if (sliceInfo_.bIdx >= batchSize_) {
             sliceInfo_.bIdx = 0;
         }
     }
@@ -281,7 +288,7 @@ __aicore__ inline void QuantCompressorVec1SliceIterator<COMP>::AdvanceToNextUsed
             return;
         }
         sliceInfo_.bIdx++;
-        if (sliceInfo_.bIdx == batchSize_) {
+        if (sliceInfo_.bIdx >= batchSize_) {
             // 终止而非回绕（防死循环；正常遍历不会触发）
             sliceInfo_.bIdx = batchSize_ - 1;
             sliceInfo_.sIdx = 0;

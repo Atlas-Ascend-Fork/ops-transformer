@@ -25,12 +25,33 @@
 #include "vf/vf_mul_quant_compressor_arch92.h"
 #include "vf/vf_dequant_quant_compressor_arch92.h"
 #include <limits>
+#include <cstddef>
 
 using namespace AscendC;
 
 namespace QuantCompressor {
 using AscendC::CrossCoreSetFlag;
 using AscendC::CrossCoreWaitFlag;
+
+// ===================== 静态 tensor（UB）视图 + 持久化异步事件 =====================
+// vec 侧 368K 固定布局：mm1Res64 / stage0+1 32x2 / outStage32 / descale16 / tmp1+2 64x2 / ape64
+inline constexpr uint32_t QC_UB_MM1_RES_BYTES = BUFFER_SIZE_BYTE_64K;
+inline constexpr uint32_t QC_UB_STAGE_BYTES = BUFFER_SIZE_BYTE_32K;
+inline constexpr uint32_t QC_UB_OUT_STAGE_BYTES = BUFFER_SIZE_BYTE_32K;
+inline constexpr uint32_t QC_UB_DESCALE_BYTES = BUFFER_SIZE_BYTE_8K;
+inline constexpr uint32_t QC_UB_TMP_BYTES = BUFFER_SIZE_BYTE_64K;
+inline constexpr uint32_t QC_UB_APE_BYTES = BUFFER_SIZE_BYTE_64K;
+
+struct QuantCompressorVecUbView {
+    uint8_t mm1Res[QC_UB_MM1_RES_BYTES];
+    uint8_t stage0[QC_UB_STAGE_BYTES];
+    uint8_t stage1[QC_UB_STAGE_BYTES];
+    uint8_t outStage[QC_UB_OUT_STAGE_BYTES];
+    uint8_t descale[2U * QC_UB_DESCALE_BYTES];
+    uint8_t tmp1[QC_UB_TMP_BYTES];
+    uint8_t tmp2[QC_UB_TMP_BYTES];
+    uint8_t ape[QC_UB_APE_BYTES];
+};
 
 template <typename COMP>
 class QuantCompressorBlockVector {
@@ -55,8 +76,11 @@ public:
                                 __gm__ uint8_t* stateBlockTable, __gm__ uint8_t* cuSeqlens, __gm__ uint8_t* seqUsed,
                                 __gm__ uint8_t* startPos, __gm__ uint8_t* cmpKvOut);
     // =================================资源管理=================================
+    __aicore__ inline void InitStaticTensors();
     __aicore__ inline void AllocEventID();
     __aicore__ inline void FreeEventID();
+    __aicore__ inline void InitVecSync();
+    __aicore__ inline void ReleaseVecSync();
     // =================================执行计算=================================
     __aicore__ inline void InitVec1GlobalTensor(GlobalTensor<T> kvMm1ResGm, GlobalTensor<T> scoreMm1ResGm,
                                                 GlobalTensor<T> kvCacheTcGm, GlobalTensor<T> scoreCacheTcGm);
@@ -72,6 +96,10 @@ protected:
     __aicore__ inline uint32_t GetSeqUsed(uint32_t bIdx);
     __aicore__ inline uint32_t GetStartPos(uint32_t bIdx);
     __aicore__ inline uint32_t GetSeqLength(uint32_t bIdx);
+    template <typename U>
+    __aicore__ inline U DivCmpRatio(U x) const;
+    template <typename U>
+    __aicore__ inline U CeilDivCmpRatio(U x) const;
     __aicore__ inline LoopInfo GetLoopInfo(const Vec1SplitInfo& splitInfo);
     template <typename DST_T, typename SRC_T, typename O_T>
     __aicore__ inline void DataCopyAlign(const DST_T& dst, const SRC_T& src, uint32_t copyRowCount,
@@ -175,20 +203,50 @@ protected:
 
     // ================================Local Buffer区====================================
     LocalTensor<T> apeUb;
+    LocalTensor<T> apeInUb;
     LocalTensor<T> xWKvDescaleUb;
     LocalTensor<T> xWGateDescaleUb;
-    TBuf<TPosition::VECCALC> tmpBuff1;
-    TBuf<TPosition::VECCALC> tmpBuff2;
-    TBuf<TPosition::VECCALC> apeBuf;
-    TBuf<TPosition::VECCALC> wKvDescaleBuf;
-    TBuf<TPosition::VECCALC> wGateDescaleBuf;
-    // in queue
-    TQue<QuePosition::VECIN, 1> inputQue1;
-    TQue<QuePosition::VECIN, 1> inputQue2;
-    TQue<QuePosition::VECIN, 1> inputQue3;
-    // out queue
-    TQue<QuePosition::VECOUT, 1> outputQue1;
+    LocalTensor<T> mm1ResUb;
+    LocalTensor<T> stageUb[2];
+    LocalTensor<T> outStageUb;
+    LocalTensor<T> tmp1Ub;
+    LocalTensor<T> tmp2Ub;
+    TEventID mm1VToMte2Id_ = 0U;
+    TEventID mm1Mte2ToVId_ = 0U;
+    TEventID descReadyId_ = 0U;
+    TEventID outReadyId_ = 0U;
+    TEventID outFreeId_ = 0U;
+    TEventID stageVToMte2Id_[2] = {0U, 0U};
+    TEventID stageMte2ToVId_[2] = {0U, 0U};
+    TEventID apeVToMte2Id_ = 0U;
+    TEventID apeMte2ToVId_ = 0U;
+    bool vecSyncInited_ = false;
 };
+
+template <typename COMP>
+__aicore__ inline void QuantCompressorBlockVector<COMP>::InitStaticTensors()
+{
+    mm1ResUb = LocalTensor<uint8_t>(TPosition::VECIN, offsetof(QuantCompressorVecUbView, mm1Res), QC_UB_MM1_RES_BYTES)
+                   .template ReinterpretCast<T>();
+    stageUb[0] = LocalTensor<uint8_t>(TPosition::VECIN, offsetof(QuantCompressorVecUbView, stage0), QC_UB_STAGE_BYTES)
+                     .template ReinterpretCast<T>();
+    stageUb[1] = LocalTensor<uint8_t>(TPosition::VECIN, offsetof(QuantCompressorVecUbView, stage1), QC_UB_STAGE_BYTES)
+                     .template ReinterpretCast<T>();
+    outStageUb =
+        LocalTensor<uint8_t>(TPosition::VECOUT, offsetof(QuantCompressorVecUbView, outStage), QC_UB_OUT_STAGE_BYTES)
+            .template ReinterpretCast<T>();
+    LocalTensor<uint8_t> descaleUb =
+        LocalTensor<uint8_t>(TPosition::VECCALC, offsetof(QuantCompressorVecUbView, descale), 2U * QC_UB_DESCALE_BYTES);
+    xWKvDescaleUb = descaleUb.template ReinterpretCast<T>();
+    xWGateDescaleUb = descaleUb[QC_UB_DESCALE_BYTES].template ReinterpretCast<T>();
+    tmp1Ub = LocalTensor<uint8_t>(TPosition::VECCALC, offsetof(QuantCompressorVecUbView, tmp1), QC_UB_TMP_BYTES)
+                 .template ReinterpretCast<T>();
+    tmp2Ub = LocalTensor<uint8_t>(TPosition::VECCALC, offsetof(QuantCompressorVecUbView, tmp2), QC_UB_TMP_BYTES)
+                 .template ReinterpretCast<T>();
+    apeUb = LocalTensor<uint8_t>(TPosition::VECCALC, offsetof(QuantCompressorVecUbView, ape), QC_UB_APE_BYTES)
+                .template ReinterpretCast<T>();
+    apeInUb = apeUb[BUFFER_SIZE_BYTE_32K / sizeof(T)];
+}
 
 // =================================Init=================================
 template <typename COMP>
@@ -238,7 +296,62 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::AllocEventID()
 
 template <typename COMP>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::FreeEventID()
-{}
+{
+    ReleaseVecSync();
+}
+
+template <typename COMP>
+__aicore__ inline void QuantCompressorBlockVector<COMP>::InitVecSync()
+{
+    if (vecSyncInited_) {
+        return;
+    }
+    TPipe* pipe = GetTPipePtr();
+    mm1VToMte2Id_ = pipe->AllocEventID<HardEvent::V_MTE2>();
+    mm1Mte2ToVId_ = pipe->AllocEventID<HardEvent::MTE2_V>();
+    descReadyId_ = pipe->AllocEventID<HardEvent::MTE2_V>();
+    outReadyId_ = pipe->AllocEventID<HardEvent::V_MTE3>();
+    outFreeId_ = pipe->AllocEventID<HardEvent::MTE3_V>();
+    stageVToMte2Id_[0] = pipe->AllocEventID<HardEvent::V_MTE2>();
+    stageVToMte2Id_[1] = pipe->AllocEventID<HardEvent::V_MTE2>();
+    stageMte2ToVId_[0] = pipe->AllocEventID<HardEvent::MTE2_V>();
+    stageMte2ToVId_[1] = pipe->AllocEventID<HardEvent::MTE2_V>();
+    apeVToMte2Id_ = pipe->AllocEventID<HardEvent::V_MTE2>();
+    apeMte2ToVId_ = pipe->AllocEventID<HardEvent::MTE2_V>();
+    // 所有可复用 buffer 初始 free（消费完成后再置 free，不在拷贝前/后立即阻塞）
+    SetFlag<HardEvent::V_MTE2>(mm1VToMte2Id_);
+    SetFlag<HardEvent::V_MTE2>(stageVToMte2Id_[0]);
+    SetFlag<HardEvent::V_MTE2>(stageVToMte2Id_[1]);
+    SetFlag<HardEvent::V_MTE2>(apeVToMte2Id_);
+    SetFlag<HardEvent::MTE3_V>(outFreeId_);
+    vecSyncInited_ = true;
+}
+
+template <typename COMP>
+__aicore__ inline void QuantCompressorBlockVector<COMP>::ReleaseVecSync()
+{
+    if (!vecSyncInited_) {
+        return;
+    }
+    TPipe* pipe = GetTPipePtr();
+    WaitFlag<HardEvent::V_MTE2>(mm1VToMte2Id_);
+    WaitFlag<HardEvent::V_MTE2>(stageVToMte2Id_[0]);
+    WaitFlag<HardEvent::V_MTE2>(stageVToMte2Id_[1]);
+    WaitFlag<HardEvent::V_MTE2>(apeVToMte2Id_);
+    WaitFlag<HardEvent::MTE3_V>(outFreeId_);
+    pipe->ReleaseEventID<HardEvent::V_MTE2>(mm1VToMte2Id_);
+    pipe->ReleaseEventID<HardEvent::MTE2_V>(mm1Mte2ToVId_);
+    pipe->ReleaseEventID<HardEvent::MTE2_V>(descReadyId_);
+    pipe->ReleaseEventID<HardEvent::V_MTE3>(outReadyId_);
+    pipe->ReleaseEventID<HardEvent::MTE3_V>(outFreeId_);
+    pipe->ReleaseEventID<HardEvent::V_MTE2>(stageVToMte2Id_[0]);
+    pipe->ReleaseEventID<HardEvent::V_MTE2>(stageVToMte2Id_[1]);
+    pipe->ReleaseEventID<HardEvent::MTE2_V>(stageMte2ToVId_[0]);
+    pipe->ReleaseEventID<HardEvent::MTE2_V>(stageMte2ToVId_[1]);
+    pipe->ReleaseEventID<HardEvent::V_MTE2>(apeVToMte2Id_);
+    pipe->ReleaseEventID<HardEvent::MTE2_V>(apeMte2ToVId_);
+    vecSyncInited_ = false;
+}
 
 template <typename COMP>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::InitVec1GlobalTensor(GlobalTensor<T> kvMm1ResGm,
@@ -288,6 +401,27 @@ __aicore__ inline uint32_t QuantCompressorBlockVector<COMP>::GetSeqLength(uint32
 
 // =================================DataCopy=================================
 template <typename COMP>
+template <typename U>
+__aicore__ inline U QuantCompressorBlockVector<COMP>::DivCmpRatio(U x) const
+{
+    if (this->constInfo_.cmpRatioShift != 0U) {
+        return static_cast<U>(x >> this->constInfo_.cmpRatioShift);
+    }
+    return static_cast<U>(x / this->cmpRatio_);
+}
+
+template <typename COMP>
+template <typename U>
+__aicore__ inline U QuantCompressorBlockVector<COMP>::CeilDivCmpRatio(U x) const
+{
+    const U mask = static_cast<U>(this->cmpRatio_ - 1U);
+    if (this->constInfo_.cmpRatioShift != 0U) {
+        return static_cast<U>((x + mask) >> this->constInfo_.cmpRatioShift);
+    }
+    return static_cast<U>((x + mask) / this->cmpRatio_);
+}
+
+template <typename COMP>
 __aicore__ inline LoopInfo QuantCompressorBlockVector<COMP>::GetLoopInfo(const Vec1SplitInfo& splitInfo)
 {
     LoopInfo loopInfo;
@@ -303,14 +437,12 @@ __aicore__ inline LoopInfo QuantCompressorBlockVector<COMP>::GetLoopInfo(const V
 template <typename COMP>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::LoadDescale()
 {
-    LocalTensor<T> wDescale = inputQue2.template AllocTensor<T>();
-    DataCopy(wDescale, wKvDescaleGm_, coff_ * constInfo_.headDim);
-    DataCopy(wDescale[BUFFER_SIZE_BYTE_8K / sizeof(T)], wGateDescaleGm_, coff_ * constInfo_.headDim);
-    inputQue2.template EnQue(wDescale);
-    inputQue2.template DeQue<T>();
-    DataCopy(xWKvDescaleUb, wDescale, coff_ * constInfo_.headDim);
-    DataCopy(xWGateDescaleUb, wDescale[BUFFER_SIZE_BYTE_8K / sizeof(T)], coff_ * constInfo_.headDim);
-    inputQue2.template FreeTensor(wDescale);
+    DataCopyExtParams copyParams{1, static_cast<uint32_t>(coff_ * constInfo_.headDim * sizeof(T)), 0, 0, 0};
+    DataCopyPadExtParams<T> padParams{false, 0, 0, 0};
+    DataCopyPad(xWKvDescaleUb, wKvDescaleGm_, copyParams, padParams);
+    DataCopyPad(xWGateDescaleUb, wGateDescaleGm_, copyParams, padParams);
+    SetFlag<HardEvent::MTE2_V>(descReadyId_);
+    WaitFlag<HardEvent::MTE2_V>(descReadyId_);
     MulsVF(xWKvDescaleUb, xWKvDescaleUb, xDescale_, coff_, constInfo_.headDim);
     MulsVF(xWGateDescaleUb, xWGateDescaleUb, xDescale_, coff_, constInfo_.headDim);
 }
@@ -374,21 +506,20 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyWithOutputQue(
     }
     uint32_t singleCopyRowCount = BUFFER_SIZE_BYTE_32K / (copyColCount * sizeof(O_T));
     for (uint32_t rowCount = 0; rowCount < copyRowCount; rowCount += singleCopyRowCount) {
-        LocalTensor<O_T> outputUb = outputQue1.AllocTensor<O_T>();
+        LocalTensor<O_T> outputUb = this->outStageUb.template ReinterpretCast<O_T>();
 
         uint64_t srcOffset = static_cast<uint64_t>(rowCount) * srcSingleRowCount;
         uint64_t dstOffset = rowCount * dstSingleRowCount;
         uint32_t curCopyRowCount = min(singleCopyRowCount, copyRowCount - rowCount);
 
+        WaitFlag<HardEvent::MTE3_V>(outFreeId_);
         DataCopyAlignUbToUb(outputUb, srcLocal[srcOffset], curCopyRowCount, copyColCount, srcSingleRowCount,
                             copyColCount);
-
-        outputQue1.EnQue(outputUb);
-        outputQue1.DeQue<O_T>();
+        SetFlag<HardEvent::V_MTE3>(outReadyId_);
+        WaitFlag<HardEvent::V_MTE3>(outReadyId_);
 
         DataCopyAlignUbToGm(dstGm[dstOffset], outputUb, curCopyRowCount, copyColCount, copyColCount, dstSingleRowCount);
-
-        outputQue1.FreeTensor(outputUb);
+        SetFlag<HardEvent::MTE3_V>(outFreeId_);
     }
 }
 
@@ -403,21 +534,20 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyWithInputQue(
     }
     uint32_t singleCopyRowCount = BUFFER_SIZE_BYTE_32K / (copyColCount * sizeof(O_T));
     for (uint32_t rowCount = 0; rowCount < copyRowCount; rowCount += singleCopyRowCount) {
-        LocalTensor<O_T> inputUb = inputQue2.AllocTensor<O_T>();
+        LocalTensor<O_T> inputUb = this->stageUb[0].template ReinterpretCast<O_T>();
 
         uint64_t srcOffset = static_cast<uint64_t>(rowCount) * srcSingleRowCount;
         uint64_t dstOffset = rowCount * dstSingleRowCount;
         uint32_t curCopyRowCount = min(singleCopyRowCount, copyRowCount - rowCount);
 
+        WaitFlag<HardEvent::V_MTE2>(this->stageVToMte2Id_[0]);
         DataCopyAlignGmToUb(inputUb, srcGm[srcOffset], curCopyRowCount, copyColCount, srcSingleRowCount, copyColCount);
-
-        inputQue2.EnQue(inputUb);
-        inputQue2.DeQue<O_T>();
+        SetFlag<HardEvent::MTE2_V>(this->stageMte2ToVId_[0]);
+        WaitFlag<HardEvent::MTE2_V>(this->stageMte2ToVId_[0]);
 
         DataCopyAlignUbToUb(dstLocal[dstOffset], inputUb, curCopyRowCount, copyColCount, copyColCount,
                             dstSingleRowCount);
-
-        inputQue2.FreeTensor(inputUb);
+        SetFlag<HardEvent::V_MTE2>(this->stageVToMte2Id_[0]);
     }
 }
 
@@ -442,9 +572,10 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::AddMultiDataToUb(
         uint32_t loopTimes = CeilDivT(repeatTimes, groupSize);
         uint64_t srcGmOffset = static_cast<uint64_t>(rowStart) * srcSingleRowCount;
         for (uint32_t idx = 0; idx < loopTimes; idx++) {
-            auto& inputQue = ((splitIdx * loopTimes + idx) & 1U) == 0 ? inputQue2 : inputQue3;
+            uint32_t stageId = (splitIdx * loopTimes + idx) & 1U;
             uint32_t curGroupSize = min(groupSize, (repeatTimes - groupSize * idx));
-            LocalTensor<O_T> splitLocal = inputQue.AllocTensor<O_T>();
+            LocalTensor<O_T> splitLocal = this->stageUb[stageId].template ReinterpretCast<O_T>();
+            WaitFlag<HardEvent::V_MTE2>(this->stageVToMte2Id_[stageId]);
             if (srcSingleRowCount == dstSingleRowCount && dstSingleRowCount == dealRowCount) {
                 for (uint32_t groupIdx = 0; groupIdx < curGroupSize; groupIdx++) {
                     DataCopy(splitLocal[groupIdx * splitCnt], srcGm[srcGmOffset], splitCnt);
@@ -458,8 +589,8 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::AddMultiDataToUb(
                 }
             }
 
-            inputQue.EnQue(splitLocal);
-            inputQue.DeQue<O_T>();
+            SetFlag<HardEvent::MTE2_V>(this->stageMte2ToVId_[stageId]);
+            WaitFlag<HardEvent::MTE2_V>(this->stageMte2ToVId_[stageId]);
 
             PipeBarrier<PIPE_V>();
             if (idx == 0) {
@@ -469,7 +600,7 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::AddMultiDataToUb(
                 MultiAddVF<false>(dstLocal[rowStart * dstSingleRowCount], splitLocal, rowCnt, dealColCount,
                                   dstSingleRowCount, curGroupSize, splitCnt);
             }
-            inputQue.FreeTensor(splitLocal);
+            SetFlag<HardEvent::V_MTE2>(this->stageVToMte2Id_[stageId]);
         }
         PipeBarrier<PIPE_V>();
     }
@@ -841,22 +972,24 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::CopyOutVec1ResToOutput(
                                                                                 uint32_t compressTcSize,
                                                                                 uint32_t dStartIdx, uint32_t dDealSize)
 {
-    LocalTensor<O_T> outputUb = outputQue1.AllocTensor<O_T>();
+    LocalTensor<O_T> outputUb = this->outStageUb.template ReinterpretCast<O_T>();
+    WaitFlag<HardEvent::MTE3_V>(outFreeId_);
     Cast(outputUb, compressedUb, RoundMode::CAST_ROUND, compressTcSize * dDealSize);
-    outputQue1.EnQue(outputUb);
-    outputQue1.DeQue<O_T>();
+    SetFlag<HardEvent::V_MTE3>(outReadyId_);
+    WaitFlag<HardEvent::V_MTE3>(outReadyId_);
     if constexpr (COMP::xLayout == X_LAYOUT::BSH) {
-        uint32_t bOutputScLen = CeilDivT(GetSeqLength(sliceInfo.bIdx), cmpRatio_);
+        uint32_t bOutputScLen = this->template CeilDivCmpRatio<uint32_t>(GetSeqLength(sliceInfo.bIdx));
         uint32_t bIdx = sliceInfo.bIdx;
         uint32_t sIdx = sliceInfo.sIdx;
         uint64_t ubOffset = 0;
         while (compressTcSize > 0 && bIdx < constInfo_.batchSize) {
             uint32_t bStartPos = GetStartPos(bIdx);
-            uint32_t preScSize = (sIdx + bStartPos) / cmpRatio_;
-            uint32_t totalScSize = (GetSeqUsed(bIdx) + bStartPos) / cmpRatio_;
+            uint32_t preScSize = this->template DivCmpRatio<uint32_t>(sIdx + bStartPos);
+            uint32_t totalScSize = this->template DivCmpRatio<uint32_t>(GetSeqUsed(bIdx) + bStartPos);
             if (preScSize < totalScSize) {
                 uint32_t curScSize = min(compressTcSize, (totalScSize - preScSize));
-                uint64_t padScIdx = static_cast<uint64_t>(bIdx) * bOutputScLen + preScSize - (bStartPos / cmpRatio_);
+                uint64_t padScIdx = static_cast<uint64_t>(bIdx) * bOutputScLen + preScSize -
+                                    this->template DivCmpRatio<uint32_t>(bStartPos);
                 uint64_t outGmOffset = padScIdx * constInfo_.headDim + dStartIdx;
                 DataCopyAlignUbToGm(cmpKvOutGm_[outGmOffset], outputUb[ubOffset], curScSize, dDealSize, dDealSize,
                                     constInfo_.headDim);
@@ -871,7 +1004,7 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::CopyOutVec1ResToOutput(
         DataCopyAlignUbToGm(cmpKvOutGm_[outGmOffset], outputUb, compressTcSize, dDealSize, dDealSize,
                             constInfo_.headDim);
     }
-    outputQue1.FreeTensor(outputUb);
+    SetFlag<HardEvent::MTE3_V>(outFreeId_);
 }
 
 template <typename COMP>

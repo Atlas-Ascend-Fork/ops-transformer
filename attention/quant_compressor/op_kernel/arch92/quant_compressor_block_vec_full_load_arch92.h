@@ -40,7 +40,7 @@ public:
 
     __aicore__ inline QuantCompressorBlockVectorFullLoad(){};
     // =================================资源管理=================================
-    __aicore__ inline void InitBuffers(TPipe* pipe);
+    __aicore__ inline void InitBuffers();
     // =================================执行计算=================================
     __aicore__ inline void ComputeVec1();
 
@@ -82,24 +82,13 @@ private:
     uint32_t scoreStateIdx_ = 1;
     LocalTensor<T> scoreUb;
     LocalTensor<T> kvUb;
-    TQue<QuePosition::VECIN, 1> inputQueApe;
 };
 
 template <typename COMP>
-__aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::InitBuffers(TPipe* pipe)
+__aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::InitBuffers()
 {
-    pipe->InitBuffer(this->inputQue1, 1, BUFFER_SIZE_BYTE_64K);
-    pipe->InitBuffer(this->inputQue2, 1, BUFFER_SIZE_BYTE_32K);
-    pipe->InitBuffer(this->inputQue3, 1, BUFFER_SIZE_BYTE_32K);
-    pipe->InitBuffer(this->outputQue1, 1, BUFFER_SIZE_BYTE_32K);
-    pipe->InitBuffer(inputQueApe, 1, BUFFER_SIZE_BYTE_32K);
-    pipe->InitBuffer(this->wKvDescaleBuf, BUFFER_SIZE_BYTE_8K);
-    pipe->InitBuffer(this->wGateDescaleBuf, BUFFER_SIZE_BYTE_8K);
-    pipe->InitBuffer(this->tmpBuff1, BUFFER_SIZE_BYTE_64K);
-    pipe->InitBuffer(this->tmpBuff2, BUFFER_SIZE_BYTE_64K);
-    pipe->InitBuffer(this->apeBuf, BUFFER_SIZE_BYTE_32K);
-    this->xWKvDescaleUb = this->wKvDescaleBuf.template Get<T>();
-    this->xWGateDescaleUb = this->wGateDescaleBuf.template Get<T>();
+    this->InitStaticTensors();
+    this->InitVecSync();
     if constexpr (COMP::quantMode == QUANT_MODE::A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL) {
         this->LoadDescale();
     }
@@ -109,8 +98,6 @@ __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::InitBuffers(TPi
 template <typename COMP>
 __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::CopyInApe(uint32_t dStartIdx, uint32_t dDealSize)
 {
-    this->apeUb = this->apeBuf.template Get<T>();
-
     uint32_t copyRowCount = this->coff_ * this->cmpRatio_;
     uint32_t copyColCount = dDealSize;
     uint32_t dstSingleRowCount = dDealSize;
@@ -135,14 +122,14 @@ __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::AddApe(const Lo
         AddVF(scoreLocal[scoreOffset], this->apeUb[apeOffset], this->coff_ * dealRowCount, dealColCount,
               scoreSingleRowCount, apeSingleRowCount);
     } else {
-        this->apeUb = inputQueApe.template AllocTensor<T>();
-        this->DataCopyAlignGmToUb(this->apeUb, this->apeGm_[apeOffset], this->coff_ * dealRowCount, dealColCount,
+        WaitFlag<HardEvent::V_MTE2>(this->apeVToMte2Id_);
+        this->DataCopyAlignGmToUb(this->apeInUb, this->apeGm_[apeOffset], this->coff_ * dealRowCount, dealColCount,
                                   this->constInfo_.headDim, apeSingleRowCount);
-        inputQueApe.template EnQue(this->apeUb);
-        inputQueApe.template DeQue<T>();
-        AddVF(scoreLocal[scoreOffset], this->apeUb, this->coff_ * dealRowCount, dealColCount, scoreSingleRowCount,
+        SetFlag<HardEvent::MTE2_V>(this->apeMte2ToVId_);
+        WaitFlag<HardEvent::MTE2_V>(this->apeMte2ToVId_);
+        AddVF(scoreLocal[scoreOffset], this->apeInUb, this->coff_ * dealRowCount, dealColCount, scoreSingleRowCount,
               apeSingleRowCount);
-        inputQueApe.template FreeTensor(this->apeUb);
+        SetFlag<HardEvent::V_MTE2>(this->apeVToMte2Id_);
     }
 }
 
@@ -272,8 +259,8 @@ __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::DealVec1BaseBlo
     if (statisticInfo.actualTcCnt == 0) {
         return;
     }
-    LocalTensor<T> scoreLocal = this->tmpBuff1.template Get<T>();
-    LocalTensor<T> kvLocal = this->tmpBuff2.template Get<T>();
+    LocalTensor<T> scoreLocal = this->tmp1Ub;
+    LocalTensor<T> kvLocal = this->tmp2Ub;
     OverLapScoreKv(scoreLocal, kvLocal, loopInfo, statisticInfo, originSliceInfo, dStartIdx, dBaseOffset, dDealSize,
                    dBaseSize, dealSeqStartIdx, needDealTcSize);
     if (statisticInfo.compressorScCnt > 0) {
@@ -292,41 +279,30 @@ __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::DealVec1BaseBlo
 template <typename COMP>
 __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::CalcGroupInfo(Vec1SplitInfo& splitInfo)
 {
-    uint32_t aiCoreNum = this->constInfo_.usedCoreNum * this->cvRatio_;
-    splitInfo.dBaseSize =
-        this->constInfo_.headDim / min(FloorPow2(aiCoreNum), CeilPow2(CeilDivT(aiCoreNum, this->constInfo_.batchSize)));
-    // 32B(8个FP32)对齐的UB列窗口上限（同 NORMAL 模板）：dBaseSize 超过它时
-    // CalcTilingStrategy 的 dSplitSize = dBaseSize/dLoopCount 整数除法会切出非32B
-    // 对齐的列窗口（DataCopy blockLen/srcGap 整数除法错位 → 数据错乱）。
-    uint32_t maxDealColNum = BUFFER_SIZE_BYTE_64K / (this->cmpRatio_ * this->coff_ * sizeof(T));
-    splitInfo.dBaseSize = min(splitInfo.dBaseSize, FloorPow2(Trunc(maxDealColNum, BlockElementNum<T>())));
-    if (this->constInfo_.kBaseNum > 1) {
-        splitInfo.dBaseSize = max(splitInfo.dBaseSize, FP32_REPEAT_ELEMENT_NUM);
-    }
-    // 结果输出到GM前必须转换成O_T，dBaseSize * sizeof(O_T)需32B对齐
-    splitInfo.dBaseSize = max(splitInfo.dBaseSize, BlockElementNum<O_T>());
-    splitInfo.vec1GroupSize = this->constInfo_.headDim / splitInfo.dBaseSize;
-    splitInfo.vec1GroupNum =
-        min(static_cast<uint32_t>(aiCoreNum / splitInfo.vec1GroupSize), this->constInfo_.batchSize);
+    // 全部由 host tiling 预计算，避免 kernel 内运行期除法和分支
+    splitInfo.dBaseSize = this->constInfo_.vecDBaseSize;
+    splitInfo.vec1GroupSize = this->constInfo_.vecGroupSize;
+    splitInfo.vec1GroupNum = this->constInfo_.vecGroupNum;
 }
 
 template <typename COMP>
 __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::CalcTaskDistribution(Vec1SplitInfo& splitInfo)
 {
     uint32_t blockIdx = GetBlockIdx();
-    uint32_t groupSize = splitInfo.vec1GroupSize;
     uint32_t groupNum = splitInfo.vec1GroupNum;
-    uint32_t totalDealBatchNum = this->constInfo_.batchSize;
+    uint32_t groupIdx = blockIdx >> this->constInfo_.vecGroupSizeShift;
+    uint32_t batchBase = this->constInfo_.vecBatchBase;
+    uint32_t batchRem = this->constInfo_.vecBatchRem;
 
-    if (blockIdx < groupSize * (totalDealBatchNum % groupNum)) {
-        splitInfo.dealBatchNum = totalDealBatchNum / groupNum + 1;
-        splitInfo.preDealBatchNum = splitInfo.dealBatchNum * (blockIdx / groupSize);
-    } else if (blockIdx < groupSize * groupNum) {
-        splitInfo.dealBatchNum = totalDealBatchNum / groupNum;
-        splitInfo.preDealBatchNum = splitInfo.dealBatchNum * (blockIdx / groupSize) + totalDealBatchNum % groupNum;
+    if (groupIdx < batchRem) {
+        splitInfo.dealBatchNum = batchBase + 1U;
+        splitInfo.preDealBatchNum = splitInfo.dealBatchNum * groupIdx;
+    } else if (groupIdx < groupNum) {
+        splitInfo.dealBatchNum = batchBase;
+        splitInfo.preDealBatchNum = batchBase * groupIdx + batchRem;
     } else {
         splitInfo.dealBatchNum = 0;
-        splitInfo.preDealBatchNum = totalDealBatchNum;
+        splitInfo.preDealBatchNum = this->constInfo_.batchSize;
     }
 }
 
@@ -338,12 +314,14 @@ __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::UpdateIteratorS
     splitInfo.curBStart = splitInfo.preDealBatchNum;
     splitInfo.dealSeqCnt = splitInfo.dealBatchNum * this->constInfo_.sSize;
     splitInfo.curSStart = 0;
-    for (uint32_t curB = 0; curB < this->constInfo_.batchSize; curB++) {
+    if (splitInfo.curBStart == 0U) {
+        return;
+    }
+    for (uint32_t curB = 0; curB < splitInfo.curBStart; curB++) {
         uint32_t startPos = this->GetStartPos(curB);
-        uint32_t seqLength = this->GetSeqLength(curB);
-        if (curB < splitInfo.curBStart) {
-            splitInfo.preCompressedCnt += (startPos + seqLength) / this->cmpRatio_ - startPos / this->cmpRatio_;
-        }
+        uint32_t seqUsed = this->GetSeqUsed(curB);
+        splitInfo.preCompressedCnt +=
+            this->template DivCmpRatio<uint32_t>(startPos + seqUsed) - this->template DivCmpRatio<uint32_t>(startPos);
     }
 }
 
@@ -387,23 +365,31 @@ __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::ComputeVec1()
     // 切块循环
     uint64_t baseOffset = loopInfo.coreColIdx * splitInfo.dBaseSize;
 
-    uint32_t cnt = this->constInfo_.sSize * splitInfo.dBaseSize * this->coff_;
-    uint32_t singleLoopBatchNum = BUFFER_SIZE_BYTE_32K / (cnt * sizeof(T));
-    uint32_t loopTimes = CeilDivT(splitInfo.dealBatchNum, singleLoopBatchNum);
-    bool isApeFullLoad = this->coff_ * this->cmpRatio_ * splitInfo.dBaseSize * sizeof(T) <= BUFFER_SIZE_BYTE_32K;
+    uint32_t singleLoopBatchNum = this->constInfo_.fullLoadSingleLoopBatchNum;
+    uint32_t loopTimes = 1U;
+    if (splitInfo.dealBatchNum > singleLoopBatchNum) {
+        loopTimes = CeilDivT(splitInfo.dealBatchNum, singleLoopBatchNum);
+    }
+    bool isApeFullLoad = this->constInfo_.fullLoadIsApeFullLoad != 0U;
     if (isApeFullLoad) {
         CopyInApe(baseOffset, splitInfo.dBaseSize);
     }
     for (uint32_t idx = 0; idx < loopTimes; idx++) {
         uint32_t curLoopBatchNum = min(singleLoopBatchNum, splitInfo.dealBatchNum - singleLoopBatchNum * idx);
-        scoreUb = this->inputQue1.template AllocTensor<T>();
+        scoreUb = this->mm1ResUb;
         kvUb = scoreUb[BUFFER_SIZE_BYTE_32K / sizeof(T)];
+        bool useVecSync = (this->constInfo_.kBaseNum == 1U);
+        if (useVecSync) {
+            WaitFlag<HardEvent::V_MTE2>(this->mm1VToMte2Id_);
+        }
         this->FromWokrSpaceToUb(scoreUb, this->scoreMm1ResGm_, splitInfo.dealSeqStartIdx,
                                 curLoopBatchNum * this->constInfo_.sSize, baseOffset, splitInfo.dBaseSize);
         this->FromWokrSpaceToUb(kvUb, this->kvMm1ResGm_, splitInfo.dealSeqStartIdx,
                                 curLoopBatchNum * this->constInfo_.sSize, baseOffset, splitInfo.dBaseSize);
-        this->inputQue1.template EnQue(scoreUb);
-        this->inputQue1.template DeQue<T>();
+        if (useVecSync) {
+            SetFlag<HardEvent::MTE2_V>(this->mm1Mte2ToVId_);
+            WaitFlag<HardEvent::MTE2_V>(this->mm1Mte2ToVId_);
+        }
         this->template Dequant<false, false>(scoreUb, scoreUb, this->xWGateDescaleUb[baseOffset],
                                              curLoopBatchNum * this->constInfo_.sSize, splitInfo.dBaseSize,
                                              splitInfo.dBaseSize);
@@ -435,29 +421,29 @@ __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::ComputeVec1()
             sliceIterator.IteratorSlice();
         }
 
-        if (curLoopCompressedCnt == 0) {
-            this->inputQue1.template FreeTensor(scoreUb);
-            continue;
-        }
-        for (uint32_t dLoopIdx = 0; dLoopIdx < splitInfo.dLoopCount; dLoopIdx++) {
-            uint64_t dBaseOffset = baseOffset + dLoopIdx * splitInfo.dSplitSize;
-            loopInfo.dLoopIdx = dLoopIdx;
+        if (curLoopCompressedCnt > 0U) {
+            for (uint32_t dLoopIdx = 0; dLoopIdx < splitInfo.dLoopCount; dLoopIdx++) {
+                uint64_t dBaseOffset = baseOffset + dLoopIdx * splitInfo.dSplitSize;
+                loopInfo.dLoopIdx = dLoopIdx;
 
-            sliceIterator.Reset(splitInfo.curBStart, splitInfo.curSStart, 0U, 0U);
-            this->compressedCnt_ = splitInfo.preCompressedCnt;
-            for (uint32_t tcIdx = 0; tcIdx < splitInfo.dealTcNum; tcIdx += splitInfo.tcSplitSize) {
-                uint32_t actDealTcSize = min(splitInfo.tcSplitSize, splitInfo.dealTcNum - tcIdx);
+                sliceIterator.Reset(splitInfo.curBStart, splitInfo.curSStart, 0U, 0U);
+                this->compressedCnt_ = splitInfo.preCompressedCnt;
+                for (uint32_t tcIdx = 0; tcIdx < splitInfo.dealTcNum; tcIdx += splitInfo.tcSplitSize) {
+                    uint32_t actDealTcSize = min(splitInfo.tcSplitSize, splitInfo.dealTcNum - tcIdx);
 
-                loopInfo.isCoreLoopFirst = tcIdx == 0;
-                loopInfo.isCoreLoopLast = tcIdx + splitInfo.tcSplitSize >= splitInfo.dealTcNum;
-                // 处理单个切块
-                sliceIterator.SetNeedDealTcSize(actDealTcSize);
-                sliceIterator.SetDealedTcCnt(0U);
-                DealVec1BaseBlock(sliceIterator, loopInfo, baseOffset, dLoopIdx * splitInfo.dSplitSize,
-                                  splitInfo.dSplitSize, splitInfo.dBaseSize, splitInfo.dealSeqStartIdx);
+                    loopInfo.isCoreLoopFirst = tcIdx == 0;
+                    loopInfo.isCoreLoopLast = tcIdx + splitInfo.tcSplitSize >= splitInfo.dealTcNum;
+                    // 处理单个切块
+                    sliceIterator.SetNeedDealTcSize(actDealTcSize);
+                    sliceIterator.SetDealedTcCnt(0U);
+                    DealVec1BaseBlock(sliceIterator, loopInfo, baseOffset, dLoopIdx * splitInfo.dSplitSize,
+                                      splitInfo.dSplitSize, splitInfo.dBaseSize, splitInfo.dealSeqStartIdx);
+                }
             }
         }
-        this->inputQue1.template FreeTensor(scoreUb);
+        if (useVecSync) {
+            SetFlag<HardEvent::V_MTE2>(this->mm1VToMte2Id_);
+        }
         splitInfo.curBStart += curLoopBatchNum;
         splitInfo.dealSeqStartIdx += curLoopBatchNum * this->constInfo_.sSize;
         splitInfo.preCompressedCnt += curLoopCompressedCnt;

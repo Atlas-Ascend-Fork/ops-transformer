@@ -29,6 +29,83 @@ using namespace ge;
 using namespace AscendC;
 namespace optiling {
 namespace {
+constexpr uint32_t COMPRESSOR_K_SPLIT_ALIGNMENT = 256; // 256: HIFP8 按 256B 对齐的切分粒度
+constexpr uint32_t MIN_SPLIT_K_SLICES = 2;
+constexpr uint32_t TARGET_BATCH_SPLIT_ROUNDS = 2;
+constexpr uint32_t SMALL_TOKEN_K256_MAX = 256;   // token<=256 用256B对齐少切K
+constexpr uint32_t M_BASE_TARGET = 256;          // 256: 核间切分 M 轴基本块大小
+constexpr uint32_t M_BASE_TARGET_LARGE_D = 128;  // 128: 大 D 低轮次场景 M 轴基本块大小
+constexpr uint32_t K_BLOCK_SIZE = 32;            // 32: hifloat8 块宽
+constexpr uint32_t FP32_BLOCK_ELEMENT_NUM = 8;   // 32B / sizeof(float)
+constexpr uint32_t FP16_BLOCK_ELEMENT_NUM = 16;  // 32B / sizeof(bfloat16)
+constexpr uint32_t FP32_REPEAT_ELEMENT_NUM = 64; // 256B / sizeof(float)
+constexpr uint32_t BUFFER_SIZE_BYTE_32K = 32U * 1024U;
+constexpr uint32_t BUFFER_SIZE_BYTE_64K = 64U * 1024U;
+
+uint32_t FloorPow2U32(uint32_t num)
+{
+    if (num == 0U) {
+        return 1U;
+    }
+    uint32_t result = 1U;
+    while ((result << 1U) <= num) {
+        result <<= 1U;
+    }
+    return result;
+}
+
+uint32_t CeilPow2U32(uint32_t num)
+{
+    if (num <= 1U) {
+        return 1U;
+    }
+    uint32_t result = 1U;
+    while (result < num) {
+        result <<= 1U;
+    }
+    return result;
+}
+
+uint32_t Pow2ShiftU32(uint32_t num)
+{
+    uint32_t shift = 0U;
+    while ((1U << shift) < num) {
+        ++shift;
+    }
+    return shift;
+}
+
+void ComputeFullLoadVecParams(QuantCompressorBaseParams& baseParams, uint32_t coff, uint32_t seqSize)
+{
+    // arch92 入口声明 MIX_AIC_1_1，AIV 侧 GetSubBlockNum()==1
+    const uint32_t aiCoreNum = baseParams.usedCoreNum;
+    const uint32_t batchSize = std::max(baseParams.batchSize, 1U);
+    uint32_t dBaseSize =
+        baseParams.headDim / std::min(FloorPow2U32(aiCoreNum), CeilPow2U32((aiCoreNum + batchSize - 1U) / batchSize));
+    const uint32_t maxDealColNum = BUFFER_SIZE_BYTE_64K / (baseParams.cmpRatio * coff * sizeof(float));
+    const uint32_t truncColNum = (maxDealColNum / FP32_BLOCK_ELEMENT_NUM) * FP32_BLOCK_ELEMENT_NUM;
+    dBaseSize = std::min(dBaseSize, FloorPow2U32(truncColNum));
+    if (baseParams.kBaseNum > 1U) {
+        dBaseSize = std::max(dBaseSize, FP32_REPEAT_ELEMENT_NUM);
+    }
+    dBaseSize = std::max(dBaseSize, FP16_BLOCK_ELEMENT_NUM);
+    const uint32_t vecGroupSize = std::max(baseParams.headDim / dBaseSize, 1U);
+    const uint32_t vecGroupNum = std::max(std::min(aiCoreNum / vecGroupSize, batchSize), 1U);
+    const uint32_t seq = std::max(seqSize, 1U);
+    const uint32_t singleLoopElemNum = seq * dBaseSize * coff;
+    baseParams.vecCoreNum = aiCoreNum;
+    baseParams.vecDBaseSize = dBaseSize;
+    baseParams.vecGroupSize = vecGroupSize;
+    baseParams.vecGroupSizeShift = Pow2ShiftU32(vecGroupSize);
+    baseParams.vecGroupNum = vecGroupNum;
+    baseParams.vecBatchBase = batchSize / vecGroupNum;
+    baseParams.vecBatchRem = batchSize % vecGroupNum;
+    baseParams.fullLoadSingleLoopBatchNum =
+        std::max(BUFFER_SIZE_BYTE_32K / (singleLoopElemNum * static_cast<uint32_t>(sizeof(float))), 1U);
+    baseParams.fullLoadIsApeFullLoad =
+        (coff * baseParams.cmpRatio * dBaseSize * static_cast<uint32_t>(sizeof(float)) <= BUFFER_SIZE_BYTE_32K) ? 1U :
+                                                                                                                  0U;
+}
 
 const std::map<std::string, std::vector<ge::DataType>> DTYPE_SUPPORT_MAP = {
     {X_NAME, {ge::DT_HIFLOAT8}},        {WKV_NAME, {ge::DT_HIFLOAT8}},        {WGATE_NAME, {ge::DT_HIFLOAT8}},
@@ -219,6 +296,11 @@ ge::graphStatus QuantCompressorTiling::SetBaseInfo()
     }
 
     baseParams_->cmpRatio = static_cast<uint32_t>(cmpRatio_);
+    if (baseParams_->cmpRatio != 0U && (baseParams_->cmpRatio & (baseParams_->cmpRatio - 1U)) == 0U) {
+        baseParams_->cmpRatioShift = Pow2ShiftU32(baseParams_->cmpRatio);
+    } else {
+        baseParams_->cmpRatioShift = 0U;
+    }
     baseParams_->headDim = context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0) / coff_;
     baseParams_->stateCacheStrideDim0 = stateCacheStrideDim0_;
     baseParams_->nSize = 2; // 2:每个核处理两个基本块后做全核同步
@@ -230,7 +312,7 @@ ge::graphStatus QuantCompressorTiling::SetBaseInfo()
         return ge::GRAPH_FAILED);
     baseParams_->usedCoreNum = aicNum_;
     baseParams_->batchConsistency = static_cast<uint32_t>(context_->batchConsistency);
-    OP_LOGI(opName_.c_str(), "[TILING] bSize:%u  tSize:%u cmpRatio:%u coff:%u, stateCacheStrideDim0:%llu",
+    OP_LOGI(opName_.c_str(), "[TILING] bSize:%u  tSize:%u cmpRatio:%u coff_:%u, stateCacheStrideDim0:%llu",
             baseParams_->batchSize, baseParams_->tokenSize, baseParams_->cmpRatio, coff_,
             baseParams_->stateCacheStrideDim0);
 
@@ -289,25 +371,66 @@ ge::graphStatus QuantCompressorTiling::SetTemplateId() const
 
 ge::graphStatus QuantCompressorTiling::SetFullLoadSplitInfo() const
 {
-    constexpr uint32_t M_BASE_TARGET = 256; // 256: 核间切分 M 轴基本块目标值
     uint32_t seqSize = baseParams_->seqSize != 0 ? baseParams_->seqSize : 1U;
     innerSplitParams_->mBaseSize = M_BASE_TARGET - (M_BASE_TARGET % seqSize);
-    innerSplitParams_->dBaseSize = 256 / (coff_ * 2); // nBase = dBase * coff * 2
+    innerSplitParams_->dBaseSize = 256 / (coff_ * 2); // nBase = dBase * coff_ * 2
     uint32_t dBaseNum = baseParams_->headDim / innerSplitParams_->dBaseSize;
     uint32_t mBaseNum = Ops::Base::CeilDiv<uint64_t>(baseParams_->tokenSize, innerSplitParams_->mBaseSize);
     baseParams_->mGroupNum = mBaseNum;
     baseParams_->coreGroupNum = baseParams_->usedCoreNum / dBaseNum;
+    const uint32_t coreGroups = baseParams_->coreGroupNum;
+    const bool canSplitK = coreGroups >= MIN_SPLIT_K_SLICES && baseParams_->batchConsistency != BATCH_CONSISTENCY;
+    if (coreGroups < mBaseNum || (canSplitK && mBaseNum > coreGroups / MIN_SPLIT_K_SLICES)) {
+        // FULL_LOAD 单轮 M 装不下，交给 NORMAL 继续排剩余 M
+        context_->templateId = TemplateId::NORMAL;
+        return SetNormalSplitInfo();
+    }
+    const bool smallToken = baseParams_->tokenSize <= SMALL_TOKEN_K256_MAX;
+    const bool lowDParallelism = baseParams_->headDim <= MIN_SPLIT_K_SLICES * innerSplitParams_->dBaseSize;
+    const uint32_t maxKSlices = baseParams_->hiddenSize / COMPRESSOR_K_SPLIT_ALIGNMENT;
+    if (canSplitK && smallToken && lowDParallelism && mBaseNum != 0U && maxKSlices < coreGroups / mBaseNum) {
+        const uint32_t kBaseNum = std::min(coreGroups / mBaseNum, maxKSlices);
+        baseParams_->kBaseNum = kBaseNum;
+        baseParams_->kBaseSize = maxKSlices / kBaseNum * COMPRESSOR_K_SPLIT_ALIGNMENT;
+        baseParams_->mLoopNum = 1;
+        const uint32_t largerSlices =
+            (baseParams_->hiddenSize - kBaseNum * baseParams_->kBaseSize) / COMPRESSOR_K_SPLIT_ALIGNMENT;
+        uint32_t usedGroupNum = mBaseNum * kBaseNum;
+        for (uint32_t i = 0; i < baseParams_->usedCoreNum; i++) {
+            baseParams_->splitCoreParam[i].nStart = (i % dBaseNum) * innerSplitParams_->dBaseSize;
+            baseParams_->splitCoreParam[i].nEnd = baseParams_->splitCoreParam[i].nStart + innerSplitParams_->dBaseSize;
+            uint32_t groupIdx = i / dBaseNum;
+            if (groupIdx >= usedGroupNum) {
+                baseParams_->splitCoreParam[i].mStart = 0;
+                baseParams_->splitCoreParam[i].mEnd = 0;
+                baseParams_->splitCoreParam[i].kStart = 0;
+                baseParams_->splitCoreParam[i].kEnd = 0;
+                continue;
+            }
+            uint32_t mIdx = groupIdx / kBaseNum;
+            uint32_t kIdx = groupIdx % kBaseNum;
+            uint32_t mStart = mIdx * innerSplitParams_->mBaseSize;
+            baseParams_->splitCoreParam[i].mStart = mStart;
+            baseParams_->splitCoreParam[i].mEnd =
+                std::min(mStart + innerSplitParams_->mBaseSize, baseParams_->tokenSize);
+            const uint32_t kStart =
+                kIdx * baseParams_->kBaseSize + std::min(kIdx, largerSlices) * COMPRESSOR_K_SPLIT_ALIGNMENT;
+            const uint32_t kSize = baseParams_->kBaseSize + (kIdx < largerSlices ? COMPRESSOR_K_SPLIT_ALIGNMENT : 0U);
+            baseParams_->splitCoreParam[i].kStart = kStart;
+            baseParams_->splitCoreParam[i].kEnd = kStart + kSize;
+        }
+        baseParams_->kSplitLegacy = 0;
+        ComputeFullLoadVecParams(*baseParams_, coff_, seqSize);
+        return ge::GRAPH_SUCCESS;
+    }
     baseParams_->kBaseNum = 1;
     baseParams_->kBaseSize = baseParams_->hiddenSize;
+    baseParams_->kSplitLegacy = 0;
     if (mBaseNum != 0 && baseParams_->coreGroupNum >= mBaseNum && baseParams_->batchConsistency != BATCH_CONSISTENCY) {
-        constexpr uint32_t K_BLOCK_SIZE = 32; // 32: hifloat8 块宽
-        // K 轴最多切 hiddenSize/K_BLOCK_SIZE 段：核数多于此值时裁剪，否则 ceil(hiddenSize/kBaseNum)
-        // 会被 32 对齐截成 0（如 36 核 + H=1024 -> kAlignSize=29 -> 0），只有最后一个核拿到全 K，
-        // 其余核 K 范围为空，结果全错（与 kernel SplitK、SetNormalSplitInfo 的裁剪口径一致）
         uint32_t kBaseNum = std::min(baseParams_->coreGroupNum / mBaseNum, baseParams_->hiddenSize / K_BLOCK_SIZE);
         baseParams_->kBaseNum = kBaseNum;
         uint32_t kAlignSize = Ops::Base::CeilDiv(baseParams_->hiddenSize, kBaseNum);
-        baseParams_->kBaseSize = Ops::Base::FloorAlign(kAlignSize, 32U); // 切k的size需要32对齐(hifloat8)
+        baseParams_->kBaseSize = Ops::Base::FloorAlign(kAlignSize, K_BLOCK_SIZE); // 切k的size需要32对齐(hifloat8)
         baseParams_->mLoopNum = 1;
         uint32_t usedGroupNum = mBaseNum * kBaseNum;
         for (uint32_t i = 0; i < baseParams_->usedCoreNum; i++) {
@@ -368,27 +491,67 @@ ge::graphStatus QuantCompressorTiling::SetFullLoadSplitInfo() const
             }
         }
     }
+    ComputeFullLoadVecParams(*baseParams_, coff_, seqSize);
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus QuantCompressorTiling::SetNormalSplitInfo() const
 {
-    innerSplitParams_->mBaseSize = 256;         // 256:核间切分，M轴基本块大小
-    innerSplitParams_->dBaseSize = 128 / coff_; // 128：核间切分，D轴基本块大小
-    constexpr uint32_t K_BLOCK_SIZE = 32;       // 32B / sizeof(hifloat8)
+    innerSplitParams_->mBaseSize = M_BASE_TARGET; // 核间切分 M 轴基本块大小
+    innerSplitParams_->dBaseSize = 128 / coff_;   // 128：核间切分，D轴基本块大小
     uint32_t dBaseNum = baseParams_->headDim / innerSplitParams_->dBaseSize;
     baseParams_->coreGroupNum = baseParams_->usedCoreNum / dBaseNum;
     uint32_t mBaseNum = Ops::Base::CeilDiv<uint64_t>(baseParams_->tokenSize, innerSplitParams_->mBaseSize);
-    baseParams_->mGroupNum = baseParams_->coreGroupNum;
+    const uint32_t coreGroups = baseParams_->coreGroupNum;
+    const bool largeD =
+        coff_ == COFF_VALUE_2 && baseParams_->headDim > MIN_SPLIT_K_SLICES * innerSplitParams_->dBaseSize;
+    // 大D且 M 轮次很少时，下调每轮 M 基本块以增加 C1/V1 轮次，改善 cube-vec 重叠
+    if (largeD && mBaseNum >= coreGroups && mBaseNum <= TARGET_BATCH_SPLIT_ROUNDS * coreGroups) {
+        innerSplitParams_->mBaseSize = M_BASE_TARGET_LARGE_D;
+        mBaseNum = Ops::Base::CeilDiv<uint64_t>(baseParams_->tokenSize, innerSplitParams_->mBaseSize);
+    }
+    baseParams_->mGroupNum = coreGroups;
     baseParams_->kBaseNum = 1;
     baseParams_->kBaseSize = baseParams_->hiddenSize;
-    if (mBaseNum != 0 && dBaseNum * mBaseNum < baseParams_->usedCoreNum &&
+    baseParams_->kSplitLegacy = 0;
+    const uint32_t maxKSlices = baseParams_->hiddenSize / COMPRESSOR_K_SPLIT_ALIGNMENT;
+    if (mBaseNum != 0U && coreGroups >= MIN_SPLIT_K_SLICES && maxKSlices >= MIN_SPLIT_K_SLICES &&
         baseParams_->batchConsistency != BATCH_CONSISTENCY) {
-        baseParams_->kBaseNum = baseParams_->coreGroupNum / mBaseNum;
-        baseParams_->kBaseNum = std::min(baseParams_->kBaseNum, baseParams_->hiddenSize / K_BLOCK_SIZE);
-        uint32_t kAlignSize = Ops::Base::CeilDiv(baseParams_->hiddenSize, baseParams_->kBaseNum);
-        baseParams_->kBaseSize = Ops::Base::FloorAlign(kAlignSize, 32U); // 切k的size需要32对齐(hifloat8)
-        baseParams_->mGroupNum = mBaseNum;
+        // 切K只在两种场景启用：
+        // 1) M 组数不足以铺满核组：向上取整补足（必须切）；
+        // 2) D 方向核组数不超过 MIN_SPLIT_K_SLICES：D 并行度不足，至少切 2 片再平衡。
+        const bool mustFillCores = mBaseNum < coreGroups;
+        const bool lowDParallelism = baseParams_->headDim <= MIN_SPLIT_K_SLICES * innerSplitParams_->dBaseSize;
+        // D 并行度不足时，只有 M 轮次较少（约两轮）额外切K才划算；
+        // M 轮次多时部分和归约随 M tile 线性增长，反而拖慢。
+        const bool extraKForLowD = lowDParallelism && mBaseNum <= TARGET_BATCH_SPLIT_ROUNDS * coreGroups;
+        if (mustFillCores) {
+            const bool smallToken = baseParams_->tokenSize <= SMALL_TOKEN_K256_MAX;
+            if (lowDParallelism && smallToken && maxKSlices < coreGroups / mBaseNum) {
+                uint32_t kBaseNum = std::min(coreGroups / mBaseNum, maxKSlices);
+                baseParams_->kBaseNum = kBaseNum;
+                baseParams_->mGroupNum = std::min(mBaseNum, coreGroups / kBaseNum);
+                baseParams_->kBaseSize = maxKSlices / kBaseNum * COMPRESSOR_K_SPLIT_ALIGNMENT;
+                baseParams_->kSplitLegacy = 0;
+                return ge::GRAPH_SUCCESS;
+            }
+            uint32_t kOld = coreGroups / mBaseNum;
+            kOld = std::min(kOld, baseParams_->hiddenSize / K_BLOCK_SIZE);
+            kOld = std::max(kOld, 1U);
+            uint32_t kAlignSize = Ops::Base::CeilDiv(baseParams_->hiddenSize, kOld);
+            baseParams_->kBaseNum = kOld;
+            baseParams_->mGroupNum = mBaseNum;
+            baseParams_->kBaseSize = Ops::Base::FloorAlign(kAlignSize, K_BLOCK_SIZE);
+            baseParams_->kSplitLegacy = 1;
+            return ge::GRAPH_SUCCESS;
+        }
+        if (extraKForLowD) {
+            uint32_t kBaseNum = MIN_SPLIT_K_SLICES;
+            kBaseNum = std::min(kBaseNum, maxKSlices);
+            baseParams_->kBaseNum = kBaseNum;
+            baseParams_->mGroupNum = std::min(mBaseNum, coreGroups / kBaseNum);
+            baseParams_->kBaseSize = maxKSlices / kBaseNum * COMPRESSOR_K_SPLIT_ALIGNMENT;
+        }
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -532,7 +695,7 @@ ge::graphStatus QuantCompressorTiling::GenTilingKey() const
     }
 
     context_->tilingKey = GET_TPL_TILING_KEY(layout, dtype, coff_, cacheModeVal, quantModeVal, templateId);
-    OP_LOGI(opName_.c_str(), "dtype:%hhu layout:%hhu coff:%hhu cacheMode:%u quant_mode:%hhu template_id:%hhu", dtype,
+    OP_LOGI(opName_.c_str(), "dtype:%hhu layout:%hhu coff_:%hhu cacheMode:%u quant_mode:%hhu template_id:%hhu", dtype,
             layout, coff_, cacheModeVal, quantModeVal, templateId);
     OP_LOGI(opName_.c_str(), "tilingKey:%llu", context_->tilingKey);
 
@@ -711,7 +874,7 @@ ge::graphStatus QuantCompressorTiling::CheckSingleParaWkv() const
                     opName_.c_str(), WKV_NAME,
                     "dim " + std::to_string(COMPRESSOR_DIM_INDEX_0) + "=" +
                         std::to_string(context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0)),
-                    "headDim (wkv dim0 / coff) should be " + std::to_string(HEAD_DIM[0]) + " or " +
+                    "headDim (wkv dim0 / coff_) should be " + std::to_string(HEAD_DIM[0]) + " or " +
                         std::to_string(HEAD_DIM[1])),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
@@ -988,15 +1151,15 @@ ge::graphStatus QuantCompressorTiling::CheckShapeConsistency() const
         {SEQUSED_NAME, context_->seqUsed.shape, COMPRESSOR_DIM_INDEX_0, baseParams_->batchSize, "batchSize"},
         {START_POS_NAME, context_->startPos.shape, COMPRESSOR_DIM_INDEX_0, baseParams_->batchSize, "batchSize"},
         {X_DESCALE_NAME, context_->xDescale.shape, COMPRESSOR_DIM_INDEX_0, COMPRESSOR_DIM_NUM_1, "1"},
-        {WKV_DESCALE_NAME, context_->wkvDescale.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff*headDim"},
-        {WGATE_DESCALE_NAME, context_->wgateDescale.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff*headDim"},
+        {WKV_DESCALE_NAME, context_->wkvDescale.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff_*headDim"},
+        {WGATE_DESCALE_NAME, context_->wgateDescale.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff_*headDim"},
         {WKV_NAME, context_->wkv.shape, COMPRESSOR_DIM_INDEX_1, baseParams_->hiddenSize, "x hiddenSize"},
         {WGATE_NAME, context_->wgate.shape, COMPRESSOR_DIM_INDEX_1, baseParams_->hiddenSize, "x hiddenSize"},
-        {WKV_NAME, context_->wkv.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff*headDim"},
-        {WGATE_NAME, context_->wgate.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff*headDim"},
+        {WKV_NAME, context_->wkv.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff_*headDim"},
+        {WGATE_NAME, context_->wgate.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff_*headDim"},
         {STATE_CACHE_NAME, context_->stateCache.shape, COMPRESSOR_DIM_INDEX_2,
-         static_cast<uint64_t>(STATE_CACHE_NUM) * coffD, "2*coff*headDim"},
-        {APE_NAME, context_->ape.shape, COMPRESSOR_DIM_INDEX_1, coffD, "coff*headDim"},
+         static_cast<uint64_t>(STATE_CACHE_NUM) * coffD, "2*coff_*headDim"},
+        {APE_NAME, context_->ape.shape, COMPRESSOR_DIM_INDEX_1, coffD, "coff_*headDim"},
         {APE_NAME, context_->ape.shape, COMPRESSOR_DIM_INDEX_0, static_cast<uint64_t>(baseParams_->cmpRatio),
          CMP_RATIO_NAME},
     };
@@ -1046,7 +1209,7 @@ ge::graphStatus QuantCompressorTiling::CheckShapeConsistency() const
     OP_CHECK_IF(context_->stateCacheStrideDim0 < minStateCacheStrideDim0,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                     opName_.c_str(), STATE_CACHE_STRIDE_DIM0_NAME, std::to_string(context_->stateCacheStrideDim0),
-                    std::string(STATE_CACHE_STRIDE_DIM0_NAME) + " should not be less than blockSize*2*coff*headDim: " +
+                    std::string(STATE_CACHE_STRIDE_DIM0_NAME) + " should not be less than blockSize*2*coff_*headDim: " +
                         std::to_string(minStateCacheStrideDim0)),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
