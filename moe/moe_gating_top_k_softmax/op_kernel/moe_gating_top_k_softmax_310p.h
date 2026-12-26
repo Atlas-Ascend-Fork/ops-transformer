@@ -28,7 +28,7 @@ const constexpr uint32_t BLOCK_BYTES = 32;
 template <typename T1, typename T2> // T1 T1 : gating, y (half float16)  // T2 : expertIdx (int32)
 class MoeGatingTopKSoftmax310P {
 public:
-    __aicore__ inline MoeGatingTopKSoftmax310P<T1, T1, T2>(){};
+    __aicore__ inline MoeGatingTopKSoftmax310P() {}
 
     __aicore__ inline int32_t GetBlock()
     {
@@ -56,15 +56,15 @@ public:
         gmRowIdx_.SetGlobalBuffer((__gm__ T2*)rowIdx + GetBlock() * gmExpertIdxOffset_, gmExpertIdxOffset_);
 
         gmSync_.SetGlobalBuffer((__gm__ int32_t*)workspace, WorkspaceSize);
+        const int64_t yRegionBytes = static_cast<int64_t>(numRow_) * kAlign_ * sizeof(T1);
+        const int64_t eRegionBytes = static_cast<int64_t>(numRow_) * kAlign_ * sizeof(T2);
         gmYTmp_.SetGlobalBuffer((__gm__ T1*)workspace + WorkspaceSize / sizeof(T1) + GetBlock() * oneCoreRow_ * kAlign_,
                                 rowWork_ * kAlign_);
-        gmExpertTmp_.SetGlobalBuffer((__gm__ T2*)workspace + WorkspaceSize / sizeof(T2) +
-                                         numRow_ * kAlign_ * sizeof(T1) / sizeof(T2) +
-                                         GetBlock() * oneCoreRow_ * kAlign_,
-                                     rowWork_ * kAlign_);
-        gmRowTmp_.SetGlobalBuffer((__gm__ T2*)workspace + WorkspaceSize / sizeof(T2) +
-                                      numRow_ * kAlign_ * sizeof(T1) / sizeof(T2) + GetBlock() * oneCoreRow_ * kAlign_ +
-                                      rowWork_ * kAlign_,
+        gmExpertTmp_.SetGlobalBuffer(
+            (__gm__ T2*)workspace + (WorkspaceSize + yRegionBytes) / sizeof(T2) + GetBlock() * oneCoreRow_ * kAlign_,
+            rowWork_ * kAlign_);
+        gmRowTmp_.SetGlobalBuffer((__gm__ T2*)workspace + (WorkspaceSize + yRegionBytes + eRegionBytes) / sizeof(T2) +
+                                      GetBlock() * oneCoreRow_ * kAlign_,
                                   rowWork_ * kAlign_);
         offset0 = 0;                                            // input x
         offset1 = offset0 + oneCoreRow_ * numCol_ * sizeof(T1); // output Y
@@ -76,12 +76,12 @@ public:
 
         pipe->InitBuffer(bufUb_, MAX_UB_SIZE - WorkspaceSize);
         pipe->InitBuffer(syncIn, WorkspaceSize);
-        xLT = bufUb_.GetWithOffset<T1>(1, offset0);
-        yLT = bufUb_.GetWithOffset<T1>(1, offset1);
-        expertIdxLT = bufUb_.GetWithOffset<T2>(1, offset2);
-        rowIdxLT = bufUb_.GetWithOffset<T2>(1, offset5);
-        yTmpLT = bufUb_.GetWithOffset<T1>(1, offset3);
-        tmpLT = bufUb_.GetWithOffset<T1>(1, offset4);
+        xLT = bufUb_.GetWithOffset<T1>(oneCoreRow_ * numCol_, offset0);
+        yLT = bufUb_.GetWithOffset<T1>(oneCoreRow_ * kAlign_, offset1);
+        expertIdxLT = bufUb_.GetWithOffset<T2>(oneCoreRow_ * kAlign_, offset2);
+        rowIdxLT = bufUb_.GetWithOffset<T2>(oneCoreRow_ * kAlign_, offset5);
+        yTmpLT = bufUb_.GetWithOffset<T1>(oneCoreRow_ * numCol_, offset3);
+        tmpLT = bufUb_.GetWithOffset<T1>((MAX_UB_SIZE - WorkspaceSize - offset4) / sizeof(T1), offset4);
         syncLT = syncIn.Get<int32_t>();
     }
 
@@ -158,7 +158,7 @@ public:
         AscendC::PipeBarrier<PIPE_V>();
         // Init TopK
         AscendC::LocalTensor<T2> srcIndexLocal = tmpLT.template ReinterpretCast<T2>();
-        AscendC::LocalTensor<bool> finishedLocal;
+        AscendC::LocalTensor<bool> finishedLocal = tmpLT.template ReinterpretCast<bool>();
         AscendC::LocalTensor<uint8_t> tmpUint8LT = srcIndexLocal[numCol_].template ReinterpretCast<uint8_t>();
         AscendC::ArithProgression<T2>(srcIndexLocal, static_cast<T2>(0), static_cast<T2>(1), numCol_);
         AscendC::PipeBarrier<PIPE_V>();

@@ -243,8 +243,7 @@ ge::graphStatus MoeGatingTopKSoftmax310PTiling::PostTiling()
                                   AscendC::TopKMode::TOPK_NORMAL, true, dataTypeSize, maxsize, minsize);
     tilingData.set_TailTmpMinsize(minsize);
     const int64_t kAlign = tilingData.get_kAlign();
-    const int64_t activateCore = tilingData.get_activateCore();
-    size_t userWorkspaceSize = 1024 + kAlign * row * activateCore * (sizeof(int16_t) + sizeof(int32_t));
+    size_t userWorkspaceSize = 1024 + kAlign * row * (sizeof(int16_t) + 2 * sizeof(int32_t));
     tilingData.SaveToBuffer(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity());
     context_->GetRawTilingData()->SetDataSize(tilingData.GetDataSize());
     size_t systemWorkspaceSize = static_cast<size_t>(ascendcPlatform.GetLibApiWorkSpaceSize());

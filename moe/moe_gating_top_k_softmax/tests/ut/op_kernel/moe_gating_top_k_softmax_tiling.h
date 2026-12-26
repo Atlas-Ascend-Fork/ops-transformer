@@ -61,6 +61,45 @@ inline void InitTilingData(uint8_t* tiling, MoeGatingTopKSoftmaxEKFullLoadTiling
 }
 #endif
 
+#pragma pack(1)
+
+struct MoeGatingTopKSoftmax310PTilingData {
+    uint32_t tilingKey;
+    int32_t row;
+    int32_t col;
+    int32_t k;
+    int32_t kAlign;
+    int32_t blockNum;
+    int32_t workspaceSize;
+    int32_t hasFinished;
+    int32_t oneCoreRow;
+    int32_t activateCore;
+    int32_t tailRow;
+    int32_t FormerTmpMinsize;
+    int32_t TailTmpMinsize;
+    SoftMaxTiling FormerSoftmaxTilingData;
+    SoftMaxTiling TailSoftmaxTilingData;
+    TopkTiling FormerTopkTilingData;
+    TopkTiling TailTopkTilingData;
+};
+
+#pragma pack()
+
+#ifdef __NPU_TILING__
+inline[aicore] void InitTilingData(const __gm__ uint8_t* tiling, MoeGatingTopKSoftmax310PTilingData* const_data)
+{
+    const __gm__ uint32_t* src = (const __gm__ uint32_t*)tiling;
+    uint32_t* dst = (uint32_t*)const_data;
+    for (auto i = 0; i < sizeof(MoeGatingTopKSoftmax310PTilingData) / 4; i++)
+        *(dst + i) = *(src + i);
+}
+#else
+inline void InitTilingData(uint8_t* tiling, MoeGatingTopKSoftmax310PTilingData* const_data)
+{
+    memcpy(const_data, tiling, sizeof(MoeGatingTopKSoftmax310PTilingData));
+}
+#endif
+
 // #define CONVERT_TILING_DATA(tilingStruct, tilingDataPointer, tilingPointer) \
 //   __ubuf__ tilingStruct* tilingDataPointer =                                \
 //       reinterpret_cast<__ubuf__ tilingStruct*>((__ubuf__ uint8_t*)(tilingPointer));

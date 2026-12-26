@@ -28,7 +28,9 @@ extern "C" __global__ __aicore__ void moe_gating_top_k_softmax(GM_ADDR x, GM_ADD
     if (TILING_KEY_IS(MOE_GATING_SOFTMAX_310P_FLOAT16_OPTIONAL_FINISHED)) {
         do {
             GET_TILING_DATA_WITH_STRUCT(MoeGatingTopKSoftmax310PTilingData, tiling_data_in, tiling);
-            for (int count = 0; count < tiling_data_in.activateCore; count++) {
+            for (int32_t count = static_cast<int32_t>(AscendC::GetBlockIdx());
+                 count < static_cast<int32_t>(tiling_data_in.activateCore);
+                 count += static_cast<int32_t>(tiling_data_in.blockNum)) {
                 AscendC::TPipe pipe;
                 MoeGatingTopKSoftmax::MoeGatingTopKSoftmax310P<half, int32_t> kernel;
                 kernel.Init(x, y, expertIdx, rowIdx, workspace, tiling_data_in, &pipe, count);
