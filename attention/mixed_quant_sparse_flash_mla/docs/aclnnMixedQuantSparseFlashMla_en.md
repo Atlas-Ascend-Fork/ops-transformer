@@ -488,7 +488,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
       <td>-</td>
     </tr>
     <tr>
-      <td>layoutQOptional (char*)</td>
+      <td>layoutQOptional (const char*)</td>
       <td>Input</td>
       <td>Specifies the data layout format of input q.</td>
       <td>Supports "BSND" and "TND".</td>
@@ -498,7 +498,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
       <td>-</td>
     </tr>
     <tr>
-      <td>layoutKvOptional (char*)</td>
+      <td>layoutKvOptional (const char*)</td>
       <td>Input</td>
       <td>Identifies the data layout format of inputs oriKvOptional and cmpKvOptional.</td>
       <td>Supports "PA_BBND", "BSND", and "TND".</td>
