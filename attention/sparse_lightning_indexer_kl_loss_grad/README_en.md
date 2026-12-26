@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|     √     |
 |<term>Ascend 950PR&950DT products</term>|     √     |
 |<term>Atlas A3 products</term>|    √     |
 |<term>Atlas A2 products</term>|    √     |
@@ -344,15 +345,19 @@ English | [简体中文](./README.md)
   - Parameter B support:
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: B supports 1~256.
     - <term>Ascend 950PR&950DT products</term>: B>0.
+    - <term>Ascend 960DT products</term>: B>0.
   - Parameter S1, S2 support:
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: S1 supports 1~8K, and S2 supports 1~512K.
     - <term>Ascend 950PR&950DT products</term>: S1>0 and S2>0.
+    - <term>Ascend 960DT products</term>: S1>0 and S2>0.
   - Parameter N1 support:
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: N1 supports 8, 16, 32, 64.
     - <term>Ascend 950PR&950DT products</term>: N1 supports 1~128.
+    - <term>Ascend 960DT products</term>: N1 supports 1~128.
   - Parameter K support:
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: K supports 1~8192.
     - <term>Ascend 950PR&950DT products</term>: K supports 0~2048.
+    - <term>Ascend 960DT products</term>: K supports 0~2048.
 
 - Typical values
     <table style="undefined;table-layout: fixed; width: 900px"><colgroup>

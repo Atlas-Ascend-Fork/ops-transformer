@@ -4,32 +4,38 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
 Computes the backward output of attention during training, that is, the backward computation of [aclnnFlashAttentionScoreV3](../../flash_attention_score/docs/aclnnFlashAttentionScoreV3_en.md). **Compared with the [aclnnFlashAttentionScoreGradV2](./aclnnFlashAttentionScoreGradV2_en.md) API, this API adds the sinkInOptional parameter and the dsinkOut output**:
 
-  <!-- npu="950" id7 -->
+  <!-- npu="960" id8 -->
+  - <term>Ascend 960DT products</term>: The sinkInOptional parameter and dsinkOut output are not supported.
+  <!-- end id8 -->
+  <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT products</term>: The sinkInOptional parameter and dsinkOut output are not supported.
-  <!-- end id7 -->
+  <!-- end id9 -->
   - When pseType=1, the implementation is the same as [aclnnFlashAttentionScoreGrad](./aclnnFlashAttentionScoreGrad_en.md).
   - When pseType is set to other values, mul is performed first, followed by add.
 

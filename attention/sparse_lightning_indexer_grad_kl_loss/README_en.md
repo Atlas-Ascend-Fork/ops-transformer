@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|     √     |
 |<term>Ascend 950PR&950DT products</term>|     √     |
 |<term>Atlas A3 products</term>|    √     |
 |<term>Atlas A2 products</term>|    √     |
@@ -191,7 +192,7 @@ English | [简体中文](./README.md)
     <tr>
         <td>sinks</td>
         <td>Optional input</td>
-        <td>Additional softmax term used to correct the normalization factor of the target distribution (p). It is supported only on Ascend 950 and received only by the aclnnSparseLightningIndexerGradKLLossV2 API. It must be 1-dimensional with a length equal to the N dimension of query.</td>
+        <td>Additional softmax term used to correct the normalization factor of the target distribution (p). It is supported only on Ascend 950 / Ascend 960DT and received only by the aclnnSparseLightningIndexerGradKLLossV2 API. It must be 1-dimensional with a length equal to the N dimension of query.</td>
         <td>FLOAT32</td>
         <td>ND</td>
     </tr>
@@ -376,8 +377,10 @@ English | [简体中文](./README.md)
         </tbody>
     </table>
 
+    <term>Ascend 960DT products</term>: N1 supports only 32, 48, 64, and 128, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed, and pairing with other values is prohibited.
     <term>Ascend 950PR&950DT products</term>: N1 supports only 32, 48, 64, and 128, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed, and pairing with other values is prohibited.
 
+    <term>Ascend 960DT products</term>: B, S1, and S2 all support generalization.
     <term>Ascend 950PR&950DT products</term>: B, S1, and S2 all support generalization.
 
 ## Calling Description

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                      | Supported or Not |
 | :----------------------------------------------------------- | :------: |
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -159,6 +160,7 @@ English | [简体中文](./README.md)
   </table>
 
   <ul>
+    <li><term>Ascend 960DT products</term>: topk supports only [1, 2048].</li>
     <li><term>Ascend 950PR&950DT products</term>: topk supports only [1, 2048].</li>
     <li><term>Atlas A3 products</term>: seqused_q, seqused_k, and cmp_residual_k are supported; num_heads_q supports only 8/16/32/64; topk supports only 512/1024/2048/4096/8192.</li>
     <li><term>Atlas A2 products</term>: seqused_q, seqused_k, and cmp_residual_k are supported; num_heads_q supports only 8/16/32/64; topk supports only 512/1024/2048/4096/8192.</li>
@@ -175,6 +177,17 @@ English | [简体中文](./README.md)
 - cmp_residual_k must satisfy cmp_residual_k[i] < cmp_ratio.
 - For details about the mask modes indicated by mask_mode, see [sparse_mode Parameter Description](../../docs/en/context/sparse_mode_introduction.md).
 - Constraints for Ascend 950PR&950DT products:
+  - layout_q=BSND scenario
+    - max_seqlen_q must be passed the value of S1.
+  - layout_q=TND scenario
+    - cu_seqlens_q must be passed.
+  - Batch value rules
+    - When layout_q is BSND, the batch is derived preferentially from the shape of seqused_q; if seqused_q is not passed, the number of batches is obtained from batch_size.
+    - When layout_q is TND, the batch is derived preferentially from the shape of seqused_q; if seqused_q is not passed, the batch is derived from the shape of cu_seqlens_q.
+  - q Seqlen value rules
+    - When layout_q is BSND, the seqlen is obtained preferentially from the elements in seqused_q; if seqused_q is not passed, the seqlen is obtained from max_seqlen_q.
+    - When layout_q is TND, the seqlen is obtained preferentially from the elements in seqused_q; if seqused_q is not passed, the seqlen is obtained from the elements in cu_seqlens_q.
+- Constraints for Ascend 960DT products:
   - layout_q=BSND scenario
     - max_seqlen_q must be passed the value of S1.
   - layout_q=TND scenario

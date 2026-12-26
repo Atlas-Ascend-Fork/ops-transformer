@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 training products</term>|      √     |
 |<term>Atlas A3 inference products</term>|      ×     |
@@ -218,6 +219,7 @@ Atlas A3 training products support [aclnnFlashAttentionScoreGrad](./docs/aclnnFl
       - Atlas A2 training products: The value range is 1\~512.
       - Atlas A3 training products: The value range is 1\~512.
       - Ascend 950PR&950DT products: The value range is 1\~768.
+      - Ascend 960DT products: The value range is 1\~768.
 - The value range of keepProb is (0, 1].
 - In some scenarios, an excessive amount of computation may cause operator execution to time out (with an aicore error, where errorStr is: timeout or trap error). In this case, axis splitting is recommended. Note: The amount of computation is affected by parameters such as B, S, N, and D; the larger the values, the greater the amount of computation.
 - When pseType is 2 or 3, only Sq equal to Skv is supported currently.

@@ -4,6 +4,7 @@
 
 |产品      | 是否支持 |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT系列产品</term>|     √     |
 |<term>Ascend 950PR&950DT系列产品</term>|     √     |
 |<term>Atlas A3系列产品</term>|    √     |
 |<term>Atlas A2系列产品</term>|    √     |
@@ -342,15 +343,19 @@
   - 参数B的支持情况:
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：B支持1~256。
     - <term>Ascend 950PR&950DT系列产品</term>：B>0。
+    - <term>Ascend 960DT系列产品</term>：B>0。
   - 参数S1、S2的支持情况:
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：S1支持1~8K，S2支持1~512K。
     - <term>Ascend 950PR&950DT系列产品</term>：S1>0，S2>0。
+    - <term>Ascend 960DT系列产品</term>：S1>0，S2>0。
   - 参数N1的支持情况:
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：N1支持8、16、32、64。
     - <term>Ascend 950PR&950DT系列产品</term>：N1支持1~128。
+    - <term>Ascend 960DT系列产品</term>：N1支持1~128。
   - 参数K的支持情况:
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：K支持1~8192。
     - <term>Ascend 950PR&950DT系列产品</term>：K支持0~2048。
+    - <term>Ascend 960DT系列产品</term>：K支持0~2048。
 
 - 典型值
     <table style="undefined;table-layout: fixed; width: 900px"><colgroup>

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -267,6 +268,7 @@ English | [简体中文](./README.md)
   - N1:
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 1 to 128.
     - <term>Ascend 950PR&950DT products</term> support 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, and 128.
+    - <term>Ascend 960DT products</term> support 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, and 128.
   - N2: only 1 is supported.
   - D: only 512 is supported.
   - Drope: only 64 is supported.

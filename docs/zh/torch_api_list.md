@@ -56,7 +56,7 @@
 |[dense_lightning_indexer_softmax_lse_metadata](../../attention/dense_lightning_indexer_softmax_lse_v2/docs/torchapi_dense_lightning_indexer_softmax_lse.md)| dense_lightning_indexer_softmax_lse接口的前置接口，用于计算dense_lightning_indexer_softmax_lse的负载均衡。|-|默认支持确定性计算|-|
 |[ffn_worker_batching](../../ffn/ffn_worker_batching/docs/torchapi_ffn_worker_batching.md)|按专家聚合并重排Attention发送的token，支持NORM和同步/异步RECV。|-|固定输入及就绪快照下确定性计算；异步快照由生产者时序决定。|固定输入及就绪快照下确定性计算；异步快照由生产者时序决定。|
 |[flash_attn](../../attention/flash_attn/docs/torchapi_flash_attn.md)| 调用`FlashAttn`算子完成非量化注意力计算，训练推理归一化。需与`flash_attn_metadata`配套使用。 | - | 默认支持确定性计算  |-|
-|[flash_attn_grad](../../attention/flash_attn_grad/docs/torchapi_flash_attn_grad.md)| 调用`FlashAttnGrad`算子计算Flash Attention的反向梯度，根据前向`softmax_lse`、`attn_out`和上游梯度`dout`计算`dq`、`dk`、`dv`。需与`flash_attn_metadata`（is_grad_enabled=True）配套使用。 | - | 默认支持确定性计算  |-|
+|[flash_attn_grad](../../attention/flash_attn_grad/docs/torchapi_flash_attn_grad.md)| 调用`FlashAttnGrad`算子计算Flash Attention的反向梯度，根据前向`softmax_lse`、`attn_out`和上游梯度`dout`计算`dq`、`dk`、`dv`。需与`flash_attn_metadata`（is_grad_enabled=True）配套使用。 | - | 默认支持确定性计算  |默认支持确定性计算|
 |[ffn_to_attention](../../mc2/ffn_to_attention_v2/docs/torchapi_ffn_to_attention.md)| 一个通信域内的FFN节点对Attention节点发送数据并写状态位，以检测通信链路是否正常。 | - | 默认支持确定性计算  |-|
 |[flash_kda](../../attention/flash_kda/docs/torchapi_flash_kda.md)|计算Kimi Delta Attention（KDA）前向输出及可选状态；先通过`flash_kda_metadata`生成调度信息，再调用`flash_kda`，支持自动求导。|-|默认支持确定性计算|-|
 |[flash_kda_grad](../../attention/flash_kda_grad/docs/torchapi_flash_kda_grad.md)|计算Kimi Delta Attention（KDA）的训练反向，支持保存缓存与重算；先通过`flash_kda_grad_metadata`生成反向调度信息，再调用`flash_kda_grad`。|-|默认支持反向确定性计算；端到端训练还受前向确定性约束。|-|

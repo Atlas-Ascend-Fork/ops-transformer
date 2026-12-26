@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+|<term>Ascend 960DT系列产品</term>|      √     |
 |<term>Ascend 950PR&950DT系列产品</term>|      √     |
 |<term>Atlas A3系列产品</term>|      √     |
 |<term>Atlas A2系列产品</term>|      √     |
@@ -157,6 +158,7 @@
   </table>
 
   <ul>
+    <li><term>Ascend 960DT系列产品</term> ：topk仅支持[1, 2048]。</li>
     <li><term>Ascend 950PR&950DT系列产品</term> ：topk仅支持[1, 2048]。</li>
     <li><term>Atlas A3系列产品</term> ：支持seqused_q、seqused_k、cmp_residual_k，num_heads_q仅支持8/16/32/64，topk仅支持512/1024/2048/4096/8192。</li>
     <li><term>Atlas A2系列产品</term> ：支持seqused_q、seqused_k、cmp_residual_k，num_heads_q仅支持8/16/32/64，topk仅支持512/1024/2048/4096/8192。</li>
@@ -173,6 +175,17 @@
 - 参数cmp_residual_k需满足cmp_residual_k[i] < cmp_ratio。
 - mask_mode所表示的mask模式的详细介绍见[sparse_mode参数说明](../../docs/zh/context/sparse_mode_introduction.md)。
 - Ascend 950PR&950DT系列产品约束：
+  - layout_q=BSND场景
+    - max_seqlen_q必须传入S1的值。
+  - layout_q=TND场景
+    - cu_seqlens_q必须传入。
+  - Batch取值规则
+    - layout_q为BSND时，优先通过seqused_q的shape推导batch，seqused_q未传入则通过batch_size获取batch数。
+    - layout_q为TND时，优先通过seqused_q的shape推导batch，seqused_q未传入则通过cu_seqlens_q的shape推导batch。
+  - q Seqlen取值规则
+    - layout_q为BSND时，优先通过seqused_q中的元素获取seqlen，seqused_q未传入则通过max_seqlen_q获取seqlen。
+    - layout_q为TND时，优先通过seqused_q中的元素获取seqlen，seqused_q未传入则通过cu_seqlens_q中的元素获取seqlen。
+- Ascend 960DT系列产品约束：
   - layout_q=BSND场景
     - max_seqlen_q必须传入S1的值。
   - layout_q=TND场景

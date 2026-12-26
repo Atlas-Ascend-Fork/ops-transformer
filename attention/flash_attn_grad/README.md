@@ -4,6 +4,7 @@
 
 | 产品 | 是否支持 |
 | :----------------------------------------- | ------ |
+| <term>Ascend 960DT系列产品</term> | √ |
 | <term>Ascend 950PR&950DT系列产品</term> | √ |
 | <term>Atlas A3系列产品</term> | × |
 | <term>Atlas A2系列产品</term> | × |
@@ -92,7 +93,8 @@ rm -rf ./build ./build_out
 rm -rf ${CANN_DIR}/vendors
 
 # 编译（flash_attn_grad与flash_attn_metadata需同时编译，metadata生成反向分核信息）
-bash build.sh --pkg --soc=ascend950 --ops=flash_attn_grad,flash_attn_metadata
+Ascend 950PR&950DT系列产品: bash build.sh --pkg --soc=ascend950 --ops=flash_attn_grad,flash_attn_metadata
+Ascend 960DT系列产品: bash build.sh --pkg --soc=ascend960dt --ops=flash_attn_grad,flash_attn_metadata
 
 # 安装
 cd build_out
@@ -106,6 +108,10 @@ cd build_out
 
   ```bash
   bash build.sh --pkg --soc=ascend950 --ops=flash_attn_grad,flash_attn_metadata -j16
+  ```
+
+  ```bash
+  bash build.sh --pkg --soc=ascend960dt --ops=flash_attn_grad,flash_attn_metadata -j16
   ```
 
 ### 2. torch扩展包构建与安装
@@ -147,10 +153,12 @@ from cann_ops_transformer.ops import flash_attn_grad
 
 | 文件 | 说明 |
 |------|------|
-| `op_kernel/arch35/flash_attn_grad.py` | pypto-pro kernel实现（BN2GS1S2模板） |
+| `op_kernel/arch35/flash_attn_grad.py` | Ascend 950PR&950DT系列产品 pypto-pro kernel实现（BN2GS1S2模板） |
+| `op_kernel/arch92/flash_attn_grad.py` | Ascend 960DT系列产品 pypto-pro kernel实现（BN2GS1S2模板） |
 | `op_host/flash_attn_grad_tiling.cpp` | tiling实现（tilingkey编码、workspace布局） |
 | `op_host/flash_attn_grad_def.cpp` | 算子定义（op_proto/输入输出/属性） |
 | `op_host/flash_attn_grad_infershape.cpp` | shape/dtype推导 |
-| `op_host/config/ascend950/flash_attn_grad_binary.json` | 二进制算子配置 |
+| `op_host/config/ascend950/flash_attn_grad_binary.json` | Ascend 950PR&950DT 二进制算子配置 |
+| `op_host/config/ascend960dt/flash_attn_grad_binary.json` | Ascend 960DT 二进制算子配置 |
 | `torch_extension/flash_attn_grad.py` | PyTorch算子schema与python绑定 |
 | `torch_extension/csrc/flash_attn_grad.cpp` | PyTorch C++扩展 |

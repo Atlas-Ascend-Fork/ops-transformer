@@ -134,7 +134,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
             <td>(B,S1,N1,D)、(T1,N1,D)<br>
-            B：支持泛化；S1：支持泛化；N1：支持1~128；D：A2/A3支持256或512，A5仅支持512；T1：各batch的Query序列长度之和
+            B：支持泛化；S1：支持泛化；N1：支持1~128；D：Atlas A2系列产品和Atlas A3系列产品支持256或512，Ascend 950PR&950DT系列产品和Ascend 960DT系列产品仅支持512；T1：各batch的Query序列长度之和
             </td>
             <td>√</td>
         </tr>
@@ -148,7 +148,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
             <td>(B,S2,N2,D)、(T2,N2,D)<br>
-            B：与q的B保持一致；S2：支持泛化；N2：1；D：A2/A3支持256或512，A5仅支持512；T2：各batch的Key序列长度之和
+            B：与q的B保持一致；S2：支持泛化；N2：1；D：Atlas A2系列产品和Atlas A3系列产品支持256或512，Ascend 950PR&950DT系列产品和Ascend 960DT系列产品仅支持512；T2：各batch的Key序列长度之和
             </td>
             <td>√</td>
         </tr>
@@ -512,8 +512,8 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
         </tr>
         <tr>
             <td>D</td>
-            <td>A2/A3：256、512；A5：512</td>
-            <td>D=256仅由A2/A3原生实现支持。</td>
+            <td>Atlas A2系列产品、Atlas A3系列产品：256、512；<br>Ascend 950PR&950DT系列产品、Ascend 960DT系列产品：512</td>
+            <td>D=256仅由Atlas A2系列产品和Atlas A3系列产品原生实现支持。</td>
         </tr>
         <tr>
             <td>layout</td>

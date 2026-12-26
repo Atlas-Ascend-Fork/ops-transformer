@@ -4,6 +4,7 @@
 
 |产品      | 是否支持 |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT系列产品</term>|     √     |
 |<term>Ascend 950PR&950DT系列产品</term>|     √     |
 |<term>Atlas A3系列产品</term>|    √     |
 |<term>Atlas A2系列产品</term>|    √     |
@@ -189,7 +190,7 @@
     <tr>
         <td>sinks</td>
         <td>可选输入</td>
-        <td>用于修正target distribution（p）归一化因子的附加softmax项，仅Ascend 950支持，仅aclnnSparseLightningIndexerGradKLLossV2接口接收，需为1维且长度等于query的N维度。</td>
+        <td>用于修正target distribution（p）归一化因子的附加softmax项，Ascend 950 / Ascend 960DT支持，仅aclnnSparseLightningIndexerGradKLLossV2接口接收，需为1维且长度等于query的N维度。</td>
         <td>FLOAT32</td>
         <td>ND</td>
     </tr>
@@ -374,8 +375,10 @@
         </tbody>
     </table>
 
+    <term>Ascend 960DT系列产品</term>：N1仅支持32、48、64、128，Nidx1额外支持24，二者仅允许(48,24)组合，禁止其余数值配对。
     <term>Ascend 950PR&950DT系列产品</term>：N1仅支持32、48、64、128，Nidx1额外支持24，二者仅允许(48,24)组合，禁止其余数值配对。
 
+    <term>Ascend 960DT系列产品</term>：B、S1、S2均支持泛化。
     <term>Ascend 950PR&950DT系列产品</term>：B、S1、S2均支持泛化。
 
 ## 调用说明

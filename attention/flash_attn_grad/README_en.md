@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Supported |
 | :----------------------------------------- | ------ |
+| <term>Ascend 960DT products</term> | √ |
 | <term>Ascend 950PR&950DT products</term> | √ |
 | <term>Atlas A3 products</term> | × |
 | <term>Atlas A2 products</term> | × |
@@ -98,7 +99,8 @@ rm -rf ./build ./build_out
 rm -rf ${CANN_DIR}/vendors
 
 # Compile (flash_attn_grad and flash_attn_metadata must be compiled together; metadata generates backward kernel-splitting information)
-bash build.sh --pkg --soc=ascend950 --ops=flash_attn_grad,flash_attn_metadata
+Ascend 950PR&950DT products: bash build.sh --pkg --soc=ascend950 --ops=flash_attn_grad,flash_attn_metadata
+Ascend 960DT products: bash build.sh --pkg --soc=ascend960dt --ops=flash_attn_grad,flash_attn_metadata
 
 # Install
 cd build_out
@@ -112,6 +114,10 @@ Compilation artifact: `build_out/cann-ops-transformer-custom_linux-x86_64.run`
 
   ```bash
   bash build.sh --pkg --soc=ascend950 --ops=flash_attn_grad,flash_attn_metadata -j16
+  ```
+
+  ```bash
+  bash build.sh --pkg --soc=ascend960dt --ops=flash_attn_grad,flash_attn_metadata -j16
   ```
 
 ### 2. Building and Installing the torch Extension Package
@@ -153,10 +159,12 @@ from cann_ops_transformer.ops import flash_attn_grad
 
 | File | Description |
 |------|------|
-| `op_kernel/flash_attn_grad.py` | pypto-pro kernel implementation (BN2GS1S2 template) |
+| `op_kernel/arch35/flash_attn_grad.py` | Ascend 950PR&950DT products pypto-pro kernel implementation (BN2GS1S2 template) |
+| `op_kernel/arch92/flash_attn_grad.py` | Ascend 960DT products pypto-pro kernel implementation (BN2GS1S2 template) |
 | `op_host/flash_attn_grad_tiling.cpp` | Tiling implementation (tilingkey encoding and workspace layout) |
 | `op_host/flash_attn_grad_def.cpp` | Operator definition (op_proto/inputs/outputs/attributes) |
 | `op_host/flash_attn_grad_infershape.cpp` | Shape/dtype inference |
-| `op_host/config/ascend950/flash_attn_grad_binary.json` | Binary operator configuration |
+| `op_host/config/ascend950/flash_attn_grad_binary.json` | Ascend 950PR&950DT Binary operator configuration |
+| `op_host/config/ascend960dt/flash_attn_grad_binary.json` | Ascend 960DT Binary operator configuration |
 | `torch_extension/flash_attn_grad.py` | PyTorch operator schema and Python binding |
 | `torch_extension/csrc/flash_attn_grad.cpp` | PyTorch C++ extension |
