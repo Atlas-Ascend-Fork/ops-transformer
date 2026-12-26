@@ -79,7 +79,7 @@ and the corresponding optional tensor slots in the output remain None. The TND p
 ### Original Table Sample Before Conversion
 
 | Testcase_Prefix | B | S1 | S2 | N1 | N2 | D | K | layout_query | layout_kv | q_type | kv_type | scale_value | actual_seq_q | actual_seq_kv | block_size | rope_head_dim | sparse_block_size | sparse_mode | attention_mode | key_quant_mode | value_quant_mode | tile_size | quant_scale_repo_mode |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | qsfa_decode_example | 1 | 1 | 4096 | 64 | 1 | 512 | 2048 | TND | PA_BSND | bfloat16 | hifloat8 | 0.041666666666666664 | [1] | [4096] | 128 | 64 | 1 | 3 | 2 | 2 | 2 | 128 | 1 |
 
 ## Output and Append Contract
