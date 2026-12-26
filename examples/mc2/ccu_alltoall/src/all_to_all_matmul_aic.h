@@ -69,22 +69,6 @@ __aicore__ inline void WaitCcuCommDone(uint64_t eventVa)
 #include "kernel_operator_intf.h"
 #endif
 
-// CANN>=20261028 bisheng -xasc 的 host pass 不再定义 __CCE_AICORE__，而 apace
-// op_state_dump.h 的 Mc2Kernel 命名空间仅在设备 pass 展开；共享 qbmm 内核头的
-// Mc2Kernel::OpStateDump 形参/按值成员在 host pass 仍需完整类型可解析。此处提供
-// 仅 host pass 生效的空壳（host 代码不触碰其成员，布局无需与设备侧一致）；
-// 设备 pass 走 apace 真类，DFX 功能本体不受影响。apace 侧零改动。
-#ifndef __CCE_AICORE__
-namespace Mc2Kernel {
-class OpStateDump {
-public:
-    OpStateDump() = default;
-    void Init(void*, const void*, uint32_t) {}
-    void DoDump(uint8_t, uint8_t = 0, uint8_t = 0, uint8_t = 0, uint8_t = 1, uint8_t = 1) {}
-};
-} // namespace Mc2Kernel
-#endif
-
 #include "apace/kernel/matmul/quant_batch_matmul/all_to_all_qbmm_mx_kernel.h"
 #include "apace/utils/op_state_dump.h"
 #include "ccu_all_to_all_tiling_data.h"
@@ -96,14 +80,18 @@ public:
 
 namespace Apace {
 
-// 等待 data 轮 tileIdx done（eventVa[tileIdx+1]；轮 0 已含 tile0 所需的 scale 全量）
-struct CcuCommWaitPolicy {
+// 等待 data 轮 slotIdx done（eventVa[slotIdx+1]；轮 0 已含 tile0 所需的 scale 全量）。
+// CCU 采用固定 tile 槽位，不做窗口复用，Release 保持空实现。
+struct CcuBufferSync {
     const CcuMappedAddrs* mappedAddrs_{nullptr};
+    uint32_t slotNum{0};
 
-    __aicore__ inline void WaitTile(uint32_t tileIdx)
+    __aicore__ inline void Acquire(uint32_t slotIdx)
     {
-        WaitCcuCommDone(mappedAddrs_->eventVa[tileIdx + 1]);
+        WaitCcuCommDone(mappedAddrs_->eventVa[slotIdx + 1]);
     }
+
+    __aicore__ inline void Release(uint32_t) {}
 };
 
 // CCU 直调版 AllToAll + MXFP8 MatMul 融合 impl（Init/Run 去 HCCL 化，通信由
@@ -135,7 +123,7 @@ public:
     using BlockMmad = Blaze::Gemm::Block::BlockMmad<DispatchPolicy, X1Type, LayoutA, X2Type, LayoutB, YType, LayoutC,
                                                     BiasType, LayoutBias>;
     using QuantMatmulKernelImpl =
-        Blaze::Gemm::Kernel::AllToAllQbmmMxKernel<ProblemShape, BlockMmad, BlockScheduler, CcuCommWaitPolicy>;
+        Blaze::Gemm::Kernel::AllToAllQbmmMxKernel<ProblemShape, BlockMmad, BlockScheduler, CcuBufferSync, false>;
 
     // 参数类型
     using Params = typename QuantMatmulKernelImpl::Params;
@@ -188,7 +176,7 @@ __aicore__ inline void AllToAllMxQuantMatmulCcuImpl<X1Type, X2Type, YType>::Init
     rankSize_ = rankSize;
     tileM_ = tileM;
     originalM_ = static_cast<uint64_t>(tilingData_->m);
-    quantMatmulKernelImpl_.GetCommPolicy().mappedAddrs_ = &mappedAddrs_;
+    quantMatmulKernelImpl_.GetBufferSyncMgr().mappedAddrs_ = &mappedAddrs_;
     // CCU 版暂不接入 DFX 状态 dump（nullptr Init 为安全空操作）
     opStateDump_.Init(nullptr, nullptr, 0);
 }

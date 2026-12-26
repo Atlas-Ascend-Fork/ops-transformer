@@ -35,28 +35,12 @@
 #include <hccl/hccl_res.h>
 #include <hccl/hccl_types.h>
 #include <hccl/hcomm_primitives.h>
-#include <ccu/ccu_types.h> // CcuResult / ChannelHandle 基础类型（hcomm 侧）
-// 设备原语走 asc-comm 新族（20261028 周构建起 CCU 运行时仅保留 asc::ccu_* 设备入口，
-// 旧 Ccu* 设备函数已删除：旧原语编译可过但微码 import 无处解析，CCU 任务不启动）
-#include <ccu/hcomm/ccu_control_flow_macro.h>
-#include <ccu/hcomm/ccu_variable.hpp>
-#include <ccu/hcomm/ccu_address.hpp>
-#include <ccu/hcomm/ccu_event.hpp>
-#include <ccu/hcomm/ccu_local_addr.hpp>
-#include <ccu/hcomm/ccu_remote_addr.hpp>
-#include <ccu/hcomm/ccu_buffer.hpp>
-#include <ccu/hcomm/ccu_array.hpp>
-#include <ccu/hcomm/ccu_func.hpp>
-#include <ccu/hcomm/ccu_loop.hpp>
-#include <ccu/hcomm/ccu_primitives.hpp>
-
-// hccl_ccu_res.h 不引入：其原型绑定旧头；HcclCommQueryCcuIns 在本文件内以
-// extern "C" 自声明。asc-comm host launch 头：<<<>>> CCU kernel 语法依赖其
-// asccomm_ccu_schd 声明（20261028 周构建起 cfg.ccu_ins = void*，指向
-// HcommCcuInstanceEntity；CcuInsHandle 退回 uint64，资源 API 统一以 void* 传实体）
-#include <ccu/hcomm/ccu_api_types.h>
-#include <ccu/hcomm/ccu_resource_api.h>
-#include "ccu_host_launch.h"
+#include <ccu/ccu_api/ccu_types.h>             // ccu_result / ChannelHandle / resource handle
+#include <ccu/ccu_api/ccu_primitives.h>        // asc::ccu device DSL（含事件/buffer/loop）
+#include <ccu/ccu_host_launch.h>               // <<<>>> CCU kernel 语法与 launch 声明
+#include <ccu/experimental/ccu_resource_api.h> // asccomm_ccu_* host resource APIs
+#include <hcomm/ccu/ccu_res.h>                 // HcommCcuGetMemToken（hcomm C 接口）
+#include <hccl/hccl_ccu_res.h>                 // HcclCommQueryCcuIns
 
 // device 侧函数（engine）与消费方 AIC kernel 入口共用的条件 include
 #if ASC_DEVKIT_MAJOR >= 9
@@ -99,7 +83,7 @@
         } \
     } while (0)
 
-namespace ccu = ::AscendC::ccu;
+namespace ccu = ::asc::ccu;
 
 #define CCU_CHK_RET(call) \
     do { \
@@ -437,9 +421,9 @@ static CcuResult GroupCopy(AllToAllMesh1DContext& ctx, ccu::local_addr dst, ccu:
         ccu::variable sliceSize;
         sliceSize = ctx.moConfig.memSlice;
 
-        loopSrc[0].addr_ = src.addr_;
+        loopSrc[0].addr = src.addr;
         loopSrc[0].token = src.token;
-        loopDst[0].addr_ = dst.addr_;
+        loopDst[0].addr = dst.addr;
         loopDst[0].token = dst.token;
         loopLen[0] = sliceSize;
 
@@ -455,24 +439,24 @@ static CcuResult GroupCopy(AllToAllMesh1DContext& ctx, ccu::local_addr dst, ccu:
 
     CCU_IF(goSize.loopExtendNum != 0)
     {
-        src.addr_ += goSize.addrOffset;
-        dst.addr_ += goSize.addrOffset;
+        src.addr += goSize.addrOffset;
+        dst.addr += goSize.addrOffset;
 
-        loopSrc[0].addr_ = src.addr_;
+        loopSrc[0].addr = src.addr;
         loopSrc[0].token = src.token;
-        loopDst[0].addr_ = dst.addr_;
+        loopDst[0].addr = dst.addr;
         loopDst[0].token = dst.token;
         loopLen[0] = goSize.tailSize;
 
-        src.addr_ += goSize.tailSize;
-        dst.addr_ += goSize.tailSize;
+        src.addr += goSize.tailSize;
+        dst.addr += goSize.tailSize;
 
         ccu::variable sliceSize;
         sliceSize = ctx.moConfig.memSlice;
 
-        loopSrc[1].addr_ = src.addr_;
+        loopSrc[1].addr = src.addr;
         loopSrc[1].token = src.token;
-        loopDst[1].addr_ = dst.addr_;
+        loopDst[1].addr = dst.addr;
         loopDst[1].token = dst.token;
         loopLen[1] = sliceSize;
 
@@ -517,9 +501,7 @@ static HcclResult ConvertCcuToHccl(CcuResult ccuResult)
 }
 
 // CCU 实例由通信域持有，HcclCommQueryCcuIns 查询原语链实体指针（void*，随通信域
-// 生命周期有效）；自建实例（HcommCcuInsCreate*）旧 token ABI 已废弃。原型自声明
-// 以避开 hccl_ccu_res.h 的头依赖。
-extern "C" HcclResult HcclCommQueryCcuIns(HcclComm comm, CcuInsHandle* insHandles, uint32_t* insNum);
+// 生命周期有效）；自建实例（HcommCcuInsCreate*）旧 token ABI 已废弃。
 
 static HcclResult QueryCcuInstance(HcclComm comm, void*& insHandle)
 {

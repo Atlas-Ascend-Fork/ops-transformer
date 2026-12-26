@@ -115,13 +115,13 @@ set(KERNEL_INCLUDES
     ${ASCEND_DIR}/${SYSTEM_PREFIX}/asc/include/basic_api                     # kernel_basic_intf.h（裸名 include）
     ${ASCEND_DIR}/${SYSTEM_PREFIX}/asc/include/interface
     ${ASCEND_DIR}/${SYSTEM_PREFIX}/asc/include/tiling                        # platform/platform_ascendc.h
-    ${ASCEND_DIR}/${SYSTEM_PREFIX}/asc/include/comm_api/ccu                  # ccu_host_launch.h
-    ${ASCEND_DIR}/${SYSTEM_PREFIX}/asc/include/comm_api                      # ccu/hcomm/*（新资源 API 头）
+    ${ASCEND_DIR}/${SYSTEM_PREFIX}/asc/include/comm_api                      # ccu/ccu_api/* + ccu/experimental/*
+    ${ASCEND_DIR}/${SYSTEM_PREFIX}/asc/impl/comm_api                       # ccu_api 内部 detail 头（如 ccu_cfg_header_detail.h）
     ${ASCEND_DIR}/${SYSTEM_PREFIX}/ascendc/include/highlevel_api             # kernel_tiling/kernel_tiling.h
     ${ASCEND_DIR}/${SYSTEM_PREFIX}/include                                   # hccl/ acl/
     ${ASCEND_DIR}/${SYSTEM_PREFIX}/include/hccl
     ${ASCEND_DIR}/${SYSTEM_PREFIX}/include/hcomm
-    ${ASCEND_DIR}/${SYSTEM_PREFIX}/include/hcomm/ccu                         # ccu/ccu_*.hpp
+    ${ASCEND_DIR}/${SYSTEM_PREFIX}/include/hcomm/ccu                         # ccu_res.h（HcommCcuGetMemToken）
     ${ASCEND_DIR}/pkg_inc
     ${ASCEND_DIR}/pkg_inc/hcomm
     ${ASCEND_DIR}/pkg_inc/hcomm/ccu                                          # hccl_ccu_res.h / ccu_res.h
