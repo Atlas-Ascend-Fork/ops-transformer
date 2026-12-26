@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id30 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id30 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -37,8 +40,8 @@
 
 - 新增`commMode`参数，用户根据该参数指定芯片使用的通信引擎。
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：`commMode`支持`ai_cpu`和`ccu`。
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`commMode`支持`ai_cpu`和`ccu`。
   <!-- end id7 -->
   <!-- npu="A3" id8 -->
   - <term>Atlas A3系列产品</term>：无新增特性，`commMode`仅支持`ai_cpu`。
@@ -119,7 +122,7 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     <td>直接作为MatMul计算的右矩阵输入。</td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
-    <td>2维，shape为(H*rankSize, N)</td>
+    <td>2维。连续输入的shape为(N, H*rankSize)（transposeX2=True）或(H*rankSize, N)（transposeX2=False）。</td>
     <td>不同设备型号支持情况不同，参见<a href="#约束说明">约束说明</a>。</td>
     </tr>
     <tr>
@@ -325,11 +328,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   <!-- npu="910b" id10 -->
   - <term>Atlas A2系列产品</term>：支持2、4、8张卡。
   <!-- end id10 -->
-  <!-- npu="A3" id11 -->
-  - <term>Atlas A3系列产品</term>：支持2、4、8、16卡。
-  <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：支持2、4、8、16卡。
+  <!-- npu="950,960,A3" id12 -->
+  - <term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持2、4、8、16卡。
   <!-- end id12 -->
 
 * 参数说明中shape使用的变量BS必须被NPU卡数整除。
@@ -339,8 +339,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   <!-- npu="910b" id13 -->
   - <term>Atlas A2系列产品</term>：支持[1, 35000]。
   <!-- end id13 -->
-  <!-- npu="950,A3" id14 -->
-  - <term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：支持[2, 65535]。
+  <!-- npu="950,960,A3" id14 -->
+  - <term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持[2, 65535]。
   <!-- end id14 -->
 
 * 空tensor的支持度根据不同设备型号有不同的限制：
@@ -348,8 +348,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   <!-- npu="910b,A3" id15 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持任何空tensor。
   <!-- end id15 -->
-  <!-- npu="950" id16 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持。
+  <!-- npu="950,960" id16 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持。
   <!-- end id16 -->
 
 * 非连续tensor的支持度根据不同设备型号有不同的限制：
@@ -357,8 +357,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   <!-- npu="A3,910b" id17 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持任何非连续tensor。
   <!-- end id17 -->
-  <!-- npu="950" id18 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
+  <!-- npu="950,960" id18 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。传入这种转置视图时，transposeX2必须设为False，接口会自动识别转置。
   <!-- end id18 -->
 
 * x1、x2计算输入的数据类型要和output、alltoAllOutOptional计算输出的数据类型一致，传入的x1、x2与output均不为空指针。
@@ -367,8 +367,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   <!-- npu="A3,910b" id19 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：x1/x2计算输入的数据类型为FLOAT16时，biasOptional计算输入的数据类型支持FLOAT16；x1/x2计算输入的数据类型为BFLOAT16时，biasOptional计算输入的数据类型支持FLOAT32。
   <!-- end id19 -->
-  <!-- npu="950" id20 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：x1/x2计算输入的数据类型为FLOAT16时，biasOptional计算输入的数据类型支持FLOAT16和FLOAT32；x1/x2计算输入的数据类型为BFLOAT16时，biasOptional计算输入的数据类型支持BFLOAT16和FLOAT32。
+  <!-- npu="950,960" id20 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：x1/x2计算输入的数据类型为FLOAT16时，biasOptional计算输入的数据类型支持FLOAT16和FLOAT32；x1/x2计算输入的数据类型为BFLOAT16时，biasOptional计算输入的数据类型支持BFLOAT16和FLOAT32。
   <!-- end id20 -->
 
 * 通算融合算子不支持并发调用，不同的通算融合算子也不支持并发调用。
@@ -381,8 +381,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
    <!-- npu="A3" id22 -->
    - <term>Atlas A3系列产品</term>：仅支持输入`ai_cpu`。
    <!-- end id22 -->
-   <!-- npu="950" id23 -->
-   - <term>Ascend 950PR&950DT系列产品</term>：支持输入`ai_cpu`和`ccu`。
+   <!-- npu="950,960" id23 -->
+   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持输入`ai_cpu`和`ccu`。
    <!-- end id23 -->
 
 * 通信引擎约束：
@@ -393,14 +393,19 @@ aclnnStatus aclnnAlltoAllMatmulV2(
    <!-- npu="A3" id25 -->
    - <term>Atlas A3系列产品</term>：支持AI CPU通信。
    <!-- end id25 -->
-   <!-- npu="950" id26 -->
-   - <term>Ascend 950PR&950DT系列产品</term>：
+   <!-- npu="950,960" id26 -->
+   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - 支持CCU通信和AI CPU通信。
-      - CCU通信仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
       - 通信域约束：同一个通信域内只能使用同一种通信方式。
       - 使用CCU通信引擎时，单个通信域内alltoall(x1)集合通信数据总量不能超过63 \* 256MB，集合通信数据总量计算方式为：(BS / 卡数) \* H \* sizeof(x1_dtype)。由于shape不同，算子内部实现可能存在差异，实际支持的总通信量可能略小于该值。
 
    <!-- end id26 -->
+   <!-- npu="950" id31 -->
+   - <term>Ascend 950PR&950DT系列产品</term>：CCU通信仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+   <!-- end id31 -->
+   <!-- npu="960" id32 -->
+   - <term>Ascend 960DT系列产品</term>：CCU通信支持超节点内的FullMesh、CLOS、Mesh+CLOS混联及多层组网，每个CCU通信域最多支持16卡。
+   <!-- end id32 -->
 
 ## 调用示例
 
@@ -852,8 +857,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     ```
 
 <!-- end id28 -->
-<!-- npu="950" id29 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id29 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>
@@ -1029,7 +1034,6 @@ aclnnStatus aclnnAlltoAllMatmulV2(
 
     int main(int argc, char *argv[])
     {
-        // 本样例基于<term>Ascend 950PR&950DT系列产品</term>实现，必须在<term>Ascend 950PR&950DT系列产品</term>上运行
         int ret = aclInit(nullptr);
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {

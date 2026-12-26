@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id24 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id24 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -25,8 +28,19 @@
 
 ## Function
 
-- Description: Fuses the AlltoAll communication, Permute (ensuring address contiguity after communication), Quant, Matmul, and Dequant computations. **Communication first, computation later**. Supports K-C quantization, K-C dynamic quantization, and the mx [quantization mode](../../../docs/en/context/quant_mode_introduction.md).
-- Formula: Assume that the input shape of x1 is (BS, H). In the mx quantization scenario, the input shape of x1ScaleOptional is (BS, ceil(H/64), 2), and rankSize is the number of NPU devices.
+- Description: Fuses the AlltoAll communication, Permute (ensuring address contiguity after communication), Quant, Matmul, and Dequant computations. **Communication first, computation later**. Supported [quantization modes](../../../docs/en/context/quant_mode_introduction.md) vary by product.
+
+  <!-- npu="910b" id33 -->
+  - <term>Atlas A2 products</term>: K-C quantization and K-C dynamic quantization are supported.
+  <!-- end id33 -->
+  <!-- npu="950,960" id34 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: K-C dynamic quantization and mx quantization are supported.
+  <!-- end id34 -->
+  <!-- npu="960" id29 -->
+  - <term>Ascend 960DT products</term>: HiF4 quantization is also supported.
+  <!-- end id29 -->
+
+- Formula: Assume that x1 has shape (BS, H) and rankSize is the number of NPU devices.
 
   <!-- npu="910b" id7 -->
   - <term>Atlas A2 products</term>:
@@ -55,8 +69,8 @@
       $$
 
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     - K-C Dynamic Quantization scenario:
 
@@ -67,24 +81,42 @@
       output = (dynQuantX1@x2 + bias) \times dynQuantX1Scale \times x2Scale
       $$
 
-    - mx quantization scenario:
+    - mx quantization scenario: The shape of x1ScaleOptional is (BS, ceil(H/64), 2).
 
       $$
       commOut = AlltoAll(x1.view(rankSize, BS/rankSize, H)) \\
       permutedOut = commOut.permute(1, 0, 2).view(BS/rankSize, rankSize*H) \\
-      commScale = AlltoAll(x1Scale.view(rankSize, BS/rankSize, ceil(H/64), 2)) \\
+      commScale = AlltoAll(x1ScaleOptional.view(rankSize, BS/rankSize, ceil(H/64), 2)) \\
       permutedScale = commScale.permute(1, 0, 2, 3).view(BS/rankSize, ceil(H/64)*rankSize, 2) \\
-      output = \sum_{0}^{\left \lfloor \frac{k}{blockSize=32} \right \rfloor} (permutedOut @ x2 * (permutedScale * x2Scale)) + bias
+      output = \sum_{g=0}^{K/32-1} (permutedOut_g @ x2_g^{\mathsf{T}}) \odot (permutedScale_g \otimes x2Scale_g) + bias
       $$
 
+      Here, K = H × rankSize and g indexes groups of 32 elements along K. For each group, multiply the matrix product elementwise by the outer product of its two scale vectors. The mx formula uses the underlying contiguous matrix (N, K) for x2 when a transposed view is supplied. Omit the bias term if no bias is provided.
+
   <!-- end id8 -->
+
+  <!-- npu="960" id25 -->
+  - <term>Ascend 960DT products</term>: HiF4 quantization uses groups of 64 elements without bias. For HiF4 quantization, the shape of x1ScaleOptional is (BS, H/64, 1).
+
+    $$
+    commOut = AlltoAll(x1.view(rankSize, BS/rankSize, H)) \\
+    permutedOut = commOut.permute(1, 0, 2).view(BS/rankSize, K) \\
+    commScale = AlltoAll(x1ScaleOptional.view(rankSize, BS/rankSize, H/64, 1)) \\
+    permutedScale = commScale.permute(1, 0, 2, 3).view(BS/rankSize, K/64, 1) \\
+    A = \operatorname{DequantHiF4}(permutedOut, permutedScale) \\
+    B = \operatorname{DequantHiF4}(x2, x2Scale) \\
+    output = A @ \operatorname{op}(B)
+    $$
+
+    Here, K = H × rankSize. DequantHiF4 dequantizes each group of 64 elements using its 4-byte scale. For a transposed view, x2 denotes the underlying contiguous matrix of shape (N, K). If the right matrix is stored in transposed layout, op(B) is the transpose of B. Otherwise, op(B) is B.
+  <!-- end id25 -->
 
 Compared with the `aclnnAlltoAllQuantMatmul` API, this API has the following changes:
 
 - The `commMode` parameter is added. Users can use this parameter to specify the communication engine used by the chip.
 
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT products</term>: `commMode` supports `ai_cpu` and `ccu`.
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: `commMode` supports `ai_cpu` and `ccu`.
   <!-- end id9 -->
   <!-- npu="910b" id10 -->
   - <term>Atlas A2 products</term>: No new features are added. `commMode` supports only `aiv`.
@@ -161,7 +193,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <td>Input</td>
     <td>Left Matrix input of the fusion operator, corresponding to x1 in the formula.</td>
     <td>The result of AlltoAll communication and Permute operations on this input is used as the Left Matrix input for MatMul computation. The data type restrictions vary by product model. For details, see <a href="#constraints">Constraints</a>.</td>
-    <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT4</td>
+    <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT4, HIFLOAT4</td>
     <td>ND</td>
     <td>2 dimensions, shape (BS, H)</td>
     <td>x</td>
@@ -171,9 +203,9 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <td>Input</td>
     <td>Right Matrix input of the fusion operator, also the Right Matrix of MatMul computation, corresponding to x2 in the formula.</td>
     <td>Right Matrix input for the MatMul computation. Restrictions on data types and non-contiguous tensors vary by product. For details, see <a href="#constraints">Constraints</a>.</td>
-    <td>FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT8, INT4</td>
+    <td>FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT8, INT4, HIFLOAT4</td>
     <td>ND</td>
-    <td>2D, shape (H*rankSize, N)</td>
+    <td>2D. For a contiguous input, the shape is (N, H*rankSize) when transposeX2 is True and (H*rankSize, N) when it is False.</td>
     <td>Support varies by product. For details, see <a href="#constraints">Constraints</a>.</td>
     </tr>
     <tr>
@@ -190,10 +222,10 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <td>x1ScaleOptional</td>
     <td>Input</td>
     <td>Optional input. Quantization scale of the left matrix.</td>
-    <td>Required in K-C quantization and mx quantization scenarios. In K-C dynamic quantization scenarios, x1ScaleOptional can be passed in as smoothScale. In this case, its data type must be the same as that of x1.</td>
-    <td>FLOAT32, FLOAT16, BFLOAT16, FLOAT8_E8M0</td>
+    <td>Required for A4W4 (K-C quantization) or when x2Scale is 3D. In A16W8 and A16W4 scenarios that support smoothing, x1ScaleOptional can be used as smoothScale and must have the same data type as x1.</td>
+    <td>FLOAT32, FLOAT16, BFLOAT16, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
     <td>ND</td>
-    <td>1D/3D. In K-C quantization scenarios, the shape is (BS). In K-C dynamic quantization scenarios, the shape is (H*rankSize). In mx quantization scenarios, the shape is (BS, ceil(H/64), 2).</td>
+    <td>1D/3D. In K-C quantization scenarios, the shape is (BS). In K-C dynamic quantization scenarios, the shape is (H*rankSize). For a 3D input, the shape is (BS, ceil(H/64), D), where D is 1 or 2.</td>
     <td>x</td>
     </tr>
     <tr>
@@ -201,9 +233,9 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <td>Input</td>
     <td>Quantization coefficients of the right matrix.</td>
     <td>Corresponding to x2Scale in the formula.</td>
-    <td>FLOAT32, FLOAT8_E8M0</td>
+    <td>FLOAT32, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
     <td>ND</td>
-    <td>1D/3D. For K-C quantization and K-C dynamic quantization, the shape is (N). For the mx quantization scenario, the shape is (N, ceil(H*rankSize/64), 2).</td>
+    <td>1D/3D. The shape is (N) for K-C quantization and K-C dynamic quantization. For a 3D input, the shape is (N, ceil(H*rankSize/64), D) or (H*rankSize/64, N, 1), where D is 1 or 2.</td>
     <td>x</td>
     </tr>
     <tr>
@@ -260,7 +292,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <td>commMode</td>
     <td>Input</td>
     <td>Specifies the current communication type.</td>
-    <td>Supports "", "ai_cpu", or "ccu".</td>
+    <td>Supports "aiv", "ai_cpu", or "ccu".</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -320,7 +352,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <td>groupSize</td>
     <td>Input</td>
     <td>Quantization group sizes in three directions for the Matmul computation, composed of three values: groupSizeM, groupSizeN, and groupSizeK. Each value occupies 16 bits, and the three values occupy the lower 48 bits of the int64_t groupSize in total (the upper 16 bits of groupSize are invalid).</td>
-    <td><ul><li>In the mx quantization scenario, only [groupSizeM, groupSizeN, groupSizeK] = [1, 1, 32] is supported. For details about the corresponding groupSize values, see <a href="#constraints">Constraints</a>. In other quantization scenarios, the default configuration is 0 and the values do not take effect.</li><li>Parameter auto-deduction is supported. When any one or more of groupSizeM, groupSizeN, and groupSizeK decomposed according to the formula is 0, the operator automatically deduces these parameter values. For details about the rules, see <a href="#constraints">Constraints</a>.</li></ul></td>
+    <td><ul><li>When both x1ScaleOptional and x2Scale are 3D, [groupSizeM, groupSizeN, groupSizeK] can be [1, 1, 32] or [1, 1, 64]. Otherwise, this parameter has no effect and the recommended value is 0.</li><li>Parameter auto-deduction is supported. When any one or more of groupSizeM, groupSizeN, and groupSizeK decomposed according to the formula is 0, the operator automatically deduces these parameter values. For details about the rules, see <a href="#constraints">Constraints</a>.</li></ul></td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -340,7 +372,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <td>transposeX2</td>
     <td>Input</td>
     <td>Indicates whether the right matrix is transposed.</td>
-    <td>If set to True, the right matrix shape is (N, rankSize*H). Must be set to True in mx quantization mode.</td>
+    <td>The shape of the right matrix is (N, rankSize*H) when set to True and (rankSize*H, N) when set to False.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -361,7 +393,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <td>Output</td>
     <td>Receives the content after AlltoAll and Permute. The data type is the same as that of input x1.</td>
     <td>If nullptr is passed, no communication output is returned.</td>
-    <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT4</td>
+    <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT4, HIFLOAT4</td>
     <td>ND</td>
     <td>2D, shape (BS/rankSize, rankSize*H)</td>
     <td>x</td>
@@ -388,6 +420,10 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     </tr>
     </tbody></table>
 
+  <!-- npu="910b,950" id35 -->
+  - <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>: x1, x2, and alltoAllOutOptional do not support HIFLOAT4. x1ScaleOptional and x2Scale do not support HIFLOAT4_SCALE.
+  <!-- end id35 -->
+
   The mapping between the enumeration values of x1QuantMode, x2QuantMode, and commQuantMode and [Quantization Mode](../../../docs/en/context/quant_mode_introduction.md) is as follows:
   - 0: no quantization
   - 1: pertensor
@@ -395,8 +431,13 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
   - 3: pertoken
   - 4: pergroup
   - 5: perblock
+  <!-- npu="950,960" id31 -->
   - 6: mx quantization
+  <!-- end id31 -->
   - 7: pertoken dynamic quantization
+  <!-- npu="960" id30 -->
+  - 8: HiF4 quantization
+  <!-- end id30 -->
 
 - **Return Value**
 
@@ -499,8 +540,8 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
   <!-- npu="910b" id11 -->
   - <term>Atlas A2 products</term>: Supports 2, 4, or 8 cards.
   <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, or 16 cards.
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports 2, 4, 8, or 16 cards.
   <!-- end id12 -->
 
 - The variable BS used in the shape in Parameters must be divisible by rankSize.
@@ -511,23 +552,24 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
   <!-- npu="910b" id13 -->
   - <term>Atlas A2 products</term>: No non-contiguous tensors are supported.
   <!-- end id13 -->
-  <!-- npu="950" id14 -->
-  - <term>Ascend 950PR&950DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported.
+  <!-- npu="950,960" id14 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported. For this transposed view, set transposeX2 to False. The API detects the transpose automatically.
   <!-- end id14 -->
 
 - The input x1, x2, x2Scale, and output must not be null pointers, and
 
-  <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT products</term>: In the per-token dynamic quantization scenario where x1QuantMode is set, x1ScaleOptional is not supported.
+  <!-- npu="950,960" id15 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: In the per-token dynamic quantization scenario where x1QuantMode is set, x1ScaleOptional is not supported.
   <!-- end id15 -->
 
 - Constraints on groupSize:
-  - groupSize is valid only when both the x1ScaleOptional and x2Scale inputs are two-dimensional or higher; otherwise, 0 must be passed in.
+  - groupSize takes effect only when both x1ScaleOptional and x2Scale are 3D. In other cases, the recommended value is 0.
+  <!-- npu="950,960" id32 -->
   - The passed groupSize is internally decomposed into groupSizeM, groupSizeN, and groupSizeK according to the following formula. If one or more of them is 0, groupSizeM, groupSizeN, and groupSizeK are reset for computation based on the shapes of the x1/x2/x1ScaleOptional/x2Scale inputs. Principle: If groupSizeM=0, the quantization grouping value in the m direction is inferred by the API. The inference formula is groupSizeM = m / scaleM (m must be divisible by scaleM), where m is the same as m in the x1 shape, and scaleM is the same as m in the x1ScaleOptional shape. The k and n directions follow the same rule.
     $$
     groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
     $$
-  - If the input x and scale are divisible in each dimension, and the automatically derived groupSizeM, groupSizeN, and groupSizeK satisfy [1,1,32], groupSize supports the following values in the mx quantization scenario:
+  - For mx quantization, [groupSizeM, groupSizeN, groupSizeK] must be [1, 1, 32], whether specified explicitly or inferred. The following groupSize values are supported:
 
     | groupSize | Based on the Formula [gsM,gsN,gsK] | Based on Automatic Derivation [gsM,gsN,gsK] |
     | :------: | :------: | :------: |
@@ -539,6 +581,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     | 4294967296 | [1,0,0] | [1,1,32] |
     | 4294967328 | [1,0,32] | [1,1,32] |
     | 4295032832 | [1,1,0] | [1,1,32] |
+  <!-- end id32 -->
 
 - The data types, data dimensions, and quantization modes of the input and output of this operator have different restrictions depending on the device model:
 
@@ -582,8 +625,8 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
       - For A16W4, rankSize * H must be divisible by 16; N must be even; value range of rankSize * H: [1, 35000].
       - For A4W4, H and N must be even numbers. Value range of rankSize * H: [1, 35000].
   <!-- end id16 -->
-  <!-- npu="950" id17 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- npu="950,960" id17 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
     - Quantization Mode:
       - Currently supported: K-C dynamic quantization, left matrix perToken dynamic quantization, x1QuantMode=7, right matrix perChannel quantization, x2QuantMode=2; mx quantization, left matrix mx quantization, x1QuantMode=6, right matrix mx quantization, x2QuantMode=6.
     - Type constraints:
@@ -631,8 +674,23 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     - Dimension Constraints:
       - The range of rankSize * H only supports [1, 65535].
       - In the mx quantization scenario, H must be divisible by 64.
-      - In the mx quantization scenario, x2 must be transposed, with shape (H*rankSize, N) and transposeX2 set to True.
+      - For mx quantization, a contiguous x2 must have shape (N, H × rankSize) with transposeX2 set to True. For a transposed view x2.t(), set transposeX2 to False. In both cases, x2Scale has shape (N, H × rankSize/64, 2).
   <!-- end id17 -->
+
+  <!-- npu="960" id26 -->
+  - <term>Ascend 960DT products</term>: HiF4 quantization is also supported.
+
+    | x1 | x2 | biasOptional | output | x1QuantMode | x2QuantMode | x1ScaleOptional | x2Scale |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | HIFLOAT4 | HIFLOAT4 | - | FLOAT16 | 8 | 8 | HIFLOAT4_SCALE | HIFLOAT4_SCALE |
+    | HIFLOAT4 | HIFLOAT4 | - | BFLOAT16 | 8 | 8 | HIFLOAT4_SCALE | HIFLOAT4_SCALE |
+
+    - biasOptional must be null. If provided, alltoAllOutOptional must have the same data type as x1.
+    - H must be divisible by 64, and K = H × rankSize must not exceed 65535. Both x1ScaleOptional and x2Scale are required. The shape of x1ScaleOptional is (BS, H/64, 1).
+    - For a contiguous x2 with transposeX2 set to True, the shapes of x2 and x2Scale are (N, K) and (N, K/64, 1), respectively. With transposeX2 set to False, the shapes are (K, N) and (K/64, N, 1), respectively, and N must be even.
+    - For a transposed view x2.t(), set transposeX2 to False and use (N, K/64, 1) for x2Scale.
+    - [groupSizeM, groupSizeN, groupSizeK] must be [1, 1, 64], corresponding to a groupSize of 4295032896. Zero components are inferred from the input and scale shapes.
+  <!-- end id26 -->
 
 - The communication-computation fusion operator does not support concurrent calls, and different communication-computation fusion operators also do not support concurrent calls.
 - Cross-supernode communication is not supported. Only intra-supernode communication is supported.
@@ -641,8 +699,8 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
    <!-- npu="910b" id18 -->
    - <term>Atlas A2 products</term>: Only input `aiv` is supported.
    <!-- end id18 -->
-   <!-- npu="950" id19 -->
-   - <term>Ascend 950PR&950DT products</term>: Inputs `ai_cpu` and `ccu` are supported.
+   <!-- npu="950,960" id19 -->
+   - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Inputs `ai_cpu` and `ccu` are supported.
    <!-- end id19 -->
 
 - Communication engine constraints:
@@ -650,15 +708,21 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
    <!-- npu="910b" id20 -->
    - <term>Atlas A2 products</term>: MTE communication is supported.
    <!-- end id20 -->
-   <!-- npu="950" id21 -->
-   - <term>Ascend 950PR&950DT products</term>:
-      - Supports CCU communication and AI_CPU communication.
-      - CCU communication supports only interconnection within a single-server UB domain, while AI_CPU supports interconnection within a UB domain across servers.
+   <!-- npu="950,960" id21 -->
+   - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
+      - Supports CCU communication and AI CPU communication.
       - Communicator constraint: only one communication method can be used in the same communicator.
-      - When the CCU communication engine is used, the total alltoall(x1) communication volume within a communication domain must not exceed 63 \* 256MB. The total communication volume is calculated as (BS / rankSize) \* H \* sizeof(x1_dtype). Due to shape differences, the actual supported total volume may be slightly smaller.
-      - When the CCU communication engine is used, x1Scale performs an additional AllToAll in the MX quantization scenario. One communication task must be reserved for x1Scale, so the total alltoall(x1) communication volume must not exceed 62 \* 256MB. The x1Scale AllToAll volume must not exceed 256MB and is calculated as (BS / rankSize) \* ceil(H / 64) \* 2 bytes.
+      - For K-C dynamic quantization with CCU, the total alltoall(x1) communication volume within a communication domain must not exceed 63 \* 256MB. The total communication volume is calculated as (BS / rankSize) \* H \* sizeof(x1_dtype). Due to shape differences, the actual supported total volume may be slightly smaller.
+      - When the CCU communication engine is used, x1Scale performs an additional AllToAll in the MX quantization scenario. One communication task must be reserved for x1Scale, so the total alltoall(x1) communication volume must not exceed 62 \* 256MB. The x1Scale AllToAll volume must not exceed 256MB and is calculated as (BS / rankSize) \* ceil(H / 64) \* 2 bytes. For FLOAT4_E2M1, two x1 elements occupy one byte, so the x1 volume per peer is (BS / rankSize) × (H / 2) bytes.
 
    <!-- end id21 -->
+   <!-- npu="950" id27 -->
+   - <term>Ascend 950PR&950DT products</term>: CCU communication supports only interconnection within a single-server UB domain, while AI_CPU supports interconnection within a UB domain across servers.
+   <!-- end id27 -->
+   <!-- npu="960" id28 -->
+   - <term>Ascend 960DT products</term>: CCU supports FullMesh, CLOS, hybrid Mesh+CLOS, and multi-level topologies within a supernode, with up to 16 NPUs per CCU communication domain.
+      - For HiF4 quantization with CCU, the x1Scale communication volume per peer is (BS / rankSize) × (H / 64) × 4 bytes and must not exceed 256 MiB.
+   <!-- end id28 -->
 
 ## Example
 
@@ -910,8 +974,8 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
     ```
 
 <!-- end id22 -->
-<!-- npu="950" id23 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id23 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     ```cpp
     #include <thread>
@@ -1107,7 +1171,6 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
 
     int main(int argc, char *argv[])
     {
-    // This sample is implemented based on Ascend 950PR&950DT products and must be run on Ascend 950PR&950DT products.
     int ret = aclInit(nullptr);
     int32_t devices[ndev];
     for (int i = 0; i < ndev; i++) {

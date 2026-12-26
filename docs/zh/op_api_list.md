@@ -29,10 +29,10 @@
 |[aclnnEngramGate](../../engram/engram_gate/docs/aclnnEngramGate.md)|执行Engram残差门控前向计算，可输出反向计算所需的中间结果。|-|-|默认确定性实现| 默认确定性实现 |
 |[aclnnAllGatherMatmul](../../mc2/all_gather_matmul/docs/aclnnAllGatherMatmul.md)|完成AllGather通信与MatMul计算融合。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnAllGatherMatmulV2](../../mc2/all_gather_matmul_v2/docs/aclnnAllGatherMatmulV2.md)|aclnnAllGatherMatmulV2接口是对aclnnAllGatherMatmul接口的功能拓展。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
-|[aclnnAlltoAllMatmul](../../mc2/allto_all_matmul/docs/aclnnAlltoAllMatmul.md)|完成AlltoAll通信与MatMul计算融合。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnAlltoAllMatmulV2](../../mc2/allto_all_matmul/docs/aclnnAlltoAllMatmulV2.md)|兼容[aclnnAlltoAllMatmul](../../mc2/allto_all_matmul/docs/aclnnAlltoAllMatmul.md)支持的功能，在此基础上新增commMode参数，供用户指定通信引擎参数。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnAlltoAllQuantMatmul](../../mc2/allto_all_matmul/docs/aclnnAlltoAllQuantMatmul.md)|完成AlltoAll通信、量化计算、MatMul计算和反量化计算的融合。|默认确定性实现|-|默认确定性实现|-|
-|[aclnnAlltoAllQuantMatmulV2](../../mc2/allto_all_matmul/docs/aclnnAlltoAllQuantMatmulV2.md)|兼容[aclnnAlltoAllQuantMatmul](../../mc2/allto_all_matmul/docs/aclnnAlltoAllQuantMatmul.md)支持的功能，在此基础上新增commMode参数，供用户指定通信引擎参数。|默认确定性实现|-|默认确定性实现|-|
+|[aclnnAlltoAllMatmul](../../mc2/allto_all_matmul/docs/aclnnAlltoAllMatmul.md)|完成AlltoAll通信与MatMul计算融合。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
+|[aclnnAlltoAllMatmulV2](../../mc2/allto_all_matmul/docs/aclnnAlltoAllMatmulV2.md)|兼容[aclnnAlltoAllMatmul](../../mc2/allto_all_matmul/docs/aclnnAlltoAllMatmul.md)支持的功能，在此基础上新增commMode参数，供用户指定通信引擎参数。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
+|[aclnnAlltoAllQuantMatmul](../../mc2/allto_all_matmul/docs/aclnnAlltoAllQuantMatmul.md)|完成AlltoAll通信、量化计算、MatMul计算和反量化计算的融合。|默认确定性实现|-|默认确定性实现|默认确定性实现|
+|[aclnnAlltoAllQuantMatmulV2](../../mc2/allto_all_matmul/docs/aclnnAlltoAllQuantMatmulV2.md)|兼容[aclnnAlltoAllQuantMatmul](../../mc2/allto_all_matmul/docs/aclnnAlltoAllQuantMatmul.md)支持的功能，在此基础上新增commMode参数，供用户指定通信引擎参数。|默认确定性实现|-|默认确定性实现|默认确定性实现|
 |[aclnnAlltoAllvGroupedMatMul](../../mc2/allto_allv_grouped_mat_mul/docs/aclnnAlltoAllvGroupedMatMul.md)|完成路由专家AlltoAllv、Permute、GroupedMatMul融合并实现与共享专家MatMul并行融合。|-|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnAlltoAllvGroupedMatMulV2](../../mc2/allto_allv_grouped_mat_mul/docs/aclnnAlltoAllvGroupedMatMulV2.md)|兼容[aclnnAlltoAllvGroupedMatMul](../../mc2/allto_allv_grouped_mat_mul/docs/aclnnAlltoAllvGroupedMatMul.md)支持的功能，在此基础上新增commMode参数，供用户指定通信引擎参数。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnAlltoAllvQuantGroupedMatMul](../../mc2/allto_allv_quant_grouped_mat_mul/docs/aclnnAlltoAllvQuantGroupedMatMul.md)|完成路由专家AlltoAllv、Permute、量化GroupedMatMul计算融合并实现与共享专家量化MatMul并行融合。|-|-|默认确定性实现|默认确定性实现|

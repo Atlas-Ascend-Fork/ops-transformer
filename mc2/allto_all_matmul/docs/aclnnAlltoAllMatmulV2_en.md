@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id30 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id30 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -39,8 +42,8 @@ Compared with the `aclnnAlltoAllMatmul` API, this API has the following changes:
 
 - A new `commMode` parameter is added, through which users specify the communication engine used by the device.
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: `commMode` supports `ai_cpu` and `ccu`.
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: `commMode` supports `ai_cpu` and `ccu`.
   <!-- end id7 -->
   <!-- npu="A3" id8 -->
   - <term>Atlas A3 products</term>: No new features. `commMode` supports only `ai_cpu`.
@@ -121,7 +124,7 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     <td>Directly used as the right matrix input of the MatMul computation.</td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
-    <td>2D, shape (H*rankSize, N)</td>
+    <td>2D. For a contiguous input, the shape is (N, H*rankSize) when transposeX2 is True and (H*rankSize, N) when it is False.</td>
     <td>Support varies by device model. For details, see <a href="#constraints">Constraints</a>.</td>
     </tr>
     <tr>
@@ -327,11 +330,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   <!-- npu="910b" id10 -->
   - <term>Atlas A2 products</term>: Supports 2, 4, or 8 cards.
   <!-- end id10 -->
-  <!-- npu="A3" id11 -->
-  - <term>Atlas A3 products</term>: 2, 4, 8, and 16 devices are supported.
-  <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, or 16 cards.
+  <!-- npu="950,960,A3" id12 -->
+  - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports 2, 4, 8, or 16 cards.
   <!-- end id12 -->
 
 - The variable BS used in the shape description must be divisible by the number of NPU cards.
@@ -341,17 +341,17 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   <!-- npu="910b" id13 -->
   - <term>Atlas A2 products</term>: [1, 35000] is supported.
   <!-- end id13 -->
-  <!-- npu="950,A3" id14 -->
-  - <term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>: [2, 65535] is supported.
+  <!-- npu="950,960,A3" id14 -->
+  - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: [2, 65535] is supported.
   <!-- end id14 -->
 
 - The support for empty tensors varies by device model:
 
   <!-- npu="910b,A3" id15 -->
-  - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: No empty tensors are supported.
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: No empty tensors are supported.
   <!-- end id15 -->
-  <!-- npu="950" id16 -->
-  - <term>Ascend 950PR&950DT products</term>: Only empty tensors whose first dimension (BS) of the input x1 is 0 are supported. Other empty tensors are not supported.
+  <!-- npu="950,960" id16 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only empty tensors whose first dimension (BS) of the input x1 is 0 are supported. Other empty tensors are not supported.
   <!-- end id16 -->
 
 - Support for non-contiguous tensors varies by device model:
@@ -359,8 +359,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   <!-- npu="A3,910b" id17 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: No non-contiguous tensor is supported.
   <!-- end id17 -->
-  <!-- npu="950" id18 -->
-  - <term>Ascend 950PR&950DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported.
+  <!-- npu="950,960" id18 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported. For this transposed view, set transposeX2 to False. The API detects the transpose automatically.
   <!-- end id18 -->
 
 - The data types of the x1 and x2 computation inputs must be consistent with the data types of the output and alltoAllOutOptional computation outputs. The x1, x2, and output passed in must not be null pointers.
@@ -369,8 +369,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   <!-- npu="A3,910b" id19 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: If the data type of the x1/x2 compute inputs is FLOAT16, the data type of the biasOptional compute input supports FLOAT16; if the data type of the x1/x2 compute inputs is BFLOAT16, the data type of the biasOptional compute input supports FLOAT32.
   <!-- end id19 -->
-  <!-- npu="950" id20 -->
-  - <term>Ascend 950PR&950DT products</term>: When the data type of x1/x2 Compute Input is FLOAT16, the data type of biasOptional Compute Input supports FLOAT16 and FLOAT32. When the data type of x1/x2 Compute Input is BFLOAT16, the data type of biasOptional Compute Input supports BFLOAT16 and FLOAT32.
+  <!-- npu="950,960" id20 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: When the data type of x1/x2 Compute Input is FLOAT16, the data type of biasOptional Compute Input supports FLOAT16 and FLOAT32. When the data type of x1/x2 Compute Input is BFLOAT16, the data type of biasOptional Compute Input supports BFLOAT16 and FLOAT32.
   <!-- end id20 -->
 
 - The communication-computation fusion operator does not support concurrent calls, and different communication-computation fusion operators also do not support concurrent calls.
@@ -383,8 +383,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
    <!-- npu="A3" id22 -->
    - <term>Atlas A3 products</term>: Only the input `ai_cpu` is supported.
    <!-- end id22 -->
-   <!-- npu="950" id23 -->
-   - <term>Ascend 950PR&950DT products</term>: The inputs `ai_cpu` and `ccu` are supported.
+   <!-- npu="950,960" id23 -->
+   - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: The inputs `ai_cpu` and `ccu` are supported.
    <!-- end id23 -->
 
 - Communication engine constraints:
@@ -395,14 +395,19 @@ aclnnStatus aclnnAlltoAllMatmulV2(
    <!-- npu="A3" id25 -->
    - <term>Atlas A3 products</term>: AI_CPU communication is supported.
    <!-- end id25 -->
-   <!-- npu="950" id26 -->
-   - <term>Ascend 950PR&950DT products</term>:
-      - Supports CCU communication and AI_CPU communication.
-      - CCU communication supports only intra-UB-domain interconnection within a single machine, while AI_CPU communication supports intra-UB-domain interconnection across machines.
+   <!-- npu="950,960" id26 -->
+   - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
+      - Supports CCU communication and AI CPU communication.
       - Communicator constraint: Only one communication mode can be used in the same communicator.
       - When the CCU communication engine is used, the total alltoall(x1) communication volume within a communication domain must not exceed 63 \* 256MB. The total communication volume is calculated as (BS / rankSize) \* H \* sizeof(x1_dtype). Due to shape differences, the actual supported total volume may be slightly smaller.
 
    <!-- end id26 -->
+   <!-- npu="950" id31 -->
+   - <term>Ascend 950PR&950DT products</term>: CCU communication supports only intra-UB-domain interconnection within a single machine, while AI_CPU communication supports intra-UB-domain interconnection across machines.
+   <!-- end id31 -->
+   <!-- npu="960" id32 -->
+   - <term>Ascend 960DT products</term>: CCU supports FullMesh, CLOS, hybrid Mesh+CLOS, and multi-level topologies within a supernode, with up to 16 NPUs per CCU communication domain.
+   <!-- end id32 -->
 
 ## Example
 
@@ -854,8 +859,8 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
     ```
 
 <!-- end id28 -->
-<!-- npu="950" id29 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id29 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     ```cpp
     #include <thread>
@@ -1031,7 +1036,6 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
 
     int main(int argc, char *argv[])
     {
-        // This sample is implemented based on <term>Ascend 950PR&950DT products</term> and must run on <term>Ascend 950PR&950DT products</term>.
         int ret = aclInit(nullptr);
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {
