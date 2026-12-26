@@ -87,11 +87,9 @@ bool BarrierSupportsStaticGraph(const char* group, int64_t worldSize)
     if (!BarrierIsA5()) {
         return true;
     }
-#if HCOMM_VERSION_NUM >= HCCL_CHANNEL_SUPPORT_VERSION
-    return Mc2Aclnn::Mc2Context::SupportsBarrierStaticGraph(group, worldSize);
-#else
+    (void)group;
+    (void)worldSize;
     return false;
-#endif
 }
 
 int32_t BarrierCheckGraphSupportForArch(const char* group, int64_t worldSize, uint32_t npuArch, char* reason,
@@ -102,17 +100,9 @@ int32_t BarrierCheckGraphSupportForArch(const char* group, int64_t worldSize, ui
                      npuArch != static_cast<uint32_t>(Ops::Base::DAV_9201) &&
                      npuArch != static_cast<uint32_t>(Ops::Base::DAV_9202);
     if (!supported) {
-#if HCOMM_VERSION_NUM >= HCCL_CHANNEL_SUPPORT_VERSION
-        supported = Mc2Aclnn::Mc2Context::SupportsBarrierStaticGraph(
-            group, worldSize, cause, npuArch == static_cast<uint32_t>(Ops::Base::DAV_3510));
-#else
-        cause = "HCOMM_VERSION_NUM=" + std::to_string(HCOMM_VERSION_NUM) + " < required " +
-                std::to_string(HCCL_CHANNEL_SUPPORT_VERSION) + "; upgrade CANN/HCOMM";
-#endif
-    }
-    if (!supported) {
         cause = "npuArch=" + std::to_string(npuArch) + ", group=" + (group == nullptr ? "<null>" : group) +
-                ", world_size=" + std::to_string(worldSize) + ": " + cause;
+                ", world_size=" + std::to_string(worldSize) +
+                ": DistributeBarrierExtend is aclnn-only; GE graph is disabled for privileged context input";
     }
     if (reason != nullptr && capacity > 0U) {
         (void)strncpy_s(reason, capacity, cause.c_str(), capacity - 1U);

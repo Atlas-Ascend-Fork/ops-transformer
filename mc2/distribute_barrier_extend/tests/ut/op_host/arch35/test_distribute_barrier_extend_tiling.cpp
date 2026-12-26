@@ -41,6 +41,13 @@ static string ToString(void* buf, size_t size, unordered_set<size_t> mask = {})
 
 const unordered_set<size_t> g_barrierTilingDataMask = {4};
 
+static int32_t g_contextData = 0;
+
+static gert::TilingContextPara::TensorDescription ContextTensor(int64_t elements)
+{
+    return {{{elements}, {elements}}, ge::DT_INT32, ge::FORMAT_ND, true, &g_contextData};
+}
+
 class DistributeBarrierExtendArch35TilingTest : public testing::Test {
 protected:
     static void SetUpTestCase()
@@ -62,7 +69,7 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, TestTiling)
     uint64_t ubSize = 196608;
     gert::TilingContextPara tilingContextPara("DistributeBarrierExtend",
                                               {
-                                                  {{{CONTEXT_SIZE}, {CONTEXT_SIZE}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  ContextTensor(CONTEXT_SIZE),
                                                   {{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                               },
                                               {
@@ -88,7 +95,7 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, TestTilingWorldSize1)
     uint64_t ubSize = 196608;
     gert::TilingContextPara tilingContextPara("DistributeBarrierExtend",
                                               {
-                                                  {{{CONTEXT_SIZE}, {CONTEXT_SIZE}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  ContextTensor(CONTEXT_SIZE),
                                                   {{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                               },
                                               {
@@ -109,7 +116,7 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, TestTilingWorldSize1025)
     uint64_t ubSize = 196608;
     gert::TilingContextPara tilingContextPara("DistributeBarrierExtend",
                                               {
-                                                  {{{CONTEXT_SIZE}, {CONTEXT_SIZE}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  ContextTensor(CONTEXT_SIZE),
                                                   {{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                               },
                                               {
@@ -130,7 +137,7 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, TestTilingTimeOut)
     uint64_t ubSize = 196608;
     gert::TilingContextPara tilingContextPara("DistributeBarrierExtend",
                                               {
-                                                  {{{CONTEXT_SIZE}, {CONTEXT_SIZE}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  ContextTensor(CONTEXT_SIZE),
                                                   {{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                                   {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
                                               },
@@ -157,7 +164,7 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, TestTilingElasticInfo)
     uint64_t ubSize = 196608;
     gert::TilingContextPara tilingContextPara("DistributeBarrierExtend",
                                               {
-                                                  {{{CONTEXT_SIZE}, {CONTEXT_SIZE}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  ContextTensor(CONTEXT_SIZE),
                                                   {{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                                   {{}, ge::DT_INT32, ge::FORMAT_ND},
                                                   {{{36}, {36}}, ge::DT_INT32, ge::FORMAT_ND},
@@ -185,7 +192,7 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, TestTilingTimeOutElasticInfo)
     uint64_t ubSize = 196608;
     gert::TilingContextPara tilingContextPara("DistributeBarrierExtend",
                                               {
-                                                  {{{CONTEXT_SIZE}, {CONTEXT_SIZE}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  ContextTensor(CONTEXT_SIZE),
                                                   {{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                                   {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
                                                   {{{36}, {36}}, ge::DT_INT32, ge::FORMAT_ND},
@@ -203,6 +210,25 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, TestTilingTimeOutElasticInfo)
         ToString<uint32_t>(tilingInfo.tilingData.get() + g_mc2TilingDataReservedLen,
                            tilingInfo.tilingDataSize - g_mc2TilingDataReservedLen, g_barrierTilingDataMask);
     EXPECT_EQ(expectTilingData, tilingDataResult);
+}
+
+TEST_F(DistributeBarrierExtendArch35TilingTest, RejectsContextWithoutDataAddress)
+{
+    struct DistributeBarrierExtendCompileInfo {
+    } compileInfo;
+    for (const auto& context :
+         {gert::TilingContextPara::TensorDescription({{CONTEXT_SIZE}, {CONTEXT_SIZE}}, ge::DT_INT32, ge::FORMAT_ND),
+          gert::TilingContextPara::TensorDescription({{CONTEXT_SIZE}, {CONTEXT_SIZE}}, ge::DT_INT32, ge::FORMAT_ND,
+                                                     true, nullptr)}) {
+        gert::TilingContextPara para("DistributeBarrierExtend",
+                                     {context, {{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+                                     {{{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+                                     {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+                                      {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)}},
+                                     &compileInfo, "3510", 20, 196608);
+        TilingInfo info;
+        EXPECT_FALSE(ExecuteTiling(para, info));
+    }
 }
 
 TEST_F(DistributeBarrierExtendArch35TilingTest, TestTilingParse)
@@ -236,13 +262,12 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, AutomaticContextBounds)
                           {16, 45, false}};
     for (const auto& test : cases) {
         SCOPED_TRACE(::testing::PrintToString(std::make_pair(test.world, test.elems)));
-        gert::TilingContextPara para(
-            "DistributeBarrierExtend",
-            {{{{test.elems}, {test.elems}}, ge::DT_INT32, ge::FORMAT_ND}, {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
-            {{{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
-            {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
-             {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(test.world)}},
-            &compileInfo, "3510", 20, 196608);
+        gert::TilingContextPara para("DistributeBarrierExtend",
+                                     {ContextTensor(test.elems), {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+                                     {{{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+                                     {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+                                      {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(test.world)}},
+                                     &compileInfo, "3510", 20, 196608);
         TilingInfo info;
         ASSERT_EQ(ExecuteTiling(para, info), test.valid);
         if (test.valid) {
@@ -263,7 +288,7 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, AutomaticElasticInfoUsesTopology
         const int64_t elems = Mc2Barrier::ContextElems(topology.first, topology.second);
         const int64_t elasticElems = 4 + 2 * world;
         gert::TilingContextPara para("DistributeBarrierExtend",
-                                     {{{{elems}, {elems}}, ge::DT_INT32, ge::FORMAT_ND},
+                                     {ContextTensor(elems),
                                       {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                       {{}, ge::DT_INT32, ge::FORMAT_ND},
                                       {{{elasticElems}, {elasticElems}}, ge::DT_INT32, ge::FORMAT_ND}},
@@ -287,7 +312,7 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, AutomaticElasticUbBudget)
         const uint32_t required = Mc2Barrier::AutoUbBytes(world, cores - 1U, true);
         for (uint32_t ub : {required - 1U, required}) {
             gert::TilingContextPara para("DistributeBarrierExtend",
-                                         {{{{elems}, {elems}}, ge::DT_INT32, ge::FORMAT_ND},
+                                         {ContextTensor(elems),
                                           {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                           {{}, ge::DT_INT32, ge::FORMAT_ND},
                                           {{{elasticElems}, {elasticElems}}, ge::DT_INT32, ge::FORMAT_ND}},
@@ -307,13 +332,12 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, ContextLengthParityDisambiguates
     } compileInfo;
     for (bool automatic : {false, true}) {
         const int64_t elements = automatic ? Mc2Barrier::ContextElems(1024, 1) : CONTEXT_SIZE;
-        gert::TilingContextPara para(
-            "DistributeBarrierExtend",
-            {{{{elements}, {elements}}, ge::DT_INT32, ge::FORMAT_ND}, {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
-            {{{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
-            {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
-             {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1024)}},
-            &compileInfo, "3510", 20, 196608);
+        gert::TilingContextPara para("DistributeBarrierExtend",
+                                     {ContextTensor(elements), {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+                                     {{{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+                                     {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+                                      {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1024)}},
+                                     &compileInfo, "3510", 20, 196608);
         TilingInfo info;
         ASSERT_TRUE(ExecuteTiling(para, info));
         const auto* data = reinterpret_cast<const uint32_t*>(info.tilingData.get() + g_mc2TilingDataReservedLen);

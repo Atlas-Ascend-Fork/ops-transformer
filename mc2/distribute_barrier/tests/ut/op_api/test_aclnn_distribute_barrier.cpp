@@ -881,6 +881,14 @@ TEST_F(L2AclnnDistributeBarrierTest, AcceptsContiguousXRefLayouts)
     EXPECT_EQ(g_extendCalls, 8U);
 }
 
+TEST_F(L2AclnnDistributeBarrierTest, StaticGraphSupportDependsOnArch)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    EXPECT_FALSE(BarrierSupportsStaticGraph("barrier", 16));
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+    EXPECT_TRUE(BarrierSupportsStaticGraph("barrier", 16));
+}
+
 TEST_F(L2AclnnDistributeBarrierTest, A3GraphCheckUsesTargetArchAndClearsReason)
 {
     op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
@@ -892,24 +900,17 @@ TEST_F(L2AclnnDistributeBarrierTest, A3GraphCheckUsesTargetArchAndClearsReason)
     EXPECT_EQ(g_graphQueries, 0U);
 }
 
-TEST_F(L2AclnnDistributeBarrierTest, A5GraphCheckReportsUnsupportedTopology)
+TEST_F(L2AclnnDistributeBarrierTest, A5GraphCheckReportsUnsupported)
 {
     constexpr size_t reasonCapacity = 512U;
     char reason[reasonCapacity]{};
-    for (auto status : {BARRIER_GRAPH_SUPPORTED, BARRIER_GRAPH_UNSUPPORTED}) {
-        g_graphSupport = status;
-        EXPECT_EQ(BarrierCheckGraphSupportForArch("barrier", 16, static_cast<uint32_t>(Ops::Base::DAV_3510), reason,
-                                                  sizeof(reason)),
-                  status);
-        if (status == BARRIER_GRAPH_SUPPORTED) {
-            EXPECT_STREQ(reason, "");
-        } else {
-            EXPECT_NE(std::string(reason).find("npuArch=3510, group=barrier, world_size=16"), std::string::npos);
-            EXPECT_NE(std::string(reason).find("Unsupported communication topology"), std::string::npos);
-        }
-    }
-    EXPECT_EQ(g_graphQueries, 2U);
-    EXPECT_TRUE(g_mixedProtocols);
+    EXPECT_EQ(BarrierCheckGraphSupportForArch("barrier", 16, static_cast<uint32_t>(Ops::Base::DAV_3510), reason,
+                                              sizeof(reason)),
+              BARRIER_GRAPH_UNSUPPORTED);
+    EXPECT_NE(std::string(reason).find("npuArch=3510, group=barrier, world_size=16"), std::string::npos);
+    EXPECT_NE(std::string(reason).find("aclnn-only"), std::string::npos);
+    EXPECT_EQ(g_graphQueries, 0U);
+    EXPECT_FALSE(g_mixedProtocols);
 }
 
 TEST_F(L2AclnnDistributeBarrierTest, GraphCheckBoundsDiagnosticBuffer)

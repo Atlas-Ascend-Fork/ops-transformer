@@ -88,6 +88,7 @@ Operator function: Performs synchronization across all cards within the communic
 - Usage scenario description:
     - Call this operator in a network model that requires synchronization across all cards. It can shield performance fluctuations caused by fast and slow cards and help analyze performance.
     - The operator can be called consecutively. When the operator is added to a graph, the input of the previous operator and the output of the next operator must be passed to the API as input parameters.
+    - Graph mode support: <term>Atlas A3 products</term> support GE static graph and ACL Graph; <term>Ascend 950DT products</term> support only ACL Graph and direct aclnn calls, and do not support GE static graph.
     - When elasticInfo is enabled, ensure that Dispatch/Combine also passes in this parameter and that this elasticInfo is consistent with the elasticInfo in Dispatch/Combine.
 
 ## Calling Instructions

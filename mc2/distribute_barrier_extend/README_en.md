@@ -95,6 +95,7 @@ English | [简体中文](./README.md)
 - Usage scenario description:
     - Call this operator in network models that require synchronization of all cards. It can shield performance fluctuations caused by fast and slow cards and helps analyze performance.
     - The operator supports consecutive calls. When building a graph, pass the input of the previous operator and the output of the next operator to the API as input parameters.
+    - Graph mode support: only ACL Graph and direct aclnn calls are supported; GE static graph is not supported.
     - When elasticInfo is enabled, ensure that Dispatch/Combine also receives this parameter, and that this elasticInfo is consistent with the elasticInfo in Dispatch/Combine.
 
 ## Calling Instructions

@@ -37,6 +37,12 @@ static ge::graphStatus DistributeBarrierExtendTilingFunc(gert::TilingContext* co
     config.isMc2Context = true;
     const char* nodeName = context->GetNodeName();
     OP_LOGD(nodeName, "Enter DistributeBarrierExtend tiling");
+    const gert::Tensor* contextTensor = context->GetInputTensor(config.contextIndex);
+    OP_TILING_CHECK(contextTensor == nullptr || contextTensor->GetAddr() == nullptr,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "context", "null",
+                        "context must be provided by the internal aclnn barrier context; GE graph is not supported"),
+                    return ge::GRAPH_FAILED);
     ge::graphStatus ret = optiling::DistributeBarrierExtendTilingFuncNew(context, config);
     return ret;
 }

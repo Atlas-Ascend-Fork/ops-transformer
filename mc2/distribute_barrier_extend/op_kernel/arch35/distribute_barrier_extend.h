@@ -59,6 +59,7 @@ __aicore__ inline uint64_t GetTimeUs()
 __aicore__ inline void CheckBarrierCondition(bool condition)
 {
     if (!condition) {
+        KERNEL_LOG(KERNEL_ERROR, "[DistributeBarrierExtend] context or argument check failed");
         AscendC::Trap();
     }
 }
