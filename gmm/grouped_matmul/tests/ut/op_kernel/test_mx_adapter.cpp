@@ -15,8 +15,10 @@
 #include <tuple>
 #include <type_traits>
 #include <typeindex>
+#include <vector>
 
 #define __aicore__
+#define __gm__
 #define ASCEND_IS_AIV (AdapterStub::isAiv)
 // Bypass device helpers, while retaining the real tiling structs and adapters.
 #define ASCENDC_GROUPED_MATMUL_UTILS_H
@@ -24,6 +26,7 @@ using GM_ADDR = unsigned char*;
 struct Fp8 {};
 struct Fp4 {};
 struct HiF4 {};
+struct bfloat16_t {};
 struct MxScale {};
 struct HiF4Scale {
     uint32_t data;
@@ -31,6 +34,8 @@ struct HiF4Scale {
 namespace AdapterStub {
 inline bool isAiv = false;
 inline unsigned calls = 0;
+inline bool capturedSplitOutput = false;
+inline std::vector<GM_ADDR> preloaded;
 struct List {
     GM_ADDR data;
     unsigned reads = 0;
@@ -58,6 +63,23 @@ struct Params {
 };
 inline Params captured{};
 } // namespace AdapterStub
+namespace AscendC {
+namespace Std = std;
+template <class T>
+struct GlobalTensor {
+    T* address = nullptr;
+    void SetGlobalBuffer(T* addr)
+    {
+        address = addr;
+    }
+};
+
+template <class T>
+void DataCachePreload(const GlobalTensor<T>& tensor, int64_t)
+{
+    AdapterStub::preloaded.push_back(reinterpret_cast<GM_ADDR>(tensor.address));
+}
+} // namespace AscendC
 namespace GROUPED_MATMUL {
 template <class T>
 T* GetTensorAddr(uint16_t, GM_ADDR address)
@@ -72,6 +94,7 @@ namespace asc::te {
 struct nd_ext_layout_ptn {};
 struct dn_ext_layout_ptn {};
 struct zn_layout_ptn {};
+struct nn_layout_ptn {};
 template <class... T>
 using shape = std::tuple<T...>;
 } // namespace asc::te
@@ -88,21 +111,36 @@ constexpr T CeilAlign(T value, T alignment)
     return (value + alignment - 1) / alignment * alignment;
 }
 struct KernelGroupedMmadWithScaleMx {};
-template <int, bool = false, class = void>
-struct GroupedMatmulWithScaleMx {};
+template <class T>
+constexpr bool IsFp8E4M3FN()
+{
+    return std::is_same_v<T, Fp8>;
+}
+template <class T>
+constexpr bool IsFp4E2M1()
+{
+    return std::is_same_v<T, Fp4>;
+}
+template <int, bool = false, class = void, bool = false, bool SplitOutput = false>
+struct GroupedMatmulWithScaleMx {
+    static constexpr bool SPLIT_OUTPUT = SplitOutput;
+};
 namespace Block {
-template <class...>
-struct BlockMmad {};
+template <class Policy, class...>
+struct BlockMmad {
+    static constexpr bool SPLIT_OUTPUT = Policy::SPLIT_OUTPUT;
+};
 struct BlockSchedulerGmmSwatWithTailSplit {};
 } // namespace Block
 namespace Kernel {
-template <class...>
+template <class ProblemShape, class Mmad, class...>
 struct GemmUniversal {
     using Params = AdapterStub::Params;
     using GMMTiling = AdapterStub::Tiling;
     void operator()(const Params& params)
     {
         AdapterStub::captured = params;
+        AdapterStub::capturedSplitOutput = Mmad::SPLIT_OUTPUT;
         ++AdapterStub::calls;
     }
 };
@@ -158,6 +196,8 @@ protected:
         isAiv = false;
         calls = 0;
         captured = {};
+        capturedSplitOutput = false;
+        preloaded.clear();
     }
     void TearDown() override
     {
@@ -169,6 +209,7 @@ protected:
     {
         GroupedMatmulTilingData::GMMWeightQuantAswParams base{};
         base.groupNum = c.groups;
+        base.singleW = 1;
         base.l0cSize = 256;
         base.l1BufferStage = stages;
         const bool hasBias = c.hasBias;
@@ -234,6 +275,33 @@ protected:
         EXPECT_EQ(captured.mmadParams.scaleBGmAddr, singleW ? data[4] : Address(scale));
         EXPECT_EQ(captured.mmadParams.biasGmAddr, hasBias ? data[3] : nullptr);
     }
+
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
+    template <class A, class B, class Y, class LayoutA, class LayoutB>
+    void CheckSplitOutput(bool expected, bool prefetch, bool hasGroupList = true)
+    {
+        GMMQuantParams base{};
+        base.singleW = 1;
+        base.groupNum = 1;
+        base.groupListType = 1;
+        QuantBasicApiMMTiling mm{};
+        preloaded.clear();
+        const auto callsBefore = calls;
+        GmmTensorApiMxKernel<A, B, float, MxScale, MxScale, Y, LayoutA, LayoutB, asc::te::nd_ext_layout_ptn, float>(
+            Address(x), Address(w), nullptr, Address(scale), hasGroupList ? data[5] : nullptr, data[6], Address(y),
+            nullptr, &base, &mm);
+        ASSERT_EQ(calls, callsBefore + 1U);
+        EXPECT_EQ(capturedSplitOutput, expected);
+        std::vector<GM_ADDR> expectedPreloads;
+        if (prefetch) {
+            if (hasGroupList) {
+                expectedPreloads.push_back(data[5]);
+            }
+            expectedPreloads.insert(expectedPreloads.end(), {Address(x), Address(w), Address(scale)});
+        }
+        EXPECT_EQ(preloaded, expectedPreloads);
+    }
+#endif
 };
 
 class MxAswAdapterTest : public MxAdapterTest, public testing::WithParamInterface<GmmMxAswUt::AswCase> {};
@@ -280,5 +348,34 @@ TEST_F(MxAdapterTest, AivDoesNotReadInputsOrLaunchKernel)
                          asc::te::nd_ext_layout_ptn, asc::te::nd_ext_layout_ptn, float>(
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
     EXPECT_EQ(calls, 0U);
+    EXPECT_TRUE(preloaded.empty());
 }
+
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
+TEST_F(MxAdapterTest, SplitOutputAndPreloadSupportedLayouts)
+{
+    using Nd = asc::te::nd_ext_layout_ptn;
+    using Dn = asc::te::dn_ext_layout_ptn;
+    using Zn = asc::te::zn_layout_ptn;
+    CheckSplitOutput<Fp8, Fp8, bfloat16_t, Nd, Zn>(true, true);
+    CheckSplitOutput<Fp8, Fp8, bfloat16_t, Nd, Zn>(true, true, false);
+    CheckSplitOutput<Fp8, Fp8, bfloat16_t, Nd, Dn>(true, false);
+    CheckSplitOutput<Fp4, Fp4, bfloat16_t, Nd, Dn>(true, false);
+}
+
+TEST_F(MxAdapterTest, SplitOutputAndPreloadFallbackLayouts)
+{
+    using Nd = asc::te::nd_ext_layout_ptn;
+    using Dn = asc::te::dn_ext_layout_ptn;
+    using Zn = asc::te::zn_layout_ptn;
+    using ScaleNz = std::tuple<Zn, asc::te::nn_layout_ptn>;
+    CheckSplitOutput<Fp8, Fp8, uint16_t, Nd, Zn>(false, false);
+    CheckSplitOutput<Fp4, Fp4, bfloat16_t, Nd, Zn>(false, false);
+    CheckSplitOutput<Fp8, Fp4, bfloat16_t, Nd, Dn>(false, false);
+    CheckSplitOutput<HiF4, HiF4, bfloat16_t, Nd, Dn>(false, false);
+    CheckSplitOutput<Fp8, Fp8, bfloat16_t, Nd, Nd>(false, false);
+    CheckSplitOutput<Fp8, Fp8, bfloat16_t, Dn, Zn>(false, false);
+    CheckSplitOutput<Fp8, Fp8, bfloat16_t, Nd, ScaleNz>(false, false);
+}
+#endif
 } // namespace

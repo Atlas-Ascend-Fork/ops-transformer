@@ -16,6 +16,8 @@
 #ifndef GQMM_TENSOR_API_MX_KERNEL_H
 #define GQMM_TENSOR_API_MX_KERNEL_H
 
+#include <cstdint>
+
 #include "blaze/gemm/block/block_mmad_qgmm_mx.h"
 #include "blaze/gemm/kernel/kernel_qgmm_mx.h"
 #include "../../grouped_matmul_utils.h"
@@ -23,6 +25,15 @@
 
 using GMMQuantParams = GroupedMatmulTilingData::GMMQuantParams;
 using QuantBasicApiMMTiling = GroupedMatmulTilingData::QuantBasicApiMMTiling;
+
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
+__aicore__ inline void PreloadMxDescriptor(GM_ADDR addr)
+{
+    AscendC::GlobalTensor<uint64_t> descriptor;
+    descriptor.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(addr));
+    AscendC::DataCachePreload(descriptor, 0L);
+}
+#endif
 
 template <class xType, class wType, class biasType, class scaleType, class ptScaleType, class yType, class xLayout,
           class wLayout, class yLayout, class l0cType>
@@ -47,7 +58,16 @@ __aicore__ inline void GmmTensorApiMxKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR b
     using BlockMmadPolicy = Blaze::Gemm::GroupedMatmulWithScaleMx<0>;
     const uint32_t minGroupMForHalfN = mmTilingDataIn->minGroupMForHalfN;
 #else
-    using BlockMmadPolicy = Blaze::Gemm::GroupedMatmulWithScaleMx<0, false, Blaze::Gemm::KernelGroupedMmadWithScaleMx>;
+    constexpr bool isFp8Pair = Blaze::Gemm::IsFp8E4M3FN<AType>() && Blaze::Gemm::IsFp8E4M3FN<BType>();
+    constexpr bool isFp4Pair = Blaze::Gemm::IsFp4E2M1<AType>() && Blaze::Gemm::IsFp4E2M1<BType>();
+    // Transposed ND supports both pairs; transposed NZ supports FP8 only.
+    constexpr bool splitOutput = AscendC::Std::is_same_v<YType, bfloat16_t> &&
+                                 AscendC::Std::is_same_v<LayoutA, asc::te::nd_ext_layout_ptn> &&
+                                 (AscendC::Std::is_same_v<LayoutB, asc::te::dn_ext_layout_ptn> ||
+                                  (AscendC::Std::is_same_v<LayoutB, asc::te::zn_layout_ptn> && isFp8Pair)) &&
+                                 (isFp8Pair || isFp4Pair);
+    using BlockMmadPolicy =
+        Blaze::Gemm::GroupedMatmulWithScaleMx<0, false, Blaze::Gemm::KernelGroupedMmadWithScaleMx, false, splitOutput>;
     constexpr uint32_t minGroupMForHalfN = 0;
 #endif
     using QgmmBlockMmad = Blaze::Gemm::Block::BlockMmad<BlockMmadPolicy, AType, LayoutA, BType, LayoutB, YType, LayoutC,
@@ -55,6 +75,17 @@ __aicore__ inline void GmmTensorApiMxKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR b
     using BlockEpilogue = Blaze::Epilogue::Block::BlockEpilogueEmpty;
     using BlockScheduler = Blaze::Gemm::Block::BlockSchedulerGmmSwatWithTailSplit;
     using QgmmKernel = Blaze::Gemm::Kernel::GemmUniversal<ProblemShape, QgmmBlockMmad, BlockEpilogue, BlockScheduler>;
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
+    if constexpr (splitOutput && AscendC::Std::is_same_v<LayoutB, asc::te::zn_layout_ptn>) {
+        // Keep consecutive descriptor preloads within the four-call recommendation.
+        if (groupList != nullptr) {
+            PreloadMxDescriptor(groupList);
+        }
+        PreloadMxDescriptor(x);
+        PreloadMxDescriptor(weight);
+        PreloadMxDescriptor(scale);
+    }
+#endif
     typename QgmmKernel::Params params{};
     auto& tiling = params.gmmParams;
     tiling.groupNum = static_cast<uint32_t>(gmmBaseParamsIn->groupNum);

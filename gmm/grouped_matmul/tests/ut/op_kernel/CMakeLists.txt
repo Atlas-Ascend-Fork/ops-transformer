@@ -34,6 +34,12 @@ if(UT_TEST_ALL OR OP_KERNEL_UT OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE
     target_include_directories(grouped_matmul_mx_adapter_ut PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/stubs")
     target_link_libraries(grouped_matmul_mx_adapter_ut PRIVATE GTest::gtest_main GTest::gtest Threads::Threads)
     add_test(NAME grouped_matmul_mx_adapter_ut COMMAND grouped_matmul_mx_adapter_ut)
+    add_executable(grouped_matmul_mx_adapter_3510_ut test_mx_adapter.cpp)
+    target_compile_features(grouped_matmul_mx_adapter_3510_ut PRIVATE cxx_std_17)
+    target_compile_definitions(grouped_matmul_mx_adapter_3510_ut PRIVATE __NPU_ARCH__=3510)
+    target_include_directories(grouped_matmul_mx_adapter_3510_ut PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/stubs")
+    target_link_libraries(grouped_matmul_mx_adapter_3510_ut PRIVATE GTest::gtest_main GTest::gtest Threads::Threads)
+    add_test(NAME grouped_matmul_mx_adapter_3510_ut COMMAND grouped_matmul_mx_adapter_3510_ut)
 endif()
 
 if (UT_TEST_ALL OR OP_KERNEL_UT)
