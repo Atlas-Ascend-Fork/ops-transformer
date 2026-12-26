@@ -182,7 +182,7 @@ cann_ops_transformer.moe_init_routing(
 |  active_expert_range  |  List[int] |  可选  |  表示活跃expert的范围。默认值为None，长度为2，数组内的值为[expert_start, expert_end]，左闭右开，要求值大于等于0，并且expert_end不大于`expert_num`。Drop/Pad场景下，expert_start等于0，expert_end等于`expert_num`。传入None或空列表[]时，视为活跃的expert范围在0到`expert_num`之间。  |  -  | - |
 |  row_idx_type  |  int |  可选  |  表示输出`expanded_row_idx`使用的索引类型。默认值为0，取值为0和1。0表示gather类型的索引；1表示scatter类型的索引。DropPad场景下仅支持0。  |  -  | - |
 |  x_dtype  |  int |  可选  |  用于指定`x`的非原生数据类型（PyTorch原生dtype无法表达、以`torch.uint8`等原生dtype存储的类型），取值为`torch_npu`的dtype枚举。默认值为None，支持的全部枚举值为：`torch_npu.hifloat8`、`torch_npu.float4_e2m1fn_x2`、`torch_npu.int4`。不同quant_mode下的取值约束见下方说明。  |  -  | - |
-|  scale_alg  |  int |  可选  |  表示量化时scale算法的选择。默认值为0，取值为0和1：0表示默认算法（结果与不传该参数时一致），1表示另一组scale阈值，仅在受支持的量化场景生效，其他场景必须为0。  |  -  | - |
+|  scale_alg  |  int |  可选  |  表示量化时scale算法的选择。默认值为0，取值为0和1：0表示默认算法（结果与不传该参数时一致），1表示另一组scale阈值，仅在quantMode为10（HIF4）量化场景生效，其他场景必须为0。  |  -  | - |
 
 **scale参数不同场景下的输入要求：**
 
@@ -192,10 +192,11 @@ cann_ops_transformer.moe_init_routing(
 - 动态量化场景下，如果输入则要求为2维张量，shape为(expert_end-expert_start, H)或(1, H)。
 - quantMode为1的INT8动态量化场景下为可选输入，如果输入则要求为2维张量，shape为(expert_end-expert_start, H)；quantMode为13的INT4动态量化场景下为可选输入，如果输入则要求shape为(1, H)，表示按H维广播的smooth scale。
 - MXFP8量化场景下（quantMode为2、3）不输入。
+- HIF4量化场景下（quantMode为10）不输入。
 
 **quant_mode支持取值：**
 
--1、0、1、2、3、4、5、6、7、8、9、11、12、13、14、15、16、17。各取值含义如下：
+-1、0、1、2、3、4、5、6、7、8、9、10、11、12、13、14、15、16、17。各取值含义如下：
 
 - -1：表示非量化场景。
 - 0：表示静态量化场景。
@@ -208,6 +209,7 @@ cann_ops_transformer.moe_init_routing(
 - 7：表示HIF8 PERTENSOR量化场景。
 - 8：表示HIF8 PERTOKEN量化场景。
 - 9：表示MXFP4量化场景，`expanded_x`量化到float4_e2m1。
+- 10：表示HIF4量化场景，`expanded_x`以`torch.uint8`承载打包的HIFLOAT4（每字节2个元素），shape为[NUM_ROWS*K, H/2]。
 - 11：表示FP8 PerBlock量化场景（BlockSize=128），`expanded_x`量化到float8_e5m2。
 - 12：表示FP8 PerBlock量化场景（BlockSize=128），`expanded_x`量化到float8_e4m3fn。
 - 13：表示INT4动态量化场景，`expanded_x`量化到INT4。
@@ -225,7 +227,7 @@ cann_ops_transformer.moe_init_routing(
 
 |  参数名   | 参数类型 |  可选/必选 |    描述    |     数据类型    |   维度(shape)   |
 |---------|----------|----------|---------------|---------------|------------|
-|  expanded_x  |  Tensor |  必选  |  根据expert_idx进行扩展过的特征。非量化场景下数据类型同`x`；量化场景下数据类型根据quant_mode确定。量化场景下，当`x`的数据类型为`int8`时，输出值无意义。Dropless场景shape为[NUM_ROWS *K, H]，Drop/Pad场景下要求是一个3维张量，shape为[expertNum, expertCapacity, H]。  |  float16、bfloat16、float32、int8、float8_e5m2、float8_e4m3fn、hifloat8、float4_e2m1、INT4   | 2-3  |
+|  expanded_x  |  Tensor |  必选  |  根据expert_idx进行扩展过的特征。非量化场景下数据类型同`x`；量化场景下数据类型根据quant_mode确定。量化场景下，当`x`的数据类型为`int8`时，输出值无意义。Dropless场景shape为[NUM_ROWS *K, H]，Drop/Pad场景下要求是一个3维张量，shape为[expertNum, expertCapacity, H]。当quantMode为10时，以`torch.uint8`承载打包的HIFLOAT4（每字节2个元素），shape为[NUM_ROWS*K, H/2]。  |  float16、bfloat16、float32、int8、float8_e5m2、float8_e4m3fn、hifloat8、float4_e2m1、INT4   | 2-3  |
 |  expanded_row_idx  |  Tensor |  必选  |  expanded_x和x的映射关系，shape为[NUM_ROWS*K]。前availableIdxNum个元素为有效数据，其余无效数据由`row_idx_type`决定：为0时由-1填充，为1时未初始化。  |  int32   | 1-2  |
 |  expert_token_cumsum_or_count  |  Tensor |  必选  |  表示每个专家处理的token数量的统计结果或累加值。  |  int64   | 1-2  |
 |  expanded_scale  |  Tensor |  必选  |  输出不同量化过程中scale的中间值。不同场景下的输出shape和数据类型见下方说明。  |  float32、float8_e8m0   | 1-3  |
@@ -245,6 +247,7 @@ cann_ops_transformer.moe_init_routing(
 - HIF8 PERTOKEN量化场景下，shape为[NUM_ROWS*K]，输出`float32`类型。
 - MXFP8量化场景下（quantMode为2、3、16、17），输出`float8_e8m0`类型，shape为[NUM_ROWS*K, M]，其中M=CeilAlign(CeilDiv(H, 32), 2)，前availableIdxNum行为有效数据。
 - MXFP4量化场景下，输出`float8_e8m0`类型，Shape为[NUM_ROWS*K, M, 2]，其中M=CeilDiv(H, 64)，前availableIdxNum行为有效数据。
+- HIF4量化场景下（quantMode为10），输出`float32`类型，Shape为[NUM_ROWS*K, H/64]，前availableIdxNum行为有效数据。
 - FP8 PerGroup量化场景下（quantMode为4、5、14、15），输出`float32`类型，Shape为[NUM_ROWS*K, CeilDiv(H, 128)]，前availableIdxNum行为有效数据。
 - FP8 PerBlock量化场景下（quantMode为11、12），输出`float32`类型，Shape为[NUM_ROWS*K, CeilDiv(H, 256), 2]，前availableIdxNum行为有效数据。
 
@@ -259,13 +262,17 @@ cann_ops_transformer.moe_init_routing(
 - 该接口支持单算子模式和TorchAir图模式调用。
 - `topk_weight`不受`quant_mode`影响，`expanded_topk_weight`数据类型始终为`float32`。
 - `expert_num`必须大于0。
-- `drop_pad_mode=1`时，`row_idx_type`仅支持取值为0（gather索引），`quant_mode`仅支持-1（非量化），且`x`数据类型仅支持`float16`、`bfloat16`、`float32`、`int8`、`hifloat8`。
+- `drop_pad_mode=1`时，`row_idx_type`仅支持取值为0（gather索引），`quant_mode`仅支持-1（非量化），`expert_tokens_num_type`仅支持1（count模式），且`x`数据类型仅支持`float16`、`bfloat16`、`float32`、`int8`、`hifloat8`。
 - `active_num`默认值为-1，表示按NUM_ROWS*K处理；显式指定处理数量时仅支持NUM_ROWS*K，当前不支持Active截断场景。
 - quantMode为9或13的MXFP4/INT4动态量化场景，以及quantMode为-1且`x`数据类型为`float4_e2m1`（通过`x_dtype`指定）的非量化透传场景，`x`的最后一维H要求为偶数。quantMode为13的INT4动态量化场景还需满足：`x`数据类型为`float32`或`bfloat16`，`drop_pad_mode`为0，不支持输入`offset`。
-- `scale_alg`取值为0或1；`scale_alg`为1仅对受支持的量化场景生效，其他场景必须为0，否则抛出异常。
+- `scale_alg`取值为0或1；`scale_alg`为1仅在quantMode为10（HIF4）场景生效，其他场景必须为0，否则抛出异常。
 - 空tensor处理：NUM_ROWS=0或K=0时没有路由元素，进入空Tensor处理路径，专家计数为0；输出shape仍需满足相应模式的约束。NUM_ROWS*K>0且H=0时仍走正常路由流程，生成`expanded_row_idx`和`expert_token_cumsum_or_count`。
 - **自动反向（autograd）约束**：自动反向仅在正向退化为aclnnMoeInitRoutingV2场景时支持，即不使用aclnnMoeInitRoutingV4特有特性。具体要求：`scale`不传入、`offset`不传入、`topk_weight`不传入、`quant_mode=-1`（非量化）、`row_idx_type=0`（gather索引）、`x_dtype`为None、`drop_pad_mode`为0或1。当使用了aclnnMoeInitRoutingV4特有特性（量化、`scale`、`offset`、`topk_weight`、`x_dtype`、`row_idx_type`非0、`scale_alg`非0等）时，调用自动反向会抛出`NotImplementedError`。`active_expert_range`不影响反向，不视为aclnnMoeInitRoutingV4特有特性。
 - 自动反向仅对`x`求梯度，`expert_idx`为整数索引张量无梯度，`expanded_row_idx`及其他整数/统计输出无梯度。
+
+<!-- npu="960" id8 -->
+- <term>Ascend 960DT系列产品</term>：支持quantMode为10的HIF4量化场景，`x`数据类型必须为`bfloat16`且H必须为64的倍数，`drop_pad_mode`必须为0，不输入`scale`和`offset`。
+<!-- end id8 -->
 
 ## 确定性计算
 

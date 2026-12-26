@@ -76,7 +76,6 @@ int main()
     std::vector<int64_t> xShape = {3, 2};
     std::vector<int64_t> expertIdxShape = {3, 4};
     std::vector<int64_t> scaleShape = {3};
-    std::vector<int64_t> offsetShape = {1};
 
     std::vector<int64_t> expandedXOutShape = {12, 2};
     std::vector<int64_t> expandedRowIdxOutShape = {12};
@@ -88,7 +87,6 @@ int main()
     void* xDeviceAddr = nullptr;
     void* expertIdxDeviceAddr = nullptr;
     void* scaleDeviceAddr = nullptr;
-    void* offsetDeviceAddr = nullptr;
 
     void* expandedXOutDeviceAddr = nullptr;
     void* expandedRowIdxOutDeviceAddr = nullptr;
@@ -98,7 +96,6 @@ int main()
     aclTensor* x = nullptr;
     aclTensor* expertIdx = nullptr;
     aclTensor* scale = nullptr;
-    aclTensor* offset = nullptr;
 
     int64_t activeNum = 12;
     int64_t expertCapacity = 0;
@@ -118,7 +115,6 @@ int main()
     std::vector<float> xHostData = {0.1, 0.1, 0.2, 0.2, 0.3, 0.3};
     std::vector<int> expertIdxHostData = {1, 2, 0, 3, 0, 2, 1, 3, 0, 1, 3, 2};
     std::vector<float> scaleHostData = {0.3423, 0.1652, 0.2652};
-    std::vector<float> offsetHostData = {1.8369};
 
     std::vector<float> expandedXOutHostData = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     std::vector<int> expandedRowIdxOutHostData = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -131,8 +127,6 @@ int main()
     ret = CreateAclTensor(expertIdxHostData, expertIdxShape, &expertIdxDeviceAddr, aclDataType::ACL_INT32, &expertIdx);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(scaleHostData, scaleShape, &scaleDeviceAddr, aclDataType::ACL_FLOAT, &scale);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(offsetHostData, offsetShape, &offsetDeviceAddr, aclDataType::ACL_FLOAT, &offset);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     // 创建out aclTensor
     ret = CreateAclTensor(expandedXOutHostData, expandedXOutShape, &expandedXOutDeviceAddr, aclDataType::ACL_FLOAT,
@@ -153,7 +147,7 @@ int main()
     aclOpExecutor* executor;
     // 调用aclnnMoeInitRoutingV3第一段接口
     ret = aclnnMoeInitRoutingV3GetWorkspaceSize(
-        x, expertIdx, scale, offset, activeNum, expertCapacity, expertNum, dropPadMode, expertTokensNumType,
+        x, expertIdx, scale, nullptr, activeNum, expertCapacity, expertNum, dropPadMode, expertTokensNumType,
         expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType, expandedXOut, expandedRowIdxOut,
         expertTokensCountOrCumsumOutOptional, expandedScaleOutOptional, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMoeInitRoutingV3GetWorkspaceSize failed. ERROR: %d\n", ret);
@@ -210,7 +204,6 @@ int main()
     aclDestroyTensor(x);
     aclDestroyTensor(expertIdx);
     aclDestroyTensor(scale);
-    aclDestroyTensor(offset);
     aclDestroyTensor(expandedXOut);
     aclDestroyTensor(expandedRowIdxOut);
     aclDestroyTensor(expertTokensCountOrCumsumOutOptional);
@@ -220,7 +213,6 @@ int main()
     aclrtFree(xDeviceAddr);
     aclrtFree(expertIdxDeviceAddr);
     aclrtFree(scaleDeviceAddr);
-    aclrtFree(offsetDeviceAddr);
     aclrtFree(expandedXOutDeviceAddr);
     aclrtFree(expandedRowIdxOutDeviceAddr);
     aclrtFree(expertTokensCountOrCumsumOutOptionalDeviceAddr);

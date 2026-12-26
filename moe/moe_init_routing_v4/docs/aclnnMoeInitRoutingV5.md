@@ -27,9 +27,9 @@
 ## 功能说明
 
 - 接口功能：MoE的routing计算，根据[aclnnMoeGatingTopKSoftmaxV2](../../moe_gating_top_k_softmax_v2/docs/aclnnMoeGatingTopKSoftmaxV2.md)的计算结果做routing处理，支持非量化、静态量化和动态量化模式。本接口针对V4接口[aclnnMoeInitRoutingV4](./aclnnMoeInitRoutingV4.md)做出如下功能变更，其余入参语义、输出含义与约束均与V4一致，请根据实际情况选择合适的接口：<br>
-  <ol><li>新增入参scaleAlg，用于选择量化时的scale算法：取值0表示默认算法，计算结果与aclnnMoeInitRoutingV4一致。取值1表示另一组scale阈值，仅在受支持的量化场景生效，其他场景必须传0。</li></ol>
+  <ol><li>新增入参scaleAlg，用于选择量化时的scale算法：取值0表示默认算法，计算结果与aclnnMoeInitRoutingV4一致。取值1表示另一组scale阈值，仅在quantMode为10（HIF4）量化场景生效，其他场景必须传0。</li><li>支持quantMode为10的HIF4量化场景。</li></ol>
 
-  说明：本接口与V4共用同一个GEIR算子MoeInitRoutingV4，V5仅在其属性上追加scale_alg，两者可在同一张图中按需选用，scaleAlg为0时与V4行为完全一致。
+  说明：本接口与V4共用同一个GEIR算子MoeInitRoutingV4，V5仅在其属性上追加scale_alg，两者可在同一张图中按需选用，除quantMode为10的HIF4量化场景外，scaleAlg为0时与V4行为完全一致。
 
 - 计算公式：
 
@@ -216,6 +216,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
         <li>quantMode=-1：支持FLOAT16、BFLOAT16、FLOAT32、INT8、HIFLOAT8、FLOAT4_E2M1、FLOAT8_E4M3FN、FLOAT8_E5M2;</li>
         <li>quantMode=0、1：支持FLOAT16、BFLOAT16、FLOAT32;</li>
         <li>quantMode=2、3、4、5、6、7、8、9、11、12、14、15、16、17：支持FLOAT16、BFLOAT16;</li>
+        <li>quantMode=10：支持BFLOAT16;</li>
         <li>quantMode=13：支持FLOAT32、BFLOAT16;</li>
         </ul></td>
       <td>ND</td>
@@ -245,6 +246,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
         <li>HIF8直转和HIF8 PERTOKEN量化场景下（quantMode为6、8）不输入。</li>
         <li>HIF8 PERTENSOR量化场景下（quantMode为7）必须输入，输入要求为1D的Tensor，shape为[1, ]。</li>
         <li>MXFP4量化场景下（quantMode为9）不输入。</li>
+        <li>HIF4量化场景下（quantMode为10）不输入。</li>
         <li>FP8 PerGroup量化场景下（quantMode为4、5、14、15）不输入。</li>
         <li>FP8 PerBlock量化场景下（quantMode为11、12）不输入。</li>
         <li>MXFP8 RoundScale+Amax量化场景下（quantMode为16、17）不输入。</li>
@@ -260,7 +262,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
       <td>表示用于计算quant结果的偏移值</td>
       <td><ul>
         <li>在非量化场景下不输入。</li><li>静态量化场景必须输入，输入要求为1D的Tensor，shape为[1, ]。</li>
-        <li>动态量化（quantMode为1）、MXFP8量化（quantMode为2、3）、HIF8量化（quantMode为6、7、8）、MXFP4量化（quantMode为9）、FP8 PerGroup量化（quantMode为4、5、14、15）、FP8 PerBlock量化（quantMode为11、12）、INT4动态量化（quantMode为13）、MXFP8 RoundScale+Amax量化场景下（quantMode为16、17）不输入。</li>
+        <li>动态量化（quantMode为1）、MXFP8量化（quantMode为2、3）、HIF8量化（quantMode为6、7、8）、MXFP4量化（quantMode为9）、HIF4量化（quantMode为10）、FP8 PerGroup量化（quantMode为4、5、14、15）、FP8 PerBlock量化（quantMode为11、12）、INT4动态量化（quantMode为13）、MXFP8 RoundScale+Amax量化场景下（quantMode为16、17）不输入。</li>
       </ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
@@ -354,7 +356,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
       <td>quantMode（int64_t）</td>
       <td>输入</td>
       <td>表示不同量化场景</td>
-      <td>取值为0、1、-1、2、3、4、5、6、7、8、9、11、12、13、14、15、16、17
+      <td>取值为0、1、-1、2、3、4、5、6、7、8、9、10、11、12、13、14、15、16、17
         <br>0：表示静态量化场景。
         <br>1：表示动态量化场景，expandedXOut量化到INT8。
         <br>-1：表示非量化场景。
@@ -366,6 +368,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
         <br>7：表示HIF8 PERTENSOR量化场景，expandedXOut按照pertensor模式量化到HIFLOAT8。
         <br>8：表示HIF8 PERTOKEN量化场景，expandedXOut按照pertoken模式量化到HIFLOAT8。
         <br>9：表示MXFP4量化场景，expandedXOut量化到FLOAT4_E2M1。
+        <br>10：表示HIF4量化场景，expandedXOut量化到HIFLOAT4。
         <br>11：表示FP8 PerBlock量化场景（BlockSize=128），expandedXOut量化到FLOAT8_E5M2，expandedScaleOut为FLOAT32三维布局。
         <br>12：表示FP8 PerBlock量化场景（BlockSize=128），expandedXOut量化到FLOAT8_E4M3FN，expandedScaleOut为FLOAT32三维布局。
         <br>13：表示INT4动态量化场景，expandedXOut量化到INT4。
@@ -407,7 +410,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
       <td>表示量化时scale算法的选择</td>
       <td>取值为0、1
         <br>0：表示默认算法，结果与aclnnMoeInitRoutingV4一致。
-        <br>1：表示另一组scale阈值，仅在受支持的量化场景生效。
+        <br>1：表示另一组scale阈值，仅在quantMode为10（HIF4）量化场景生效。
         <br>不支持的场景必须传0，否则第一段接口返回ACLNN_ERR_PARAM_INVALID。</td>
       <td>INT64</td>
       <td>-</td>
@@ -421,9 +424,9 @@ aclnnStatus aclnnMoeInitRoutingV5(
       <td><ul>
         <li>Dropless场景shape为[NUM_ROWS * K, H]。</li>
         <li>Drop/Pad场景下要求是一个3D的Tensor，shape为[expertNum, expertCapacity, H]。</li>
-        <li>非量化场景下数据类型同x，量化场景quantMode为0、1时数据类型支持INT8，quantMode为13且x数据类型为FLOAT32或BFLOAT16时数据类型支持INT4，quantMode为2、4、14、16时数据类型支持FLOAT8_E5M2，quantMode为3、5、15、17时数据类型支持FLOAT8_E4M3FN，quantMode为6、7、8时数据类型支持HIFLOAT8，quantMode为9时数据类型支持FLOAT4_E2M1，quantMode为11、12时数据类型分别支持FLOAT8_E5M2、FLOAT8_E4M3FN。</li>
+        <li>非量化场景下数据类型同x，量化场景quantMode为0、1时数据类型支持INT8，quantMode为13且x数据类型为FLOAT32或BFLOAT16时数据类型支持INT4，quantMode为2、4、14、16时数据类型支持FLOAT8_E5M2，quantMode为3、5、15、17时数据类型支持FLOAT8_E4M3FN，quantMode为6、7、8时数据类型支持HIFLOAT8，quantMode为9时数据类型支持FLOAT4_E2M1，quantMode为10时数据类型支持HIFLOAT4，quantMode为11、12时数据类型分别支持FLOAT8_E5M2、FLOAT8_E4M3FN。</li>
       </ul></td>
-      <td>FLOAT16、BFLOAT16、FLOAT32、INT8、INT4、FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1</td>
+      <td>FLOAT16、BFLOAT16、FLOAT32、INT8、INT4、FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1、HIFLOAT4</td>
       <td>ND</td>
       <td>2</td>
       <td>√</td>
@@ -468,6 +471,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
         <li>MXFP8量化场景下（quantMode为2、3、16、17），输出FLOAT8_E8M0类型，Shape为[NUM_ROWS*K, M]，其中M=CeilAlign(CeilDiv(H,32),2)，NUM_ROWS*K的前availableIdxNum行为有效数据。</li>
         <li>按照PERTOKEN模式量化到HIFLOAT8场景下，输出FLOAT32类型，Shape为[NUM_ROWS*K]。</li>
         <li>MXFP4量化场景下，输出FLOAT8_E8M0类型，Shape为[NUM_ROWS*K, M, 2]，其中M=CeilDiv(H, 64)，NUM_ROWS*K的前availableIdxNum行为有效数据。</li>
+        <li>HIF4量化场景下（quantMode为10），输出FLOAT32类型，Shape为[NUM_ROWS*K, H/64]，NUM_ROWS*K的前availableIdxNum行为有效数据。</li>
         <li>FP8 PerGroup量化场景下（quantMode为4、5、14、15），输出FLOAT32类型，Shape为[NUM_ROWS*K, CeilDiv(H, 128)]，NUM_ROWS*K的前availableIdxNum行为有效数据。</li>
         <li>FP8 PerBlock量化场景下（quantMode为11、12），输出FLOAT32类型，Shape为[NUM_ROWS*K, CeilDiv(H,256), 2]，NUM_ROWS*K的前availableIdxNum行为有效数据。</li></ul>
       </td>
@@ -621,12 +625,17 @@ aclnnStatus aclnnMoeInitRoutingV5(
 
 - DropPad模式特殊约束（dropPadMode=1时）：
   - quantMode仅支持-1（非量化）。
+  - x数据类型仅支持FLOAT16、BFLOAT16、FLOAT32、INT8、HIFLOAT8。
+  - expertTokensNumType仅支持1（count模式）。
   - rowIdxType仅支持0（gather索引）。
   - activeExpertRangeOptional必须为[0, expertNum]。
 
+<!-- npu="960" id11 -->
+- <term>Ascend 960DT系列产品</term>：支持quantMode为10的HIF4量化场景，x数据类型为BFLOAT16且H必须为64的倍数，dropPadMode为0，scaleOptional、offsetOptional不输入。
+<!-- end id11 -->
+
 - quantMode为9或13的MXFP4/INT4动态量化场景，以及quantMode为-1且x数据类型为FLOAT4_E2M1的非量化透传场景，H要求为偶数。quantMode为13的INT4动态量化场景还需满足：x数据类型为FLOAT32或BFLOAT16，dropPadMode为0，offsetOptional不输入。
 
-- scaleAlg取值为0或1；scaleAlg为1仅对受支持的量化场景生效，其他场景必须为0，否则第一段接口返回ACLNN_ERR_PARAM_INVALID。
 
 - 空Tensor处理：
   <!-- npu="950,960" id9 -->
@@ -709,7 +718,6 @@ int main()
     std::vector<int64_t> xShape = {3, 2};
     std::vector<int64_t> expertIdxShape = {3, 4};
     std::vector<int64_t> scaleShape = {3};
-    std::vector<int64_t> offsetShape = {1};
     std::vector<int64_t> activeNumShape = {};
     std::vector<int64_t> topkWeightShape = {3, 4};
 
@@ -724,7 +732,6 @@ int main()
     void *xDeviceAddr = nullptr;
     void *expertIdxDeviceAddr = nullptr;
     void *scaleDeviceAddr = nullptr;
-    void *offsetDeviceAddr = nullptr;
     void *activeNumDeviceAddr = nullptr;
     void *topkWeightDeviceAddr = nullptr;
 
@@ -737,7 +744,6 @@ int main()
     aclTensor *x = nullptr;
     aclTensor *expertIdx = nullptr;
     aclTensor *scale = nullptr;
-    aclTensor *offset = nullptr;
     aclTensor *activeNumOptional = nullptr;
     aclTensor *topkWeightOptional = nullptr;
 
@@ -749,6 +755,7 @@ int main()
     int64_t quantMode = -1;
     aclIntArray *activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
     int64_t rowIdxType = 1;
+    // scaleAlg：量化时的scale算法选择，0为默认算法（与aclnnMoeInitRoutingV4一致），1为另一组阈值
     int64_t scaleAlg = 0;
 
     aclTensor *expandedXOut = nullptr;
@@ -760,7 +767,6 @@ int main()
     std::vector<float> xHostData = {0.1, 0.1, 0.2, 0.2, 0.3, 0.3};
     std::vector<int> expertIdxHostData = {1, 2, 0, 3, 0, 2, 1, 3, 0, 1, 3, 2};
     std::vector<float> scaleHostData = {0.3423, 0.1652, 0.2652};
-    std::vector<float> offsetHostData = {1.8369};
     std::vector<int64_t> activeNumHostData = {12};
     std::vector<float> topkWeightHostData = {0.5, 0.3, 0.2, 0.1, 0.4, 0.6, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65};
 
@@ -777,8 +783,6 @@ int main()
     ret = CreateAclTensor(expertIdxHostData, expertIdxShape, &expertIdxDeviceAddr, aclDataType::ACL_INT32, &expertIdx);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(scaleHostData, scaleShape, &scaleDeviceAddr, aclDataType::ACL_FLOAT, &scale);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(offsetHostData, offsetShape, &offsetDeviceAddr, aclDataType::ACL_FLOAT, &offset);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(activeNumHostData, activeNumShape, &activeNumDeviceAddr, aclDataType::ACL_INT64,
                           &activeNumOptional);
@@ -808,7 +812,7 @@ int main()
     aclOpExecutor *executor;
     // 调用aclnnMoeInitRoutingV5第一段接口
     ret = aclnnMoeInitRoutingV5GetWorkspaceSize(
-        x, expertIdx, scale, offset, activeNumOptional, topkWeightOptional, expertCapacity, expertNum, dropPadMode,
+        x, expertIdx, scale, nullptr, activeNumOptional, topkWeightOptional, expertCapacity, expertNum, dropPadMode,
         expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType, scaleAlg, expandedXOut,
         expandedRowIdxOut, expertTokensCountOrCumsumOutOptional, expandedScaleOutOptional, expandedTopkWeightOut,
         &workspaceSize, &executor);
@@ -875,7 +879,6 @@ int main()
     aclDestroyTensor(x);
     aclDestroyTensor(expertIdx);
     aclDestroyTensor(scale);
-    aclDestroyTensor(offset);
     aclDestroyTensor(activeNumOptional);
     aclDestroyTensor(topkWeightOptional);
     aclDestroyTensor(expandedXOut);
@@ -889,7 +892,6 @@ int main()
     aclrtFree(xDeviceAddr);
     aclrtFree(expertIdxDeviceAddr);
     aclrtFree(scaleDeviceAddr);
-    aclrtFree(offsetDeviceAddr);
     aclrtFree(activeNumDeviceAddr);
     aclrtFree(topkWeightDeviceAddr);
     aclrtFree(expandedXOutDeviceAddr);

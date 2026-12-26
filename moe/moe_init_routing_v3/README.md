@@ -156,7 +156,7 @@
       <tr>
         <td>offsetOptional</td>
         <td>可选输入</td>
-        <td>表示用于计算quant结果的偏移值，对应公式中offsetOptional。<br>• 静态量化场景必须输入，输入要求为1D的Tensor，shape为[1, ]。<br>• 非量化场景、动态量化（quantMode为1）、MXFP8量化（quantMode为2、3、16、17）、HIF8量化（quantMode为6、7、8）、MXFP4量化（quantMode为9）、FP8 PerGroup量化（quantMode为4、5、14、15）、FP8 PerBlock量化（quantMode为11、12）、INT4动态量化（quantMode为13）。</td>
+        <td>表示用于计算quant结果的偏移值，对应公式中offsetOptional。<br>• 静态量化场景必须输入，输入要求为1D的Tensor，shape为[1, ]。<br>• 非量化场景、动态量化（quantMode为1）、MXFP8量化（quantMode为2、3、16、17）、HIF8量化（quantMode为6、7、8）、MXFP4量化（quantMode为9）、FP8 PerGroup量化（quantMode为4、5、14、15）、FP8 PerBlock量化（quantMode为11、12）、INT4动态量化（quantMode为13）场景下不输入。</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>

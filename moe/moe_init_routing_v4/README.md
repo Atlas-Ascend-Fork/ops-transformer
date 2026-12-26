@@ -121,6 +121,7 @@
           <li>quantMode=-1：支持FLOAT16、BFLOAT16、FLOAT32、INT8、HIFLOAT8、FLOAT4_E2M1、FLOAT8_E4M3FN、FLOAT8_E5M2;</li>
           <li>quantMode=0、1：支持FLOAT16、BFLOAT16、FLOAT32;</li>
           <li>quantMode=2、3、4、5、6、7、8、9、11、12、14、15、16、17：支持FLOAT16、BFLOAT16;</li>
+          <li>quantMode=10：支持BFLOAT16;</li>
           <li>quantMode=13：支持FLOAT32、BFLOAT16;</li>
           </ul></td>
         <td>ND</td>
@@ -142,7 +143,7 @@
       <tr>
         <td>offsetOptional</td>
         <td>可选输入</td>
-        <td>表示用于计算quant结果的偏移值。在非量化场景下和动态quant场景下不输入，对应公式中offsetOptional。</td>
+        <td>表示用于计算quant结果的偏移值。静态量化场景必须输入，输入要求为1D的Tensor，shape为[1, ]；在非量化场景下、动态quant场景下和HIF4量化场景下（quantMode为10）不输入，对应公式中offsetOptional。</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
@@ -198,7 +199,7 @@
       <tr>
         <td>quantMode</td>
         <td>属性</td>
-        <td>取值为0、1、-1、2、3、4、5、6、7、8、9、11、12、13、14、15、16、17。<br>• 0：表示静态quant场景。<br>• 1：表示动态quant场景，expandedXOut量化到INT8。<br>• -1：表示非量化场景。<br>• 2：表示MXFP8量化场景，expandedXOut量化到FLOAT8_E5M2。<br>• 3：表示MXFP8量化场景，expandedXOut量化到FLOAT8_E4M3FN。<br>• 4：表示FP8 PerGroup量化场景（GroupSize=128，RoundScale），expandedXOut量化到FLOAT8_E5M2。<br>• 5：表示FP8 PerGroup量化场景（GroupSize=128，RoundScale），expandedXOut量化到FLOAT8_E4M3FN。<br>• 6：表示HIF8直转量化场景下，expandedXOut量化到HIFLOAT8。<br>• 7：表示HIF8 PERTENSOR量化场景，expandedXOut量化到HIFLOAT8。<br>• 8：表示HIF8 PERTOKEN量化场景，expandedXOut量化到HIFLOAT8。<br>• 9：表示MXFP4量化场景，expandedXOut量化到FLOAT4_E2M1。<br>• 11：表示FP8 PerBlock量化场景（BlockSize=128），expandedXOut量化到FLOAT8_E5M2，expandedScaleOut为FLOAT32三维布局。<br>• 12：表示FP8 PerBlock量化场景（BlockSize=128），expandedXOut量化到FLOAT8_E4M3FN，expandedScaleOut为FLOAT32三维布局。<br>• 13：表示INT4动态量化场景，expandedXOut量化到INT4。<br>• 14：表示FP8 PerGroup量化场景（GroupSize=128，RoundScale+Amax），expandedXOut量化到FLOAT8_E5M2。<br>• 15：表示FP8 PerGroup量化场景（GroupSize=128，RoundScale+Amax），expandedXOut量化到FLOAT8_E4M3FN。<br>• 16：表示MXFP8 RoundScale+Amax量化场景，expandedXOut量化到FLOAT8_E5M2。<br>• 17：表示MXFP8 RoundScale+Amax量化场景，expandedXOut量化到FLOAT8_E4M3FN。</td>
+        <td>取值为0、1、-1、2、3、4、5、6、7、8、9、10、11、12、13、14、15、16、17。<br>• 0：表示静态quant场景。<br>• 1：表示动态quant场景，expandedXOut量化到INT8。<br>• -1：表示非量化场景。<br>• 2：表示MXFP8量化场景，expandedXOut量化到FLOAT8_E5M2。<br>• 3：表示MXFP8量化场景，expandedXOut量化到FLOAT8_E4M3FN。<br>• 4：表示FP8 PerGroup量化场景（GroupSize=128，RoundScale），expandedXOut量化到FLOAT8_E5M2。<br>• 5：表示FP8 PerGroup量化场景（GroupSize=128，RoundScale），expandedXOut量化到FLOAT8_E4M3FN。<br>• 6：表示HIF8直转量化场景下，expandedXOut量化到HIFLOAT8。<br>• 7：表示HIF8 PERTENSOR量化场景，expandedXOut量化到HIFLOAT8。<br>• 8：表示HIF8 PERTOKEN量化场景，expandedXOut量化到HIFLOAT8。<br>• 9：表示MXFP4量化场景，expandedXOut量化到FLOAT4_E2M1。<br>• 10：表示HIF4量化场景，expandedXOut量化到HIFLOAT4。<br>• 11：表示FP8 PerBlock量化场景（BlockSize=128），expandedXOut量化到FLOAT8_E5M2，expandedScaleOut为FLOAT32三维布局。<br>• 12：表示FP8 PerBlock量化场景（BlockSize=128），expandedXOut量化到FLOAT8_E4M3FN，expandedScaleOut为FLOAT32三维布局。<br>• 13：表示INT4动态量化场景，expandedXOut量化到INT4。<br>• 14：表示FP8 PerGroup量化场景（GroupSize=128，RoundScale+Amax），expandedXOut量化到FLOAT8_E5M2。<br>• 15：表示FP8 PerGroup量化场景（GroupSize=128，RoundScale+Amax），expandedXOut量化到FLOAT8_E4M3FN。<br>• 16：表示MXFP8 RoundScale+Amax量化场景，expandedXOut量化到FLOAT8_E5M2。<br>• 17：表示MXFP8 RoundScale+Amax量化场景，expandedXOut量化到FLOAT8_E4M3FN。</td>
         <td>INT</td>
         <td>-</td>
       </tr>
@@ -219,9 +220,9 @@
       <tr>
         <td>expandedXOut</td>
         <td>输出</td>
-        <td>根据expertIdx进行扩展过的特征。非量化场景下数据类型同x，量化场景quantMode为0、1时数据类型支持INT8，quantMode为13且x数据类型为FLOAT32或BFLOAT16时数据类型支持INT4，quantMode为2、4、14、16时数据类型支持FLOAT8_E5M2，quantMode为3、5、15、17时数据类型支持FLOAT8_E4M3FN，quantMode为6、7、8时数据类型支持HIFLOAT8，quantMode为9时数据类型支持FLOAT4_E2M1，quantMode为11、12时数据类型分别支持FLOAT8_E5M2、FLOAT8_E4M3FN。
+        <td>根据expertIdx进行扩展过的特征。非量化场景下数据类型同x，量化场景quantMode为0、1时数据类型支持INT8，quantMode为13且x数据类型为FLOAT32或BFLOAT16时数据类型支持INT4，quantMode为2、4、14、16时数据类型支持FLOAT8_E5M2，quantMode为3、5、15、17时数据类型支持FLOAT8_E4M3FN，quantMode为6、7、8时数据类型支持HIFLOAT8，quantMode为9时数据类型支持FLOAT4_E2M1，quantMode为10时数据类型支持HIFLOAT4，quantMode为11、12时数据类型分别支持FLOAT8_E5M2、FLOAT8_E4M3FN。
         <br>• Dropless场景shape为[NUM_ROWS * K, H]。<br>• DropPad场景下要求是一个3D的Tensor，shape为[expertNum, expertCapacity, H]。</td>
-        <td>FLOAT32、FLOAT16、BFLOAT16、INT8、INT4、FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1</td>
+        <td>FLOAT32、FLOAT16、BFLOAT16、INT8、INT4、FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1、HIFLOAT4</td>
         <td>ND</td>
       </tr>
       <tr>
@@ -241,7 +242,7 @@
       <tr>
         <td>expandedScaleOut</td>
         <td>输出</td>
-        <td>输出量化计算过程中scaleOptional的中间值。<br>• 非量化场景下，当scaleOptional输入时，shape为[NUM_ROWS*K]，输出FLOAT32类型；当输入x数据类型为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，如果scaleOptional输入，则shape为[NUM_ROWS*K, CeilDiv(H, 64), 2]，输出FLOAT8_E8M0类型。DropPad场景下shape为[expertNum * expertCapacity]，输出FLOAT32类型。<br>• 动态量化场景下（quantMode为1），当scaleOptional输入时，shape为[NUM_ROWS*K]，输出FLOAT32类型。<br>• 静态量化场景下（quantMode为0）、HIF8直转量化场景下（quantMode为6）、HIF8 PERTENSOR量化场景下（quantMode为7），输出为空tensor。<br>• HIF8 PERTOKEN量化场景下（quantMode为8），shape为[NUM_ROWS*K]，输出FLOAT32类型。<br>• MXFP8量化场景下（quantMode为2、3、16、17），输出FLOAT8_E8M0类型，Shape为[NUM_ROWS*K, M]，其中M=CeilAlign(CeilDiv(H,32),2)。<br>• MXFP4量化场景下（quantMode为9），输出FLOAT8_E8M0类型，Shape为[NUM_ROWS*K, M, 2]，其中M=CeilDiv(H, 64)。<br>• FP8 PerGroup量化场景下（quantMode为4、5、14、15），输出FLOAT32类型，Shape为[NUM_ROWS*K, CeilDiv(H, 128)]。<br>• FP8 PerBlock量化场景下（quantMode为11、12），输出FLOAT32类型，Shape为[NUM_ROWS*K, CeilDiv(H, 256), 2]。</td>
+        <td>输出量化计算过程中scaleOptional的中间值。<br>• 非量化场景下，当scaleOptional输入时，shape为[NUM_ROWS*K]，输出FLOAT32类型；当输入x数据类型为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，如果scaleOptional输入，则shape为[NUM_ROWS*K, CeilDiv(H, 64), 2]，输出FLOAT8_E8M0类型。DropPad场景下shape为[expertNum * expertCapacity]，输出FLOAT32类型。<br>• 动态量化场景下（quantMode为1），当scaleOptional输入时，shape为[NUM_ROWS*K]，输出FLOAT32类型。<br>• 静态量化场景下（quantMode为0）、HIF8直转量化场景下（quantMode为6）、HIF8 PERTENSOR量化场景下（quantMode为7），输出为空tensor。<br>• HIF8 PERTOKEN量化场景下（quantMode为8），shape为[NUM_ROWS*K]，输出FLOAT32类型。<br>• MXFP8量化场景下（quantMode为2、3、16、17），输出FLOAT8_E8M0类型，Shape为[NUM_ROWS*K, M]，其中M=CeilAlign(CeilDiv(H,32),2)。<br>• MXFP4量化场景下（quantMode为9），输出FLOAT8_E8M0类型，Shape为[NUM_ROWS*K, M, 2]，其中M=CeilDiv(H, 64)。<br>• HIF4量化场景下（quantMode为10），输出FLOAT32类型，Shape为[NUM_ROWS*K, H/64]。<br>• FP8 PerGroup量化场景下（quantMode为4、5、14、15），输出FLOAT32类型，Shape为[NUM_ROWS*K, CeilDiv(H, 128)]。<br>• FP8 PerBlock量化场景下（quantMode为11、12），输出FLOAT32类型，Shape为[NUM_ROWS*K, CeilDiv(H, 256), 2]。</td>
         <td>FLOAT32、FLOAT8_E8M0</td>
         <td>ND</td>
       </tr>
@@ -260,12 +261,14 @@
 - `activeNumOptional`显式传入时仅支持值等于`NUM_ROWS*K`，当前不支持Active截断场景。
 
 - expertCapacity在Dropless场景下仅校验其值，不使用该参数；在DropPad场景下必须校验且取值范围为(0, NUM_ROWS]，且须满足`expertNum * expertCapacity ≤ 2147483647`。
+- <term>Ascend 960DT系列产品</term>：支持quantMode为10的HIF4量化场景（aclnn接口需使用aclnnMoeInitRoutingV5），x数据类型为BFLOAT16且H必须为64的倍数，dropPadMode为0，scaleOptional、offsetOptional不输入。
 - 支持quantMode为13的INT4动态量化场景，需同时满足：
   - x数据类型为FLOAT32或BFLOAT16，expandedXOut数据类型为INT4。
   - H为偶数，用于沿H维每两个INT4值打包为1个字节。
   - scaleOptional不输入，或输入shape为(1, H)、数据类型为FLOAT32；offsetOptional不输入。
 - DropPad模式特殊约束（dropPadMode=1时）：
   - quantMode仅支持-1（非量化），且数据类型仅支持FLOAT16、BFLOAT16、FLOAT32、INT8、HIFLOAT8。
+  - expertTokensNumType仅支持1（count模式）。
   - rowIdxType仅支持0（gather索引）。
 
 ## 调用说明

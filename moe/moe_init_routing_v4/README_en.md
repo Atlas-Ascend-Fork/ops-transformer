@@ -123,6 +123,7 @@ English | [简体中文](./README.md)
           <li>quantMode=-1: supports FLOAT16, BFLOAT16, FLOAT32, INT8, HIFLOAT8, FLOAT4_E2M1, FLOAT8_E4M3FN, and FLOAT8_E5M2;</li>
           <li>quantMode=0 or 1: supports FLOAT16, BFLOAT16, and FLOAT32;</li>
           <li>quantMode=2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, or 17: supports FLOAT16 and BFLOAT16;</li>
+          <li>quantMode=10: supports BFLOAT16;</li>
           <li>quantMode=13: supports FLOAT32 and BFLOAT16;</li>
           </ul></td>
         <td>ND</td>
@@ -144,7 +145,7 @@ English | [简体中文](./README.md)
       <tr>
         <td>offsetOptional</td>
         <td>Optional input</td>
-        <td>Offset value used to compute the quantization result. It is not entered in the non-quantization scenario or the dynamic quantization scenario. Corresponds to offsetOptional in the formula.</td>
+        <td>Offset value used to compute the quantization result. In the static quantization scenario, it must be entered as a 1D tensor with shape [1, ]; it is not entered in the non-quantization scenario, the dynamic quantization scenario, or the HIF4 quantization scenario (quantMode is 10). Corresponds to offsetOptional in the formula.</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
@@ -200,7 +201,7 @@ English | [简体中文](./README.md)
       <tr>
         <td>quantMode</td>
         <td>Attribute</td>
-        <td>The value is 0, 1, -1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, or 17.<br>• 0: static quantization scenario.<br>• 1: dynamic quantization scenario, where expandedXOut is quantized to INT8.<br>• -1: non-quantization scenario.<br>• 2: MXFP8 quantization scenario, where expandedXOut is quantized to FLOAT8_E5M2.<br>• 3: MXFP8 quantization scenario, where expandedXOut is quantized to FLOAT8_E4M3FN.<br>• 4: FP8 PerGroup quantization scenario (GroupSize=128, RoundScale), where expandedXOut is quantized to FLOAT8_E5M2.<br>• 5: FP8 PerGroup quantization scenario (GroupSize=128, RoundScale), where expandedXOut is quantized to FLOAT8_E4M3FN.<br>• 6: HIF8 direct conversion quantization scenario, where expandedXOut is quantized to HIFLOAT8.<br>• 7: HIF8 PERTENSOR quantization scenario, where expandedXOut is quantized to HIFLOAT8.<br>• 8: HIF8 PERTOKEN quantization scenario, where expandedXOut is quantized to HIFLOAT8.<br>• 9: MXFP4 quantization scenario, where expandedXOut is quantized to FLOAT4_E2M1.<br>• 11: FP8 PerBlock quantization scenario (BlockSize=128), where expandedXOut is quantized to FLOAT8_E5M2 and expandedScaleOut uses the FLOAT32 3D layout.<br>• 12: FP8 PerBlock quantization scenario (BlockSize=128), where expandedXOut is quantized to FLOAT8_E4M3FN and expandedScaleOut uses the FLOAT32 3D layout.<br>• 13: INT4 dynamic quantization scenario, where expandedXOut is quantized to INT4.<br>• 14: FP8 PerGroup quantization scenario (GroupSize=128, RoundScale+Amax), where expandedXOut is quantized to FLOAT8_E5M2.<br>• 15: FP8 PerGroup quantization scenario (GroupSize=128, RoundScale+Amax), where expandedXOut is quantized to FLOAT8_E4M3FN.<br>• 16: MXFP8 RoundScale+Amax quantization scenario, where expandedXOut is quantized to FLOAT8_E5M2.<br>• 17: MXFP8 RoundScale+Amax quantization scenario, where expandedXOut is quantized to FLOAT8_E4M3FN.</td>
+        <td>The value is 0, 1, -1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, or 17.<br>• 0: static quantization scenario.<br>• 1: dynamic quantization scenario, where expandedXOut is quantized to INT8.<br>• -1: non-quantization scenario.<br>• 2: MXFP8 quantization scenario, where expandedXOut is quantized to FLOAT8_E5M2.<br>• 3: MXFP8 quantization scenario, where expandedXOut is quantized to FLOAT8_E4M3FN.<br>• 4: FP8 PerGroup quantization scenario (GroupSize=128, RoundScale), where expandedXOut is quantized to FLOAT8_E5M2.<br>• 5: FP8 PerGroup quantization scenario (GroupSize=128, RoundScale), where expandedXOut is quantized to FLOAT8_E4M3FN.<br>• 6: HIF8 direct conversion quantization scenario, where expandedXOut is quantized to HIFLOAT8.<br>• 7: HIF8 PERTENSOR quantization scenario, where expandedXOut is quantized to HIFLOAT8.<br>• 8: HIF8 PERTOKEN quantization scenario, where expandedXOut is quantized to HIFLOAT8.<br>• 9: MXFP4 quantization scenario, where expandedXOut is quantized to FLOAT4_E2M1.<br>• 10: HIF4 quantization scenario, where expandedXOut is quantized to HIFLOAT4.<br>• 11: FP8 PerBlock quantization scenario (BlockSize=128), where expandedXOut is quantized to FLOAT8_E5M2 and expandedScaleOut uses the FLOAT32 3D layout.<br>• 12: FP8 PerBlock quantization scenario (BlockSize=128), where expandedXOut is quantized to FLOAT8_E4M3FN and expandedScaleOut uses the FLOAT32 3D layout.<br>• 13: INT4 dynamic quantization scenario, where expandedXOut is quantized to INT4.<br>• 14: FP8 PerGroup quantization scenario (GroupSize=128, RoundScale+Amax), where expandedXOut is quantized to FLOAT8_E5M2.<br>• 15: FP8 PerGroup quantization scenario (GroupSize=128, RoundScale+Amax), where expandedXOut is quantized to FLOAT8_E4M3FN.<br>• 16: MXFP8 RoundScale+Amax quantization scenario, where expandedXOut is quantized to FLOAT8_E5M2.<br>• 17: MXFP8 RoundScale+Amax quantization scenario, where expandedXOut is quantized to FLOAT8_E4M3FN.</td>
         <td>INT</td>
         <td>-</td>
       </tr>
@@ -221,9 +222,9 @@ English | [简体中文](./README.md)
       <tr>
         <td>expandedXOut</td>
         <td>Output</td>
-        <td>Features expanded based on expertIdx. In the non-quantization scenario, the data type is the same as that of x. In the quantization scenario, the INT8 data type is supported when quantMode is 0 or 1; the INT4 data type is supported when quantMode is 13 and the data type of x is FLOAT32 or BFLOAT16; the FLOAT8_E5M2 data type is supported when quantMode is 2, 4, 14, or 16; the FLOAT8_E4M3FN data type is supported when quantMode is 3, 5, 15, or 17; the HIFLOAT8 data type is supported when quantMode is 6, 7, or 8; the FLOAT4_E2M1 data type is supported when quantMode is 9; and the FLOAT8_E5M2 and FLOAT8_E4M3FN data types are supported when quantMode is 11 and 12, respectively.
+        <td>Features expanded based on expertIdx. In the non-quantization scenario, the data type is the same as that of x. In the quantization scenario, the INT8 data type is supported when quantMode is 0 or 1; the INT4 data type is supported when quantMode is 13 and the data type of x is FLOAT32 or BFLOAT16; the FLOAT8_E5M2 data type is supported when quantMode is 2, 4, 14, or 16; the FLOAT8_E4M3FN data type is supported when quantMode is 3, 5, 15, or 17; the HIFLOAT8 data type is supported when quantMode is 6, 7, or 8; the FLOAT4_E2M1 data type is supported when quantMode is 9; the HIFLOAT4 data type is supported when quantMode is 10; and the FLOAT8_E5M2 and FLOAT8_E4M3FN data types are supported when quantMode is 11 and 12, respectively.
         <br>• In the Dropless scenario, the shape is [NUM_ROWS * K, H].<br>• In the DropPad scenario, it must be a 3D tensor with shape [expertNum, expertCapacity, H].</td>
-        <td>FLOAT32, FLOAT16, BFLOAT16, INT8, INT4, FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1</td>
+        <td>FLOAT32, FLOAT16, BFLOAT16, INT8, INT4, FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4</td>
         <td>ND</td>
       </tr>
       <tr>
@@ -243,7 +244,7 @@ English | [简体中文](./README.md)
       <tr>
         <td>expandedScaleOut</td>
         <td>Output</td>
-        <td>Intermediate value of scaleOptional during the quantization computation.<br>• In the non-quantization scenario, when scaleOptional is entered, the shape is [NUM_ROWS*K] and the output type is FLOAT32. When the data type of the input x is FLOAT4_E2M1, FLOAT8_E4M3FN, or FLOAT8_E5M2, if scaleOptional is entered, the shape is [NUM_ROWS*K, CeilDiv(H, 64), 2] and the output type is FLOAT8_E8M0. In the DropPad scenario, the shape is [expertNum * expertCapacity] and the output type is FLOAT32.<br>• In the dynamic quantization scenario (quantMode is 1), when scaleOptional is entered, the shape is [NUM_ROWS*K] and the output type is FLOAT32.<br>• In the static quantization scenario (quantMode is 0), the HIF8 direct conversion quantization scenario (quantMode is 6), and the HIF8 PERTENSOR quantization scenario (quantMode is 7), the output is an empty tensor.<br>• In the HIF8 PERTOKEN quantization scenario (quantMode is 8), the shape is [NUM_ROWS*K] and the output type is FLOAT32.<br>• In the MXFP8 quantization scenario (quantMode is 2, 3, 16, or 17), the output type is FLOAT8_E8M0 and the Shape is [NUM_ROWS*K, M], where M=CeilAlign(CeilDiv(H,32),2).<br>• In the MXFP4 quantization scenario (quantMode is 9), the output type is FLOAT8_E8M0 and the Shape is [NUM_ROWS*K, M, 2], where M=CeilDiv(H, 64).<br>• In the FP8 PerGroup quantization scenario (quantMode is 4, 5, 14, or 15), the output type is FLOAT32 and the Shape is [NUM_ROWS*K, CeilDiv(H, 128)].<br>• In the FP8 PerBlock quantization scenario (quantMode is 11 or 12), the output type is FLOAT32 and the Shape is [NUM_ROWS*K, CeilDiv(H, 256), 2].</td>
+        <td>Intermediate value of scaleOptional during the quantization computation.<br>• In the non-quantization scenario, when scaleOptional is entered, the shape is [NUM_ROWS*K] and the output type is FLOAT32. When the data type of the input x is FLOAT4_E2M1, FLOAT8_E4M3FN, or FLOAT8_E5M2, if scaleOptional is entered, the shape is [NUM_ROWS*K, CeilDiv(H, 64), 2] and the output type is FLOAT8_E8M0. In the DropPad scenario, the shape is [expertNum * expertCapacity] and the output type is FLOAT32.<br>• In the dynamic quantization scenario (quantMode is 1), when scaleOptional is entered, the shape is [NUM_ROWS*K] and the output type is FLOAT32.<br>• In the static quantization scenario (quantMode is 0), the HIF8 direct conversion quantization scenario (quantMode is 6), and the HIF8 PERTENSOR quantization scenario (quantMode is 7), the output is an empty tensor.<br>• In the HIF8 PERTOKEN quantization scenario (quantMode is 8), the shape is [NUM_ROWS*K] and the output type is FLOAT32.<br>• In the MXFP8 quantization scenario (quantMode is 2, 3, 16, or 17), the output type is FLOAT8_E8M0 and the Shape is [NUM_ROWS*K, M], where M=CeilAlign(CeilDiv(H,32),2).<br>• In the MXFP4 quantization scenario (quantMode is 9), the output type is FLOAT8_E8M0 and the Shape is [NUM_ROWS*K, M, 2], where M=CeilDiv(H, 64).<br>• In the HIF4 quantization scenario (quantMode is 10), the output type is FLOAT32 and the Shape is [NUM_ROWS*K, H/64].<br>• In the FP8 PerGroup quantization scenario (quantMode is 4, 5, 14, or 15), the output type is FLOAT32 and the Shape is [NUM_ROWS*K, CeilDiv(H, 128)].<br>• In the FP8 PerBlock quantization scenario (quantMode is 11 or 12), the output type is FLOAT32 and the Shape is [NUM_ROWS*K, CeilDiv(H, 256), 2].</td>
         <td>FLOAT32, FLOAT8_E8M0</td>
         <td>ND</td>
       </tr>
@@ -262,12 +263,14 @@ English | [简体中文](./README.md)
 - When explicitly provided, `activeNumOptional` only supports the value `NUM_ROWS*K`. Active truncation is currently not supported.
 
 - In the Dropless scenario, only the value of expertCapacity is checked and this parameter is not used. In the DropPad scenario, expertCapacity must be checked, its value range is (0, NUM_ROWS], and expertNum * expertCapacity <= 2147483647 must be satisfied.
+- <term>Ascend 960DT products</term>: support the HIF4 quantization scenario where quantMode is 10 (use the aclnnMoeInitRoutingV5 interface for aclnn); x must be BFLOAT16 and H must be a multiple of 64; dropPadMode must be 0, and scaleOptional and offsetOptional are not input.
 - The INT4 dynamic quantization scenario where quantMode is 13 is supported only when all the following conditions are met:
   - The data type of x is FLOAT32 or BFLOAT16, and the data type of expandedXOut is INT4.
   - H is an even number, so that every two INT4 values along the H dimension are packed into 1 byte.
   - scaleOptional is not entered, or the entered shape is (1, H) and the data type is FLOAT32; offsetOptional is not entered.
 - Special constraints in DropPad mode (when dropPadMode=1):
   - quantMode supports only -1 (non-quantization), and only the FLOAT16, BFLOAT16, FLOAT32, INT8, and HIFLOAT8 data types are supported.
+  - expertTokensNumType supports only 1 (count mode).
   - rowIdxType supports only 0 (gather index).
 
 ## Invocation
