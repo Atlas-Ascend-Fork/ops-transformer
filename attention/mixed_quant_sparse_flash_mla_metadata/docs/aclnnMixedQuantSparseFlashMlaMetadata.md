@@ -33,7 +33,7 @@
   <!-- end id8 -->
 
   <!-- npu="950,960" id9 -->
-  <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：使用`quantMode=1`和`quantMode=2`量化模式。
+  <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：使用`quantMode=1`、`quantMode=2`和`quantMode=4`量化模式。
   <!-- end id9 -->
 
   **该算子不建议单独使用，建议与aclnnMixedQuantSparseFlashMla算子配合使用，形成完整的工作流。**
@@ -239,7 +239,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>quantMode（int64_t）</td>
       <td>输入</td>
       <td>表示量化模式。</td>
-      <td><ul><li>1: BF16 scale量化布局。</li><li>2: FLOAT8_E8M0 scale量化布局。</li><li>3: TurboQuant TQ4配套metadata。Metadata接口接受1、2、3，具体平台约束见约束说明。</li></ul></td>
+      <td><ul><li>1: BF16 scale量化布局。</li><li>2: FLOAT8_E8M0 scale量化布局。</li><li>3: TurboQuant TQ4配套metadata。</li><li>4: FP8/FP4量化配套metadata。</li><li>Metadata接口接受1、2、3、4，具体平台约束见约束说明。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -520,10 +520,10 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
 
 ## 约束说明
 
-  - `quantMode`支持1、2、3，具体产品支持的量化模式如下：
+  - `quantMode`支持1、2、3、4，具体产品支持的量化模式如下：
 
 <!-- npu="950,960" id10 -->
-- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：与`aclnnMixedQuantSparseFlashMla`算子配套使用时，仅支持`quantMode=1/2`。
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：与`aclnnMixedQuantSparseFlashMla`算子配套使用时，仅支持`quantMode=1/2/4`。
 <!-- end id10 -->
 
 <!-- npu="A3,910b" id11 -->

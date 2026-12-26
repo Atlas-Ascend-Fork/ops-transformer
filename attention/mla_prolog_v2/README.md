@@ -86,7 +86,7 @@
 | rmsnorm_epsilon_ckv          | 输入      | 计算$c^{KV}$的RmsNorm公式中$\epsilon$参数 | DOUBLE         | -          |
 | cache_mode          | 输入      | kvCache模式 | CHAR*          | -          |
 | query                   | 输出      | 公式中Query的输出tensor（对应$q^N$） | BF16, INT8 | ND         |
-| query_rope               | 输出      | 公式中Query位置编码的输出tensor（对应$q^R$） | BF16, INT8       | ND |
+| query_rope               | 输出      | 公式中Query位置编码的输出tensor（对应$q^R$） | BF16       | ND |
 | dequant_scale_q_nope | 输出     | 表示Query的输出tensor的量化参数   | FLOAT             | ND         |
 
 ## 约束说明

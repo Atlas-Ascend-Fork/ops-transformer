@@ -247,9 +247,9 @@ English | [简体中文](./README.md)
 
 - The QuantSparseFlashMlaMetadata operator must be used together with the QuantSparseFlashMla operator.
 - B (batch) indicates the batch size of input samples.
-- The values of cu_seqlens_q, cu_seqlens_ori_kv, and cu_seqlens_cmp_kv must be the cumulative number of valid tokens in the current batch and all preceding batches, and the value of each element must be greater than or equal to that of the previous element.
+- The first element of cu_seqlens_q, cu_seqlens_ori_kv, and cu_seqlens_cmp_kv must be fixed at 0. Subsequent elements must be the cumulative number of valid tokens in the current batch and all preceding batches, and each element must be greater than or equal to the previous element.
 - The values of seqused_q, seqused_ori_kv, and seqused_cmp_kv must indicate the number of valid tokens in each batch.
-- The parameter cmp_residual_kv must satisfy cmp_residual_kv[i] < cmp_ratio.
+- The parameter cmp_residual_kv must satisfy 0 <= cmp_residual_kv[i] < cmp_ratio.
 - For details about the mask modes indicated by ori_mask_mode and cmp_mask_mode, see [sparse_mode parameter description](../../docs/en/context/sparse_mode_introduction.md).
 
 ## Calling Instructions

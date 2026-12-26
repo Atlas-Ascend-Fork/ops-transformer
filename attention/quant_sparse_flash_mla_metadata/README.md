@@ -245,9 +245,9 @@
 
 - QuantSparseFlashMlaMetadata算子需要与QuantSparseFlashMla算子配套使用。
 - B（Batch）表示输入样本批量大小。
-- 参数cu_seqlens_q、cu_seqlens_ori_kv及cu_seqlens_cmp_kv要求其值为当前Batch与前序Batch有效token数的累加值，后一个元素的值必须大于等于前一个元素的值。
+- 参数cu_seqlens_q、cu_seqlens_ori_kv及cu_seqlens_cmp_kv要求其第一个元素固定为0，后续元素为当前Batch与前序Batch有效token数的累加值，且后一个元素的值必须大于等于前一个元素的值。
 - 参数seqused_q、seqused_ori_kv、seqused_cmp_kv要求其值表示每个Batch中的有效token数。
-- 参数cmp_residual_kv需满足cmp_residual_kv[i] < cmp_ratio。
+- 参数cmp_residual_kv需满足0 <= cmp_residual_kv[i] < cmp_ratio。
 - ori_mask_mode及cmp_mask_mode所表示的mask模式的详细介绍见[sparse_mode参数说明](../../docs/zh/context/sparse_mode_introduction.md)。
 
 ## 调用说明

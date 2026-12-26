@@ -88,7 +88,7 @@ English | [简体中文](./README.md)
 | rmsnorm_epsilon_ckv          | Input      | The $\epsilon$ parameter in the RmsNorm formula for computing $c^{KV}$ | DOUBLE         | -          |
 | cache_mode          | Input      | Mode of kvCache | CHAR*          | -          |
 | query                   | Output      | Output tensor of the Query in the formulas (corresponding to $q^N$) | BF16, INT8 | ND         |
-| query_rope               | Output      | Output tensor of the Query position encoding in the formulas (corresponding to $q^R$) | BF16, INT8       | ND |
+| query_rope               | Output      | Output tensor of the Query position encoding in the formulas (corresponding to $q^R$) | BF16       | ND |
 | dequant_scale_q_nope | Output     | Quantization parameter of the Query output tensor   | FLOAT             | ND         |
 
 ## Constraints

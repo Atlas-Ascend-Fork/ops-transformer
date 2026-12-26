@@ -35,7 +35,7 @@
   <!-- end id8 -->
 
   <!-- npu="950,960" id9 -->
-  <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: use the `quantMode=1` and `quantMode=2` quantization modes.
+  <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: use the `quantMode=1`, `quantMode=2`, and `quantMode=4` quantization modes.
   <!-- end id9 -->
 
   **This operator is not recommended for standalone use. It is recommended to use it together with the aclnnMixedQuantSparseFlashMla operator to form a complete workflow.**
@@ -241,7 +241,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>quantMode (int64_t)</td>
       <td>Input</td>
       <td>Indicates the quantization mode.</td>
-      <td><ul><li>1: BF16 scale quantization layout.</li><li>2: FLOAT8_E8M0 scale quantization layout.</li><li>3: TurboQuant TQ4 matching metadata. The Metadata API accepts 1, 2, and 3. For platform-specific constraints, see Constraints.</li></ul></td>
+      <td><ul><li>1: BF16 scale quantization layout.</li><li>2: FLOAT8_E8M0 scale quantization layout.</li><li>3: TurboQuant TQ4 matching metadata.</li><li>4: Metadata for FP8/FP4 quantization.</li><li>The Metadata API accepts 1, 2, 3, and 4. For platform-specific constraints, see Constraints.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -522,10 +522,10 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
 
 ## Constraints
 
-  - `quantMode` supports 1, 2, and 3. The quantization modes supported by each product are as follows.
+  - `quantMode` supports 1, 2, 3, and 4. The quantization modes supported by each product are as follows.
 
 <!-- npu="950,960" id10 -->
-- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: when used together with the `aclnnMixedQuantSparseFlashMla` operator, only `quantMode=1/2` is supported.
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: when used together with the `aclnnMixedQuantSparseFlashMla` operator, only `quantMode=1/2/4` is supported.
 <!-- end id10 -->
 
 <!-- npu="A3,910b" id11 -->

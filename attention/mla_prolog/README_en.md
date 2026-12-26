@@ -70,13 +70,13 @@ English | [简体中文](./README.md)
 | weight_uq_qr                 | Input      | The upsampling weight matrix $W^{UQ}$ and the position embedding weight matrix $W^{QR}$ used to compute the Query in the formulas.| INT8, BF16 | FRACTAL_NZ |
 | weight_uk                   | Input      | The upsampling weight $W^{UK}$ used to compute the Key in the formulas | BF16       | ND         |
 | weight_dkv_kr                | Input      | The downsampling weight matrix $W^{DKV}$ and the position embedding weight matrix $W^{KR}$ used to compute the Key in the formulas | INT8, BF16| FRACTAL_NZ |
-| rmsnorm_gamma_cq             | Input      | The $\gamma$ parameter in the RmsNorm formula for computing $c^Q$ | FLOAT16, BF16       | ND         |
-| rmsnorm_gamma_ckv            | Input      | The $\gamma$ parameter in the RmsNorm formula for computing $c^{KV}$ | FLOAT16, BF16       | ND         |
-| rope_sin                    | Input      | The sine parameter matrix of the rotary position embedding | FLOAT16, BF16       | ND         |
-| rope_cos                    | Input      | The cosine parameter matrix of the rotary position embedding | FLOAT16, BF16       | ND         |
+| rmsnorm_gamma_cq             | Input      | The $\gamma$ parameter in the RmsNorm formula for computing $c^Q$ | BF16       | ND         |
+| rmsnorm_gamma_ckv            | Input      | The $\gamma$ parameter in the RmsNorm formula for computing $c^{KV}$ | BF16       | ND         |
+| rope_sin                    | Input      | The sine parameter matrix of the rotary position embedding | BF16       | ND         |
+| rope_cos                    | Input      | The cosine parameter matrix of the rotary position embedding | BF16       | ND         |
 | cache_index                 | Input      | The indices for storing kvCache and krCache | INT64          | ND         |
-| kv_cache                 | Input/ Output| The aclTensor of the cache index; the computation result is updated in place (corresponding to $k^C$)| FLOAT16, BF16, INT8 | ND         |
-| kr_cache                 | Input/ Output| The cache of the Key position embedding; the computation result is updated in place (corresponding to $k^R$) | FLOAT16, BF16, INT8 | ND         |
+| kv_cache                 | Input/ Output| The aclTensor of the cache index; the computation result is updated in place (corresponding to $k^C$)| BF16, INT8 | ND         |
+| kr_cache                 | Input/ Output| The cache of the Key position embedding; the computation result is updated in place (corresponding to $k^R$) | BF16, INT8 | ND         |
 | dequant_scale_x      | Input      | Reserved parameter; not used in the current version; a null pointer must be passed in  | FLOAT          | ND         |
 | dequant_scale_w_dq    | Input      | Reserved parameter; not used in the current version; a null pointer must be passed in | FLOAT          | ND         |
 | dequant_scale_w_uq_qr  | Input      | The per-channel dequantization parameter after the MatmulQcQr matrix multiplication| FLOAT          | ND         |
@@ -87,8 +87,8 @@ English | [简体中文](./README.md)
 | rmsnorm_epsilon_cq           | Input      | The $\epsilon$ parameter in the RmsNorm formula for computing $c^Q$ | DOUBLE         | -          |
 | rmsnorm_epsilon_ckv          | Input      | The $\epsilon$ parameter in the RmsNorm formula for computing $c^{KV}$ | DOUBLE         | -          |
 | cache_mode          | Input      | The kvCache mode | CHAR*          | -          |
-| query                   | Output      | The output tensor of the Query in the formulas (corresponding to $q^N$) | FLOAT16, BF16, INT8 | ND         |
-| query_rope               | Output      | The output tensor of the Query position embedding in the formulas (corresponding to $q^R$) | FLOAT16, BF16, INT8       | ND |
+| query                   | Output      | The output tensor of the Query in the formulas (corresponding to $q^N$) | BF16, INT8 | ND         |
+| query_rope               | Output      | The output tensor of the Query position embedding in the formulas (corresponding to $q^R$) | BF16       | ND |
 
 ## Constraint Description
 
