@@ -10,6 +10,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+import os
+
 from quant_flash_attn_fp8_paramset_common import expand_paramset_to_cases
 
 # QFA GQA FP8全量化 func_rdv 用例集（由 FIA fia_fullquant_gqa_paramset_func_rdv.py 迁移）
@@ -2739,6 +2741,26 @@ TEST_PARAMS = {
         "graph_path": [0],
     },
 }
+
+# Keep the default suite independent of npugraph_ex and use separate graph caches.
+_SINK_CASE = "B1_G4_Nq4_Nkv1_D128_SM3_LSE1_Q300_KV128_SINK"
+_sink_cases = [_SINK_CASE]
+if os.environ.get("GRAPH_PATH") == "7":
+    _graph_case = f"{_SINK_CASE}_ACLGRAPH"
+    TEST_PARAMS[_graph_case] = {**TEST_PARAMS[_SINK_CASE], "graph_path": [7]}
+    _sink_cases.append(_graph_case)
+
+# Exercise an absent p_scale with and without attention sinks.
+for _name in _sink_cases:
+    TEST_PARAMS[f"{_name}_PSCALE_NONE"] = {
+        **TEST_PARAMS[_name],
+        "p_scale": [None],
+    }
+    TEST_PARAMS[_name.replace("_SINK", "") + "_PSCALE_NONE"] = {
+        **TEST_PARAMS[_name],
+        "p_scale": [None],
+        "sinks": [None],
+    }
 
 CASES = expand_paramset_to_cases(TEST_PARAMS)
 SKIP_CASES = set()

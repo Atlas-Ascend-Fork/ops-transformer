@@ -198,11 +198,11 @@ python quant_flash_attn_fp8_golden.py --mode cpu --case-name my_case --cache-dir
 | `actual_seq_kv` | list | 必填 | 每个 batch 的 KV 序列长度 |
 | `enable_lse` | bool | True | 是否返回 Log-Sum-Exp |
 | `mask_mode` | int | 3 | 0=NO_MASK, 3=CAUSAL |
-| `p_scale` | float | 1.0 | P 量化 scale |
+| `p_scale` | float / None | 1.0 | P 量化系数。配置 `"p_scale": [None]` 时，NPU 侧传入 `None`，CPU Golden 按 1.0 计算。用 `-k PSCALE_NONE` 筛选这些用例。 |
 | `scale_value` | float | None | softmax_scale（None 时用 1/sqrt(D)） |
 | `is_contiguous` | bool | True | 输入是否 contiguous |
 | `num_blocks` | int | 0 | 物理 block 数量（0=无复用） |
-| `graph_path` | int | 0 | 图模式（0=单算子） |
+| `graph_path` | int | 0 | 0 为单算子，7 为 ACLGraph，均支持 sinks。默认不收集新增的 3 条图模式用例。用 `GRAPH_PATH=7 pytest -k ACLGRAPH` 单独运行，验证 metadata 和 QFA 双算子入图。 |
 | `device_id` | int | 0 | NPU 设备 ID |
 | `q_data_range` | tuple | (-1.0, 1.0) | Q 数据范围 |
 | `k_data_range` | tuple | (-1.0, 1.0) | K 数据范围 |

@@ -96,7 +96,7 @@ pytest -m perf_rdv --super-kernel --msprof -v
 - Metadata is generated outside the graph; the graph contains only the main operator.
 - Online compilation is enforced; `op_compiler` failures raise `KERNEL_COMPILE_FAILURE` instead of being masked by fallback binaries.
 - Enabling this option selects ACLGraph mode even when `GRAPH_PATH=0`.
-- `sinks` is still supported only in `GRAPH_PATH=0` single-operator mode; cases with `sinks` are skipped under `--super-kernel`.
+- Single-operator mode and ACLGraph (`GRAPH_PATH=7`) support `sinks`. With `--super-kernel`, pytest skips cases that use `sinks`.
 - Other constraints match the existing ACLGraph graph mode.
 
 ### 3.3 Filtering Cases (-k)
@@ -251,7 +251,7 @@ Format: `{LAYOUT}_B{batch}_QS{Q length}_KVS{KV length}_Nq{Q heads}_Nkv{KV heads}
 
 The final `_SP4_WL{left}_WR{right}` suffix identifies the active mask and window. Earlier `SP0` or `SP3` tags identify the source case. To run the original cases only, use `-k "not SP4_WL"`.
 
-`_SP4_WINDOWS` adds 25 cases for each window type (symmetric, wider on the left, unbounded on the right, unbounded on the left). Each entry references a source case by name and sets both distances explicitly. This preserves coverage when other cases are added. The three sink cases require single-operator mode (`GRAPH_PATH=0`, without `--super-kernel`).
+`_SP4_WINDOWS` adds 25 cases for each window type (symmetric, wider on the left, unbounded on the right, unbounded on the left). Each entry references a source case by name and sets both distances explicitly. This preserves coverage when other cases are added. Use `-k "SINK and SP4"` to select the three sliding window cases with `sinks`.
 
 ---
 
@@ -274,7 +274,7 @@ The final `_SP4_WL{left}_WR{right}` suffix identifies the active mask and window
 | `mask_mode` | int | Required | 0 for no mask, 3 for causal attention, 4 for sliding window attention |
 | `win_left` / `win_right` | int | -1 | Left and right distances for mode 4. Use -1 for an unbounded side. Both must be -1 for modes 0 and 3. |
 | `q_scale_layout` | str | Required | `TND` / `N2TGD` / `BSND` / `BN2SGD` / `BNSD` |
-| `p_scale` | float | Required | P quantization scale (1.0 / 15.0 / 100.0 / 128.0 / 256.0) |
+| `p_scale` | float / None | Required | P quantization scale. Set `"p_scale": [None]` to pass no tensor to the NPU and use 1.0 in the CPU reference. Select these cases with `-k PSCALE_NONE`. |
 | `data_range_q` | float | 1.0 | Q data range |
 | `data_range_k` | float | 1.0 | K data range |
 | `data_range_v` | float | 1.0 | V data range |

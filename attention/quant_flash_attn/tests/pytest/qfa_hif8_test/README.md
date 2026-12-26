@@ -19,7 +19,7 @@ quant_flash_attn HIF8 全量化（`quant_mode=0`，A8C8_QKV_HIF8_P_PER_TENSOR_SO
 | quant_mode | 0 | HIF8 全量化 |
 | q/k/v dtype | HIFLOAT8 | uint8 编码，csrc 侧转为 ACL_HIFLOAT8 |
 | descale | FP32 标量 `(1,)` | q/k/v 各一个 per-tensor scale |
-| p_scale | FP32 `(1,)` | P 量化 scale |
+| p_scale | FP32 `(1,)` / None | P 量化 scale |
 | head_dim | **仅 128** | tiling config 锁定 DAligned128 |
 | layout | TND / BSND / BNSD | 不支持 PA（无 block_table） |
 | layout_q_descale | BSND | HIF8 约束固定值 |
@@ -99,7 +99,7 @@ pytest -m perf_rdv --super-kernel --msprof -v
 - metadata 在图外生成，图内只包含主算子；
 - 强制在线编译，`op_compiler` 失败会报 `KERNEL_COMPILE_FAILURE`，不会用回退二进制掩盖；
 - 开启后走 ACLGraph 图模式，`GRAPH_PATH=0` 也会切到图模式；
-- `sinks` 仍仅支持 `GRAPH_PATH=0` 单算子模式，`--super-kernel` 下包含 `sinks` 的用例会被跳过；
+- 单算子和 ACLGraph（`GRAPH_PATH=7`）支持 `sinks`。使用 `--super-kernel` 时，pytest 会跳过带 `sinks` 的用例。
 - 其他约束与现有 ACLGraph 图模式一致。
 
 ### 性能快速模式与精度开关
@@ -240,7 +240,7 @@ pytest 侧只保留两方比对（golden vs NPU，`result_compare_method.check_r
 |------|------|--------|------|
 | `input_layout` | str | `TND` | q/k/v/out 布局（`TND` / `BSND` / `BNSD`） |
 | `q_scale_layout` | str | `BSND` | layout_q_descale（HIF8 固定为 BSND） |
-| `p_scale` | float | 必填 | P 量化 scale（1.0 / 15.0 / 128.0 / 256.0） |
+| `p_scale` | float / None | 必填 | P 量化系数。配置 `"p_scale": [None]` 时，NPU 侧传入 `None`，CPU Golden 按 1.0 计算。用 `-k PSCALE_NONE` 筛选这些用例。 |
 
 ### 8.2 通用参数
 

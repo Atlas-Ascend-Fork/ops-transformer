@@ -21,7 +21,7 @@ Functional tests for the quant_flash_attn HIF8 full quantization (`quant_mode=0`
 | quant_mode | 0 | HIF8 full quantization |
 | q/k/v dtype | HIFLOAT8 | uint8 encoding, converted to ACL_HIFLOAT8 on the csrc side |
 | descale | FP32 scalar `(1,)` | One per-tensor scale for each of q/k/v |
-| p_scale | FP32 `(1,)` | P quantization scale |
+| p_scale | FP32 `(1,)` / None | P quantization scale |
 | head_dim | **128 only** | The tiling config locks DAligned128 |
 | layout | TND / BSND / BNSD | PA is not supported (no block_table) |
 | layout_q_descale | BSND | Fixed value constrained by HIF8 |
@@ -101,7 +101,7 @@ pytest -m perf_rdv --super-kernel --msprof -v
 - Metadata is generated outside the graph; the graph contains only the main operator.
 - Online compilation is enforced; `op_compiler` failures raise `KERNEL_COMPILE_FAILURE` instead of being masked by fallback binaries.
 - Enabling this option selects ACLGraph mode even when `GRAPH_PATH=0`.
-- `sinks` is still supported only in `GRAPH_PATH=0` single-operator mode; cases with `sinks` are skipped under `--super-kernel`.
+- Single-operator mode and ACLGraph (`GRAPH_PATH=7`) support `sinks`. With `--super-kernel`, pytest skips cases that use `sinks`.
 - Other constraints match the existing ACLGraph graph mode.
 
 ### Performance Fast Mode and Accuracy Switch
@@ -242,7 +242,7 @@ Format: `{LAYOUT}_B{batch}_QS{Q length}_KVS{KV length}_Nq{Q heads}_Nkv{KV heads}
 |------|------|--------|------|
 | `input_layout` | str | `TND` | q/k/v/out layout (`TND` / `BSND` / `BNSD`) |
 | `q_scale_layout` | str | `BSND` | layout_q_descale (fixed to BSND for HIF8) |
-| `p_scale` | float | Required | P quantization scale (1.0 / 15.0 / 128.0 / 256.0) |
+| `p_scale` | float / None | Required | P quantization scale. Set `"p_scale": [None]` to pass no tensor to the NPU and use 1.0 in the CPU reference. Select these cases with `-k PSCALE_NONE`. |
 
 ### 8.2 Common Parameters
 

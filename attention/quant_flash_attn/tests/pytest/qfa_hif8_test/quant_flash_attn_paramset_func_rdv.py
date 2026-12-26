@@ -2341,6 +2341,18 @@ _add_dropout_case(
     "BND_TND_QS128_KVS16_SP0_K0001_DROPALL", "TND", 1, [128], [16], 1, 1, 0, 0.0001
 )
 
+# Exercise an absent p_scale with and without attention sinks.
+_name = "TND_B1_QS300_KVS128_Nq2_Nkv1_D128_SP3_SINK_LSE"
+TEST_PARAMS[f"{_name}_PSCALE_NONE"] = {
+    **TEST_PARAMS[_name],
+    "p_scale": [None],
+}
+TEST_PARAMS[_name.replace("_SINK", "") + "_PSCALE_NONE"] = {
+    **TEST_PARAMS[_name],
+    "p_scale": [None],
+    "sinks": [None],
+}
+
 CASES = expand_paramset_to_cases(TEST_PARAMS)
 # k<1 走 Ascend 950 系列产品 HIF8 设备侧 dropout 路径 (含 TND 变长逐 batch 前缀);
 # DN mask bit 序与 vselr 字节抽取仍需上板校验。

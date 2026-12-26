@@ -71,16 +71,6 @@ def execute_test(params, mode, cdir=None):
     # attention sink (可选): params["sinks"] 为 [N_q] 的 list/tensor/None。
     # CPU golden 走后置恒等缩放(golden.SINKS); NPU 作为可选输入透传。
     sinks = params.get("sinks")
-    golden.SINKS = sinks
-    sinks_dev = (
-        sinks.npu()
-        if torch.is_tensor(sinks)
-        else (
-            torch.tensor(sinks, dtype=torch.float32).npu()
-            if sinks is not None
-            else None
-        )
-    )
     case_name = params["name"]
 
     block_table_torch = None
@@ -124,7 +114,9 @@ def execute_test(params, mode, cdir=None):
         golden.KV_CACHE_LAYOUT = kv_layout_loaded
         if sinks is None and sinks_cached is not None:
             # 跨进程复用旧缓存时, 以缓存中的 sink 为准, 保持 golden 与输入配套
-            golden.SINKS = sinks_cached
+            sinks = sinks_cached
+
+    golden.SINKS = sinks
 
     if "gen" in mode and not (mode & {"cpu", "npu", "compare"}):
         return None, None
@@ -156,6 +148,12 @@ def execute_test(params, mode, cdir=None):
     # ---- Step 3: NPU ----
     cache_info = None
     if "npu" in mode:
+        if sinks is None:
+            sinks_dev = None
+        elif torch.is_tensor(sinks):
+            sinks_dev = sinks.npu()
+        else:
+            sinks_dev = torch.tensor(sinks, dtype=torch.float32).npu()
         with torch.profiler.record_function(f"qfa_gqa::{case_name}"):
             output, cache_info = golden.npu_fp8_full_quant(
                 q_fp8,

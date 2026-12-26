@@ -227,7 +227,11 @@ def _derive_case(case):
     return_lse = bool(case.get("enable_lse", False))
 
     p_scale = case.get("p_scale")
-    p_scale = 1.0 if p_scale is None else float(p_scale)
+    sinks = case.get("sinks")
+    if sinks is not None:
+        sinks = [float(value) for value in sinks] or None
+        if sinks is not None and len(sinks) != N_q:
+            raise ValueError(f"Expected {N_q} sinks, got {len(sinks)}")
     softmax_scale = case.get("softmax_scale")
     softmax_scale = (
         (1.0 / math.sqrt(D)) if softmax_scale is None else float(softmax_scale)
@@ -361,12 +365,12 @@ def _derive_case(case):
         k_descale_shape,
         v_descale_shape,
         block_table_shape,
-        (1,),  # p_scale 标量
+        (1,) if p_scale is not None else None,  # p_scale 标量
         (len(cu_q),) if cu_q else None,
         (len(cu_kv),) if cu_kv else None,
         (B,) if seq_q is not None else None,
         (B,) if seq_kv is not None else None,
-        None,  # sinks
+        (N_q,) if sinks is not None else None,  # sinks
         ATTN_MASK_SHAPE if mask_mode != 0 else None,
         METADATA_DYNAMIC_SHAPE,
         v_tail_shape,
@@ -383,7 +387,8 @@ def _derive_case(case):
     attrs = {
         "precision_tolerances": _PRECISION_TOLERANCES,
         "absolute_precision": _ABSOLUTE_PRECISION,
-        "p_scale_value": p_scale,
+        "p_scale_value": 1.0 if p_scale is None else float(p_scale),
+        "sinks_values": sinks,
         "cu_seqlens_q_values": list(cu_q) if cu_q else None,
         "cu_seqlens_kv_values": list(cu_kv) if cu_kv else None,
         "seqused_q_values": list(seq_q) if seq_q is not None else None,

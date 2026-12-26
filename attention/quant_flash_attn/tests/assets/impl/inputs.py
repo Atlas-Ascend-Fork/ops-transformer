@@ -862,10 +862,12 @@ def generate_qfa_mxfp8_inputs(
         block_table[...] = 0
 
     # ----- 新增 slot 8-14: 用 attributes 真实值覆盖 ttk 随机生成的 cu_seqlens/seqused。
-    # sinks (slot 12) 不做覆盖: ttk 按 CSV 的 learnable_sink_datarange 生成真实随机值,
-    # golden 侧读同一 tensor slot 计算 sink 分母; metadata (slot 14) 由 npu_preprocess
-    # 回填; attn_mask (slot 13) 不传值覆盖——mask 由 golden _build_causal_mask()
-    # 按 attributes 里 attn_mask_shape 重建。 -----
+    # Preserve per-head values when replaying pytest cases. Native CSVs use their sampled sinks.
+    sinks_values = kwargs.get("sinks_values")
+    if sinks_values is not None:
+        _write_slot(
+            sinks_t, torch.tensor(sinks_values, dtype=torch.float32), "sinks (slot 12)"
+        )
     _write_int32_list(cu_seqlens_q_t, cu_seqlens_q, "cu_seqlens_q (slot 8)")
     _write_int32_list(cu_seqlens_kv_t, cu_seqlens_kv, "cu_seqlens_kv (slot 9)")
     _write_int32_list(seqused_q_t, seqused_q, "seqused_q (slot 10)")

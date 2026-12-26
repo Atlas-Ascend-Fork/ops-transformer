@@ -94,7 +94,7 @@ pytest -m perf_rdv --super-kernel --msprof -v
 - metadata 在图外生成，图内只包含主算子；
 - 强制在线编译，`op_compiler` 失败会报 `KERNEL_COMPILE_FAILURE`，不会用回退二进制掩盖；
 - 开启后走 ACLGraph 图模式，`GRAPH_PATH=0` 也会切到图模式；
-- `sinks` 仍仅支持 `GRAPH_PATH=0` 单算子模式，`--super-kernel` 下包含 `sinks` 的用例会被跳过；
+- 单算子和 ACLGraph（`GRAPH_PATH=7`）支持 `sinks`。使用 `--super-kernel` 时，pytest 会跳过带 `sinks` 的用例。
 - 其他约束与现有 ACLGraph 图模式一致。
 
 ### 3.3 过滤用例（-k）
@@ -249,7 +249,7 @@ pytest 侧只保留两方比对（FP32 golden vs NPU，`result_compare_method.ch
 
 用例名末尾的`_SP4_WL{left}_WR{right}`表示实际掩码模式和左右窗口距离。前面的`SP0`或`SP3`来自源用例名。仅运行原有用例时使用`-k "not SP4_WL"`。
 
-`_SP4_WINDOWS`按对称、左宽右窄、右侧无界、左侧无界各选25条。每项按名称引用已展开的源用例，并显式指定两个窗口距离，避免新增其他用例改变覆盖范围。其中3条带sinks的用例使用单算子模式（`GRAPH_PATH=0`，不加`--super-kernel`）。
+`_SP4_WINDOWS`按对称、左宽右窄、右侧无界、左侧无界各选25条。每项按名称引用已展开的源用例，并显式指定两个窗口距离，避免新增其他用例改变覆盖范围。其中 3 条滑窗用例使用 `sinks`，可用 `-k "SINK and SP4"` 筛选。
 
 ---
 
@@ -272,7 +272,7 @@ pytest 侧只保留两方比对（FP32 golden vs NPU，`result_compare_method.ch
 | `mask_mode` | int | 必填 | 0为无掩码，3为因果掩码，4为滑动窗口 |
 | `win_left` / `win_right` | int | -1 | 模式4的左右窗口距离，-1表示该侧无界。模式0和3均须保持-1 |
 | `q_scale_layout` | str | 必填 | `TND` / `N2TGD` / `BSND` / `BN2SGD` / `BNSD` |
-| `p_scale` | float | 必填 | P 量化 scale（1.0 / 15.0 / 100.0 / 128.0 / 256.0） |
+| `p_scale` | float / None | 必填 | P 量化系数。配置 `"p_scale": [None]` 时，NPU 侧传入 `None`，CPU Golden 按 1.0 计算。用 `-k PSCALE_NONE` 筛选这些用例。 |
 | `data_range_q` | float | 1.0 | Q 数据范围 |
 | `data_range_k` | float | 1.0 | K 数据范围 |
 | `data_range_v` | float | 1.0 | V 数据范围 |

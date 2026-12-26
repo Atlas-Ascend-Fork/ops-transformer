@@ -350,7 +350,7 @@ def generate_data():
     logger.info("[INFO] k_fp8 shape: %s, dtype: %s", k_fp8.shape, k_fp8.dtype)
     logger.info("[INFO] v_fp8 shape: %s, dtype: %s", v_fp8.shape, v_fp8.dtype)
 
-    p_scale = torch.tensor([P_SCALE], dtype=torch.float32).cpu().contiguous()
+    p_scale = None if P_SCALE is None else torch.tensor([P_SCALE], dtype=torch.float32)
 
     return (
         q_fp8,
@@ -446,6 +446,7 @@ def cpu_fp8_fullquant_golden(
     q_fp8, k_fp8, v_fp8, deq_q, deq_k, deq_v, p_scale, seqused_q, seqused_kv
 ):
     """CPU golden reference - 所有操作在CPU上执行"""
+    p_scale_value = 1.0 if p_scale is None else p_scale.item()
     softmax_scale = get_softmax_scale(SCALE_VALUE, D)
     q_tensor = q_fp8.cpu().to(torch.float32).contiguous()
     batch, heads, q_seq, d_dim = q_tensor.shape
@@ -493,9 +494,9 @@ def cpu_fp8_fullquant_golden(
     # 与 kernel 首块 Update 消费的初值完全一致, P 的量化域也一致。
     if SINKS is not None:
         sink_t = torch.as_tensor(SINKS, dtype=torch.float32).reshape(1, -1, 1, 1)
-        ln_ps = torch.tensor([math.log(float(P_SCALE))], dtype=torch.float32)
+        ln_ps = torch.tensor([math.log(p_scale_value)], dtype=torch.float32)
         o_max = (sink_t - ln_ps).expand_as(o_max).clone().contiguous()
-        o_sum = torch.full_like(o_sum, float(P_SCALE))
+        o_sum = torch.full_like(o_sum, p_scale_value)
 
     q_lens_t = torch.tensor(seqused_q, dtype=torch.int32).contiguous()
     k_lens_t = torch.tensor(seqused_kv, dtype=torch.int32).contiguous()
@@ -531,7 +532,7 @@ def cpu_fp8_fullquant_golden(
     deq_k_blocks = list(torch.split(deq_k, KV_BLOCK_SIZE, dim=2))
 
     ln_p_scale = torch.tensor(
-        [math.log(p_scale.item())], dtype=torch.float32
+        [math.log(p_scale_value)], dtype=torch.float32
     ).contiguous()
 
     for j, (kj, vj) in enumerate(zip(k_blocks, v_blocks)):
@@ -707,8 +708,9 @@ class Network(nn.Module):
         softmax_scale,
         max_seqlen_q,
         max_seqlen_kv,
+        sinks=None,
     ):
-        metadata = quant_flash_attn_metadata(
+        metadata = torch.ops.cann_ops_transformer.quant_flash_attn_metadata(
             num_heads_q=q_n,
             num_heads_kv=kv_n,
             head_dim=q.shape[-1],
@@ -727,7 +729,9 @@ class Network(nn.Module):
             max_seqlen_kv=max_seqlen_kv,
         )
 
-        atten_out, lse_out = quant_flash_attn(
+        # The metadata FakeTensor reports meta during tracing. Same-device to() is a no-op.
+        metadata = metadata.to(q.device)
+        atten_out, lse_out = torch.ops.cann_ops_transformer.quant_flash_attn(
             q=q,
             k=k,
             v=v,
@@ -741,6 +745,7 @@ class Network(nn.Module):
             cu_seqlens_kv=None,
             seqused_q=seqused_q_t,
             seqused_kv=seqused_kv_t,
+            sinks=sinks,
             attn_mask=mask,
             metadata=metadata,
             softmax_scale=softmax_scale,
@@ -898,11 +903,6 @@ def qfa_fp8_torch_npu(
             sinks=sinks,
         )
 
-    if sinks is not None:
-        raise NotImplementedError(
-            "attention sink 暂不支持 GRAPH_PATH!=0 (aclgraph), 请用 GRAPH_PATH=0"
-        )
-
     npu_mode = Network().to("npu:%s" % int(DEVICE_ID))
     with torch.no_grad():
         torch.npu.synchronize()
@@ -941,10 +941,14 @@ def qfa_fp8_torch_npu(
             softmax_scale,
             max_seqlen_q,
             max_seqlen_kv,
+            sinks,
         )
 
         logger.info("[NPU] calling aclgraph (npugraph_ex)...")
         npu_backend = "npugraph_ex"
+        # Each case specializes a new model. Clear only this forward's cached graphs
+        # so a batch of static shapes does not hit Dynamo's recompile limit.
+        torch._dynamo.reset_code(Network.forward.__code__)
         npu_mode = torch.compile(
             npu_mode, fullgraph=False, backend=npu_backend, dynamic=False
         )
@@ -961,6 +965,7 @@ def qfa_fp8_torch_npu(
             dequant_scale_v,
             p_scale,
             block_table,
+            sinks,
         ):
             if t is not None:
                 torch._dynamo.mark_static(t)
@@ -1092,7 +1097,7 @@ def fa_run_npu(
 
     dequant_scale_q = dequant_scale_q.float().npu()
     dequant_scale_v = dequant_scale_v.float().npu()
-    p_scale = p_scale.float().npu()
+    p_scale = None if p_scale is None else p_scale.float().npu()
 
     if not IS_CONTIGUOUS and ENABLE_PA:
         fake_kscale_tensor = torch.ones_like(dequant_scale_k)

@@ -200,11 +200,11 @@ The following parameters are fixed in the QFA GQA scenario and cannot be modifie
 | `actual_seq_kv` | list | Required | KV sequence length of each batch |
 | `enable_lse` | bool | True | Whether to return Log-Sum-Exp |
 | `mask_mode` | int | 3 | 0=NO_MASK, 3=CAUSAL |
-| `p_scale` | float | 1.0 | P quantization scale |
+| `p_scale` | float / None | 1.0 | P quantization scale. Set `"p_scale": [None]` to pass no tensor to the NPU and use 1.0 in the CPU reference. Select these cases with `-k PSCALE_NONE`. |
 | `scale_value` | float | None | softmax_scale (1/sqrt(D) when None) |
 | `is_contiguous` | bool | True | Whether the input is contiguous |
 | `num_blocks` | int | 0 | Number of physical blocks (0 = no reuse) |
-| `graph_path` | int | 0 | Graph mode (0 = single operator) |
+| `graph_path` | int | 0 | Both single-op mode (0) and ACLGraph (7) support sinks. Run `GRAPH_PATH=7 pytest -k ACLGRAPH` to select the three opt-in cases that capture metadata and QFA together. |
 | `device_id` | int | 0 | NPU device ID |
 | `q_data_range` | tuple | (-1.0, 1.0) | Q data range |
 | `k_data_range` | tuple | (-1.0, 1.0) | K data range |

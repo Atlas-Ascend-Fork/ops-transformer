@@ -8651,6 +8651,16 @@ for _case in list(CASES):
             }
         )
         CASES.append(_fd_sink_lse_case)
+        _name = _fd_sink_lse_case["name"]
+        CASES.append(dict(_fd_sink_lse_case, name=f"{_name}_PSCALE_NONE", p_scale=None))
+        CASES.append(
+            dict(
+                _fd_sink_lse_case,
+                name=_name.replace("_SINK", "") + "_PSCALE_NONE",
+                p_scale=None,
+                sinks=None,
+            )
+        )
         break
 
 # 新增 100 条滑动窗口用例。按名称复用已展开的参数，避免新增模板改变采样结果。

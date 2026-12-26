@@ -13,6 +13,7 @@
 import logging
 import os
 import sys
+from typing import Optional
 
 import numpy
 import torch
@@ -92,12 +93,12 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         v_descale: torch.Tensor,
         quant_mode: int,
         block_table: torch.Tensor,
-        p_scale: torch.Tensor,
+        p_scale: Optional[torch.Tensor],
         cu_seqlens_q: torch.Tensor,
         cu_seqlens_kv: torch.Tensor,
         seqused_q: torch.Tensor,
         seqused_kv: torch.Tensor,
-        sinks: torch.Tensor,
+        sinks: Optional[torch.Tensor],
         attn_mask: torch.Tensor,
         metadata: torch.Tensor,
         v_tail: torch.Tensor = None,
@@ -203,12 +204,12 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         # ---- 1. 从函数参数取 final-layout fp8 + e8m0  ----
         # q, k, v 是 torch.float8_e4m3fn, final layout (TND / PA paged)
         # dequant_scale_q/k/v 是 torch.float8_e8m0fnu, final layout (TND / PA paged)
-        # p_scale 是 torch.float32, block_table 是 torch.int32
-        p_scale_val = (
-            float(p_scale.item())
-            if isinstance(p_scale, torch.Tensor)
-            else float(p_scale)
-        )
+        # Keep an absent p_scale as None. The kernel applies its default of 1.0.
+        if isinstance(p_scale, torch.Tensor):
+            if p_scale.numel() == 0:
+                p_scale = None
+        elif p_scale is not None:
+            p_scale = torch.tensor([p_scale], dtype=torch.float32, device=q.device)
 
         # cu_seqlens/seqused 真实值由 inputs.py 写入 _t tensor slot (8-11)；
         # 这里从 tensor 读回 list（从 tensor slot 读回）。
@@ -271,7 +272,6 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
                 "WIN_RIGHT": win_right,
                 "ATTN_MASK_SHAPE": attn_mask_shape or (2048, 2048),
                 "Q_SCALE_LAYOUT": q_scale_layout,
-                "P_SCALE": p_scale_val,
                 "ENABLE_LSE": enable_lse,
                 "FP8_DTYPE": torch.float8_e4m3fn,
                 "QUANT_MODE": quant_mode,
@@ -338,11 +338,6 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
                     return t if t.numel() > 0 else None
                 return t
 
-            hifp4_pscale = (
-                p_scale
-                if isinstance(p_scale, torch.Tensor)
-                else torch.tensor([p_scale], dtype=torch.float32, device=q.device)
-            )
             inputs = dict(
                 q=q,
                 k=k,
@@ -351,7 +346,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
                 dequant_scale_q=dequant_scale_q,
                 dequant_scale_k=dequant_scale_k,
                 dequant_scale_v=dequant_scale_v,
-                p_scale=hifp4_pscale,
+                p_scale=p_scale,
                 block_table=_nonempty(block_table),
                 q_n=N_q,
                 kv_n=N_kv,
@@ -502,6 +497,9 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         self.cu_seqlens_kv = cu_seqlens_kv_t if is_tnd_kv else None
         self.seqused_q = seqused_q_t
         self.seqused_kv = seqused_kv_t
+        self.sinks = (
+            sinks if isinstance(sinks, torch.Tensor) and sinks.numel() > 0 else None
+        )
         self.attn_mask = inputs["mask"]
         self.softmax_scale = inputs["softmax_scale"]
         self.mask_mode = int(inputs["sparse_mode"])
@@ -554,7 +552,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         与 SparseFlashMlaAclGraph.forward() 模式一致.
         传参方式严格对齐 golden_mod._call_npu_fa_op 的 main_kwargs (line 1241-1265):
           - q_descale/k_descale/v_descale (不是 dequant_scale_*)
-          - 左右窗口与图外 metadata 保持一致，sinks 使用默认值
+          - 左右窗口与图外 metadata 保持一致，sinks 为空时传 None
           - return_softmax_lse 由 _get_npu_fa_kwargs 机制对应 (此处直接传 enable_lse)
         """
         atten_out, lse_out = torch.ops.cann_ops_transformer.quant_flash_attn(
@@ -571,6 +569,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
             cu_seqlens_kv=self.cu_seqlens_kv,
             seqused_q=self.seqused_q,
             seqused_kv=self.seqused_kv,
+            sinks=self.sinks,
             attn_mask=self.attn_mask,
             metadata=self.metadata,
             v_tail=self.v_tail,

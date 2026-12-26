@@ -97,6 +97,15 @@ def test_extreme_softmax_uses_kernel_rounding(golden):
 
 @pytest.mark.parametrize("with_tail", [False, True])
 def test_aclgraph_forward_passes_optional_tail_inputs(with_tail):
+    _check_aclgraph_forward(with_tail, sinks=None)
+
+
+@pytest.mark.parametrize("with_tail", [False, True])
+def test_aclgraph_forward_passes_sinks(with_tail):
+    _check_aclgraph_forward(with_tail, sinks=torch.tensor([50.0]))
+
+
+def _check_aclgraph_forward(with_tail, sinks):
     path = (
         Path(__file__).parent
         / "qfa_mxfp8_test"
@@ -119,6 +128,8 @@ def test_aclgraph_forward_passes_optional_tail_inputs(with_tail):
             )
         ),
         "_get_npu_fa_kwargs": lambda: {},
+        "WIN_LEFT": -1,
+        "WIN_RIGHT": -1,
     }
     exec(
         compile(ast.Module(body=[network], type_ignores=[]), str(path), "exec"),
@@ -130,7 +141,10 @@ def test_aclgraph_forward_passes_optional_tail_inputs(with_tail):
     tail_names = ("v_tail", "block_table_tail", "seqused_v_tail")
     if with_tail:
         arguments.update({name: object() for name in tail_names})
+    arguments["sinks"] = sinks
     actual, _ = model.forward(**arguments)
+    assert actual["sinks"] is sinks
+    assert actual["p_scale"] is None
     for name in tail_names:
         assert actual[name] is arguments[name]
 
@@ -164,3 +178,32 @@ def test_sectioned_tail_matches_uniform_attention(golden, kv_len, p_scale):
         out[0, 0], expected[:, None].expand(-1, dim), rtol=1e-6, atol=1e-6
     )
     torch.testing.assert_close(lse[0, 0, :, 0], counts.log(), rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("p_scale", [None, 1.0, 2.0])
+@pytest.mark.parametrize("sinks", [None, [50.0, -50.0]])
+def test_csv_preserves_optional_inputs(monkeypatch, p_scale, sinks):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent / "qfa_mxfp8_test"))
+    from pytest_paramset_to_csv import case_to_csv_row
+
+    case = dict(
+        name="optional_inputs",
+        B=1,
+        N_q=2,
+        N_kv=1,
+        D=128,
+        enable_pa=False,
+        kv_cache_layout="TND",
+        input_layout="TND",
+        cu_seqlens_q=[0, 8],
+        cu_seqlens_kv=[0, 128],
+        p_scale=p_scale,
+        sinks=sinks,
+    )
+    row = case_to_csv_row(case)
+    shapes = ast.literal_eval(row[2])
+    attrs = ast.literal_eval(row[5])
+    assert shapes[7] == (None if p_scale is None else (1,))
+    assert attrs["p_scale_value"] == (1.0 if p_scale is None else p_scale)
+    assert shapes[12] == (None if sinks is None else (2,))
+    assert attrs["sinks_values"] == sinks

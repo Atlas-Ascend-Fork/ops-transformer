@@ -622,7 +622,7 @@ def generate_data():
         v_descale.item(),
     )
 
-    p_scale = torch.tensor([P_SCALE], dtype=torch.float32)
+    p_scale = None if P_SCALE is None else torch.tensor([P_SCALE], dtype=torch.float32)
 
     return (
         q_fp8,
@@ -757,6 +757,7 @@ def cpu_hif8_golden(
     """CPU Flash Attention golden with HIF8 per-tensor quant
     HIF8: S1=128, S2=256, 每轮 C1V1 处理 1 个 K block (256) + 1 个 V block (256)
     """
+    p_scale = 1.0 if p_scale is None else p_scale
     EPSILON = 1e-20
     Q_BLOCK_SIZE = 128
     K_BLOCK_SIZE = 256
@@ -970,7 +971,8 @@ def cpu_hif8_scheduled_golden(data, schedule):
     out = torch.zeros((*q.shape[:-1], v.shape[-1]), dtype=torch.float32)
     lse = torch.full((*q.shape[:-1], 1), float("inf"), dtype=torch.float32)
     scale = SOFTMAX_SCALE if SOFTMAX_SCALE is not None else 1 / math.sqrt(D)
-    ln_ps = math.log(float(ps.item()))
+    p_scale_value = 1.0 if ps is None else _scalar(ps)
+    ln_ps = math.log(p_scale_value)
     # FD 分片同样要消费 sink 初值: 所有分片 max0 = sink - ln(pScale), 仅起始分片(st==0)
     # 的 sum0 = pScale, 其余分片 sum0 = 0; 合并按 max 归一后 sink 项恰好出现一次。
     sinks = (
@@ -1030,7 +1032,7 @@ def cpu_hif8_scheduled_golden(data, schedule):
                         m = torch.full((hi - lo, 1), sink_h - ln_ps)
                         su = torch.full(
                             (hi - lo, 1),
-                            float(ps.item()) if st == 0 else 0.0,
+                            p_scale_value if st == 0 else 0.0,
                             dtype=torch.float32,
                         )
                     o = torch.zeros((hi - lo, v.shape[-1]))
@@ -1129,7 +1131,7 @@ def cpu_hif8_bench(
     dq_scale = _scalar(dequant_scale_q)
     dk_scale = _scalar(dequant_scale_k)
     dv_scale = _scalar(v_descale)
-    p_scale_value = _scalar(p_scale)
+    p_scale_value = 1.0 if p_scale is None else _scalar(p_scale)
 
     # 三方口径对齐 quant_flash_mla: bench 用 float64 保证真值精度;
     # 分段参考(third_party)跟随 kernel 用 float32 累加, 使其绝对误差底噪与
@@ -1504,6 +1506,7 @@ class Network(nn.Module):
         max_seqlen_kv,
         batch_size,
         metadata,
+        sinks=None,
     ):
         is_varlen_q = layout_q in ("TND", "NTD")
         is_varlen_kv = layout_kv in ("TND", "NTD")
@@ -1521,6 +1524,7 @@ class Network(nn.Module):
             cu_seqlens_kv=cu_seqlens_kv if is_varlen_kv else None,
             seqused_q=seqused_q,
             seqused_kv=seqused_kv,
+            sinks=sinks,
             attn_mask=mask,
             metadata=metadata,
             softmax_scale=softmax_scale,
@@ -1636,7 +1640,7 @@ def prepare_npu_inputs(
         deq_v_npu.shape,
     )
 
-    p_scale_npu = p_scale.npu()
+    p_scale_npu = None if p_scale is None else p_scale.npu()
     out_dtype = torch.bfloat16
 
     mask_arg = _build_causal_mask()
@@ -1769,8 +1773,8 @@ def hif8_fa_torch_npu(
 ):
     """NPU 调用入口, 支持 GRAPH_PATH=0 (单算子), GRAPH_PATH=7 (aclgraph) 和 --super-kernel."""
     use_super_kernel = super_kernel.super_kernel_enabled()
-    if sinks is not None and (GRAPH_PATH != 0 or use_super_kernel):
-        raise NotImplementedError("sinks 仅支持 GRAPH_PATH == 0 (单算子模式)")
+    if use_super_kernel and sinks is not None:
+        raise NotImplementedError("SuperKernel does not support sinks")
     if GRAPH_PATH == 0 and not use_super_kernel:
         logger.info("[NPU] calling QFA single-op mode...")
         return _call_npu_fa_op(
@@ -1876,6 +1880,7 @@ def hif8_fa_torch_npu(
             max_seqlen_kv,
             batch_size,
             metadata,
+            sinks,
         )
 
         if use_super_kernel:
@@ -1906,6 +1911,7 @@ def hif8_fa_torch_npu(
                 p_scale,
                 block_table,
                 metadata,
+                sinks,
             ):
                 if t is not None:
                     torch._dynamo.mark_static(t)

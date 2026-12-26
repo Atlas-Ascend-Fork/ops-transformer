@@ -1094,7 +1094,7 @@ def generate_data():
                 block_table_torch[b, j] = block_idx_list[idx]
                 idx += 1
 
-    p_scale = torch.tensor([P_SCALE], dtype=torch.float32)
+    p_scale = None if P_SCALE is None else torch.tensor([P_SCALE], dtype=torch.float32)
 
     return (
         q_fp8,
@@ -1658,7 +1658,7 @@ def _cpu_mxfp8_golden_sectioned(
                         # 所有 S2 分段共享 sink 网格 max m0(与 kernel 一致: 各分段状态/P 量化域相同);
                         # sink 的分母项 exp(sink-m0) 仅由 owner 分段(全局首个)计入, FD 合并不会重复。
                         sink_rows = _sink_values_for(head_idx)
-                        ln_ps = math.log(P_SCALE)
+                        ln_ps = math.log(p_scale)
                         # sink 不限制取值范围; |s| 大到网格乘法溢出时退化为 m0 = s - ln_ps
                         sink_c = sink_rows
                         m0 = torch.ceil(sink_c * INV_LN2) * LN2 - ln_ps
@@ -1838,6 +1838,7 @@ def cpu_mxfp8_golden(
     kr_bf16=None,
 ):
     """CPU Flash Attention golden with MXFP8, C1V1C1V1C2V2 流水"""
+    p_scale = 1.0 if p_scale is None else p_scale
     EPSILON = 1e-20
     LN2 = math.log(2.0)
     Q_BLOCK_SIZE = 128
@@ -2434,6 +2435,7 @@ class Network(nn.Module):
         v_tail=None,
         block_table_tail=None,
         seqused_v_tail=None,
+        sinks=None,
     ):
         is_tnd_q = layout_q == "TND"
         is_tnd_kv = layout_kv == "TND"
@@ -2451,6 +2453,7 @@ class Network(nn.Module):
             cu_seqlens_kv=cu_seqlens_kv if is_tnd_kv else None,
             seqused_q=seqused_q,
             seqused_kv=seqused_kv,
+            sinks=sinks,
             attn_mask=mask,
             metadata=metadata,
             v_tail=v_tail,
@@ -2589,7 +2592,7 @@ def prepare_npu_inputs(
         "[NPU] Q scale layout=%s, shape=%s", q_runtime_layout, q_scale_e8m0.shape
     )
 
-    p_scale_npu = p_scale.npu()
+    p_scale_npu = None if p_scale is None else p_scale.npu()
 
     out_dtype = torch.bfloat16
 
@@ -2946,7 +2949,7 @@ def mxfp8_fa_torch_npu(
     """NPU 调用入口, 支持 GRAPH_PATH=0 (单算子), GRAPH_PATH=7 (aclgraph) 和 --super-kernel."""
     use_super_kernel = super_kernel.super_kernel_enabled()
     if use_super_kernel and sinks is not None:
-        raise NotImplementedError("sinks 仅支持 GRAPH_PATH == 0 (单算子模式)")
+        raise NotImplementedError("SuperKernel does not support sinks")
     if GRAPH_PATH == 0 and not use_super_kernel:
         logger.info("[NPU] calling QFA single-op mode...")
         return _call_npu_fa_op(
@@ -3058,6 +3061,7 @@ def mxfp8_fa_torch_npu(
             v_tail,
             block_table_tail,
             seqused_v_tail,
+            sinks,
         )
 
         if use_super_kernel:
@@ -3093,6 +3097,7 @@ def mxfp8_fa_torch_npu(
                 v_tail,
                 block_table_tail,
                 seqused_v_tail,
+                sinks,
             ):
                 if t is not None:
                     torch._dynamo.mark_static(t)
