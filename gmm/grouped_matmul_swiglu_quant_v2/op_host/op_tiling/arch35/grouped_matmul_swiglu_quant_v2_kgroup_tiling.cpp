@@ -258,7 +258,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::GetShapeAttrsInfo()
     const auto& groupListStorageShape = groupListShape->GetStorageShape();
     const auto& weightStorageShape = weight0Shape->GetStorageShape();
     const auto& scaleStorageShape = scale0Shape->GetStorageShape();
-    OP_CHECK_IF(xStorageShape.GetDimNum() != 2U || xScaleStorageShape.GetDimNum() != 1U ||
+    OP_CHECK_IF(xStorageShape.GetDimNum() != DIM_2 || xScaleStorageShape.GetDimNum() != 1U ||
                     groupListStorageShape.GetDimNum() != 1U ||
                     (weightStorageShape.GetDimNum() != WEIGHT_NZ_MULTI_RANK &&
                      weightStorageShape.GetDimNum() != WEIGHT_NZ_SINGLE_RANK),
@@ -271,7 +271,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::GetShapeAttrsInfo()
                 return ge::GRAPH_FAILED);
 
     const bool singleWeight = weightStorageShape.GetDimNum() == WEIGHT_NZ_SINGLE_RANK;
-    const size_t scaleRank = (singleWeight ? 2U : 1U) + static_cast<size_t>(*dequantMode);
+    const size_t scaleRank = (singleWeight ? DIM_2 : DIM_1) + static_cast<size_t>(*dequantMode);
     OP_CHECK_IF(scaleStorageShape.GetDimNum() != scaleRank || (singleWeight && weightInstances->GetInstanceNum() != 1U),
                 OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "weightScale/weight instances",
                                              std::to_string(scaleStorageShape.GetDimNum()) + "/" +
@@ -285,7 +285,11 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::GetShapeAttrsInfo()
     const int64_t t = groupListStorageShape.GetDim(0);
     const int64_t e =
         singleWeight ? weightStorageShape.GetDim(0) : static_cast<int64_t>(weightInstances->GetInstanceNum());
-    const int64_t g = *dequantMode == 0 ? 1 : scaleStorageShape.GetDim(scaleRank - 2U);
+    const int64_t g = *dequantMode == 0 ? 1 : scaleStorageShape.GetDim(scaleRank - DIM_2);
+    OP_CHECK_IF(m > INT32_MAX,
+                OP_LOGE_FOR_INVALID_SHAPESIZE(context_->GetNodeName(), "x.M", std::to_string(m),
+                                              "in [1, " + std::to_string(INT32_MAX) + "]"),
+                return ge::GRAPH_FAILED);
     OP_CHECK_IF(
         xScaleStorageShape.GetDim(0) != m || m < 1 || k < MIN_K_SIZE || k >= MAX_K_SIZE || k % K_ALIGN != 0 ||
             n < MIN_N_SIZE || n > MAX_N_SIZE || n % N_ALIGN != 0 || e < 1 || e > MAX_EXPERT_NUM || t < 1 || t > e ||
@@ -302,10 +306,12 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::GetShapeAttrsInfo()
     const auto* yScaleShape = context_->GetOutputShape(Y_SCALE_INDEX);
     if (yShape != nullptr) {
         const auto& yStorageShape = yShape->GetStorageShape();
-        OP_CHECK_IF(yStorageShape.GetDimNum() != 2U || yStorageShape.GetDim(0) != m || yStorageShape.GetDim(1) != n / 2,
-                    OP_LOGE_FOR_INVALID_SHAPE(context_->GetNodeName(), "y", ShapeToLogString(yStorageShape),
-                                              "[" + std::to_string(m) + "," + std::to_string(n / 2) + "]"),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            yStorageShape.GetDimNum() != DIM_2 || yStorageShape.GetDim(0) != m ||
+                yStorageShape.GetDim(1) != n / SWIGLU_REDUCE_FACTOR,
+            OP_LOGE_FOR_INVALID_SHAPE(context_->GetNodeName(), "y", ShapeToLogString(yStorageShape),
+                                      "[" + std::to_string(m) + "," + std::to_string(n / SWIGLU_REDUCE_FACTOR) + "]"),
+            return ge::GRAPH_FAILED);
     }
     if (yScaleShape != nullptr) {
         const auto& yScaleStorageShape = yScaleShape->GetStorageShape();
@@ -338,8 +344,8 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::GetShapeAttrsInfo()
         const auto& shape = wShapeI->GetStorageShape();
         const auto& scaleShape = sShapeI->GetStorageShape();
         OP_CHECK_IF(shape.GetDimNum() != offset + WEIGHT_NZ_MULTI_RANK || shape.GetDim(offset) != n / N_ALIGN ||
-                        shape.GetDim(offset + 1U) != k / K_ALIGN || shape.GetDim(offset + 2U) != K_ALIGN ||
-                        shape.GetDim(offset + 3U) != N_ALIGN || scaleShape != scaleStorageShape ||
+                        shape.GetDim(offset + 1U) != k / K_ALIGN || shape.GetDim(offset + DIM_2) != K_ALIGN ||
+                        shape.GetDim(offset + DIM_3) != N_ALIGN || scaleShape != scaleStorageShape ||
                         (singleWeight && scaleStorageShape.GetDim(0) != e),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         context_->GetNodeName(), "weight/weightScale[" + std::to_string(i) + "]",

@@ -195,22 +195,26 @@ static aclnnStatus CheckHiF4QuantDim(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAd
 
 static aclnnStatus CheckShape(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddParams params)
 {
+    constexpr size_t groupedMatrixRank = gmm::MIN_FM_DIM + 1;
     auto x2DimNum = params.x2->GetViewShape().GetDimNum();
     auto x1DimNum = params.x1->GetViewShape().GetDimNum();
     auto groupListDimNum = params.groupList->GetViewShape().GetDimNum();
     auto yDimNum = params.yRef->GetViewShape().GetDimNum();
     QGMM_INPLACE_ADD_CHECK_REPORT(
-        x1DimNum == 2, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "x1", std::to_string(x1DimNum), "2"));
+        x1DimNum == gmm::MIN_FM_DIM, return ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "x1", std::to_string(x1DimNum),
+                                     std::to_string(gmm::MIN_FM_DIM)));
     QGMM_INPLACE_ADD_CHECK_REPORT(
-        x2DimNum == 2, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "x2", std::to_string(x2DimNum), "2"));
+        x2DimNum == gmm::MIN_FM_DIM, return ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "x2", std::to_string(x2DimNum),
+                                     std::to_string(gmm::MIN_FM_DIM)));
     QGMM_INPLACE_ADD_CHECK_REPORT(groupListDimNum == 1, return ACLNN_ERR_PARAM_INVALID,
                                   OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "groupList",
                                                                std::to_string(groupListDimNum), "1"));
     QGMM_INPLACE_ADD_CHECK_REPORT(
-        yDimNum == 3, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "yRef", std::to_string(yDimNum), "3"));
+        yDimNum == groupedMatrixRank, return ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "yRef", std::to_string(yDimNum),
+                                     std::to_string(groupedMatrixRank)));
     auto aKDim = params.x1->GetViewShape().GetDim(1);
     auto bKDim = params.x2->GetViewShape().GetDim(0);
     auto nDim = params.x2->GetViewShape().GetDim(1);
@@ -219,7 +223,7 @@ static aclnnStatus CheckShape(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddParams
 
     auto yGDim = params.yRef->GetViewShape().GetDim(0);
     auto yMDim = params.yRef->GetViewShape().GetDim(1);
-    auto yNDim = params.yRef->GetViewShape().GetDim(2);
+    auto yNDim = params.yRef->GetViewShape().GetDim(yDimNum - 1);
 
     // Some graph paths pass the physical TN descriptor [K, 0] directly.
     // Only interpret it as [0, K] when X2 confirms K and Y confirms M=0.
@@ -228,6 +232,7 @@ static aclnnStatus CheckShape(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddParams
         mDim = 0;
     }
 
+    CHECK_RET(gmm::CheckMKNRange(QGMM_INPLACE_ADD_ACLNN_OP_NAME, mDim, aKDim, nDim), ACLNN_ERR_PARAM_INVALID);
     QGMM_INPLACE_ADD_CHECK_REPORT(
         mDim >= 0, return ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "x1", ViewShapeToString(params.x1),

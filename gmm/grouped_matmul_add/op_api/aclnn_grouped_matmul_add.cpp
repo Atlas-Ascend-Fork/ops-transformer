@@ -32,6 +32,7 @@
 #include "opdev/tensor_view_utils.h"
 #include "opdev/make_op_executor.h"
 #include "log/log.h"
+#include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "gmm/common/op_host/log_format_util.h"
 
 #include "../../grouped_matmul/op_api/grouped_matmul_util.h"
@@ -113,6 +114,8 @@ static aclnnStatus CheckShape(gmm_add_advanced::GroupedMatmulAddParams params, c
     auto bKDim = wViewShape.GetDim(0);                // 0: w shape k direction
     auto bNDim = wViewShape.GetDim(1);                // 1: w shape m direction
     auto groupListDim = groupListViewShape.GetDim(0); // 0: groupList shape
+
+    CHECK_RET(gmm::CheckMKNRange(opName, aMDim, aKDim, bNDim), ACLNN_ERR_PARAM_INVALID);
 
     // The expanded DAV_2201 paths narrow the dimensions in the matmul tiling.
     // Validate before calculating sizes or passing dimensions to tiling.

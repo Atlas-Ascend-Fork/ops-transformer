@@ -209,18 +209,20 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeInputs()
 
     const size_t xDimNum = xShape.GetDimNum();
     const size_t weightDimNum = weightShape.GetDimNum();
-    const int64_t m = xShape.GetDim(xDimNum - 2);
-    const int64_t k = xShape.GetDim(xDimNum - 1);
-    const int64_t weightK =
-        inputParams_.transB ? weightShape.GetDim(weightDimNum - 1) : weightShape.GetDim(weightDimNum - 2);
-    const int64_t n = inputParams_.transB ? weightShape.GetDim(weightDimNum - 2) : weightShape.GetDim(weightDimNum - 1);
+    const int64_t m = xShape.GetDim(xDimNum - SHAPE_DIM_TWO);
+    const int64_t k = xShape.GetDim(xDimNum - SHAPE_DIM_ONE);
+    const int64_t weightK = weightShape.GetDim(weightDimNum - (inputParams_.transB ? SHAPE_DIM_ONE : SHAPE_DIM_TWO));
+    const int64_t n = weightShape.GetDim(weightDimNum - (inputParams_.transB ? SHAPE_DIM_TWO : SHAPE_DIM_ONE));
     const int64_t groupNum = groupListShape.GetDim(0);
-    OP_CHECK_IF(
-        m <= 0 || n <= 0 || k <= 0 || weightK != k || groupNum <= 0 ||
-            groupNum > static_cast<int64_t>(GmmConstant::GMM_MAX_GROUP_LIST_SIZE),
-        OP_LOGE(context_->GetNodeName(), "Invalid Tensor API shape: M=%ld, N=%ld, K=%ld, weightK=%ld, groupNum=%ld.", m,
-                n, k, weightK, groupNum),
-        return false);
+    OP_CHECK_IF(m <= 0 || n <= 0 || k <= 0 || std::max({m, k, n}) > INT32_MAX || weightK != k || groupNum <= 0 ||
+                    groupNum > static_cast<int64_t>(GmmConstant::GMM_MAX_GROUP_LIST_SIZE),
+                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                    inputParams_.opType, "x.M, x.K, weight.N, weight.K, groupList length",
+                    ShapeDimsToString(m, k, n, weightK, groupNum),
+                    BuildErrorMsgStr("M, K and N must each be in [1, ", INT32_MAX,
+                                     "], weight.K must equal x.K and groupList length must be in [1, ",
+                                     GmmConstant::GMM_MAX_GROUP_LIST_SIZE, "]")),
+                return false);
 
     inputParams_.mSize = static_cast<uint64_t>(m);
     inputParams_.nSize = static_cast<uint64_t>(n);

@@ -1440,6 +1440,11 @@ bool GroupedQmmTiling::SetMKN(const gert::Shape& xShape, const gert::Shape& wSha
                                        xShape.GetDim(xDimNum - LAST_FIRST_DIM_INDEX);
     auto nSize = inputParams_.transB ? wShape.GetDim(wDimNum - LAST_SECOND_DIM_INDEX) :
                                        wShape.GetDim(wDimNum - LAST_FIRST_DIM_INDEX);
+    OP_CHECK_IF(mSize < 0 || mSize > INT32_MAX || kSize < 0 || kSize > INT32_MAX || nSize < 0 || nSize > INT32_MAX,
+                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                    inputParams_.opType, "x.M, x.K, weight.N", ShapeDimsToString(mSize, kSize, nSize),
+                    BuildErrorMsgStr("M, K and N must each be in [0, ", INT32_MAX, "]")),
+                return false);
     // In static graph mode, when M or N is 0, the framework will skip tiling check and return empty tensors, but when
     // K = 0, tiling should be able to intercept.
     OP_CHECK_IF((xShape.GetShapeSize() == 0 || wShape.GetShapeSize() == 0) && inputParams_.groupType == SPLIT_M,

@@ -9,6 +9,7 @@
  */
 
 #include "common/include/op_host/op_const_def_transformer.h"
+#include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "grouped_matmul_weight_quant_950_checker.h"
 #include "gmm/common/op_host/log_format_util.h"
 #include "log/log.h"
@@ -691,10 +692,11 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckTransposeStatus() 
 
 aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckDimValue(size_t xIdx, size_t yIdx, size_t wIdx) const
 {
-    size_t xDimNum = (*gmmParams_.x)[xIdx]->GetViewShape().GetDimNum();
+    const auto& xShape = (*gmmParams_.x)[xIdx]->GetViewShape();
+    const size_t xDimNum = xShape.GetDimNum();
     for (size_t dimIdx = 0; dimIdx < xDimNum - 1; dimIdx++) {
-        size_t xDimValue = (*gmmParams_.x)[xIdx]->GetViewShape().GetDim(dimIdx);
-        size_t yDimValue = (*gmmParams_.y)[yIdx]->GetViewShape().GetDim(dimIdx);
+        const size_t xDimValue = xShape.GetDim(dimIdx);
+        const size_t yDimValue = (*gmmParams_.y)[yIdx]->GetViewShape().GetDim(dimIdx);
         if (unlikely(xDimValue != yDimValue)) {
             std::string incorrectValues = std::to_string(xDimValue) + ", " + std::to_string(yDimValue);
             std::string reason = std::to_string(dimIdx) + " of x[" + std::to_string(xIdx) + "] must be equal to axis " +
@@ -706,6 +708,8 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckDimValue(size_t xI
         }
     }
 
+    CHECK_RET(CheckMKNRange(GetAclnnName(), xShape, (*gmmParams_.y)[yIdx]->GetViewShape().GetDim(xDimNum - 1)),
+              ACLNN_ERR_PARAM_INVALID);
     return CheckDimMatching(xIdx, yIdx, wIdx);
 }
 
@@ -716,14 +720,12 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckDimMatching(size_t
         return ACLNN_ERR_PARAM_INVALID;
     }
     size_t weightKDim = 0;
-    const size_t weightKPosFromEnd = 2;
-    if (unlikely(GetDimFromEnd((*gmmParams_.weight)[wIdx], weightKPosFromEnd, weightKDim,
+    if (unlikely(GetDimFromEnd((*gmmParams_.weight)[wIdx], LAST_SECOND_DIM_INDEX, weightKDim,
                                "weight[" + std::to_string(wIdx) + "]") != ACLNN_SUCCESS)) {
         return ACLNN_ERR_PARAM_INVALID;
     }
     size_t weightNDim = 0;
-    const size_t weightNPosFromEnd = 1;
-    if (unlikely(GetDimFromEnd((*gmmParams_.weight)[wIdx], weightNPosFromEnd, weightNDim,
+    if (unlikely(GetDimFromEnd((*gmmParams_.weight)[wIdx], LAST_FIRST_DIM_INDEX, weightNDim,
                                "weight[" + std::to_string(wIdx) + "]") != ACLNN_SUCCESS)) {
         return ACLNN_ERR_PARAM_INVALID;
     }

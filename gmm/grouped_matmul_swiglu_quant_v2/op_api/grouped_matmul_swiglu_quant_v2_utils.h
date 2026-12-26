@@ -12,6 +12,7 @@
 #define OP_HOST_OP_API_GROUPED_MATMUL_SWIGLU_QUANT_V2_UTILS_H
 
 #include "grouped_matmul_swiglu_quant_utils.h"
+#include "../../common/op_api/gmm_tensor_storage_check.h"
 #include "util/math_util.h"
 #include "log/log.h"
 #include "common/include/op_host/op_const_def_transformer.h"
@@ -807,6 +808,7 @@ protected:
 
     bool CheckMXExpectShape(int64_t m, int64_t k, int64_t n, int64_t e)
     {
+        CHECK_RET(gmm::CheckMKNRange(apiName_.c_str(), m, k, n), false);
         // x的shape期望为[M, K]
         op::Shape xExpectShape = {m, k};
         // xScale的shape期望为[M, CeilDiv(K, 64), 2]
@@ -904,8 +906,7 @@ protected:
         int64_t m = gmmDsqParams_.x->GetViewShape().GetDim(0); // 从x的第0维获取m
         int64_t k = gmmDsqParams_.x->GetViewShape().GetDim(1); // 从x的第1维获取k
         // 转置情况下从weight的第1维获取n，非转置情况下从weight的第2维获取n
-        int64_t n = gmmDsqParams_.transposeWeight ? ((*gmmDsqParams_.weight)[0])->GetViewShape().GetDim(1) :
-                                                    ((*gmmDsqParams_.weight)[0])->GetViewShape().GetDim(2);
+        int64_t n = GetWeightN((*gmmDsqParams_.weight)[0]);
         int64_t e = ((*gmmDsqParams_.weight)[0])->GetViewShape().GetDim(0); // 从weight的第0维获取e
 
         // weight的shape期望为[E, K, N]
@@ -947,10 +948,10 @@ protected:
         int64_t m = gmmDsqParams_.x->GetViewShape().GetDim(0); // 从x的第0维获取m
         int64_t k = gmmDsqParams_.x->GetViewShape().GetDim(1); // 从x的第1维获取k
         // 转置情况下从weight的第1维获取n，非转置情况下从weight的第2维获取n
-        int64_t n = gmmDsqParams_.transposeWeight ? ((*gmmDsqParams_.weight)[0])->GetViewShape().GetDim(1) :
-                                                    ((*gmmDsqParams_.weight)[0])->GetViewShape().GetDim(2);
+        int64_t n = GetWeightN((*gmmDsqParams_.weight)[0]);
         int64_t e = ((*gmmDsqParams_.weight)[0])->GetViewShape().GetDim(0); // 从weight的第0维获取e
 
+        CHECK_RET(gmm::CheckMKNRange(apiName_.c_str(), m, k, n), false);
         // x的shape期望为[M, K]
         op::Shape xExpectShape = {m, k};
         // xScale的shape期望为[M]
@@ -1468,11 +1469,10 @@ protected:
 
         const int64_t e =
             isSinglePacked ? (*gmmDsqParams_.weight)[0]->GetViewShape().GetDim(0) : static_cast<int64_t>(wSize);
-        const int64_t g = isSinglePacked ? (gmmDsqParams_.dequantMode == 1 ? ws0Shape.GetDim(1) : 1L) :
-                                           (gmmDsqParams_.dequantMode == 1 ? ws0Shape.GetDim(0) : 1L);
-        const int64_t n = isSinglePacked ? (gmmDsqParams_.dequantMode == 1 ? ws0Shape.GetDim(2) : ws0Shape.GetDim(1)) :
-                                           (gmmDsqParams_.dequantMode == 1 ? ws0Shape.GetDim(1) : ws0Shape.GetDim(0));
-
+        const size_t scaleRank = ws0Shape.GetDimNum();
+        const int64_t g = gmmDsqParams_.dequantMode == 1 ? ws0Shape.GetDim(scaleRank - LAST_SECOND_DIM_INDEX) : 1;
+        const int64_t n = ws0Shape.GetDim(scaleRank - 1);
+        CHECK_RET(gmm::CheckMKNRange(apiName_.c_str(), m, k, n), false);
         // Bound the weight expert count E separately; groupList may contain fewer entries.
         if (e < 1 || e > A8W4_MAX_EXPERT_NUM) {
             OP_LOGE_FOR_INVALID_VALUE(apiName_.c_str(), "E", std::to_string(e), "[1, 1024]");

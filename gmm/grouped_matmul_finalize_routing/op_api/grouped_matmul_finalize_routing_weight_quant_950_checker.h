@@ -15,6 +15,7 @@
 #include "common/include/op_host/op_const_def_transformer.h"
 #include <vector>
 #include "aclnn_kernels/common/op_error_check.h"
+#include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "quant_grouped_matmul_finalize_routing_util.h"
 #include "../../grouped_matmul/op_api/grouped_matmul_util.h"
 #include "util/math_util.h"
@@ -235,6 +236,7 @@ public:
         int64_t n = (gmmParams_.x2)->GetViewShape().GetDim(WQ_DIM_ONE);
         int64_t e = (gmmParams_.x2)->GetViewShape().GetDim(0);
         int64_t outputBS = gmmParams_.out->GetViewShape().GetDim(0);
+        CHECK_RET(gmm::CheckMKNRange(ACLNN_NAME, m, k, n), false);
         if (unlikely(outputBS < 0 || outputBS > m)) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                 ACLNN_NAME, "out batch", std::to_string(outputBS),

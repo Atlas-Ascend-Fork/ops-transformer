@@ -511,6 +511,13 @@ bool CheckInputShape(const char* variableName, const gert::Shape& shape, const s
 
 bool IsInputShapeValid([[maybe_unused]] gert::TilingContext& context, const GMMSQWeightQuantInputParams& params)
 {
+    OP_CHECK_IF(
+        params.mSize > INT32_MAX || params.kSize > INT32_MAX || params.nSize > INT32_MAX,
+        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+            OP_NAME, "x.M, x.K, weight.N",
+            std::to_string(params.mSize) + ", " + std::to_string(params.kSize) + ", " + std::to_string(params.nSize),
+            "M, K and N must each be <= " + std::to_string(INT32_MAX)),
+        return false);
     if (unlikely(params.mSize < MIN_M_SIZE)) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(OP_NAME, "x", "M=" + std::to_string(params.mSize),
                                               "M of x must be >= " + std::to_string(MIN_M_SIZE));

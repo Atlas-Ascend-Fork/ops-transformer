@@ -171,3 +171,27 @@ TEST_F(l2_grouped_matmul_add_test, Ascend950_zero_shape_returns_empty_and_phase2
     EXPECT_EQ(aclnnGroupedMatmulAdd(nullptr, 0UL, nullptr, nullptr), ACLNN_ERR_INNER);
     EXPECT_EQ(aclnnGroupedMatmulAddV2(nullptr, 0UL, nullptr, nullptr), ACLNN_ERR_INNER);
 }
+
+TEST_F(l2_grouped_matmul_add_test, Ascend950_rejects_oversized_axes)
+{
+    const auto previousSoc = op::GetCurrentPlatformInfo().GetSocVersion();
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    constexpr int64_t aboveMax = static_cast<int64_t>(INT32_MAX) + 1;
+    struct Shape {
+        int64_t m;
+        int64_t k;
+        int64_t n;
+    };
+    const Shape cases[] = {{aboveMax, 128, 32}, {64, aboveMax, 32}, {64, 128, aboveMax}};
+    for (const auto& [m, k, n] : cases) {
+        auto x = TensorDesc({k, m}, ACL_FLOAT16, ACL_FORMAT_ND);
+        auto weight = TensorDesc({k, n}, ACL_FLOAT16, ACL_FORMAT_ND);
+        auto groupList = TensorDesc({1}, ACL_INT64, ACL_FORMAT_ND);
+        auto y = TensorDesc({1, m, n}, ACL_FLOAT, ACL_FORMAT_ND);
+        auto ut = OP_API_UT(aclnnGroupedMatmulAddV2,
+                            INPUT(x, weight, groupList, y, true, false, int64_t{2}, int64_t{1}), OUTPUT());
+        uint64_t workspaceSize = 0;
+        EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+    }
+    op::SetPlatformSocVersion(previousSoc);
+}

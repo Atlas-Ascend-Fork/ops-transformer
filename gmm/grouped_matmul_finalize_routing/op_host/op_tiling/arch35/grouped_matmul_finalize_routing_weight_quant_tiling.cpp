@@ -599,6 +599,11 @@ static bool CheckMxA8W4InputShape(gert::TilingContext* context)
         return false;
     }
 
+    OP_CHECK_IF(mSize < 0 || mSize > INT32_MAX || kSize > INT32_MAX || nSize > INT32_MAX,
+                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                    OP_NAME, "x.M, x.K, weight.N", ShapeDimsToString(mSize, kSize, nSize),
+                    BuildErrorMsgStr("M, K and N must each be in [0, ", INT32_MAX, "]")),
+                return false);
     OP_CHECK_IF(!CheckKNAlignmentAndMinSize(kSize, nSize),
                 OP_LOGE(context->GetNodeName(), "CheckKNAlignmentAndMinSize failed."), return false);
 

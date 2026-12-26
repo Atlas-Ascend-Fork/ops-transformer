@@ -136,14 +136,18 @@ bool IsTransposedWeightScale(const aclTensor* tensor)
                shape.GetDim(BATCHED_MATRIX_ROW_DIM) * gmm_swiglu_quant_v3::MX_SCALE_PAIR;
 }
 
-aclnnStatus CheckTransposeConsistency(const aclTensorList* weight, const aclTensorList* weightScale,
-                                      bool& transposeWeight)
+aclnnStatus CheckShapeAndTranspose(const char* opName, const aclTensor* x, const aclTensorList* weight,
+                                   const aclTensorList* weightScale, bool& transposeWeight)
 {
-    transposeWeight = IsTransposedWeight((*weight)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX]);
+    const auto* weightTensor = (*weight)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX];
+    CHECK_RET(gmm::CheckMKNRange(opName, x->GetViewShape().GetDim(0), x->GetViewShape().GetDim(X_K_DIM),
+                                 weightTensor->GetViewShape().GetDim(BATCHED_MATRIX_COLUMN_DIM)),
+              ACLNN_ERR_PARAM_INVALID);
+    transposeWeight = IsTransposedWeight(weightTensor);
     const bool transposeWeightScale = IsTransposedWeightScale((*weightScale)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX]);
     GMM_SWIGLU_V3_CHECK_WITH_LOG(transposeWeight == transposeWeightScale, ACLNN_ERR_PARAM_INVALID,
                                  OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                                     API_NAME, "weightScale", transposeWeightScale ? "transposed" : "non-transposed",
+                                     opName, "weightScale", transposeWeightScale ? "transposed" : "non-transposed",
                                      "the transposition of weightScale must be equal to the transposition of weight"));
     return ACLNN_SUCCESS;
 }
@@ -811,7 +815,7 @@ aclnnStatus ValidateQuantInputs(const aclTensor* x, const aclTensorList* weight,
     // Reject invalid ranks before transpose normalization or any internal operator.
     CHECK_RET(CheckDimensionNumbers(x, weight, weightScale, xScale, groupList, output, outputScale) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckTransposeConsistency(weight, weightScale, transposeWeight) == ACLNN_SUCCESS,
+    CHECK_RET(CheckShapeAndTranspose(API_NAME, x, weight, weightScale, transposeWeight) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(NormalizeMXTranspose(weight, weightScale, transposeWeight, normalizedWeight, normalizedWeightScale,
                                    executor) == ACLNN_SUCCESS,
@@ -841,7 +845,7 @@ aclnnStatus PrepareInputs(const char* opName, const aclTensor* x, const aclTenso
     CHECK_RET(gmm::CheckTensorListStorageBounds(weightScale, opName, "weightScale"), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(y, opName, "y"), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckOutputContiguous(y, opName, "y"), ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckTransposeConsistency(weight, weightScale, inputs.transposeWeight) == ACLNN_SUCCESS,
+    CHECK_RET(CheckShapeAndTranspose(opName, x, weight, weightScale, inputs.transposeWeight) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
     const aclTensorList* normalizedWeight = nullptr;
     const aclTensorList* normalizedScale = nullptr;

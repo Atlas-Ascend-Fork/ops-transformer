@@ -15,6 +15,7 @@
 #include "opdev/platform.h"
 #include <vector>
 #include "aclnn_kernels/common/op_error_check.h"
+#include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "quant_grouped_matmul_finalize_routing_util.h"
 #include "../../grouped_matmul/op_api/grouped_matmul_util.h"
 #include "util/math_util.h"
@@ -314,6 +315,7 @@ public:
                                              (gmmParams_.x2)->GetViewShape().GetDim(TWO_DIM);
         int64_t e = (gmmParams_.x2)->GetViewShape().GetDim(0); // 从weight的第0维获取e
         int64_t outputBS = gmmParams_.out->GetViewShape().GetDim(0);
+        CHECK_RET(gmm::CheckMKNRange(GMMFR_ACLNN_OP_NAME, m, k, n), false);
         GMMFR_CHECK_REPORT(
             outputBS >= 0 && outputBS <= m, return false,
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(

@@ -10,6 +10,7 @@
 
 #include "grouped_matmul_no_quant_950_checker.h"
 #include "log/log.h"
+#include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "gmm/common/op_host/log_format_util.h"
 
 using namespace gmm;
@@ -22,6 +23,13 @@ aclnnStatus AclnnGroupedMatmulNoQuantDAV3510Checker::CheckGroupedMatmulGroupSize
                "Invalid length of tensorList x in no quant case.");
     CHECK_COND(CheckTensorListLength(gmmParams_.weight, "weight") == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
                "Invalid length of tensorList weight in no quant case.");
+    const char* opName = GetAclnnGetWorkspaceSizeOpName(gmmParams_.apiVersion);
+    for (size_t i = 0; i < gmmParams_.weight->Size(); ++i) {
+        const auto& xShape = (*gmmParams_.x)[gmmParams_.x->Size() == 1 ? 0 : i]->GetViewShape();
+        const auto& weightShape = (*gmmParams_.weight)[i]->GetViewShape();
+        CHECK_RET(CheckMKNRange(opName, xShape, weightShape.GetDim(weightShape.GetDimNum() - 1)),
+                  ACLNN_ERR_PARAM_INVALID);
+    }
     return ACLNN_SUCCESS;
 }
 

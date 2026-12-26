@@ -135,6 +135,30 @@ inline bool CheckTensorListStorageBounds(const aclTensorList* tensors, const cha
     return true;
 }
 
+inline bool CheckMKNRange(const char* opName, int64_t m, int64_t k, int64_t n)
+{
+    if ((m <= INT32_MAX && k <= INT32_MAX && n <= INT32_MAX) ||
+        op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510) {
+        return true;
+    }
+    OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "M, K, N",
+                                               std::to_string(m) + ", " + std::to_string(k) + ", " + std::to_string(n),
+                                               "M, K and N must each be <= " + std::to_string(INT32_MAX));
+    return false;
+}
+
+inline bool CheckMKNRange(const char* opName, const op::Shape& xShape, int64_t n)
+{
+    const size_t kIdx = xShape.GetDimNum() - 1;
+    const int64_t m = xShape.GetDim(kIdx - 1);
+    size_t foldedM = m;
+    for (size_t i = 0; i < kIdx - 1; ++i) {
+        const size_t batch = xShape.GetDim(i);
+        foldedM = batch != 0 && foldedM > INT64_MAX / batch ? INT64_MAX : foldedM * batch;
+    }
+    return CheckMKNRange(opName, foldedM == 0 ? m : foldedM, xShape.GetDim(kIdx), n);
+}
+
 inline bool RequiresContiguousGmmOutput()
 {
     const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();

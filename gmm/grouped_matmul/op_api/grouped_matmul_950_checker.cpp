@@ -10,6 +10,7 @@
 
 #include "../op_host/grouped_matmul_host_util.h"
 #include "common/include/op_host/op_const_def_transformer.h"
+#include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "grouped_matmul_950_checker.h"
 #include "log/log.h"
 
@@ -284,9 +285,17 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGeneralQuantShape() const
         GMM_CHECK_REPORT(xTensor != nullptr && weightTensor != nullptr && yTensor != nullptr,
                          OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(GetAclnnOpName(), "x, weight or y", "nullptr",
                                                                "every tensor used by grouped matmul must be non-null"));
+        if (gmmParams_.groupType == SPLIT_K) {
+            const auto xDimNumber = xTensor->GetViewShape().GetDimNum();
+            GMM_CHECK_REPORT(xDimNumber == MIN_FM_DIM,
+                             OP_LOGE_FOR_INVALID_SHAPEDIM(GetAclnnOpName(), xName_.c_str(), std::to_string(xDimNumber),
+                                                          std::to_string(MIN_FM_DIM)));
+        }
         auto weightNIndex = weightTensor->GetViewShape().GetDimNum() - 1;
         auto xMDim = xTensor->GetViewShape().GetDim(0);
+        auto xKDim = xTensor->GetViewShape().GetDim(1);
         auto weightNDim = weightTensor->GetViewShape().GetDim(weightNIndex);
+        CHECK_RET(CheckMKNRange(GetAclnnOpName().c_str(), xMDim, xKDim, weightNDim), ACLNN_ERR_PARAM_INVALID);
         if (xMDim == 0 || weightNDim == 0) {
             return ACLNN_SUCCESS;
         }
@@ -300,7 +309,6 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGeneralQuantShape() const
                         std::to_string(groupNum) + "], but the current value is " + std::to_string(yFirstDim)));
         } else {
             auto weightKIndex = weightTensor->GetViewShape().GetDimNum() - LAST_TWO_DIM_INDEX;
-            auto xKDim = xTensor->GetViewShape().GetDim(1);
             GMM_CHECK_REPORT(xKDim > 0, OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                                             GetAclnnOpName(), xName_.c_str(), ViewShapeToString(xTensor),
                                             "when groupType is 0 (split M) and when the M or N value is not 0 [M=" +

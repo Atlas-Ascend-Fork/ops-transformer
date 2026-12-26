@@ -165,6 +165,15 @@ TEST_F(grouped_matmul_activation_weight_nz_opapi, invalid_params_and_phase2_chec
                   GLU_ALPHA, GLU_BIAS, y.get(), &workspaceSize, &executor),
               ACLNN_ERR_PARAM_NULLPTR);
 
+    auto xLarge = BuildAclTensorDescFromSpec("2147483648:128", "FLOAT4_E2M1", "ND").ToAclType();
+    auto xScaleLarge = BuildAclTensorDescFromSpec("2147483648:2:2", "FLOAT8_E8M0", "ND").ToAclType();
+    auto yLarge = BuildAclTensorDescFromSpec("2147483648:64", "BF16", "ND").ToAclType();
+    EXPECT_EQ(aclnnGroupedMatmulActivationWeightNzGetWorkspaceSize(
+                  xLarge.get(), xScaleLarge.get(), groupList.get(), weight.get(), weightScale.get(), nullptr,
+                  MX_DEQUANT_MODE, FLOAT_DEQUANT_DTYPE, SWIGLU_ACT_TYPE, 0L, nullptr, SWIGLU_MODE_FRONT_BACK_HALF,
+                  CLAMP_LIMIT, GLU_ALPHA, GLU_BIAS, yLarge.get(), &workspaceSize, &executor),
+              ACLNN_ERR_PARAM_INVALID);
+
     // Unsupported x dtype
     auto xBadDtype = BuildAclTensorDescFromSpec("32:128", "FLOAT8_E4M3FN", "ND").ToAclType();
     EXPECT_EQ(aclnnGroupedMatmulActivationWeightNzGetWorkspaceSize(

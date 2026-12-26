@@ -442,22 +442,27 @@ TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, multiInputFoldedRowBounds)
         vector<int64_t> rows;
         bool success;
         int32_t foldedM;
+        int64_t k = 128;
     };
     const vector<RowCase> cases = {
         {{2, 3, 5}, true, 30},     {{aboveMax, 0, 3}, true, 0},   {{1, INT32_MAX}, true, INT32_MAX},
         {{aboveMax, 1}, false, 0}, {{2, aboveMax / 2}, false, 0}, {{aboveMax}, false, 0},
+        {{0, INT32_MAX}, true, 0}, {{0, aboveMax}, false, 0},     {{0, 3}, false, 0, aboveMax},
     };
     for (const auto& rowCase : cases) {
         SCOPED_TRACE(testing::PrintToString(rowCase.rows));
         auto xDims = rowCase.rows;
         auto yDims = rowCase.rows;
-        xDims.push_back(128);
+        xDims.push_back(rowCase.k);
         yDims.push_back(256);
         auto compileInfo = MakeAscend950CompileInfo();
         vector<gert::TilingContextPara::TensorDescription> inputs = {
-            MakeTensorDesc(xDims, ge::DT_FLOAT16),    MakeTensorDesc({64, 128}, ge::DT_FLOAT16),
-            MakeTensorDesc({128, 256}, ge::DT_INT4),  MakeTensorDesc({128, 256}, ge::DT_INT4),
-            MakeTensorDesc({1, 256}, ge::DT_FLOAT16), MakeTensorDesc({1, 256}, ge::DT_FLOAT16),
+            MakeTensorDesc(xDims, ge::DT_FLOAT16),
+            MakeTensorDesc({64, 128}, ge::DT_FLOAT16),
+            MakeTensorDesc({rowCase.k, 256}, ge::DT_INT4),
+            MakeTensorDesc({128, 256}, ge::DT_INT4),
+            MakeTensorDesc({rowCase.k / 128, 256}, ge::DT_FLOAT16),
+            MakeTensorDesc({1, 256}, ge::DT_FLOAT16),
         };
         vector<gert::TilingContextPara::TensorDescription> outputs = {
             MakeTensorDesc(yDims, ge::DT_FLOAT16),
@@ -696,12 +701,12 @@ TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, multiMultiMultiKEqualsGroupSi
     EXPECT_NE(pergroupInfo.tilingKey, perchannelInfo.tilingKey);
 }
 
-TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, singleSingleSingleInt32PackedWeightOutputUsesLogicalN)
+static void CheckSingleWeightN(ge::DataType weightDtype, int64_t storageN, bool expectSuccess)
 {
+    SCOPED_TRACE(testing::Message() << "weightDtype=" << weightDtype << ", storageN=" << storageN);
     constexpr int64_t m = 256;
     constexpr int64_t k = 1024;
-    constexpr int64_t logicalN = 512;
-    constexpr int64_t packedN = logicalN / optiling::FP4_PER_FP32;
+    const int64_t logicalN = weightDtype == ge::DT_INT32 ? storageN * optiling::FP4_PER_FP32 : storageN;
     constexpr int64_t groupNum = 2;
     constexpr int64_t groupSize = 128;
     constexpr int64_t scaleGroupNum = k / groupSize;
@@ -709,8 +714,8 @@ TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, singleSingleSingleInt32Packed
     auto compileInfo = MakeAscend950CompileInfo();
     vector<gert::TilingContextPara::TensorDescription> inputDescs = {
         MakeTensorDesc({m, k}, ge::DT_FLOAT16), // x
-        {ops::ut::MakeGertStorageShape({groupNum, k, logicalN}, {groupNum, k, packedN}), ge::DT_INT32,
-         ge::FORMAT_ND},                                                     // packed int4 weight
+        {ops::ut::MakeGertStorageShape({groupNum, k, logicalN}, {groupNum, k, storageN}), weightDtype,
+         ge::FORMAT_ND},                                                     // weight
         MakeTensorDesc({groupNum, logicalN}, ge::DT_FLOAT16),                // bias
         {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},                     // scale
         {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},                     // offset
@@ -727,12 +732,31 @@ TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, singleSingleSingleInt32Packed
                                               compileInfo.aicNum, compileInfo.ubSize);
 
     TilingInfo tilingInfo;
-    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    ASSERT_EQ(ExecuteTiling(tilingContextPara, tilingInfo), expectSuccess);
+    if (!expectSuccess) {
+        return;
+    }
     ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(GroupedMatmulTilingData::GMMWeightQuantTilingData));
     const auto* tilingData =
         reinterpret_cast<const GroupedMatmulTilingData::GMMWeightQuantTilingData*>(tilingInfo.tilingData.get());
     EXPECT_EQ(tilingData->gmmWeightQuantParam.nSize, static_cast<uint64_t>(logicalN));
     EXPECT_EQ(tilingData->gmmWeightQuantParam.groupSize, static_cast<uint32_t>(groupSize));
+}
+
+TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, singleSingleSingleInt32PackedWeightOutputUsesLogicalN)
+{
+    CheckSingleWeightN(ge::DT_INT32, 512 / optiling::FP4_PER_FP32, true);
+}
+
+TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, singleWeightStorageNBoundary)
+{
+    constexpr int64_t limit = INT32_MAX / optiling::FP4_PER_FP32;
+    CheckSingleWeightN(ge::DT_INT32, limit, true);
+    CheckSingleWeightN(ge::DT_INT32, limit + 1, false);
+    CheckSingleWeightN(ge::DT_INT4, limit + 1, true);
+    CheckSingleWeightN(ge::DT_INT8, limit, true);
+    CheckSingleWeightN(ge::DT_INT8, limit + 1, true);
+    CheckSingleWeightN(ge::DT_INT8, static_cast<int64_t>(INT32_MAX) + 1, false);
 }
 
 INSTANTIATE_TEST_SUITE_P(GROUPED_WQ_PERGROUP_950, TestGroupedWeightQuantPergroupArch35Tiling,

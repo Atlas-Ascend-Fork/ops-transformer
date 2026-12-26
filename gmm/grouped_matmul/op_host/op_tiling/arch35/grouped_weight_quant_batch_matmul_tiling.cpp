@@ -86,7 +86,7 @@ bool GroupedWeightQuantBatchMatmulTiling::GetDimFromEnd(const gert::Shape& shape
     OP_CHECK_IF(posFromEnd == 0 || posFromEnd > shape.GetDimNum(),
                 OP_LOGE(OP_NAME, "posFromEnd[%zu] invalid, dimNum[%zu].", posFromEnd, shape.GetDimNum()), return false);
     int64_t v = shape.GetDim(static_cast<int64_t>(shape.GetDimNum() - posFromEnd));
-    OP_CHECK_IF(v < 0, OP_LOGE(OP_NAME, "dim value[%ld] is negative.", v), return false);
+    OP_CHECK_IF(v < 0 || v > INT32_MAX, OP_LOGE(OP_NAME, "Dimension %ld is outside [0, INT32_MAX].", v), return false);
     out = static_cast<uint64_t>(v);
     return true;
 }
@@ -544,36 +544,39 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckTensorShapeSingleXMultiWeightSing
 
 bool GroupedWeightQuantBatchMatmulTiling::CheckDimValue(const gert::TilingContext* context, size_t idx) const
 {
-    auto xDimNum = context->GetDynamicInputTensor(X_IDX, idx)->GetStorageShape().GetDimNum();
-    // 校验batch轴和M轴大于等于0，bf16/fp16-int4/int32 ND场景下不考虑X转置的情况
-    for (size_t dimIdx = 0; dimIdx < xDimNum - 1; dimIdx++) {
-        int64_t xDimValue = context->GetDynamicInputTensor(X_IDX, idx)->GetStorageShape().GetDim(dimIdx);
-        OP_CHECK_IF(
-            xDimValue < 0,
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(OP_NAME, "x[" + std::to_string(idx) + "]", std::to_string(xDimValue),
-                                                  "The dimension[" + std::to_string(dimIdx) + "] of the tensor[" +
-                                                      std::to_string(idx) + "] of x must be >= 0"),
-            return false);
+    const auto& xShape = context->GetDynamicInputTensor(X_IDX, idx)->GetStorageShape();
+    const auto xDimNum = xShape.GetDimNum();
+    for (size_t dimIdx = 0; dimIdx < xDimNum - MIN_X_DIM; ++dimIdx) {
+        const int64_t batch = xShape.GetDim(dimIdx);
+        OP_CHECK_IF(batch < 0,
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(OP_NAME, BuildErrorMsgStr("x[", idx, "].dim[", dimIdx, "]"),
+                                                  std::to_string(batch), ">= 0"),
+                    return false);
     }
-    int64_t xKDimValue = context->GetDynamicInputTensor(X_IDX, idx)->GetStorageShape().GetDim(xDimNum - 1);
-    OP_CHECK_IF(xKDimValue < 0,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                    OP_NAME, "x[" + std::to_string(idx) + "]", std::to_string(xKDimValue),
-                    "The k dimension of the tensor[" + std::to_string(idx) + "] cannot be negative"),
+    const int64_t xMDimValue = xShape.GetDim(xDimNum - PENULTIMATE_DIM);
+    OP_CHECK_IF(xMDimValue < 0 || xMDimValue > INT32_MAX,
+                OP_LOGE_FOR_INVALID_SHAPESIZE(OP_NAME, BuildErrorMsgStr("x[", idx, "].M"), std::to_string(xMDimValue),
+                                              BuildErrorMsgStr("in [0, ", INT32_MAX, "]")),
                 return false);
-    if (!IsA16W4ND()) {
+    const int64_t xKDimValue = xShape.GetDim(xDimNum - LAST_DIM);
+    OP_CHECK_IF(xKDimValue < 0 || xKDimValue > INT32_MAX,
+                OP_LOGE_FOR_INVALID_SHAPESIZE(OP_NAME, BuildErrorMsgStr("x[", idx, "].K"), std::to_string(xKDimValue),
+                                              BuildErrorMsgStr("in [0, ", INT32_MAX, "]")),
+                return false);
+    if (weightNzFlag_) {
         return true;
     }
     auto wShape = context->GetDynamicInputShape(WEIGHT_IDX, idx)->GetStorageShape();
     auto wDimNum = wShape.GetDimNum();
-    auto wNDimNum = transB_ ? (wDimNum - 2) : (wDimNum - 1);
-    auto wKDimNum = transB_ ? (wDimNum - 1) : (wDimNum - 2);
-    int64_t weightNDimValue = wShape.GetDim(wNDimNum);
-    int64_t weightKDimValue = wShape.GetDim(wKDimNum);
-    OP_CHECK_IF(weightNDimValue < 0,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                    OP_NAME, "weight[" + std::to_string(idx) + "]", std::to_string(weightNDimValue),
-                    "The n dimensions of the tensor[" + std::to_string(idx) + "] should not be negative"),
+    const int64_t weightNDimValue = wShape.GetDim(wDimNum - (transB_ ? PENULTIMATE_DIM : LAST_DIM));
+    const int64_t weightKDimValue = wShape.GetDim(wDimNum - (transB_ ? LAST_DIM : PENULTIMATE_DIM));
+    const bool packedN = isSingleWeight_ && !transB_ && (weightDtype_ == ge::DT_INT32 || weightDtype_ == ge::DT_FLOAT);
+    const int64_t maxN = packedN ? INT32_MAX / FP4_PER_FP32 : INT32_MAX;
+    OP_CHECK_IF(weightKDimValue < 0 || weightKDimValue > INT32_MAX || weightNDimValue < 0 || weightNDimValue > maxN,
+                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                    OP_NAME, BuildErrorMsgStr("weight[", idx, "] storage K, N"),
+                    ShapeDimsToString(weightKDimValue, weightNDimValue),
+                    BuildErrorMsgStr("Storage K must be in [0, ", INT32_MAX, "] and storage N in [0, ", maxN, "]")),
                 return false);
     OP_CHECK_IF(xKDimValue != weightKDimValue,
                 OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
@@ -1712,7 +1715,7 @@ bool GroupedWeightQuantBatchMatmulTiling::SetShapeListSplitMSingleXMultiWeightSi
         // -1含义为(K, N)场景N索引，-2含义为(N, K)场景N索引
         uint64_t nSize = 0;
         if (transB_) {
-            OP_CHECK_IF(!GetDimFromEnd(wShape, 2, nSize),
+            OP_CHECK_IF(!GetDimFromEnd(wShape, PENULTIMATE_DIM, nSize),
                         OP_LOGE(context->GetNodeName(), "Get nSize from w dim[-2] failed."), return false);
         } else {
             OP_CHECK_IF(!GetDimFromEnd(wShape, 1, nSize),
@@ -2453,6 +2456,12 @@ bool GroupedS8S4BasicApiTiling::CheckCommonShapes(const gert::Shape& xShape, con
 {
     OP_CHECK_IF(xShape.GetDimNum() != SPLIT_K_W_DIMS || wShape.GetDimNum() != SPLIT_M_W_DIMS,
                 OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects 2D x and 3D weight."), return false);
+    OP_CHECK_IF(
+        inputParams_.mSize > INT32_MAX || inputParams_.kSize > INT32_MAX || inputParams_.nSize > INT32_MAX,
+        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+            OP_NAME, "x.M, x.K, y.N", ShapeDimsToString(inputParams_.mSize, inputParams_.kSize, inputParams_.nSize),
+            BuildErrorMsgStr("M, K and N must each be in [1, ", INT32_MAX, "]")),
+        return false);
     OP_CHECK_IF(inputParams_.mSize == 0 || inputParams_.groupNum == 0,
                 OP_LOGE(context_->GetNodeName(), "M and groupNum must be positive."), return false);
     OP_CHECK_IF(static_cast<uint64_t>(wShape.GetDim(0)) != inputParams_.groupNum,

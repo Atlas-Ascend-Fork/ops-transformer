@@ -156,8 +156,10 @@ bool GroupedNoQuantTilingBase::CheckMKN(const gert::TilingContext* context) cons
 {
     constexpr uint64_t mknLimit = static_cast<uint64_t>(INT32_MAX);
     OP_CHECK_IF(m_ > mknLimit || k_ > mknLimit || n_ > mknLimit,
-                OP_LOGE(context->GetNodeName(), "m_, k_ or n_ is out of range int32, m_ is %lu, k_ is %lu, n_ is %lu.",
-                        m_, k_, n_),
+                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                    Ops::Base::GetOpInfo(context->GetNodeType()), "x.M, x.K, weight.N",
+                    std::to_string(m_) + ", " + std::to_string(k_) + ", " + std::to_string(n_),
+                    "M, K and N must each be in [0, " + std::to_string(mknLimit) + "]"),
                 return false);
     return true;
 }
