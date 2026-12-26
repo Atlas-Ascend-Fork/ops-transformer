@@ -6,42 +6,58 @@
 - <term>Ascend 960DT系列产品</term>：支持
 <!-- end id8 -->
 <!-- npu="950" id1 -->
+
 - <term>Ascend 950PR&950DT系列产品</term>：支持
+
 <!-- end id1 -->
+
 <!-- npu="A3" id2 -->
+
 - <term>Atlas A3系列产品</term>：不支持
+
 <!-- end id2 -->
+
 <!-- npu="910b" id3 -->
+
 - <term>Atlas A2系列产品</term>：不支持
+
 <!-- end id3 -->
+
 <!-- npu="310b" id4 -->
+
 - <term>Atlas 200I/500 A2推理产品</term>：不支持
+
 <!-- end id4 -->
+
 <!-- npu="310p" id5 -->
+
 - <term>Atlas推理系列产品</term>：不支持
+
 <!-- end id5 -->
+
 <!-- npu="910" id6 -->
+
 - <term>Atlas训练系列产品</term>：不支持
+
 <!-- end id6 -->
 
 ## 功能说明
 
 - 算子功能：更新keyCache中指定位置的key。
-
 - 计算公式：
+
   - 场景一：
 
     ```python
     key:[batch * seq_len, num_head, k_head_size]
     keyCache:[num_blocks, block_size, num_head, k_head_size]
     slotMapping:[batch * seq_len]
-    cacheMode:"Norm"
+    cacheModeOptional:"Norm"
     ```
 
     $$
     keyCache = slotMapping(key)
     $$
-
   - 场景二：
 
     ```python
@@ -51,7 +67,7 @@
     compressLensOptional:[batch, num_head]
     compressSeqOffsetOptional:[batch * num_head]
     seqLensOptional:[batch]
-    cacheMode:"Norm"
+    cacheModeOptional:"Norm"
     ```
 
     $$
@@ -61,7 +77,6 @@
     & key[compressSeqOffset + compressLens : seqLens])
     \end{aligned}
     $$
-
   - 场景三：
 
     ```python
@@ -70,7 +85,7 @@
     slotMapping:[batch, num_head]
     compressLensOptional:[batch * num_head]
     seqLensOptional:[batch]
-    cacheMode:"Norm"
+    cacheModeOptional:"Norm"
     ```
 
     $$
@@ -91,7 +106,7 @@ aclnnStatus aclnnScatterPaCacheGetWorkspaceSize(
   const aclTensor *compressLensOptional,
   const aclTensor *compressSeqOffsetOptional,
   const aclTensor *seqLensOptional,
-  char            *cacheMode,
+  char            *cacheModeOptional,
   uint64_t        *workspaceSize,
   aclOpExecutor  **executor)
 ```
@@ -138,7 +153,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">FLOAT16、FLOAT、BFLOAT16、INT8、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1、FLOAT4_E1M2</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">3-4</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">keyCacheRef(aclTensor*)</td>
@@ -148,7 +163,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">与key一致。</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">4</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">slotMapping(aclTensor*)</td>
@@ -158,7 +173,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">INT32、INT64</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">1-2</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">compressLensOptional(aclTensor*)</td>
@@ -168,7 +183,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">与slotMapping一致。</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">1-2</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">compressSeqOffsetOptional(aclTensor*)</td>
@@ -178,7 +193,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">与slotMapping一致。</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">1</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">seqLensOptional(aclTensor*)</td>
@@ -188,10 +203,10 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">与slotMapping一致。</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">1</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
-      <td class="tg-0pky">cacheMode(char*)</td>
+      <td class="tg-0pky">cacheModeOptional(char*)</td>
       <td class="tg-0pky">输入</td>
       <td class="tg-0pky">keyCacheRef的内存排布格式。</td>
       <td class="tg-0pky">预留参数，当前数据格式只支持ND，该参数不生效。</td>
@@ -221,7 +236,6 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0lax">-</td>
     </tr>
   </tbody></table>
-
 - **返回值**
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -246,8 +260,8 @@ aclnnStatus aclnnScatterPaCache(
       <td>传入的key、keyCacheRef、slotMapping是空指针。</td>
     </tr>
     <tr>
-      <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="3">161002</td>
+      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="4">161002</td>
       <td>参数key的数据类型不在支持的范围之内。</td>
     </tr>
     <tr>
@@ -257,8 +271,6 @@ aclnnStatus aclnnScatterPaCache(
       <td>slotMapping、compressLensOptional、compressSeqOffsetOptional、seqLensOptional的数据类型不一致。</td>
     </tr>
     <tr>
-      <td>ACLNN_ERR_PARAM_INVALID</td>
-      <td>561002</td>
       <td>key的维数不等于3维或4维。</td>
     </tr>
   </tbody>
@@ -302,7 +314,6 @@ aclnnStatus aclnnScatterPaCache(
     </tr>
   </tbody>
   </table>
-
 - **返回值**
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -320,6 +331,7 @@ aclnnStatus aclnnScatterPaCache(
 - 输入值域限制（以下公式中的求和均覆盖所有batch和head对应的元素）：
   - 场景二：seqLensOptional和compressLensOptional里面的每个元素值必须满足公式：reduceSum(seqLensOptional[i] - compressLensOptional[i] + 1) <= num_blocks * block_size，且每个写入区间需满足：slotMapping[b][h] >= 0，slotMapping[b][h] + seqLensOptional[b] - compressLensOptional[b][h] + 1 <= num_blocks * block_size。
   - 场景三：compressLensOptional里面的每个元素值必须满足公式：reduceSum(compressLensOptional[i]) <= num_blocks * block_size，且每个写入区间需满足：slotMapping[b][h] >= 0，slotMapping[b][h] + compressLensOptional[b * num_head + h] <= num_blocks * block_size。
+- 非连续场景：key、keyCacheRef支持非连续tensor，但要求最后一维（尾轴）连续。
 
 ## 调用示例
 

@@ -10,7 +10,7 @@
 message(STATUS "=== Debug: start ops.attention.scatter_pa_cache.op_host.CMakeLists.txt")
 
 if (BUILD_OPEN_PROJECT)
-    target_sources(op_host_aclnn PRIVATE
+    target_sources(op_host_aclnnExc PRIVATE
         scatter_pa_cache_def.cpp
     )
     set(scatter_pa_cache_depends attention/scatter_pa_kv_cache CACHE INTERNAL "Dependencies for scatter_pa_cache")
@@ -50,5 +50,5 @@ endif()
 
 if(NOT BUILD_OPS_RTY_KERNEL)
     add_op_to_compiled_list()
-    add_modules_sources(OPTYPE scatter_pa_cache ACLNNTYPE aclnn)
+    add_modules_sources(OPTYPE scatter_pa_cache ACLNNTYPE aclnn_exclude)
 endif()

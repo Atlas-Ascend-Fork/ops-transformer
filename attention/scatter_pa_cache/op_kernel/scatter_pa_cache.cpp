@@ -20,6 +20,7 @@
 #include "../scatter_pa_kv_cache/arch35/scatter_pa_kv_cache_rope_not_fully_load.h"
 #include "../scatter_pa_kv_cache/arch35/scatter_pa_kv_cache_alibi_fully_load.h"
 #include "../scatter_pa_kv_cache/arch35/scatter_pa_kv_cache_alibi_not_fully_load.h"
+#include "../scatter_pa_kv_cache/arch35/scatter_pa_kv_cache_norm_non_contiguous.h"
 #include "../scatter_pa_kv_cache/arch35/scatter_pa_kv_cache_arch35_common.h"
 #else
 #include "../../scatter_pa_kv_cache/op_kernel/arch35/scatter_pa_kv_cache_normal_fully_load.h"
@@ -28,6 +29,7 @@
 #include "../../scatter_pa_kv_cache/op_kernel/arch35/scatter_pa_kv_cache_rope_not_fully_load.h"
 #include "../../scatter_pa_kv_cache/op_kernel/arch35/scatter_pa_kv_cache_alibi_fully_load.h"
 #include "../../scatter_pa_kv_cache/op_kernel/arch35/scatter_pa_kv_cache_alibi_not_fully_load.h"
+#include "../../scatter_pa_kv_cache/op_kernel/arch35/scatter_pa_kv_cache_norm_non_contiguous.h"
 #include "../../scatter_pa_kv_cache/op_kernel/arch35/scatter_pa_kv_cache_arch35_common.h"
 #endif
 
@@ -41,6 +43,8 @@
 
 #define ALIBI_FULLY_LOAD 301
 #define ALIBI_NOT_FULLY_LOAD 300
+
+#define NORMAL_NON_CONTIGUOUS 700
 
 constexpr int64_t SINGLE_IN_OUT = 1;
 
@@ -86,6 +90,11 @@ extern "C" __global__ __aicore__ void scatter_pa_cache(GM_ADDR key, GM_ADDR key_
             &pipe, &tilingData);
         op.Init(key, key_cache_in, slot_mapping, nullptr, nullptr, compress_lens, compress_seq_offset, seq_lens,
                 key_cache_out, nullptr);
+        op.Process();
+    } else if TILING_KEY_IS (NORMAL_NON_CONTIGUOUS) {
+        ScatterPaKvCache::ScatterPaKvCacheNormNonContiguous<keyType, DTYPE_SLOT_MAPPING, SINGLE_IN_OUT> op(&pipe,
+                                                                                                           &tilingData);
+        op.Init(key, slot_mapping, nullptr, key_cache_out, nullptr);
         op.Process();
     } else if constexpr (!(std::is_same<DTYPE_KEY, fp4x2_e2m1_t>::value ||
                            std::is_same<DTYPE_KEY, fp4x2_e1m2_t>::value ||

@@ -8,42 +8,58 @@
 - <term>Ascend 960DT products</term>: Supported
 <!-- end id8 -->
 <!-- npu="950" id1 -->
+
 - <term>Ascend 950PR&950DT products</term>: Supported
+
 <!-- end id1 -->
+
 <!-- npu="A3" id2 -->
+
 - <term>Atlas A3 products</term>: Not supported
+
 <!-- end id2 -->
+
 <!-- npu="910b" id3 -->
+
 - <term>Atlas A2 products</term>: Not supported
+
 <!-- end id3 -->
+
 <!-- npu="310b" id4 -->
+
 - <term>Atlas 200I/500 A2 inference products</term>: Not supported
+
 <!-- end id4 -->
+
 <!-- npu="310p" id5 -->
+
 - <term>Atlas inference products</term>: Not supported
+
 <!-- end id5 -->
+
 <!-- npu="910" id6 -->
+
 - <term>Atlas training products</term>: Not supported
+
 <!-- end id6 -->
 
 ## Function
 
 - Description: Updates the key at the specified position in keyCache.
-
 - Formula:
+
   - Scenario 1:
 
     ```python
     key:[batch * seq_len, num_head, k_head_size]
     keyCache:[num_blocks, block_size, num_head, k_head_size]
     slotMapping:[batch * seq_len]
-    cacheMode:"Norm"
+    cacheModeOptional:"Norm"
     ```
 
     $$
     keyCache = slotMapping(key)
     $$
-
   - Scenario 2:
 
     ```python
@@ -53,7 +69,7 @@
     compressLensOptional:[batch, num_head]
     compressSeqOffsetOptional:[batch * num_head]
     seqLensOptional:[batch]
-    cacheMode:"Norm"
+    cacheModeOptional:"Norm"
     ```
 
     $$
@@ -63,7 +79,6 @@
     & key[compressSeqOffset + compressLens : seqLens])
     \end{aligned}
     $$
-
   - Scenario 3:
 
     ```python
@@ -72,7 +87,7 @@
     slotMapping:[batch, num_head]
     compressLensOptional:[batch * num_head]
     seqLensOptional:[batch]
-    cacheMode:"Norm"
+    cacheModeOptional:"Norm"
     ```
 
     $$
@@ -93,7 +108,7 @@ aclnnStatus aclnnScatterPaCacheGetWorkspaceSize(
   const aclTensor *compressLensOptional,
   const aclTensor *compressSeqOffsetOptional,
   const aclTensor *seqLensOptional,
-  char            *cacheMode,
+  char            *cacheModeOptional,
   uint64_t        *workspaceSize,
   aclOpExecutor  **executor)
 ```
@@ -140,7 +155,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">FLOAT16, FLOAT, BFLOAT16, INT8, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1, FLOAT4_E1M2</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">3-4</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">keyCacheRef(aclTensor*)</td>
@@ -150,7 +165,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">Same as key.</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">4</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">slotMapping(aclTensor*)</td>
@@ -160,7 +175,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">INT32, INT64</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">1-2</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">compressLensOptional(aclTensor*)</td>
@@ -170,7 +185,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">Consistent with slotMapping.</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">1-2</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">compressSeqOffsetOptional(aclTensor*)</td>
@@ -180,7 +195,7 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">Same as slotMapping.</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">1</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">seqLensOptional(aclTensor*)</td>
@@ -190,10 +205,10 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0pky">Same as slotMapping.</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">1</td>
-      <td class="tg-0pky">x</td>
+      <td class="tg-0pky">√</td>
     </tr>
     <tr>
-      <td class="tg-0pky">cacheMode(char*)</td>
+      <td class="tg-0pky">cacheModeOptional(char*)</td>
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Memory layout format of keyCacheRef.</td>
       <td class="tg-0pky">Reserved parameter. Currently, only the ND data format is supported, and this parameter does not take effect.</td>
@@ -223,7 +238,6 @@ aclnnStatus aclnnScatterPaCache(
       <td class="tg-0lax">-</td>
     </tr>
   </tbody></table>
-
 - **Return Value**
 
   aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
@@ -248,8 +262,8 @@ aclnnStatus aclnnScatterPaCache(
       <td>The input key, keyCacheRef, or slotMapping is a null pointer.</td>
     </tr>
     <tr>
-      <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="3">161002</td>
+      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="4">161002</td>
       <td>The data type of key is not in the supported range.</td>
     </tr>
     <tr>
@@ -259,8 +273,6 @@ aclnnStatus aclnnScatterPaCache(
       <td>The data types of slotMapping, compressLensOptional, compressSeqOffsetOptional, and seqLensOptional are inconsistent.</td>
     </tr>
     <tr>
-      <td>ACLNN_ERR_PARAM_INVALID</td>
-      <td>561002</td>
       <td>The number of dimensions of key is not 3 or 4.</td>
     </tr>
   </tbody>
@@ -304,7 +316,6 @@ aclnnStatus aclnnScatterPaCache(
     </tr>
   </tbody>
   </table>
-
 - **Return Value**
 
   aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
@@ -322,6 +333,7 @@ aclnnStatus aclnnScatterPaCache(
 - Input value range restriction (the summation in the following formulas covers all elements corresponding to all batches and heads):
   - Scenario 2: Each element value in seqLensOptional and compressLensOptional must satisfy the formula: reduceSum(seqLensOptional[i] - compressLensOptional[i] + 1) <= num_blocks * block_size, and each write interval must satisfy: slotMapping[b][h] >= 0, and slotMapping[b][h] + seqLensOptional[b] - compressLensOptional[b][h] + 1 <= num_blocks * block_size.
   - Scenario 3: Each element value in compressLensOptional must satisfy the formula: reduceSum(compressLensOptional[i]) <= num_blocks * block_size, and each write interval must satisfy: slotMapping[b][h] >= 0, and slotMapping[b][h] + compressLensOptional[b * num_head + h] <= num_blocks * block_size.
+- Non-contiguous scenario: key and keyCacheRef support non-contiguous tensors, but the last dimension (the last axis) must be contiguous.
 
 ## Example
 
