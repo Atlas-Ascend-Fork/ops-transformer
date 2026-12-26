@@ -15,6 +15,45 @@
 
 namespace NpuArch::Epilogue::Block::GbsaMxfp4VF {
 
+// The MX scale plane is [row/16, D/64, row%16] in pairs of E8M0.
+// GM copies can leave 32-byte gaps between tokens or individual heads.
+template <uint16_t Pairs, bool Compact>
+__simd_vf__ inline void PackUnionScale(__ubuf__ uint16_t* dst, __ubuf__ uint16_t* src, uint16_t rows, uint16_t heads,
+                                       uint16_t tokens, uint16_t headPitch, uint16_t tokenPitch)
+{
+    RegTensor<uint16_t> lane, head, pair, index, data, packed;
+    MaskReg all = CreateMask<uint16_t, MaskPattern::ALL>();
+    Arange((RegTensor<int16_t>&)lane, 0);
+    Duplicate(head, static_cast<uint16_t>(15));
+    And(head, head, lane, all);
+    ShiftRights(pair, lane, static_cast<int16_t>(4), all);
+    Muls(index, head, static_cast<uint16_t>(Compact ? Pairs : headPitch), all);
+    Add(index, index, pair, all);
+    uint32_t count = 16U * Pairs;
+    MaskReg write = UpdateMask<uint16_t>(count);
+    for (uint16_t group = 0; group < rows / 16; ++group) {
+        if constexpr (Compact) {
+            LoadAlign(data, src + group * 16 * Pairs);
+            Gather(packed, data, index);
+        } else {
+            RegTensor<uint16_t> row, addr, shifted, zero;
+            MaskReg next, valid;
+            Adds(row, head, static_cast<uint16_t>(group * 16), all);
+            Adds(addr, index, static_cast<uint16_t>(group * 16 * headPitch), all);
+            for (uint16_t q = 1; q < tokens; ++q) {
+                Compares<uint16_t, CMPMODE::GE>(next, row, static_cast<uint16_t>(q * heads), all);
+                Adds(shifted, addr, static_cast<uint16_t>(tokenPitch - heads * headPitch), all);
+                Select(addr, shifted, addr, next);
+            }
+            Compares<uint16_t, CMPMODE::LT>(valid, row, static_cast<uint16_t>(tokens * heads), write);
+            Duplicate(zero, static_cast<uint16_t>(0));
+            Select(addr, addr, zero, valid);
+            Gather(packed, src, addr, valid);
+        }
+        StoreAlign(dst + group * 16 * Pairs, packed, write);
+    }
+}
+
 // CX group32: c = ceil(max(S) / ln2 - log2(CX)), P = exp(S - c*ln2 - ln(1.5)).
 // FP32 softmax with independent group32 MXFP4 exponents. P uses zN;
 // localGroupMax/groupSum use [row, group]. Only valid rows run this VF.

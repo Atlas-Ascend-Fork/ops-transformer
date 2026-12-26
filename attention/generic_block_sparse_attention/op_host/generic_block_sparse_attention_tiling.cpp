@@ -30,6 +30,10 @@
 
 namespace {
 namespace Mxfp4Tiling {
+constexpr uint32_t MIN_BLOCK_SHAPE_Y = 4U;
+constexpr uint32_t MAX_GROUP_SIZE = 16U;
+constexpr uint32_t PAGE_SIZE = 128U;
+
 // Select MXFP4 tile sizes here and pass them to the device through tiling.
 constexpr uint32_t GetQueryTile(uint32_t rows)
 {
@@ -39,11 +43,6 @@ constexpr uint32_t GetQueryTile(uint32_t rows)
 constexpr uint32_t GetKvTile(uint32_t /*headDim*/, uint32_t queryTile)
 {
     return queryTile <= 32U ? 512U : queryTile <= 64U ? 256U : 128U;
-}
-
-constexpr uint32_t GetKeyTile(uint32_t headDim, uint32_t queryTile)
-{
-    return GetKvTile(headDim, queryTile);
 }
 } // namespace Mxfp4Tiling
 } // namespace
@@ -142,6 +141,7 @@ constexpr uint32_t GBSA_TILE_SIZE_16 = 16U;
 constexpr uint32_t GBSA_TILE_SIZE_32 = 32U;
 constexpr uint32_t GBSA_TILE_SIZE_64 = 64U;
 constexpr uint32_t GBSA_TILE_SIZE_128 = 128U;
+constexpr uint32_t GBSA_TILE_SIZE_192 = 192U;
 constexpr uint32_t GBSA_TILE_SIZE_256 = 256U;
 constexpr uint32_t GBSA_TILE_SIZE_384 = 384U;
 constexpr uint32_t GBSA_TILE_SIZE_512 = 512U;
@@ -1088,7 +1088,7 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
     // Union packed O/LSE when a task's GQA rows are non-contiguous in GM
     // (kvHeads>1 with UNION_SIZE>1). Always reserved so the device path can
     // choose contiguous vs gather/scatter without a second tiling signature.
-    if (socVer_ == SOC_VER_950_CODE && maskType_ == GBSA_MASK_TYPE_UNION) {
+    if (!IsMxfp4() && socVer_ == SOC_VER_950_CODE && maskType_ == GBSA_MASK_TYPE_UNION) {
         unionIoPackORowStride_ = AlignUp(embeddingSize_, 16U);
         const uint64_t oBytes = static_cast<uint64_t>(qBaseTile_) * unionIoPackORowStride_ * sizeof(uint16_t);
         const uint64_t lseBytes = static_cast<uint64_t>(AlignUp(qBaseTile_, 8U)) * sizeof(float);
@@ -1654,22 +1654,35 @@ ge::graphStatus GBSATiling::CheckInt8Config(gert::TilingContext* context)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus GBSATiling::CheckMxfp4Config(gert::TilingContext* context)
+ge::graphStatus GBSATiling::CheckMxfp4Shape(gert::TilingContext* context) const
 {
-    if (quantType_ != GBSA_QUANT_TYPE_A4C4 || dataType_ != ge::DT_FLOAT4_E2M1 || socVer_ != SOC_VER_950_CODE ||
-        softmaxPrecision_ != 0U || (maskType_ != 0 && maskType_ != 1) || blockShapeX_ != 1U ||
-        (embeddingSize_ != 192U && embeddingSize_ != 256U) ||
-        (blockShapeY_ < 4U || blockShapeY_ > 128U || (blockShapeY_ & (blockShapeY_ - 1U)) != 0U) ||
-        (groupSize_ < 1U || groupSize_ > 16U) || (isPaged_ && blockSize_ != 128U)) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-            context->GetNodeName(), "A4C4 configuration",
-            ("headDim=" + std::to_string(embeddingSize_) + ", blockShapeY=" + std::to_string(blockShapeY_) +
-             ", groupSize=" + std::to_string(groupSize_))
-                .c_str(),
-            "A4C4 requires quantType=4, A5 FLOAT4_E2M1 Q/K/V, FP32 softmax, maskType=0/1, blockX=1, "
-            "headDim=192/256, blockY in {4,8,16,32,64,128}, groupSize in [1,16] and pageSize=128");
+    if (embeddingSize_ != GBSA_TILE_SIZE_192 && embeddingSize_ != GBSA_TILE_SIZE_256) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "headDim", std::to_string(embeddingSize_).c_str(),
+                                              "MXFP4 requires headDim=192 or 256");
         return ge::GRAPH_FAILED;
     }
+    if (blockShapeY_ < Mxfp4Tiling::MIN_BLOCK_SHAPE_Y || blockShapeY_ > GBSA_TILE_SIZE_128 ||
+        (blockShapeY_ & (blockShapeY_ - 1U)) != 0U) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "blockShapeY",
+                                              std::to_string(blockShapeY_).c_str(),
+                                              "MXFP4 requires blockShapeY in {4, 8, 16, 32, 64, 128}");
+        return ge::GRAPH_FAILED;
+    }
+    if (groupSize_ < 1U || groupSize_ > Mxfp4Tiling::MAX_GROUP_SIZE) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "groupSize", std::to_string(groupSize_).c_str(),
+                                              "MXFP4 requires groupSize in [1, 16]");
+        return ge::GRAPH_FAILED;
+    }
+    if (isPaged_ && blockSize_ != Mxfp4Tiling::PAGE_SIZE) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "blockSize", std::to_string(blockSize_).c_str(),
+                                              "MXFP4 requires a KV page size of 128");
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus GBSATiling::CheckMxfp4Scales(gert::TilingContext* context)
+{
     for (const int scaleIndex : {Q_DEQUANT_SCALE_INDEX, K_DEQUANT_SCALE_INDEX}) {
         const char* scaleName = scaleIndex == Q_DEQUANT_SCALE_INDEX ? "qDequantScale" : "kDequantScale";
         const auto* desc = context->GetOptionalInputDesc(scaleIndex);
@@ -1760,6 +1773,52 @@ ge::graphStatus GBSATiling::CheckMxfp4Config(gert::TilingContext* context)
     }
     if (isPaged_ && ParseMxPagedScaleStrides(context) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus GBSATiling::CheckMxfp4Config(gert::TilingContext* context)
+{
+    if (quantType_ != GBSA_QUANT_TYPE_A4C4) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "quantType", std::to_string(quantType_).c_str(),
+                                              "MXFP4 requires quantType=4");
+        return ge::GRAPH_FAILED;
+    }
+    if (dataType_ != ge::DT_FLOAT4_E2M1) {
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "query/key/value",
+                                              ge::TypeUtils::DataTypeToSerialString(dataType_).c_str(),
+                                              "MXFP4 requires FLOAT4_E2M1 query/key/value");
+        return ge::GRAPH_FAILED;
+    }
+    if (socVer_ != SOC_VER_950_CODE) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "socVersion", std::to_string(socVer_).c_str(),
+                                              "MXFP4 is supported only on Ascend950");
+        return ge::GRAPH_FAILED;
+    }
+    if (softmaxPrecision_ != 0U) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "softmaxPrecision",
+                                              std::to_string(softmaxPrecision_).c_str(),
+                                              "MXFP4 requires softmaxPrecision=0 (FP32 softmax)");
+        return ge::GRAPH_FAILED;
+    }
+    if (maskType_ == GBSA_MASK_TYPE_UNION && isConsistentTopk_) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "isConsistentTopk", "true",
+                                              "MXFP4 Union requires isConsistentTopk=false");
+        return ge::GRAPH_FAILED;
+    }
+    if (maskType_ == GBSA_MASK_TYPE_UNION && residualBlockMode_ != GBSA_RESIDUAL_BLOCK_MODE_NONE) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "residualBlockMode",
+                                              std::to_string(residualBlockMode_).c_str(),
+                                              "MXFP4 Union requires residualBlockMode=0");
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckMxfp4Shape(context) != ge::GRAPH_SUCCESS || CheckMxfp4Scales(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    // MXFP4 Union assigns complete groups, so no split-KV workspace is needed.
+    if (maskType_ == GBSA_MASK_TYPE_UNION) {
+        fdStaticEnabled_ = false;
+        return ge::GRAPH_SUCCESS;
     }
     fdStaticEnabled_ = topK_ >= 12U;
     if (groupSize_ <= 16U && (embeddingSize_ == 128U || embeddingSize_ == 256U) &&
@@ -1998,7 +2057,7 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
         } else {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "quantType",
                                                   std::to_string(quantType_).c_str(),
-                                                  "Union mode only supports quantType=0 or 5");
+                                                  "Union mode only supports quantType=0, 4 or 5");
             return ge::GRAPH_FAILED;
         }
     }
@@ -2264,6 +2323,11 @@ uint64_t GBSATiling::GenerateTilingKey()
         }
     }
 
+    // MXFP4 Union uses one key per output dtype. Layout and page strides come from tiling.
+    if (IsMxfp4() && maskType_ == GBSA_MASK_TYPE_UNION) {
+        return tilingKey + GBSA_MASK_TYPE_UNION * GbsaTilingKeyEncoding::MASK_FIELD;
+    }
+
     // Regular Arch22 shares dense/paged entries. Union uses the same layout
     // fields on both architectures so the kernel can specialize its addressing.
     const bool layoutInKey = isArch35 || isArch92_ || maskType_ == GBSA_MASK_TYPE_UNION;
@@ -2284,8 +2348,6 @@ uint64_t GBSATiling::GenerateTilingKey()
         tilingKey += GbsaTilingKeyEncoding::LOW_PRECISION_SOFTMAX_FIELD;
     }
 
-    // maskType: 0=non-causal, 1=causal. Union (3) keeps the mask field at 0 and
-    // uses its own offset field instead; causality is encoded in exactMask.
     if (maskType_ == GBSA_MASK_TYPE_UNION) {
         tilingKey += GBSA_UNION_MODE_TILING_OFFSET;
     } else {
@@ -2315,6 +2377,14 @@ uint64_t GBSATiling::GenerateTilingKey()
 void GBSATiling::CalcBaseTileTilingParams950()
 {
     if (IsMxfp4()) {
+        if (maskType_ == GBSA_MASK_TYPE_UNION) {
+            // Each vector core owns half the query tokens. Align each half
+            // independently to a 16-row Cube fragment and a supported VF size.
+            const uint32_t rows = blockShapeX_ * groupSize_;
+            qBaseTile_ = std::max(GBSA_TILE_SIZE_64, static_cast<uint32_t>(AlignUp(rows, GBSA_TILE_SIZE_32)));
+            kvBaseTile_ = qBaseTile_ == GBSA_TILE_SIZE_128 ? GBSA_TILE_SIZE_128 : GBSA_TILE_SIZE_256;
+            return;
+        }
         qBaseTile_ = Mxfp4Tiling::GetQueryTile(groupSize_);
         kvBaseTile_ = Mxfp4Tiling::GetKvTile(embeddingSize_, qBaseTile_);
         return;
@@ -2371,7 +2441,7 @@ void GBSATiling::CalcMatmulPhaseL1TileInfo950()
     if (IsMxfp4()) {
         const uint32_t dimCapacity = embeddingSize_ <= 128U ? 128U : 256U;
         mm1L1TileM_ = qBaseTile_;
-        mm1L1TileN_ = Mxfp4Tiling::GetKeyTile(embeddingSize_, qBaseTile_);
+        mm1L1TileN_ = kvBaseTile_;
         mm1L1TileKLeft_ = dimCapacity;
         mm1L1TileKRight_ = dimCapacity;
         mm2L1TileM_ = std::max(qBaseTile_, 32U);

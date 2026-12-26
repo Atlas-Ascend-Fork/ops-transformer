@@ -15,6 +15,7 @@
 #include "../gbsa_epilogue_dispatch_policy.hpp"
 #include "gbsa_block_epilogue_arch35_mxfp4_utils.hpp"
 #include "mxfp4_vf/vf_softmax_nd_fp32_mxfp4.h"
+#include "mxfp4_vf/vf_softmax_dn_fp32_mxfp4.h"
 #include "../../../tla/gbsa_tla_tensor.hpp"
 
 namespace NpuArch::Epilogue::Block {
@@ -74,7 +75,7 @@ public:
     }
     __aicore__ inline void operator()(uint32_t sSlot, uint32_t pSlot, uint32_t statsSlot, uint32_t validKv,
                                       const AscendC::LocalTensor<uint8_t>& l1P, uint32_t rowOffset, uint32_t queryRows,
-                                      const AscendC::LocalTensor<float>& previousMax)
+                                      const AscendC::LocalTensor<float>& previousMax, uint32_t dnColumns = 0U)
     {
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(pSlot);
         if (validRows_ != 0) {
@@ -82,7 +83,16 @@ public:
             const uint32_t planes = (validKv + 63U) / 64U;
             const bool initializePadding = paddingPlanes_[pSlot] < planes && validRows_ != bankRows;
             paddingPlanes_[pSlot] = max(paddingPlanes_[pSlot], planes);
-            if (validKv == layout.KV) {
+            if (dnColumns != 0U) {
+                auto p = reinterpret_cast<__ubuf__ uint8_t*>(pUBTensor[pSlot].GetPhyAddr());
+                auto s = reinterpret_cast<__ubuf__ float*>(sUBTensor[sSlot].GetPhyAddr());
+                auto localMax = reinterpret_cast<__ubuf__ float*>(localMaxUBTensor.GetPhyAddr());
+                auto groupSum = reinterpret_cast<__ubuf__ float*>(groupSumUBTensor.GetPhyAddr());
+                auto tileMax = reinterpret_cast<__ubuf__ float*>(tileMaxUBTensor[statsSlot * 64].GetPhyAddr());
+                auto previousMaxPtr = reinterpret_cast<__ubuf__ float*>(previousMax.GetPhyAddr());
+                GbsaMxfp4VF::SoftmaxDnGroup32(p, s, localMax, groupSum, tileMax, previousMaxPtr, R, dnColumns,
+                                              negLog2Cx_);
+            } else if (validKv == layout.KV) {
                 GbsaMxfp4VF::SoftmaxCallVF<true>(pUBTensor[pSlot], sUBTensor[sSlot], localMaxUBTensor, groupSumUBTensor,
                                                  tileMaxUBTensor[statsSlot * 64], previousMax, validRows_, validKv,
                                                  attentionScale_, negLog2Cx_, R, layout.KV, initializePadding);

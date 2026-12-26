@@ -18,6 +18,23 @@
 
 namespace NpuArch::Epilogue::Block {
 
+namespace {
+// Only Union outputs can span several tokens in a single writeback.
+struct Mxfp4UnionOutput {
+    uint32_t headsPerToken = 0U;
+    uint32_t outputTokenStride = 0U;
+    uint32_t lseTokenStride = 0U;
+
+    __aicore__ inline void SetUnionOutput(uint32_t heads, uint32_t outputStep, uint32_t lseStep)
+    {
+        headsPerToken = heads;
+        outputTokenStride = outputStep;
+        lseTokenStride = lseStep;
+    }
+};
+
+} // namespace
+
 template <typename OutputT>
 class BlockEpilogue<EpilogueAtlasA5Mxfp4RescaleO, OutputT> {
 public:
@@ -148,6 +165,8 @@ public:
     }
 
 private:
+    friend class BlockEpilogue<EpilogueAtlasA5Mxfp4RescaleO, OutputT, Mxfp4UnionOutput>;
+
     __aicore__ inline void StoreOutput(const AscendC::GlobalTensor<OutputT>& output,
                                        const AscendC::GlobalTensor<float>& lse, uint32_t validRows, bool outputLse,
                                        uint32_t headStride, uint32_t lseHeadStride,
@@ -221,6 +240,160 @@ private:
     AscendC::LocalTensor<float> lsePackedUBTensor, sumUBTensor, maxUBTensor, lseUBTensor;
     AscendC::LocalTensor<float> tileMaxUBTensor[4], dmUBTensor[4];
     AscendC::LocalTensor<OutputT> resultUBTensor;
+};
+
+template <typename OutputT>
+class BlockEpilogue<EpilogueAtlasA5Mxfp4RescaleO, OutputT, Mxfp4UnionOutput>
+    : public BlockEpilogue<EpilogueAtlasA5Mxfp4RescaleO, OutputT>, public Mxfp4UnionOutput {
+    using Base = BlockEpilogue<EpilogueAtlasA5Mxfp4RescaleO, OutputT>;
+
+public:
+    using Base::Base;
+
+    __aicore__ inline void Store(const AscendC::GlobalTensor<OutputT>& output, const AscendC::GlobalTensor<float>& lse,
+                                 uint32_t validRows, bool outputLse, uint32_t headStride, uint32_t lseHeadStride)
+    {
+        StoreOutput(output, lse, validRows, outputLse, headStride, lseHeadStride, this->outputUBTensor,
+                    this->sumUBTensor, this->maxUBTensor);
+    }
+
+    __aicore__ inline void StoreTile(const AscendC::GlobalTensor<OutputT>& output,
+                                     const AscendC::GlobalTensor<float>& lse, uint32_t validRows, bool outputLse,
+                                     uint32_t headStride, uint32_t lseHeadStride, uint32_t statsSlot, uint32_t pvSlot)
+    {
+        // A complete single-tile task has no earlier numerator to rescale.
+        StoreOutput(output, lse, validRows, outputLse, headStride, lseHeadStride, this->pvUBTensor[pvSlot],
+                    this->rowsumUBTensor[statsSlot * 64U], this->tileMaxUBTensor[statsSlot]);
+    }
+
+    __aicore__ inline void StoreEmpty(const AscendC::GlobalTensor<OutputT>& output,
+                                      const AscendC::GlobalTensor<float>& lse, uint32_t validRows, bool outputLse,
+                                      uint32_t headStride, uint32_t lseHeadStride)
+    {
+        if (this->headsPerToken == 0U) {
+            Base::StoreEmpty(output, lse, validRows, outputLse, headStride, lseHeadStride);
+            return;
+        }
+        if (validRows == 0U) {
+            return;
+        }
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(1);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(3);
+        const uint32_t chunkRows =
+            this->layout.OUTPUT_SCRATCH_BYTES / (this->D * static_cast<uint32_t>(sizeof(OutputT)));
+        GbsaMxfp4VF::FillEmptyOutputCallVF(this->resultUBTensor, this->lsePackedUBTensor,
+                                           min(validRows, chunkRows) * this->D, validRows, outputLse, true);
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(3);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(3);
+        for (uint32_t first = 0U; first < validRows; first += chunkRows) {
+            const uint32_t rows = min(validRows - first, chunkRows);
+            StoreHeadSlices(output, this->resultUBTensor, first, rows, headStride);
+        }
+        if (outputLse) {
+            StoreHeadLse(lse, validRows, lseHeadStride);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(3);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(0);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(1);
+    }
+
+private:
+    __aicore__ inline void StoreOutput(const AscendC::GlobalTensor<OutputT>& output,
+                                       const AscendC::GlobalTensor<float>& lse, uint32_t validRows, bool outputLse,
+                                       uint32_t headStride, uint32_t lseHeadStride,
+                                       const AscendC::LocalTensor<float>& numerator,
+                                       const AscendC::LocalTensor<float>& denominator,
+                                       const AscendC::LocalTensor<float>& maximum)
+    {
+        if (this->headsPerToken == 0U) {
+            Base::StoreOutput(output, lse, validRows, outputLse, headStride, lseHeadStride, numerator, denominator,
+                              maximum);
+            return;
+        }
+        if (outputLse) {
+            StoreOutputImpl<true>(output, lse, validRows, headStride, lseHeadStride, numerator, denominator, maximum);
+        } else {
+            StoreOutputImpl<false>(output, lse, validRows, headStride, lseHeadStride, numerator, denominator, maximum);
+        }
+    }
+
+    template <bool WriteLse>
+    __aicore__ __attribute__((noinline)) inline void StoreOutputImpl(
+        const AscendC::GlobalTensor<OutputT>& output, const AscendC::GlobalTensor<float>& lse, uint32_t validRows,
+        uint32_t headStride, uint32_t lseHeadStride, const AscendC::LocalTensor<float>& numerator,
+        const AscendC::LocalTensor<float>& denominator, const AscendC::LocalTensor<float>& maximum)
+    {
+        if (validRows == 0) {
+            return;
+        }
+        // Output conversion shares P storage with the frontend. Preserve its
+        // credits while waiting for the current P/PScale stores to complete.
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(1);
+        const uint32_t CHUNK_ROWS =
+            this->layout.OUTPUT_SCRATCH_BYTES / (this->D * static_cast<uint32_t>(sizeof(OutputT)));
+        auto scratch = this->resultUBTensor;
+        for (uint32_t first = 0; first < validRows; first += CHUNK_ROWS) {
+            const uint32_t rows = validRows - first < CHUNK_ROWS ? validRows - first : CHUNK_ROWS;
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(3);
+            GbsaMxfp4VF::NormalizeCallVF<OutputT>(scratch, numerator, denominator, first, rows, this->D);
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(3);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(3);
+            StoreHeadSlices(output, scratch, first, rows, headStride);
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(3);
+        }
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(3);
+        if constexpr (WriteLse) {
+            GbsaMxfp4VF::LseCallVF(this->lseUBTensor, maximum, denominator, validRows, this->log2CxCeil_);
+            GbsaMxfp4VF::PackLseCallVF(this->lsePackedUBTensor, this->lseUBTensor, validRows);
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(3);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(3);
+            StoreHeadLse(lse, validRows, lseHeadStride);
+        }
+        // Only Vector reuses the output and LSE sources. Keep its credits;
+        // independent Scalar descriptor work may proceed during the writeback.
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(3);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(0);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(1);
+    }
+
+    // A normalization chunk may begin or end inside a token's head slice.
+    __aicore__ inline void StoreHeadSlices(const AscendC::GlobalTensor<OutputT>& dst,
+                                           const AscendC::LocalTensor<OutputT>& src, uint32_t first, uint32_t rows,
+                                           uint32_t headStride)
+    {
+        const uint32_t bytes = this->D * sizeof(OutputT);
+        if (headStride == 1U && first % this->headsPerToken == 0U && rows % this->headsPerToken == 0U) {
+            AscendC::DataCopyExtParams copy{
+                static_cast<uint16_t>(rows / this->headsPerToken), this->headsPerToken * bytes, 0,
+                static_cast<int64_t>(this->outputTokenStride - this->headsPerToken) * bytes, 0};
+            AscendC::DataCopyPad(
+                dst[static_cast<uint64_t>(first / this->headsPerToken) * this->outputTokenStride * this->D], src, copy);
+            return;
+        }
+        for (uint32_t done = 0; done < rows;) {
+            const uint32_t token = (first + done) / this->headsPerToken;
+            const uint32_t head = (first + done) % this->headsPerToken;
+            const uint32_t count = min(rows - done, this->headsPerToken - head);
+            const uint64_t offset =
+                static_cast<uint64_t>(token) * this->outputTokenStride + static_cast<uint64_t>(head) * headStride;
+            AscendC::DataCopyExtParams copy{static_cast<uint16_t>(count), bytes, 0,
+                                            static_cast<int64_t>(headStride - 1U) * bytes, 0};
+            AscendC::DataCopyPad(dst[offset * this->D], src[done * this->D], copy);
+            done += count;
+        }
+    }
+
+    __aicore__ inline void StoreHeadLse(const AscendC::GlobalTensor<float>& dst, uint32_t rows, uint32_t headStride)
+    {
+        AscendC::DataCopyExtParams copy{static_cast<uint16_t>(this->headsPerToken), sizeof(float), 0,
+                                        static_cast<int64_t>(headStride - 1U) * 4, 0};
+        for (uint32_t first = 0U, token = 0U; first < rows; first += this->headsPerToken, ++token) {
+            AscendC::DataCopyPad(dst[static_cast<uint64_t>(token) * this->lseTokenStride],
+                                 this->lsePackedUBTensor[first * 8U], copy);
+        }
+    }
 };
 
 } // namespace NpuArch::Epilogue::Block

@@ -19,12 +19,12 @@
 
 namespace NpuArch::Gemm::Block {
 
-template <bool Paged, class L1TileShape_, class L0TileShape_, class ElementA_, class ElementB_, class ElementC_,
-          class ElementBias_, class TileCopy_, class TileMmad_>
-struct BlockMmadTla<MmadAtlasA5GbsaQKMxfp4<Paged>, L1TileShape_, L0TileShape_, ElementA_, ElementB_, ElementC_,
-                    ElementBias_, TileCopy_, TileMmad_> {
+template <bool Paged, bool IsDnLayout, class L1TileShape_, class L0TileShape_, class ElementA_, class ElementB_,
+          class ElementC_, class ElementBias_, class TileCopy_, class TileMmad_>
+struct BlockMmadTla<MmadAtlasA5GbsaQKMxfp4<Paged, IsDnLayout>, L1TileShape_, L0TileShape_, ElementA_, ElementB_,
+                    ElementC_, ElementBias_, TileCopy_, TileMmad_> {
 public:
-    using DispatchPolicy = MmadAtlasA5GbsaQKMxfp4<Paged>;
+    using DispatchPolicy = MmadAtlasA5GbsaQKMxfp4<Paged, IsDnLayout>;
     using ArchTag = typename DispatchPolicy::ArchTag;
     using ElementA = ElementA_;
     using ElementB = ElementB_;
@@ -49,7 +49,7 @@ public:
     static constexpr uint32_t L0_TILE_N = 128U;
     static constexpr uint32_t QUERY_EVENT_BASE = 4;
     static constexpr uint32_t L0_EVENT_BASE = 2;
-    // Q stays in L0A[0] for the whole task. M_MTE1 event 6 protects
+    // Q stays in L0A[0] (DN: L0B[0]) for the whole task. M_MTE1 event 6 protects
     // replacement after every preceding MMAD has finished reading that Q.
     // PV uses M_MTE1 events 0/1/4/5; QK's B slots use 2/3.
     static constexpr uint32_t QUERY_L0_EVENT = 6;
@@ -113,8 +113,55 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(event);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(event);
         AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(QUERY_L0_EVENT);
-        copyL1ToL0A(l0ATensor[0], l1QTensor, l1QScaleTensor, qsActBaseTileAlign16, HEAD_DIM, qsActBaseTileAlign16);
+        LoadQueryToL0();
         // The first K LoadData and its MTE1_M token follow this Q load.
+        queryLoaded = true;
+    }
+
+    // Place each bank at the beginning of its aligned L1 fragment. In
+    // BNSD, consecutive tokens belong to one head, so exchange the two strides.
+    __aicore__ inline void LoadUnionQuery(const AscendC::GlobalTensor<uint8_t>& query, uint32_t tokens,
+                                          uint32_t bankTokens, uint32_t heads, uint32_t tokenStride,
+                                          uint32_t headStride)
+    {
+        ReleaseQuery();
+        qsActBaseTile = qsActBaseTileAlign16 = 2U * VEC_ROWS;
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(QUERY_EVENT_BASE);
+        const uint32_t bytes = HEAD_DIM / 2U;
+        const bool headMajor = headStride != 1U;
+        const uint64_t matrixStride = static_cast<uint64_t>(headMajor ? headStride : tokenStride) * bytes;
+        AscendC::Nd2NzParams copy{};
+        copy.dValue = bytes;
+        copy.srcDValue = bytes;
+        copy.dstNzC0Stride = qsActBaseTile;
+        copy.dstNzNStride = headMajor ? heads : 1U;
+        copy.dstNzMatrixStride = (headMajor ? 1U : heads) * BYTE_PER_C0;
+        const uint32_t step = bankTokens * heads == VEC_ROWS ? tokens : bankTokens;
+        for (uint32_t first = 0; first < tokens; first += step) {
+            const uint32_t count = min(step, tokens - first);
+            copy.nValue = headMajor ? count : heads;
+            const uint32_t matrices = headMajor ? heads : count;
+            auto dst = l1QTensor[first == 0U ? 0U : VEC_ROWS * BYTE_PER_C0];
+            auto src = query[static_cast<uint64_t>(first) * tokenStride * bytes];
+            if (matrixStride < STRIDE_LIMIT) {
+                copy.ndNum = matrices;
+                copy.srcNdMatrixStride = matrixStride;
+                AscendC::DataCopy(dst, src, copy);
+            } else {
+                copy.ndNum = 1U;
+                for (uint32_t j = 0; j < matrices; ++j) {
+                    AscendC::DataCopy(dst[j * copy.dstNzMatrixStride], src[j * matrixStride], copy);
+                }
+            }
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(QUERY_EVENT_BASE);
+    }
+
+    __aicore__ inline void LoadResidentUnionQuery()
+    {
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(QUERY_EVENT_BASE);
+        AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(QUERY_L0_EVENT);
+        LoadQueryToL0();
         queryLoaded = true;
     }
 
@@ -202,8 +249,12 @@ private:
             AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0Event);
             AscendC::SetFlag<AscendC::HardEvent::M_FIX>(qkL0BufId);
             AscendC::WaitFlag<AscendC::HardEvent::M_FIX>(qkL0BufId);
-            auto ubSTile = GetTile(ubSTensorTla, tla::MakeCoord(0, first), tla::MakeShape(VEC_ROWS, columns));
-            copyL0CToUB(ubSTile, l0CTensor[qkL0BufId], columns, qsActBaseTile);
+            if constexpr (IsDnLayout) {
+                StoreDn(ubSTensorTla, first, columns);
+            } else {
+                auto ubSTile = GetTile(ubSTensorTla, tla::MakeCoord(0, first), tla::MakeShape(VEC_ROWS, columns));
+                copyL0CToUB(ubSTile, l0CTensor[qkL0BufId], columns, qsActBaseTile);
+            }
             AscendC::SetFlag<AscendC::HardEvent::FIX_M>(qkL0BufId);
             qkL0BufId ^= 1;
             if (first == 0U && tokens > GROUP_ROWS) {
@@ -264,14 +315,56 @@ private:
         copyGmToL1Q(l1QTile, gQTile);
     }
 
+    __aicore__ inline void LoadQueryToL0()
+    {
+        const uint32_t rows = qsActBaseTileAlign16;
+        if constexpr (IsDnLayout) {
+            copyL1ToL0B(l0BTensor[0], l1QTensor, l1QScaleTensor, rows, HEAD_DIM, rows);
+        } else {
+            copyL1ToL0A(l0ATensor[0], l1QTensor, l1QScaleTensor, rows, HEAD_DIM, rows);
+        }
+    }
+
+    template <class TensorUB>
+    __aicore__ inline void StoreDn(TensorUB const& dst, uint32_t first, uint32_t columns)
+    {
+        // K Q^T: split the query dimension between the two AIVs. A physical
+        // stride of 64 keeps the final FP32 vector inside its own score slot.
+        AscendC::FixpipeParamsC310<AscendC::CO2Layout::ROW_MAJOR> params{};
+        params.mSize = columns;
+        params.nSize = qsActBaseTile;
+        params.srcStride = columns;
+        params.dstStride = BYTE_PER_VECTOR_FRACTAL / sizeof(float);
+        params.quantPre = QuantMode_t::NoQuant;
+        params.dualDstCtl = 2;
+        params.params.ndNum = 1;
+        AscendC::Fixpipe<float, float, CopyL0CToUB::CFG_ROW_MAJOR_UB>(dst.data()[first * params.dstStride],
+                                                                      l0CTensor[qkL0BufId], params);
+    }
+
     __aicore__ inline void LoadQKToL0(uint32_t kBufId, uint32_t kvBegin, uint32_t columns)
     {
+        if constexpr (IsDnLayout) {
+            copyL1ToL0A(l0ATensor[qkL0BufId], l1KTensor[kBufId], l1KScaleTensor[kBufId], columns, HEAD_DIM,
+                        layout.K_ROWS, kvBegin);
+            return;
+        }
         copyL1ToL0B(l0BTensor[qkL0BufId], l1KTensor[kBufId], l1KScaleTensor[kBufId], columns, HEAD_DIM, layout.K_ROWS,
                     kvBegin);
     }
 
     __aicore__ inline void MatmulQK(uint32_t columns)
     {
+        if constexpr (IsDnLayout) {
+            auto k = tla::MakeTensor(l0ATensor[qkL0BufId], tla::MakeLayout<ElementA, LayoutTagL0A>(columns, HEAD_DIM),
+                                     Arch::PositionL0A{});
+            auto q = tla::MakeTensor(l0BTensor[0], tla::MakeLayout<ElementB, LayoutTagL0B>(HEAD_DIM, qsActBaseTile),
+                                     Arch::PositionL0B{});
+            auto out =
+                tla::MakeTensor(l0CTensor[qkL0BufId], tla::MakeLayoutL0C(columns, qsActBaseTile), Arch::PositionL0C{});
+            tileMmad(out, k, q, columns, qsActBaseTile, HEAD_DIM, true);
+            return;
+        }
         auto a = tla::MakeTensor(l0ATensor[0], tla::MakeLayout<ElementA, LayoutTagL0A>(qsActBaseTileAlign16, HEAD_DIM),
                                  Arch::PositionL0A{});
         auto b = tla::MakeTensor(l0BTensor[qkL0BufId], tla::MakeLayout<ElementB, LayoutTagL0B>(HEAD_DIM, columns),

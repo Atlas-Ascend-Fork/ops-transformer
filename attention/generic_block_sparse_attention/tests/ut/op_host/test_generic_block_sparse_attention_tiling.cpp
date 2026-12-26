@@ -2290,6 +2290,37 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_fp8_paged_rejects_y_not_d
     ExecuteTestCase(ctx, ge::GRAPH_FAILED);
 }
 
+TEST_F(generic_block_sparse_attention_tiling_ut, union_mxfp4_paged_tiles)
+{
+    constexpr int64_t kDim = 256;
+    constexpr int64_t kHeads = 8;
+    struct TileCase {
+        int64_t x;
+        uint32_t qTile, kvTile;
+    };
+    constexpr TileCase cases[] = {{8, 64, 256}, {10, 96, 256}, {14, 128, 128}};
+    auto inputs = MakeUnionInputs(ge::DT_FLOAT4_E2M1, kDim, kHeads, kBlockSize);
+    inputs[7] = MakeTensorDescription({kT, kHeads, kDim / 64, 2}, ge::DT_FLOAT8_E8M0);
+    inputs[8] = MakeTensorDescription({kMaxBlocks, kBlockSize, kN2, kDim / 64, 2}, ge::DT_FLOAT8_E8M0);
+    inputs[9] = MakeTensorDescription({kMaxBlocks, kBlockSize / 64, kN2, kDim, 2}, ge::DT_FLOAT8_E8M0);
+    for (const auto& c : cases) {
+        SCOPED_TRACE(testing::Message() << "X=" << c.x);
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", inputs, MakeOutputs(ge::DT_BF16, false, kDim, kHeads),
+            MakeAttrs(3, kMxfp4Mode, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {c.x, kBlockSize}),
+            &compileInfo, "Ascend950", 32, 262144);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        EXPECT_EQ(info.tilingKey, 9250006000003020ULL);
+        EXPECT_EQ(ReadTilingU32(info, 120U), 0U);
+        EXPECT_EQ(ReadTilingU32(info, 176U), c.qTile);
+        EXPECT_EQ(ReadTilingU32(info, 180U), c.kvTile);
+        EXPECT_EQ(ReadTilingU32(info, 188U), c.kvTile);
+        EXPECT_EQ(ReadTilingU32(info, 208U), c.kvTile);
+    }
+}
+
 TEST_F(generic_block_sparse_attention_tiling_ut, union_ub_budget_includes_exact_mask)
 {
     const auto unsafe = GbsaKernelArch35::MakeUbLayout(32, 512, 256, 128, 1, true, false);
@@ -2377,7 +2408,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_fp8_rejects_softmax_preci
 
 TEST_F(generic_block_sparse_attention_tiling_ut, union_mode_rejects_mxfp8)
 {
-    // Union mode only supports quantType=0 or 5; MXFP8 (quantType=6) must fail.
+    // Union mode only supports quantType=0, 4 or 5; MXFP8 (quantType=6) must fail.
     GenericBlockSparseAttentionCompileInfo compileInfo;
     gert::TilingContextPara ctx("GenericBlockSparseAttention", MakeUnionInputs(ge::DT_FLOAT8_E4M3FN, 128, 16, 128),
                                 MakeOutputs(ge::DT_FLOAT16, false, 128, 16),

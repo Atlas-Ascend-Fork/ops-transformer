@@ -93,7 +93,8 @@ __aicore__ inline uint32_t BuildFullKvRecordsRuntime(Indices indices, Records re
 // complete block needs one relative offset and one meta word. Keep pending
 // runs in registers until they are final; cache only equal logical pages,
 // without assuming that the sparse block list is sorted.
-template <uint32_t PageRows, uint32_t BlockRows = 0U, class Indices, class Pages, class Records, class Consumer>
+template <uint32_t PageRows, uint32_t BlockRows = 0U, bool KeepOrder = false, bool PrecomputeScale = false,
+          class Indices, class Pages, class Records, class Consumer>
 __aicore__ inline uint32_t BuildFullPagedKvRecords(Indices indices, Pages pages, Records records, uint32_t blocks,
                                                    uint32_t runtimeRows, uint64_t tokenStride, uint64_t pageStride,
                                                    Consumer& consumer)
@@ -127,6 +128,11 @@ __aicore__ inline uint32_t BuildFullPagedKvRecords(Indices indices, Pages pages,
         }
     }
 
+    // Complete Union blocks share one KScale copy geometry for the group.
+    typename Consumer::FullBlockCopy copy{};
+    if constexpr (PrecomputeScale && BlockRows != 0U) {
+        copy = consumer.template CalcFullBlockCopy<BlockRows>();
+    }
     uint64_t cachedPage = 0xFFFFFFFFFFFFFFFFULL;
     uint64_t pageBase = 0, offset = 0;
     uint32_t page = 0, rows = 0, previousPage = 0, previousEnd = 0;
@@ -147,13 +153,17 @@ __aicore__ inline uint32_t BuildFullPagedKvRecords(Indices indices, Pages pages,
         } else {
             const bool reverse = next < offset;
             const uint64_t stride = reverse ? offset - next : next - offset;
-            if (rows == blockRows && stride >= blockSpan && stride <= 0xFFFFFFFFULL && stride % 16U == 0U) {
+            // In Union mode the mask columns stay in sparse-index order.
+            if (rows == blockRows && (!KeepOrder || !reverse) && stride >= blockSpan && stride <= 0xFFFFFFFFULL &&
+                stride % 16U == 0U) {
                 const uint32_t word = 8U + count * 2U;
                 const uint64_t first = reverse ? next : offset;
                 records[word] = first;
                 records[word + 1U] = (stride << 32U) | (static_cast<uint64_t>(blockRows) << 1U) | 1U;
                 if constexpr (BlockRows == 0U) {
                     consumer.Record(first, blockRows, stride, 2U);
+                } else if constexpr (PrecomputeScale) {
+                    consumer.template RecordFullBlocks<BlockRows>(first, blockRows, stride, 2U, copy);
                 } else {
                     consumer.template Record<BlockRows>(first, blockRows, stride, 2U);
                 }
@@ -166,6 +176,8 @@ __aicore__ inline uint32_t BuildFullPagedKvRecords(Indices indices, Pages pages,
                     records[word + 1U] = static_cast<uint64_t>(rows) << 1U;
                     if constexpr (BlockRows == 0U) {
                         consumer.Record(offset, rows, 0U, 1U);
+                    } else if constexpr (PrecomputeScale) {
+                        consumer.template RecordFullBlocks<BlockRows>(offset, rows, 0U, 1U, copy);
                     } else {
                         consumer.template Record<BlockRows>(offset, rows, 0U, 1U);
                     }
@@ -184,6 +196,8 @@ __aicore__ inline uint32_t BuildFullPagedKvRecords(Indices indices, Pages pages,
         records[word + 1U] = static_cast<uint64_t>(rows) << 1U;
         if constexpr (BlockRows == 0U) {
             consumer.Record(offset, rows, 0U, 1U);
+        } else if constexpr (PrecomputeScale) {
+            consumer.template RecordFullBlocks<BlockRows>(offset, rows, 0U, 1U, copy);
         } else {
             consumer.template Record<BlockRows>(offset, rows, 0U, 1U);
         }

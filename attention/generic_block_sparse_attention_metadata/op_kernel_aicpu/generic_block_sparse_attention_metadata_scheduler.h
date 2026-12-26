@@ -28,6 +28,7 @@ namespace generic_block_sparse_attention_metadata {
 
 constexpr int64_t GBSA_QUANT_TYPE_A4C4 = 4;
 constexpr int64_t GBSA_QUANT_TYPE_MXFP8 = 6;
+constexpr int64_t GBSA_MASK_TYPE_UNION = 3;
 
 inline bool IsAicCoreNumSupported(int64_t coreNum)
 {
@@ -255,12 +256,36 @@ inline BSAScheduleStatus AccumulateFdCost(int64_t m16, int64_t validBlockNum, ui
 
 inline bool IsUnionQuantTypeSupported(int64_t quantType)
 {
-    return quantType == 0 || quantType == 5;
+    return quantType == 0 || quantType == GBSA_QUANT_TYPE_A4C4 || quantType == 5;
+}
+
+inline bool IsMxfp4UnionInputValid(const ScheduleInput& input)
+{
+    constexpr int64_t MAX_GROUP_SIZE = 16;
+    constexpr int64_t HEAD_DIM_192 = 192;
+    constexpr int64_t HEAD_DIM_256 = 256;
+    constexpr int64_t MIN_BLOCK_SHAPE_Y = 4;
+    constexpr int64_t MAX_BLOCK_SHAPE_Y = 128;
+    if (input.isPackedGQA != 1 || input.numKvHeads <= 0) {
+        return false;
+    }
+    if (input.numQHeads % input.numKvHeads != 0 || input.numQHeads / input.numKvHeads > MAX_GROUP_SIZE) {
+        return false;
+    }
+    if (input.headDim != HEAD_DIM_192 && input.headDim != HEAD_DIM_256) {
+        return false;
+    }
+    const int64_t y = input.blockShapeY;
+    return y >= MIN_BLOCK_SHAPE_Y && y <= MAX_BLOCK_SHAPE_Y && (y & (y - 1)) == 0;
 }
 
 inline bool IsScheduleInputValid(const ScheduleInput& input)
 {
     using namespace optiling::generic_block_sparse_attention_metadata;
+    if (input.quantType == GBSA_QUANT_TYPE_A4C4 && input.maskType == GBSA_MASK_TYPE_UNION &&
+        !IsMxfp4UnionInputValid(input)) {
+        return false;
+    }
     // Regular modes keep X=1. Union (maskType=3) feeds the runtime union size so
     // CalculateConfigSignature stays aligned with the attention kernel's tiling->blockShapeX.
     // qSeqLens are already converted to group counts before BuildSchedule for Union.

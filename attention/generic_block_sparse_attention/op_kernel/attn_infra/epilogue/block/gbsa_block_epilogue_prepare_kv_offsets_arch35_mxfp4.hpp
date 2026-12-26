@@ -72,7 +72,7 @@ public:
         (*this)(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId, consumer);
     }
 
-    template <bool SeparatePages = false, class Consumer>
+    template <bool SeparatePages = false, bool KeepOrder = false, bool PrecomputeScale = false, class Consumer>
     __aicore__ inline void operator()(AscendC::GlobalTensor<uint64_t> info,
                                       const __gm__ int32_t* __restrict__ sparseIdx,
                                       const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
@@ -80,9 +80,11 @@ public:
                                       Consumer& consumer)
     {
         if constexpr (PAGED_CACHE_FLAG && SeparatePages) {
-            BuildStridedPaged(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId, consumer);
+            BuildStridedPaged<KeepOrder>(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId,
+                                         consumer);
         } else {
-            BuildCompact(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId, consumer);
+            BuildCompact<KeepOrder, PrecomputeScale>(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount,
+                                                     residualId, consumer);
         }
     }
 
@@ -100,7 +102,7 @@ private:
     // Resolve each selected span against independent PA page pitches.
     // Records use [K offset, K meta, V offset, V meta] so offset and meta stay
     // adjacent for AIC pair loads (LDP.b64), while K-scale retains paired DMA.
-    template <class Scale>
+    template <class Scale, bool KeepOrder>
     struct PagePitchWriter {
         struct Address {
             uint64_t key, value, scale;
@@ -183,7 +185,7 @@ private:
                 const Address& first = reverse ? next : pending;
                 const Address& second = reverse ? pending : next;
                 const uint64_t span = static_cast<uint64_t>(rows) * tokenStride;
-                if (second.value >= first.value && second.scale >= first.scale) {
+                if ((!KeepOrder || !reverse) && second.value >= first.value && second.scale >= first.scale) {
                     const uint64_t keyStride = second.key - first.key;
                     const uint64_t valueStride = second.value - first.value;
                     if (keyStride >= span && keyStride <= 0xFFFFFFFFULL && valueStride >= span &&
@@ -327,14 +329,15 @@ private:
         return writer.count;
     }
 
-    template <class Consumer>
+    template <bool KeepOrder, class Consumer>
     __aicore__ inline void BuildStridedPaged(AscendC::GlobalTensor<uint64_t> info,
                                              const __gm__ int32_t* __restrict__ sparseIdx,
                                              const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
                                              uint32_t tileTokens, uint32_t explicitCount, uint32_t residualId,
                                              Consumer& consumer)
     {
-        PagePitchWriter<Consumer> writer{consumer, kPageStride_, vPageStride_, kScalePageStride_ * 16U, tokenStride_};
+        PagePitchWriter<Consumer, KeepOrder> writer{consumer, kPageStride_, vPageStride_, kScalePageStride_ * 16U,
+                                                    tokenStride_};
         const uint32_t groupNum = (tileTokens + l1TileN_ - 1U) / l1TileN_;
         for (uint32_t groupIdx = AscendC::GetSubBlockIdx(); groupIdx < groupNum; groupIdx += 2U) {
             const auto eventId = static_cast<event_t>(EVENT_ID5 + recordsBufIdx_);
@@ -352,7 +355,7 @@ private:
         }
     }
 
-    template <class Consumer>
+    template <bool KeepOrder, bool PrecomputeScale, class Consumer>
     __aicore__ inline void BuildCompact(AscendC::GlobalTensor<uint64_t> info,
                                         const __gm__ int32_t* __restrict__ sparseIdx,
                                         const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
@@ -419,21 +422,21 @@ private:
                     if (pageSize_ == 128U && (blockY_ == 2U || blockY_ == 4U || blockY_ == 8U || blockY_ == 16U) &&
                         inner == 0U && blocks * blockY_ == groupTokens && firstBlock + blocks <= explicitCount) {
                         if (tokenStride_ / 16U <= 32U && blockY_ == 4U) {
-                            count = Gemm::Tile::BuildFullPagedKvRecords<128U, 4U>(sparseIdx + firstBlock, blockTable,
-                                                                                  records, groupTokens / 4U, 4U,
-                                                                                  tokenStride_, kPageStride_, consumer);
+                            count = Gemm::Tile::BuildFullPagedKvRecords<128U, 4U, KeepOrder, PrecomputeScale>(
+                                sparseIdx + firstBlock, blockTable, records, groupTokens / 4U, 4U, tokenStride_,
+                                kPageStride_, consumer);
                         } else if (tokenStride_ / 16U <= 32U && blockY_ == 8U) {
-                            count = Gemm::Tile::BuildFullPagedKvRecords<128U, 8U>(sparseIdx + firstBlock, blockTable,
-                                                                                  records, groupTokens / 8U, 8U,
-                                                                                  tokenStride_, kPageStride_, consumer);
+                            count = Gemm::Tile::BuildFullPagedKvRecords<128U, 8U, KeepOrder, PrecomputeScale>(
+                                sparseIdx + firstBlock, blockTable, records, groupTokens / 8U, 8U, tokenStride_,
+                                kPageStride_, consumer);
                         } else if (tokenStride_ / 16U <= 32U && blockY_ == 16U) {
-                            count = Gemm::Tile::BuildFullPagedKvRecords<128U, 16U>(
+                            count = Gemm::Tile::BuildFullPagedKvRecords<128U, 16U, KeepOrder, PrecomputeScale>(
                                 sparseIdx + firstBlock, blockTable, records, groupTokens / 16U, 16U, tokenStride_,
                                 kPageStride_, consumer);
                         } else {
-                            count = Gemm::Tile::BuildFullPagedKvRecords<128U>(sparseIdx + firstBlock, blockTable,
-                                                                              records, blocks, blockY_, tokenStride_,
-                                                                              kPageStride_, consumer);
+                            count = Gemm::Tile::BuildFullPagedKvRecords<128U, 0U, KeepOrder>(
+                                sparseIdx + firstBlock, blockTable, records, blocks, blockY_, tokenStride_,
+                                kPageStride_, consumer);
                         }
                         fullRecords = true;
                         dealtLenAccum = groupTokens;
@@ -474,7 +477,7 @@ private:
                             // Extend an unpaired run without changing valid token order.
                             previousLen += len;
                             records[word - 1U] = static_cast<uint64_t>(previousLen) << 1U;
-                        } else if (previousLen == blockY_ && len == blockY_ &&
+                        } else if (previousLen == blockY_ && len == blockY_ && (!KeepOrder || !reverse) &&
                                    kStride >= static_cast<uint64_t>(len) * tokenStride_ && kStride <= 0xFFFFFFFFULL &&
                                    kStride % DispatchPolicy::COPY_ALIGNMENT == 0U) {
                             // Reorder K and V together, only within this group. Short page/tail

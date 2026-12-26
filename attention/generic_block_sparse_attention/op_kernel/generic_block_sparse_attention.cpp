@@ -149,6 +149,18 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention(
 #endif
 
 #if (__CCE_AICORE__ == 310) && GBSA_IS_MXFP4_KEY
+#if GBSA_IS_MXFP4_UNION_KEY
+        using OutputT = std::conditional_t<TILING_KEY_VAR == GBSA_MXFP4_BF16_UNION_TILING, bfloat16_t, half>;
+        GbsaKernelArch35::Mxfp4::UnionKernelParams params{
+            query,          key,          value,      sparseBlockIdx, sparseBlockCount, metaData,      cuSeqLengths,
+            cuSeqLengthsKv, sequsedQ,     sequsedKv,  blockTable,     qDequantScale,    kDequantScale, vDequantScale,
+            pQuantScale,    attentionOut, softmaxLse, user,           tiling,           attenMask};
+        if (blockTable != nullptr) {
+            GbsaInferInterfaceMxfp4Union<OutputT, true>(params);
+        } else {
+            GbsaInferInterfaceMxfp4Union<OutputT, false>(params);
+        }
+#else
         constexpr uint64_t modeKey = TILING_KEY_VAR - GBSA_OP_ARCH35_BASE - GBSA_MXFP4_MODE_OFFSET;
         constexpr uint64_t shapeKey = modeKey % GBSA_RESIDUAL_BLOCK_MODE_OFFSET;
         constexpr uint32_t kvLayout = (shapeKey / 10000000ULL) % 10ULL;
@@ -168,6 +180,7 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention(
             blockTable,   qDequantScale, kDequantScale,  vDequantScale,  pQuantScale,
             attentionOut, softmaxLse,    user,           tiling};
         GbsaInferInterfaceMxfp4<OutputT, qFormat, kvFormat, isPaged, isCausal, hasResidual>(params);
+#endif
         return;
 #endif
 

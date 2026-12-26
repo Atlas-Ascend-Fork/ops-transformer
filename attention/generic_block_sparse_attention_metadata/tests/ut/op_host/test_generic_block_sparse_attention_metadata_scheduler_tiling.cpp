@@ -1089,6 +1089,23 @@ TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, UnionQuantTypeWhitelist
         ScheduleResult result;
         EXPECT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_INVALID_PARAM) << "quantType=" << quantType;
     }
+
+    input.quantType = GBSA_QUANT_TYPE_A4C4;
+    input.headDim = 256;
+    ScheduleResult mxfp4;
+    ASSERT_EQ(BuildSchedule(input, mxfp4), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_EQ(mxfp4.saUsedCoreNum, DECODE_Q_SEQ_LEN);
+    EXPECT_EQ(mxfp4.fdActiveCoreNum, 0);
+    EXPECT_EQ(mxfp4.fdPartialTaskNum, 0);
+    EXPECT_EQ(mxfp4.combineTaskNum, 0);
+    EXPECT_TRUE(mxfp4.hasPackedCountRange);
+    EXPECT_EQ(mxfp4.minSparseCount, DECODE_SECOND_BLOCK_NUM);
+    EXPECT_EQ(mxfp4.maxSparseCount, DECODE_FIRST_BLOCK_NUM);
+
+    input.numQHeads = 17;
+    EXPECT_FALSE(IsScheduleInputValid(input));
+    input.numKvHeads = 2;
+    EXPECT_FALSE(IsScheduleInputValid(input));
 }
 
 TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Int8SevenPreservesRegularFdSchedule)

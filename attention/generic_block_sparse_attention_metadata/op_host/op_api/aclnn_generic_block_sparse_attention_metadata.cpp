@@ -489,13 +489,13 @@ aclnnStatus CheckGbsaMaskAttrs(int64_t maskType, int64_t windowSizeLeft, int64_t
                                bool arch35NonQuant, bool arch35Fp8 = false, bool arch22NonQuant = false)
 {
     // maskType: 1=causal (default), 0=non-causal on A2/A3 or A5 non-quant/MXFP8,
-    // 3=union exactMask on A2/A3 non-quant or A5 non-quant/FP8.
+    // 3=union exactMask on A2/A3 non-quant or A5 non-quant/MXFP4/FP8.
     const bool allowUnion = arch35NonQuant || arch35Fp8 || arch22NonQuant;
     if (maskType != GBSA_CURRENT_MASK_TYPE && !((!isArch35 || arch35NonQuant) && maskType == 0) &&
         !(allowUnion && maskType == 3)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
                 "maskType supports %lld, 0 on A2/A3 or A5 non-quant/MXFP8, and 3 (union) on A2/A3 "
-                "non-quant or A5 non-quant/FP8, but got %lld.",
+                "non-quant or A5 non-quant/MXFP4/FP8, but got %lld.",
                 GBSA_CURRENT_MASK_TYPE, maskType);
         return ACLNN_ERR_PARAM_INVALID;
     }
@@ -543,7 +543,7 @@ aclnnStatus CheckGbsaMetadataParams(const aclTensor* sparseBlockIdx, const aclTe
     const bool int8Layout = !isArch35 && quantType == GBSA_QUANT_TYPE_INT8;
     const bool a8c4 = isArch35 && quantType == GBSA_QUANT_TYPE_A8C4;
     const bool a4c4 = isArch35 && quantType == GBSA_QUANT_TYPE_A4C4;
-    const bool mxQuant = a4c4 || (isArch35 && quantType == GBSA_QUANT_TYPE_MXFP8);
+    const bool mx8Quant = isArch35 && quantType == GBSA_QUANT_TYPE_MXFP8;
     if (a8c4 && blockShapeY != GBSA_CURRENT_BLOCK_SHAPE_Y) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A8C4 requires blockShapeY=%lld, but got %lld.", GBSA_CURRENT_BLOCK_SHAPE_Y,
                 blockShapeY);
@@ -558,9 +558,9 @@ aclnnStatus CheckGbsaMetadataParams(const aclTensor* sparseBlockIdx, const aclTe
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A8C4 dense KV layout must match Q.");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    if (maskType == GBSA_MASK_TYPE_UNION && mxQuant) {
+    if (maskType == GBSA_MASK_TYPE_UNION && mx8Quant) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "Union mode (maskType=3) only supports quantType=0 or 5, but got quantType=%lld.", quantType);
+                "Union mode (maskType=3) only supports quantType=0, 4 or 5, but got quantType=%lld.", quantType);
         return ACLNN_ERR_PARAM_INVALID;
     }
     // Match main-op gate: FP8 Union on PA skips actualKvLen clip, so Y must divide pageSize 128.

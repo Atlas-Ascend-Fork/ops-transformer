@@ -134,7 +134,7 @@ bool GenericBlockSparseAttentionMetadataAicpu::CheckInputs()
         return false;
     }
     if (maskType_ == 3 && !generic_block_sparse_attention_metadata::IsUnionQuantTypeSupported(quantType_)) {
-        KERNEL_LOG_ERROR("Union mode only supports quantType=0 or 5, got %lld.", quantType_);
+        KERNEL_LOG_ERROR("Union mode only supports quantType=0, 4 or 5, got %lld.", quantType_);
         return false;
     }
     const bool isValidBlockShapeX = maskType_ == 3 ? IsSupportedUnionSize(blockShapeX_) : blockShapeX_ == 1;

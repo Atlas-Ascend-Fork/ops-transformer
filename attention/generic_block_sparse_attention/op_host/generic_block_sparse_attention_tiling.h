@@ -191,6 +191,8 @@ private:
     ge::graphStatus CheckQuantConfig(gert::TilingContext* context);
     ge::graphStatus CheckInt8Config(gert::TilingContext* context);
     ge::graphStatus CheckMxfp4Config(gert::TilingContext* context);
+    ge::graphStatus CheckMxfp4Shape(gert::TilingContext* context) const;
+    ge::graphStatus CheckMxfp4Scales(gert::TilingContext* context);
     ge::graphStatus CheckArch92TileCapacity(gert::TilingContext* context) const;
     ge::graphStatus CheckMetadata(gert::TilingContext* context);
     ge::graphStatus CheckReservedOptionalInputs(gert::TilingContext* context);

@@ -80,7 +80,7 @@ struct MmadAtlasA5BsaPV : public MmadAtlasA5 {
 };
 
 // MXFP4 QK and PV use separate policies because their right-operand loads differ.
-template <bool PAGED_CACHE_FLAG_ = false>
+template <bool PAGED_CACHE_FLAG_ = false, bool DN_LAYOUT = false>
 struct MmadAtlasA5GbsaQKMxfp4 : public MmadAtlasA5 {
     static constexpr uint32_t L0_STAGES = 2;
     static constexpr bool PAGED_CACHE_FLAG = PAGED_CACHE_FLAG_;

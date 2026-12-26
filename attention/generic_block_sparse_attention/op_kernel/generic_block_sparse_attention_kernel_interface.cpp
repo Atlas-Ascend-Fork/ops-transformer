@@ -47,7 +47,11 @@
 #endif
 #if defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && (ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1) && \
     (ORIG_DTYPE_KEY == DT_FLOAT4_E2M1)
+#if GBSA_IS_MXFP4_UNION_KEY
+#include "arch35/generic_block_sparse_attention_kernel_arch35_mxfp4_union.h"
+#else
 #include "arch35/generic_block_sparse_attention_kernel_arch35_mxfp4_full_quant.h"
+#endif
 #endif // MXFP4-only headers
 #endif
 
@@ -220,6 +224,7 @@ using namespace GbsaKernelArch35;
 
 #if defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && (ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1) && \
     (ORIG_DTYPE_KEY == DT_FLOAT4_E2M1)
+#if !GBSA_IS_MXFP4_UNION_KEY
 template <uint32_t D, class OutputT, Format QFormat, Format KvFormat, bool IsPaged, bool IsCausal, bool HasResidual,
           bool StridedPages = false>
 __aicore__ __attribute__((noinline)) static void GbsaInferMxfp4Head(const GbsaKernelArch35::Mxfp4::KernelParams& params)
@@ -304,6 +309,7 @@ __aicore__ inline void GbsaInferInterfaceMxfp4(const Mxfp4::KernelParams& params
     }
 }
 
+#endif
 #endif // MXFP4-only entry helpers
 
 #if (!defined(ORIG_DTYPE_QUERY) || ORIG_DTYPE_QUERY == -1 || ORIG_DTYPE_QUERY == DT_FLOAT8_E4M3FN) && \
