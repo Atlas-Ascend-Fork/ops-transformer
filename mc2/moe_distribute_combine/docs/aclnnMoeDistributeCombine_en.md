@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id25 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id25 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -435,6 +438,25 @@ aclnnStatus aclnnMoeDistributeCombine(
         - `commQuantMode` has a value range of 0 or 2. 0 indicates no quantization for communication, and 2 indicates int8 quantization for communication.
 
     <!-- end id9 -->
+    <!-- npu="960" id26 -->
+    - <term>Ascend 960DT products</term>:
+        - `H`: The value is 7168.
+        - `K`: The value range is (0, 8].
+        - The shape of `epSendCounts` is (epWorldSize \* localExpertNum, ).
+        - TP domain communication is not supported currently.
+        - `expandScales` is a reserved parameter and is not supported in the current version. Pass a null pointer.
+        - `epWorldSize` supports the following values: 2, 4, 8, 16, 32, 64, 128, 144, 256, and 288.
+        - `groupTp` is not supported in the current version. Pass an empty string.
+        - `tpWorldSize` is not supported in the current version. Pass 1.
+        - `tpRankId` is not supported in the current version. Pass 0.
+        - `expertShardType`: Currently, only 0 is supported, indicating that shared expert cards are placed before MoE expert cards.
+        - `sharedExpertNum`: The current value range is [0, 1]. 0 indicates no shared expert, and 1 indicates one shared expert. Currently, only 1 is supported.
+        - The current value range of `sharedExpertRankNum` is [0, epWorldSize). When it is not 0, epWorldSize % sharedExpertRankNum = 0 must be satisfied.
+        - When BS is consistent across ranks, `globalBS` = BS \* epWorldSize or 0; when inconsistent, globalBS = maxBS \* epWorldSize (maxBS is the maximum BS on a single device).
+        - `commQuantMode` has a value range of 0 or 2. 0 indicates no quantization for communication, and 2 indicates int8 quantization for communication.
+        - The value range of `BS` is [1, 1024].
+
+    <!-- end id26 -->
 
 - **Return Value**
 
@@ -545,8 +567,8 @@ aclnnStatus aclnnMoeDistributeCombine(
       <!-- npu="910b" id10 -->
       - <term>Atlas A2 products</term>: The value range is (0, 7168] and must be an integer multiple of 32.
       <!-- end id10 -->
-      <!-- npu="950,A3" id11 -->
-      - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: The value is 7168.
+      <!-- npu="950,A3,960" id11 -->
+      - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>, and <term>Ascend 960DT products</term>: The value is 7168.
       <!-- end id11 -->
 
     - **BS**: Indicates the batch sequence size (the number of tokens finally output by the current card):
@@ -557,14 +579,17 @@ aclnnStatus aclnnMoeDistributeCombine(
       <!-- npu="950,A3" id13 -->
       - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: The value range is (0 < BS ≤ 512).
       <!-- end id13 -->
+      <!-- npu="960" id27 -->
+      - <term>Ascend 960DT products</term>: The value range is (0 < BS ≤ 1024).
+      <!-- end id27 -->
 
     - **K**: Indicates that topK experts are selected, and it must satisfy (0 < K ≤ moeExpertNum):
 
       <!-- npu="910b" id14 -->
       - <term>Atlas A2 products</term>: The value range is (0 < K ≤ 16).
       <!-- end id14 -->
-      <!-- npu="950,A3" id15 -->
-      - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: The value range is (0 < K ≤ 8), and it must satisfy 0 < `K` ≤ moeExpertNum.
+      <!-- npu="950,A3,960" id15 -->
+      - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>, and <term>Ascend 960DT products</term>: The value range is (0 < K ≤ 8), and it must satisfy 0 < `K` ≤ moeExpertNum.
       <!-- end id15 -->
 
     - **serverNum**: Indicates the number of server nodes. Only 2, 4, and 8 are supported.
@@ -589,6 +614,9 @@ aclnnStatus aclnnMoeDistributeCombine(
    - <term>Ascend 950PR&950DT products</term>: the set size requirement is (≥ 2) and satisfy (1024^2 \* (HCCL_BUFFSIZE - 2) / 2 ≥ BS \* 2 \* (H + 128) \* (epWorldSize \* localExpertNum + K + 1)), where `localExpertNum` must use the number of local experts on the MoE expert device.
 
    <!-- end id18 -->
+   <!-- npu="960" id28 -->
+   - <term>Ascend 960DT products</term>: the set size requirement is (≥ 2) and satisfies (`epWorldSize` \* `maxBS` \* `H` \* 2 \* 2 \* `localExpertNum` ≤ 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2) (the first 1 MB is the state area; `maxBS` = `globalBS` / `epWorldSize`; when `globalBS` is 0, use `BS` \* `epWorldSize`; otherwise `The EP HCCL buffer is too small` is reported), where `localExpertNum` must use the number of MoE experts on the local card. For <term>Ascend 960DT products</term>, this operator (Combine) does not use RSW.
+   <!-- end id28 -->
 
 9. **HCCL_INTRA_PCIE_ENABLE and HCCL_INTRA_ROCE_ENABLE**:
    <term>Atlas A2 products</term>: Setting the environment variables `HCCL_INTRA_PCIE_ENABLE = 1` and `HCCL_INTRA_ROCE_ENABLE = 0` reduces the amount of cross-node communication data and may improve operator performance. In this case, the `HCCL_BUFFSIZE` requirement is (≥ moeExpertNum \* BS \* (H \* sizeof(dtypeX) + 4 \* ((K + 7) / 8 \* 8) \* sizeof(uint32)) + 4MB + 100MB); and for the input parameter `moeExpertNum`, only (moeExpertNum % (epWorldSize - sharedExpertRankNum) = 0) is required, while (moeExpertNum / (epWorldSize - sharedExpertRankNum) ≤ 24) is not required.
@@ -606,8 +634,8 @@ aclnnStatus aclnnMoeDistributeCombine(
 
 12. Communication mode constraint:
 
-    <!-- npu="950" id20 -->
-    - <term>Ascend 950PR&950DT products</term>: only supports UB Memory communication.
+    <!-- npu="950,960" id20 -->
+    - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: only supports UB Memory communication.
 
     <!-- end id20 -->
 

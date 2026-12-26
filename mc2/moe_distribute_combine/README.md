@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                             |    √     |
 | <term>Ascend 950DT系列产品</term>                             |    √     |
 | <term>Atlas A3系列产品</term>       |    √     |
 | <term>Atlas A2系列产品</term> |    √     |
@@ -241,6 +242,10 @@
     * 不支持`expandScales`。
     * 当前不支持TP域通信，不支持`groupTp`、`tpWorldSize`、`tpRankId`属性，且`tpSendCounts`为无效内容。
 
+* <term>Ascend 960DT系列产品</term>：
+    * 不支持`expandScales`。
+    * 当前不支持TP域通信，不支持`groupTp`、`tpWorldSize`、`tpRankId`属性，且`tpSendCounts`为无效内容。
+
 ## 约束说明
 
 - `MoeDistributeDispatch`算子与`MoeDistributeCombine`算子必须配套使用，具体参考调用示例。
@@ -266,7 +271,7 @@
     - 当前不支持TP域通信。
 
 - 通信方式约束：
-    - <term>Ascend 950DT系列产品</term>：仅支持UB Memory通信。
+    - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持UB Memory通信。
 
 - <term>Atlas A2系列产品</term>：
     - 参数说明里shape格式说明：
@@ -305,6 +310,18 @@
         - `globalBs`：当每个rank的`BS`数一致时，`globalBs` = `BS` *`epWorldSize`或`globalBs` = 0；当每个rank的`BS`数不一致时，`globalBs` = `maxBS`* `epWorldSize`，其中`maxBS`表示单卡`BS`最大值。
         - `commQuantMode`取值范围0或2，0表示通信不量化，2表示通信int8量化。
     - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB，要求 >= 2且满足1024 ^ 2 *(`HCCL_BUFFSIZE` - 2) / 2 >= `BS`* 2 *(`H` + 128)* (`epWorldSize` * `localExpertNum` + `K` + 1)，`localExpertNum`需使用MoE专家卡的本卡专家数。
+
+- <term>Ascend 960DT系列产品</term>：
+    - 参数说明里shape格式说明：
+        - `H`：表示hidden size隐藏层大小，取值为7168。
+        - `BS`：表示batch sequence size，即本卡最终输出的token数量，取值范围为[1, 1024]。
+        - `K`：表示选取topK个专家，取值范围为(0, 8]。
+    - 参数约束：
+        - `epWorldSize`：取值支持2、4、8、16、32、64、128、144、256、288。
+        - `sharedExpertRankNum`：当前取值范围[0, `epWorldSize`)，不为0时需满足`epWorldSize` % `sharedExpertRankNum` = 0。
+        - `globalBs`：当每个rank的`BS`数一致时，`globalBs` = `BS` \*`epWorldSize`或`globalBs` = 0；当每个rank的`BS`数不一致时，`globalBs` = `maxBS`\* `epWorldSize`，其中`maxBS`表示单卡`BS`最大值。
+        - `commQuantMode`取值范围0或2，0表示通信不量化，2表示通信int8量化。
+    - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB，要求 >= 2且满足`epWorldSize` \* `maxBS` \* `H` \* 2 \* 2 \* `localExpertNum` <= 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2，其中`maxBS` = `globalBS` / `epWorldSize`（`globalBS`为0时按`BS` \* `epWorldSize`计算），`localExpertNum`需使用MoE专家卡的本卡专家数；物理窗口为2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2字节，前1MB为状态区，不满足时报`The EP HCCL buffer is too small`。对于<term>Ascend 960DT系列产品</term>，本算子（Combine）不使用RSW，RSW窗口公式见CombineV2系列README。
 
 ## 调用说明
 

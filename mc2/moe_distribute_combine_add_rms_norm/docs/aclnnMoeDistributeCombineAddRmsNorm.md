@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id11 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id11 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -570,7 +573,14 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
       - 对于共享专家，需满足(A = Bs *epWorldSize* sharedExpertNum / sharedExpertRankNum)。
       - 对于MoE专家，当`globalBs`为0时，需满足(A >= Bs *epWorldSize* min(localExpertNum, K))；当`globalBs`非0时，需满足(A >= globalBs * min(localExpertNum, K))。
     - **H**：表示hidden size（隐藏层大小），取值范围为[1024, 8192]。
-    - **Bs**：表示batch sequence size（本卡最终输出的token数量），取值范围为(0 < Bs ≤ 512)。
+    - **Bs**：表示batch sequence size（本卡最终输出的token数量），取值范围为：
+
+      <!-- npu="950,A3" id13 -->
+      - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：0 < Bs ≤ 512。
+      <!-- end id13 -->
+      <!-- npu="960" id14 -->
+      - <term>Ascend 960DT系列产品</term>：0 < Bs ≤ 1024。
+      <!-- end id14 -->
     - **K**：表示选取topK个专家，取值范围为(0 < K ≤ 16)且满足(0 < K ≤ moeExpertNum)。
     - **localExpertNum**：表示本卡专家数量：
       - 对于共享专家卡，(localExpertNum = 1)。
@@ -578,8 +588,19 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 
 - **HCCL_BUFFSIZE**：
    调用本接口前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。
-    - ep通信域内：设置大小要求(≥ 2)且满足(1024^2 *(HCCL_BUFFSIZE - 2) / 2 ≥ Bs* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1))，其中`localExpertNum`需使用MoE专家卡的本卡专家数。
+    <!-- npu="A3" id15 -->
+    - <term>Atlas A3系列产品</term>：ep通信域内，设置大小要求(≥ 2)且满足(1024^2 *(HCCL_BUFFSIZE - 2) / 2 ≥ Bs* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1))，其中`localExpertNum`需使用MoE专家卡的本卡专家数。
+    <!-- end id15 -->
     - tp通信域内：预留参数，当前版本不支持。
+    <!-- npu="960" id12 -->
+    - <term>Ascend 960DT系列产品</term>：物理窗口为2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2字节，前1MB为状态区，数据窗口 = 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2；tiling按以下条件校验（`maxBS` = `globalBS` / `epWorldSize`，`globalBS`为0时取`BS` \* `epWorldSize`）：
+        - RSW协议（优先尝试）：`CombinePage` = `SelectRswBufferTier(2 * H)`，`DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`，其中`SelectRswBufferTier(x)`取16KB、32KB、64KB、128KB、256KB、512KB、1MB、2MB中满足`x + 128 <= 挡位`的最小挡位；令`halfWin` = 数据窗口 / 2，需同时满足：
+            - `halfWin >= 1024 ^ 2 + maxBS * (K + sharedExpertNum) * CombinePage`；
+            - `ceil(maxBS / batch) * DispatchPage * epWorldSize * localExpertNum + DispatchPage - 1 <= halfWin - 1024 ^ 2 - maxBS * (K + sharedExpertNum) * CombinePage`，其中`batch = min(ubBatch, 1 + (DispatchPage - 128 - DispatchTokenBytes) / AlignUp(DispatchTokenBytes, 4KB))`，`DispatchTokenBytes`默认为`Align32(2 * H) + 32`（Dispatch侧启用通信量化/scale时以Dispatch侧实际token长度为准），`ubBatch`为UB容量可容纳的token数。
+          满足时tiling启用RSW；否则回退到下方480B打包块布局。
+        - 回退布局：`2 * (maxBS * epWorldSize * localExpertNum * 480Align512(Align32(2 * H) + 32) + maxBS * (K + sharedExpertNum) * 480Align512(2 * H)) <= 2 * HCCL_BUFFSIZE * 1024 ^ 2 - 1024 ^ 2`。
+        - 其中`Align32(x) = ((x + 32 - 1) / 32) * 32`，`AlignUp(x, y) = ((x + y - 1) / y) * y`，`480Align512(x) = ((x + 480 - 1) / 480) * 512`。
+    <!-- end id12 -->
 
 - 通信域使用约束：
     - 一个模型中的`aclnnMoeDistributeCombineAddRmsNorm`和`aclnnMoeDistributeDispatchV2`仅支持相同EP通信域，且该通信域中不允许有其他算子。
@@ -592,8 +613,8 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 
 - 通信方式约束：
 
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950DT系列产品</term>：仅支持UB Memory通信。
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 960DT系列产品</term>、<term>Ascend 950DT系列产品</term>：仅支持UB Memory通信。
 
     <!-- end id8 -->
 

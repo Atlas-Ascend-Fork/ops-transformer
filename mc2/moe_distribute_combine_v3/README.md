@@ -4,6 +4,7 @@
 
 | 产品                                                         |  是否支持   |
 | :----------------------------------------------------------- |:-------:|
+| <term>Ascend 960DT系列产品</term>                             |    √    |
 | <term>Ascend 950DT系列产品</term>                             |    √    |
 | <term>Atlas A3系列产品</term>       |    √    |
 | <term>Atlas A2系列产品</term> |    ×    |
@@ -261,7 +262,7 @@
   <tr>
    <td>comm_quant_mode</td>
    <td>可选属性</td>
-   <td><li>通信量化类型，取值范围0或2；0表示通信不量化，2表示通信int8量化。</li><li>默认值为0。</li></td>
+   <td><li>通信量化类型，取值范围0、2、3或4；0表示通信不量化，2表示通信int8量化，3表示通信mxfp8(e5m2)量化，4表示通信mxfp8(e4m3)量化。各产品支持的取值范围见下方说明。</li><li>默认值为0。</li></td>
    <td>INT64</td>
    <td>ND</td>
   </tr>
@@ -359,6 +360,25 @@
         - `comm_quant_mode`：int8量化支持。
         - `performance_info_optional`：预留参数，当前版本不支持，传空指针即可。
         - `ccl_buffer_size`：调用get_low_latency_ccl_buffer_size接口(../common/torch_extension/moe_distribute_buffer.py)。
+
+- <term>Ascend 960DT系列产品</term>：
+    - 参数说明里shape格式说明：
+        - `H`：表示hidden size隐藏层大小，取值范围[1024, 8192]。
+        - `BS`：表示batch sequence size，即本卡最终输出的token数量，取值范围为[1, 1024]。
+    - 参数约束：
+        - `ep_world_size`：取值支持[2, 1024]。
+        - `moe_expert_num`：取值范围(0, 1024]。
+        - `shared_expert_num`：当前取值范围[0, 4]。
+        - `comm_quant_mode`：取值范围0、2、3或4（0表示不量化，2表示int8量化，3表示mxfp8量化e5m2，4表示mxfp8量化e4m3）。
+        - `comm_alg`：不支持，传空即可。
+        - `expand_scales_optional`：不支持，传空指针即可。
+    - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。<term>Ascend 960DT系列产品</term>的物理窗口为2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2字节，前1MB为状态区，数据窗口 = 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2；tiling按以下条件校验（`maxBS` = `global_bs` / `ep_world_size`，`global_bs`为0时取`BS` \* `ep_world_size`）：
+        - RSW协议（优先尝试）：`CombinePage` = `SelectRswBufferTier(2 * H)`，`DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`，其中`SelectRswBufferTier(x)`取16KB、32KB、64KB、128KB、256KB、512KB、1MB、2MB中满足`x + 128 <= 挡位`的最小挡位；令`halfWin` = 数据窗口 / 2，需同时满足：
+            - `halfWin >= 1024 ^ 2 + maxBS * (K + shared_expert_num) * CombinePage`；
+            - `ceil(maxBS / batch) * DispatchPage * ep_world_size * local_expert_num + DispatchPage - 1 <= halfWin - 1024 ^ 2 - maxBS * (K + shared_expert_num) * CombinePage`；其中`batch = min(ubBatch, 1 + (DispatchPage - 128 - DispatchTokenBytes) / AlignUp(DispatchTokenBytes, 4KB))`，`DispatchTokenBytes`默认为`Align32(2 * H) + 32`（Dispatch侧启用通信量化/scale时以Dispatch侧实际token长度为准），`ubBatch`为UB容量可容纳的token数。
+          满足时tiling启用RSW；否则回退到下方480B打包块布局。
+        - 回退布局：`2 * (maxBS * ep_world_size * local_expert_num * 480Align512(Align32(2 * H) + 32) + maxBS * (K + shared_expert_num) * 480Align512(2 * H)) <= 2 * HCCL_BUFFSIZE * 1024 ^ 2 - 1024 ^ 2`。
+        - 其中`Align32(x) = ((x + 32 - 1) / 32) * 32`，`AlignUp(x, y) = ((x + y - 1) / y) * y`，`480Align512(x) = ((x + 480 - 1) / 480) * 512`。
 
 ## 调用说明
 

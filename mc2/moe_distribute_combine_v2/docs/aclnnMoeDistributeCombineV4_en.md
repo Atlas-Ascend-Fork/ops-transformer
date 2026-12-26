@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id25 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id25 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -623,6 +626,30 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     - Configure HCCL_BUFFSIZE before creating the communication domain. The unit is MiB. The window capacity must satisfy the requirements of both Dispatch and Combine.
     </details>
     <!-- end id9 -->
+    <!-- npu="960" id26 -->
+    <details>
+    <summary><term>Ascend 960DT products</term>:</summary>
+
+    - `H`: The value range is [1024, 8192].
+    - `expertScales` optionally enables the expert weight function. Pass a valid Tensor of shape (BS, K) to enable it and apply weighting. Pass an empty Tensor to disable it and directly sum the expert outputs.
+    - `commAlg` only supports the default empty value (ordinary MTE path).
+    - The shape of `epSendCounts` is (epWorldSize \* max(tpWorldSize, 1) \* localExpertNum, ).
+    - `tpSendCountsOptional` is not supported in the current version. Pass a null pointer.
+    - `xActiveMaskOptional` must be a 1D or 2D Tensor (shape (BS, ) for 1D and (BS, K) for 2D). For a 1D Tensor, true values must precede false values (for example, {true, false, true} is invalid). For a 2D Tensor, a token whose K values are all false does not participate in communication.
+    - `expandScalesOptional` is a reserved parameter and is not supported in the current version. Pass a null pointer.
+    - `sharedExpertXOptional` must be a 2D or 3D Tensor (shape (BS, H) for 2D, and the product of the first two dimensions equals BS with the third dimension equal to H for 3D). It can be passed or not. If it is passed, sharedExpertRankNum must be 0.
+    - The value range of `epWorldSize` is [2, 1024].
+    - The value range of `moeExpertNum` is (0, 1024].
+    - The value range of `BS` is [1, 1024], and the value range of `K` is 0 < K ≤ 16.
+    - `groupTp` is not supported in the current version. Pass an empty string.
+    - `tpWorldSize` is not supported in the current version. Pass 0.
+    - `tpRankId` is not supported in the current version. Pass 0.
+    - Currently, only 0 can be passed for `expertShardType`, indicating that shared expert devices are placed before MoE expert devices.
+    - The value range of `sharedExpertNum` is [0, 4].
+    - The value range of `sharedExpertRankNum` is [0, epWorldSize). When the value is 0, sharedExpertNum must be 0 or 1. When the value is not 0, sharedExpertRankNum % sharedExpertNum = 0 must be satisfied.
+    - The value range of `commQuantMode` is 0, 2, 3, or 4 (0 indicates non-quantized, 2 indicates int8 quantization, 3 indicates mxfp8 e5m2 quantization, and 4 indicates mxfp8 e4m3 quantization).
+    </details>
+    <!-- end id26 -->
 
 - **Return Value**
 
@@ -736,8 +763,8 @@ aclnnStatus aclnnMoeDistributeCombineV4(
   | Variable     | Definition and Value Range                                                     |
   | :----------- | :----------------------------------------------------------------------------- |
   | A            | Maximum number of tokens to be dispatched by this device. The value range is as follows: <ul><li>For shared experts, <code>A = BS \* epWorldSize \* sharedExpertNum / sharedExpertRankNum</code> must be satisfied.</li><li>For MoE experts, when globalBS is 0, <code>A >= BS \* epWorldSize \* min(localExpertNum, K)</code> must be satisfied; when globalBS is non-0, <code>A >= globalBS \* min(localExpertNum, K)</code> must be satisfied.</li></ul>|
-  | H            | Indicates the hidden size:<ul><li><term>Atlas A2 products</term>: (0, 10240] and a multiple of 32.</li><li><term>Atlas A3 products</term>: Depends on the value of commAlg. When commAlg is "hierarchy", the value range of H is [1024, 7168] and H must be a multiple of 32. In other use cases, the value range is [1024, 8192].</li><li><term>Ascend 950PR&950DT products</term>: The value range is [1024, 8192].</li></ul> |
-  | BS           | Final number of output tokens of this device:<ul><li><term>Atlas A2 products</term>: Depends on the value of commAlg. "fullmesh" supports (0, 256]; "hierarchy" supports (0, 512] when the driver version is ≥ 25.0.RC1.1.</li><li><term>Atlas A3 products</term>: Depends on the value of commAlg. The value range is (0 < BS ≤ 256) for "fullmesh_v2" and "hierarchy", and (0 < BS ≤ 512) for "fullmesh_v1" and "".</li><li><term>Ascend 950PR&950DT products</term>: 0 < BS ≤ 512.</li></ul>|
+  | H            | Indicates the hidden size:<ul><li><term>Atlas A2 products</term>: (0, 10240] and a multiple of 32.</li><li><term>Atlas A3 products</term>: Depends on the value of commAlg. When commAlg is "hierarchy", the value range of H is [1024, 7168] and H must be a multiple of 32. In other use cases, the value range is [1024, 8192].</li><li><term>Ascend 950PR&950DT products</term>: The value range is [1024, 8192].</li><li><term>Ascend 960DT products</term>: The value range is [1024, 8192].</li></ul> |
+  | BS           | Final number of output tokens of this device:<ul><li><term>Atlas A2 products</term>: Depends on the value of commAlg. "fullmesh" supports (0, 256]; "hierarchy" supports (0, 512] when the driver version is ≥ 25.0.RC1.1.</li><li><term>Atlas A3 products</term>: Depends on the value of commAlg. The value range is (0 < BS ≤ 256) for "fullmesh_v2" and "hierarchy", and (0 < BS ≤ 512) for "fullmesh_v1" and "".</li><li><term>Ascend 950PR&950DT products</term>: 0 < BS ≤ 512.</li><li><term>Ascend 960DT products</term>: 0 < BS ≤ 1024.</li></ul>|
   | K | Number of selected topK experts. The value range is 0 < K ≤ 16, and <code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>. See the product-specific constraints below. |
   | serverNum    | Number of server nodes:<br>Atlas A2 products: This variable is used only in the shape of this use case. Only 2, 4, and 8 are supported.
   | localExpertNum | Number of experts on this device:<ul><li>For a shared expert device, localExpertNum = 1.</li><li>For an MoE expert device, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP communication is not supported when localExpertNum > 1.</li><li><term>Atlas A3 products</term>: 0 < localExpertNum \* epWorldSize ≤ 2048 must be satisfied. When commAlg is "hierarchy", localExpertNum ≤ 24 and localExpertNum \* epWorldSize ≤ 512 must be satisfied.</li><li><term>Ascend 950PR&950DT products</term>: 0 < localExpertNum \* epWorldSize ≤ 4096 must be satisfied.</li></ul>|
@@ -771,6 +798,16 @@ aclnnStatus aclnnMoeDistributeCombineV4(
         - When the dispatch-side <code>quantMode</code> is 0 (non-quantized) and <code>scalesOptional</code> is not empty, the length of each token in the formula is <code>max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)</code>, which is then aligned according to the preceding rules.
 
       <!-- end id13 -->
+      <!-- npu="960" id27 -->
+      - <term>Ascend 960DT products</term>:
+        - The physical window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 bytes, the first 1 MB is the state area, and the data window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2; `maxBS` = `globalBS` / `epWorldSize` (when `globalBS` is 0, use `BS` \* `epWorldSize`). Tiling checks the following conditions:
+          - RSW protocol (tried first): `CombinePage` = `SelectRswBufferTier(2 * H)`, `DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`, where `SelectRswBufferTier(x)` selects the smallest of 16KB, 32KB, 64KB, 128KB, 256KB, 512KB, 1MB, and 2MB that satisfies `x + 128 <= page size`; let `halfWin` = data window / 2, and both conditions below must be satisfied:
+            - `halfWin >= 1024 ^ 2 + maxBS * (K + sharedExpertNum) * CombinePage`;
+            - `ceil(maxBS / batch) * DispatchPage * epWorldSize * localExpertNum + DispatchPage - 1 <= halfWin - 1024 ^ 2 - maxBS * (K + sharedExpertNum) * CombinePage`, where `batch = min(ubBatch, 1 + (DispatchPage - 128 - DispatchTokenBytes) / AlignUp(DispatchTokenBytes, 4KB))`, `DispatchTokenBytes` defaults to `Align32(2 * H) + 32` (when communication quantization/scales are enabled on the Dispatch side, use the actual token length on the Dispatch side), and `ubBatch` is the number of tokens that the UB capacity can hold.
+            If satisfied, tiling enables RSW; otherwise, it falls back to the 480-byte packed block layout below.
+          - Fallback layout: `2 * (maxBS * epWorldSize * localExpertNum * 480Align512(Align32(2 * H) + 32) + maxBS * (K + sharedExpertNum) * 480Align512(2 * H)) <= 2 * HCCL_BUFFSIZE * 1024 ^ 2 - 1024 ^ 2`.
+          - Where `Align32(x) = ((x + 32 - 1) / 32) * 32`, `AlignUp(x, y) = ((x + y - 1) / y) * y`, and `480Align512(x) = ((x + 480 - 1) / 480) * 512`.
+      <!-- end id27 -->
 
   - **HCCL_INTRA_PCIE_ENABLE/HCCL_INTRA_ROCE_ENABLE**:
 
@@ -803,6 +840,10 @@ aclnnStatus aclnnMoeDistributeCombineV4(
   - <term>Ascend 950PR&950DT products</term>: Only UB Memory communication is supported.
 
   <!-- end id18 -->
+  <!-- npu="960" id28 -->
+  - <term>Ascend 960DT products</term>: Only UB Memory communication is supported.
+
+  <!-- end id28 -->
 
 - **Networking Constraints**:
 

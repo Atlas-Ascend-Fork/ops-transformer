@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id31 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id31 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -610,6 +613,30 @@ aclnnStatus aclnnMoeDistributeCombineV3(
     - constExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的常量专家的ID的值是[<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>)。
     </details>
     <!-- end id9 -->
+    <!-- npu="960" id32 -->
+    <details>
+    <summary><term>Ascend 960DT系列产品</term>：</summary>
+
+    - `H`取值范围为[1024, 8192]。
+    - `expertScales`可选择是否使能专家权重功能；`expertScales`传形状为(BS, K)的有效Tensor时使能并进行加权，传空Tensor时不使能并直接对专家输出求和。
+    - `commAlg`仅支持默认空值（普通MTE路径）。
+    - `epSendCounts`的shape为(epWorldSize \* max(tpWorldSize, 1) \* localExpertNum, )。
+    - `tpSendCountsOptional`当前版本不支持，传空指针即可。
+    - `xActiveMaskOptional`要求为1D或2D Tensor（1D时shape为(BS, )，2D时shape为(BS, K)）；1D时true需排在false前（例：{true, false, true}非法），2D时token对应K个值全为false则不参与通信。
+    - `expandScalesOptional`预留参数，当前版本不支持，传空指针即可。
+    - `sharedExpertXOptional`要求为2D或3D Tensor（2D时shape为(BS, H)；3D时前两位乘积等于BS、第三维等于H）；可传或不传，传入时sharedExpertRankNum需为0。
+    - `epWorldSize`取值支持[2, 1024]。
+    - `moeExpertNum`取值范围(0, 1024]。
+    - `BS`取值范围为[1, 1024]，`K`取值范围为0 < K ≤ 16。
+    - `groupTp`当前版本不支持，传空字符即可。
+    - `tpWorldSize`当前版本不支持，传0即可。
+    - `tpRankId`当前版本不支持，传0即可。
+    - `expertShardType`当前仅支持传0，表示共享专家卡排在MoE专家卡前面。
+    - `sharedExpertNum`当前取值范围[0, 4]。
+    - `sharedExpertRankNum`取值范围[0, epWorldSize)；为0时需满足sharedExpertNum为0或1，不为0时需满足sharedExpertRankNum % sharedExpertNum = 0。
+    - `commQuantMode`取值范围0、2、3或4（0表示不量化，2表示int8量化，3表示mxfp8量化e5m2，4表示mxfp8量化e4m3）。
+    </details>
+    <!-- end id32 -->
 
 - **返回值**
 
@@ -736,8 +763,8 @@ aclnnStatus aclnnMoeDistributeCombineV3(
   <!-- npu="910b" id21 -->
   - H：<term>Atlas A2系列产品</term>：(0, 10240]且为32的整数倍。
   <!-- end id21 -->
-  <!-- npu="950,A3" id22 -->
-  - H：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：[1024, 8192]。
+  <!-- npu="950,A3,960" id22 -->
+  - H：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：[1024, 8192]。
   <!-- end id22 -->
   <!-- npu="910b" id23 -->
   - BS：<term>Atlas A2系列产品</term>：依commAlg取值，"fullmesh"支持(0, 256]；"hierarchy"并且驱动版本≥25.0.RC1.1时支持(0, 512]。
@@ -745,6 +772,9 @@ aclnnStatus aclnnMoeDistributeCombineV3(
   <!-- npu="950,A3" id24 -->
   - BS：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：0 < BS ≤512。
   <!-- end id24 -->
+  <!-- npu="960" id33 -->
+  - BS：<term>Ascend 960DT系列产品</term>：0 < BS ≤ 1024。
+  <!-- end id33 -->
   <!-- npu="910b" id25 -->
   - serverNum：<term>Atlas A2系列产品</term>：A2的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持2、4、8，非分层通信在8卡时取1，少于8卡时取0。
   <!-- end id25 -->
@@ -779,6 +809,16 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         - 其中<code>480Align512(x) = ((x + 480 - 1) / 480) \* 512，Align512(x) = ((x + 512 - 1) / 512) \* 512，Align32(x) = ((x + 32 - 1) / 32) \* 32</code>。
         - 当dispatch侧`quantMode`为0（非量化）且`scalesOptional`非空时，式中每个token的长度取`max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`，再按上述规则对齐。
       <!-- end id28 -->
+      <!-- npu="960" id34 -->
+      - <term>Ascend 960DT系列产品</term>：
+        - 物理窗口为2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2字节，前1MB为状态区，数据窗口 = 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2；`maxBS` = `globalBS` / `epWorldSize`（`globalBS`为0时取`BS` \* `epWorldSize`）。tiling按以下条件校验：
+          - RSW协议（优先尝试）：`CombinePage` = `SelectRswBufferTier(2 * H)`，`DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`，其中`SelectRswBufferTier(x)`取16KB、32KB、64KB、128KB、256KB、512KB、1MB、2MB中满足`x + 128 <= 挡位`的最小挡位；令`halfWin` = 数据窗口 / 2，需同时满足：
+            - `halfWin >= 1024 ^ 2 + maxBS * (K + sharedExpertNum) * CombinePage`；
+            - `ceil(maxBS / batch) * DispatchPage * epWorldSize * localExpertNum + DispatchPage - 1 <= halfWin - 1024 ^ 2 - maxBS * (K + sharedExpertNum) * CombinePage`，其中`batch = min(ubBatch, 1 + (DispatchPage - 128 - DispatchTokenBytes) / AlignUp(DispatchTokenBytes, 4KB))`，`DispatchTokenBytes`默认为`Align32(2 * H) + 32`（Dispatch侧启用通信量化/scale时以Dispatch侧实际token长度为准），`ubBatch`为UB容量可容纳的token数。
+            满足时tiling启用RSW；否则回退到下方480B打包块布局。
+          - 回退布局：`2 * (maxBS * epWorldSize * localExpertNum * 480Align512(Align32(2 * H) + 32) + maxBS * (K + sharedExpertNum) * 480Align512(2 * H)) <= 2 * HCCL_BUFFSIZE * 1024 ^ 2 - 1024 ^ 2`。
+          - 其中`Align32(x) = ((x + 32 - 1) / 32) * 32`，`AlignUp(x, y) = ((x + y - 1) / y) * y`，`480Align512(x) = ((x + 480 - 1) / 480) * 512`。
+      <!-- end id34 -->
 
   - **HCCL_INTRA_PCIE_ENABLE/HCCL_INTRA_ROCE_ENABLE**：
 
@@ -801,8 +841,8 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
 - **通信方式约束**：
 
-  <!-- npu="950" id16 -->
-  - <term>Ascend 950DT系列产品</term>：仅支持UB Memory通信。
+  <!-- npu="950,960" id16 -->
+  - <term>Ascend 960DT系列产品</term>、<term>Ascend 950DT系列产品</term>：仅支持UB Memory通信。
 
   <!-- end id16 -->
 

@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id27 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id27 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -435,6 +438,25 @@ aclnnStatus aclnnMoeDistributeCombine(
         - `commQuantMode`取值范围0或2，0表示通信不量化，2表示通信int8量化。
 
     <!-- end id9 -->
+    <!-- npu="960" id28 -->
+    - <term>Ascend 960DT系列产品</term>：
+        - `H`：取值为7168。
+        - `K`：取值范围为(0, 8]。
+        - `epSendCounts`的shape为(epWorldSize \* localExpertNum, )。
+        - 当前不支持TP域通信。
+        - `expandScales`为预留参数，当前版本不支持，传空指针即可。
+        - `epWorldSize`取值支持2、4、8、16、32、64、128、144、256、288。
+        - `groupTp`当前版本不支持，传空字符即可。
+        - `tpWorldSize`当前版本不支持，传1即可。
+        - `tpRankId`当前版本不支持，传0即可。
+        - `expertShardType`当前仅支持传0，表示共享专家卡排在MoE专家卡前面。
+        - `sharedExpertNum`当前取值范围[0, 1]，0表示无共享专家，1表示一个共享专家，当前版本仅支持1。
+        - `sharedExpertRankNum`当前取值范围[0, epWorldSize)，不为0时需满足epWorldSize % sharedExpertRankNum = 0。
+        - 各rank BS一致时，`globalBs` = BS \* epWorldSize或0；各rank BS不一致时，globalBs = maxBS \* epWorldSize（maxBS为单卡BS最大值）。
+        - `commQuantMode`取值范围0或2，0表示通信不量化，2表示通信int8量化。
+        - `BS`取值范围为[1, 1024]。
+
+    <!-- end id28 -->
 
 - **返回值**
 
@@ -547,8 +569,8 @@ aclnnStatus aclnnMoeDistributeCombine(
       <!-- npu="910b" id10 -->
       - <term>Atlas A2系列产品</term>：取值范围(0, 7168]，且需为32的整数倍。
       <!-- end id10 -->
-      <!-- npu="950,A3" id11 -->
-      - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：取值为7168。
+      <!-- npu="950,A3,960" id11 -->
+      - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：取值为7168。
       <!-- end id11 -->
 
     - **BS**：表示batch sequence size（本卡最终输出的token数量）：
@@ -559,14 +581,17 @@ aclnnStatus aclnnMoeDistributeCombine(
       <!-- npu="950,A3" id13 -->
       - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：取值范围为(0 < BS ≤ 512)。
       <!-- end id13 -->
+      <!-- npu="960" id29 -->
+      - <term>Ascend 960DT系列产品</term>：取值范围为(0 < BS ≤ 1024)。
+      <!-- end id29 -->
 
     - **K**：表示选取topK个专家，需满足(0 < K ≤ moeExpertNum)：
 
       <!-- npu="910b" id14 -->
       - <term>Atlas A2系列产品</term>：取值范围为(0 < K ≤ 16)。
       <!-- end id14 -->
-      <!-- npu="950,A3" id15 -->
-      - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：取值范围为(0 < K ≤ 8)，且需要满足0 < `K` ≤ moeExpertNum。
+      <!-- npu="950,A3,960" id15 -->
+      - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：取值范围为(0 < K ≤ 8)，且需要满足0 < `K` ≤ moeExpertNum。
       <!-- end id15 -->
 
     - **serverNum**：表示服务器的节点数，取值仅支持2、4、8。
@@ -591,6 +616,9 @@ aclnnStatus aclnnMoeDistributeCombine(
    - <term>Ascend 950DT系列产品</term>：设置大小要求(≥ 2)且满足(1024^2 \* (HCCL_BUFFSIZE - 2) / 2 ≥ BS \* 2 \* (H + 128) \* (epWorldSize \* localExpertNum + K + 1))，其中`localExpertNum`需使用MoE专家卡的本卡专家数。
 
    <!-- end id18 -->
+   <!-- npu="960" id30 -->
+   - <term>Ascend 960DT系列产品</term>：设置大小要求(≥ 2)且满足(`epWorldSize` \* `maxBS` \* `H` \* 2 \* 2 \* `localExpertNum` ≤ 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2)（前1MB为状态区；`maxBS` = `globalBS` / `epWorldSize`，`globalBS`为0时按`BS` \* `epWorldSize`计算；不满足时报`The EP HCCL buffer is too small`），`localExpertNum`需使用MoE专家卡的本卡专家数。对于<term>Ascend 960DT系列产品</term>，本算子（Combine）不使用RSW。
+   <!-- end id30 -->
 
 9. **HCCL_INTRA_PCIE_ENABLE和HCCL_INTRA_ROCE_ENABLE**：
    <!-- npu="910b" id26 -->
@@ -610,8 +638,8 @@ aclnnStatus aclnnMoeDistributeCombine(
 
 12. 通信方式约束：
 
-    <!-- npu="950" id20 -->
-    - <term>Ascend 950DT系列产品</term>：仅支持UB Memory通信。
+    <!-- npu="950,960" id20 -->
+    - <term>Ascend 960DT系列产品</term>、<term>Ascend 950DT系列产品</term>：仅支持UB Memory通信。
 
     <!-- end id20 -->
 

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                             |    √     |
 | <term>Ascend 950DT products</term>                             |    √     |
 | <term>Atlas A3 products</term>       |    √     |
 | <term>Atlas A2 products</term> |    √     |
@@ -243,6 +244,10 @@ Note that this operator must be used together with MoeDistributeDispatch, which 
     * `expandScales` is not supported.
     * TP-domain communication is currently not supported, the `groupTp`, `tpWorldSize`, and `tpRankId` attributes are not supported, and `tpSendCounts` is invalid content.
 
+* <term>Ascend 960DT products</term>:
+    * `expandScales` is not supported.
+    * TP-domain communication is currently not supported, the `groupTp`, `tpWorldSize`, and `tpRankId` attributes are not supported, and `tpSendCounts` is invalid content.
+
 ## Constraints
 
 - The `MoeDistributeDispatch` operator and the `MoeDistributeCombine` operator must be used together. For details, refer to the invocation example.
@@ -268,7 +273,7 @@ Note that this operator must be used together with MoeDistributeDispatch, which 
     - TP-domain communication is currently not supported.
 
 - Communication mode constraints:
-    - <term>Ascend 950DT products</term>: only UB Memory communication is supported.
+    - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: only UB Memory communication is supported.
 
 - <term>Atlas A2 products</term>:
     - Shape format description in the parameter description:
@@ -307,6 +312,18 @@ Note that this operator must be used together with MoeDistributeDispatch, which 
         - `globalBs`: when the `BS` values of all ranks are the same, `globalBs` = `BS` *`epWorldSize` or `globalBs` = 0; when the `BS` values of ranks differ, `globalBs` = `maxBS`* `epWorldSize`, where `maxBS` indicates the maximum single-card `BS` value.
         - The value range of `commQuantMode` is 0 or 2. 0 indicates that communication is not quantized, and 2 indicates int8 quantization for communication.
     - `HCCL_BUFFSIZE`: before invoking this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB; the default value is 200 MB when it is not configured. It must satisfy >= 2 and 1024 ^ 2 *(`HCCL_BUFFSIZE` - 2) / 2 >= `BS`* 2 *(`H` + 128)* (`epWorldSize` * `localExpertNum` + `K` + 1), where `localExpertNum` must use the number of local experts on MoE expert cards.
+
+- <term>Ascend 960DT products</term>:
+    - Shape format description in Parameter Description:
+        - `H`: hidden size; the value is 7168.
+        - `BS`: batch sequence size, that is, the number of tokens finally output by the local card. The value range is [1, 1024].
+        - `K`: number of selected topK experts. The value range is (0, 8].
+    - Parameter constraints:
+        - `epWorldSize`: supported values are 2, 4, 8, 16, 32, 64, 128, 144, 256, and 288.
+        - `sharedExpertRankNum`: the current value range is [0, `epWorldSize`); when it is not 0, `epWorldSize` % `sharedExpertRankNum` = 0 must be satisfied.
+        - `globalBs`: when the `BS` values of all ranks are the same, `globalBs` = `BS` \*`epWorldSize` or `globalBs` = 0; when the `BS` values of ranks differ, `globalBs` = `maxBS` \* `epWorldSize`, where `maxBS` indicates the maximum single-card `BS` value.
+        - The value range of `commQuantMode` is 0 or 2. 0 indicates that communication is not quantized, and 2 indicates int8 quantization for communication.
+    - `HCCL_BUFFSIZE`: before invoking this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB; the default value is 200 MB when it is not configured. It must satisfy >= 2 and `epWorldSize` \* `maxBS` \* `H` \* 2 \* 2 \* `localExpertNum` <= 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2, where `maxBS` = `globalBS` / `epWorldSize` (when `globalBS` is 0, use `BS` \* `epWorldSize`), and `localExpertNum` must use the number of local MoE experts; the physical window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 bytes, and the first 1 MB is the state area. Otherwise, `The EP HCCL buffer is too small` is reported. For <term>Ascend 960DT products</term>, this operator (Combine) does not use RSW; for the RSW window formula, see the CombineV2 series README.
 
 ## Invocation Description
 

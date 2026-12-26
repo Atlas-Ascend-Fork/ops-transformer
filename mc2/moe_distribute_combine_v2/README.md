@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                             |    √     |
 | <term>Ascend 950DT系列产品</term>                             |    √     |
 | <term>Atlas A3系列产品</term>       |    √     |
 | <term>Atlas A2系列产品</term> |    √     |
@@ -263,7 +264,7 @@
   <tr>
    <td>commQuantMode</td>
    <td>可选属性</td>
-   <td><li>通信量化类型，取值范围0或2；0表示通信不量化，2表示通信int8量化。</li><li>默认值为0。</li></td>
+   <td><li>通信量化类型，取值范围0、2、3或4；0表示通信不量化，2表示通信int8量化，3表示通信mxfp8(e5m2)量化，4表示通信mxfp8(e4m3)量化。各产品支持的取值范围见下方说明。</li><li>默认值为0。</li></td>
    <td>INT64</td>
    <td>ND</td>
   </tr>
@@ -332,6 +333,13 @@
     * 本算子`commAlg`仅支持默认空值（普通MTE路径）；`hierarchy`（RoCE）路径请使用CombineV3系列Context入口或ACLNN接口。配套Dispatch侧配置"fullmesh_v1"/"fullmesh_v2"时，本算子仍使用默认空`commAlg`（950大K配套场景见下方参数一致性约束）。
     * 仅支持EP域，无TP域，不支持`groupTp`、`tpWorldSize`、`tpRankId`属性，且`tpSendCountsOptional`输入为预留参数，传空指针即可。
 
+- <term>Ascend 960DT系列产品</term>：
+    * 可选择是否使能expertScales专家权重功能；`expertScales`传形状为(BS, K)的有效Tensor时使能并进行加权，传空Tensor时不使能并直接对专家输出求和。
+    * 不支持`expandScalesOptional`。
+    * 本算子`commAlg`仅支持默认空值（普通MTE路径），仅支持UB Memory通信。
+    * 仅支持EP域，无TP域，不支持`groupTp`、`tpWorldSize`、`tpRankId`属性，且`tpSendCountsOptional`输入为预留参数，传空指针即可。
+    * `BS`取值范围为[1, 1024]，`epWorldSize`取值范围为[2, 1024]，`moeExpertNum`取值范围为(0, 1024]，`K`取值范围为0 < `K` ≤ 16。
+
 ## 约束说明
 
 - `MoeDistributeDispatchV2`与`CombineV2`系列算子必须配套使用，具体参考调用示例。
@@ -373,6 +381,7 @@
         - `globalBs`：各 rank 的 `BS` 不一致时，Dispatch 和 Combine 均需配置相同的非零容量 `globalBs = epWorldSize * maxBS`。`maxBS` 须覆盖所有 rank 的 `BS`，且不超过 512。
         - CCL 窗口不足：出现 `ROCE ccl_buffer_size` 或 `ROCE bank=` 时，按日志核对域内窗口和域间 Dispatch、Combine 共用分区的容量。创建 EP 通信域前按 MiB 配置 `HCCL_BUFFSIZE`，确保窗口同时满足 Dispatch 和 Combine 的需求。
         - UB 或分核不足：出现 `ROCE UB=` 时按日志核对 Scatter、Gather、Sender 和最终归约各阶段的片上缓冲需求；出现 `ROCE requires Scatter and Gather cores` 时检查 AIV 限核设置，为域间发送之外的角色保留足够的核。增加 `HCCL_BUFFSIZE` 不会增加片上 UB 或 AIV 核数。
+    - <term>Ascend 960DT系列产品</term>：仅支持UB Memory通信。
 
 - <term>Atlas A2系列产品</term>：
     - `commAlg`：当前版本支持nullptr，""，"fullmesh"，"hierarchy"四种输入方式，若配置"hierarchy"，建议搭配25.0.RC1.1及以上版本驱动使用。
@@ -427,7 +436,7 @@
         - `expertShardType`当前仅支持传0，表示共享专家卡排在MoE专家卡前面。
         - `sharedExpertNum`当前取值范围[0, 4]。
         - `sharedExpertRankNum`取值范围[0, epWorldSize)；为0时需满足sharedExpertNum为0或1，不为0时需满足sharedExpertRankNum % sharedExpertNum = 0。
-        - `commQuantMode`取值范围0或2（0表示不量化，2表示int8量化）。
+        - `commQuantMode`取值范围0、2、3或4（0表示不量化，2表示int8量化，3表示mxfp8量化e5m2，4表示mxfp8量化e4m3）。
         - `performanceInfoOptional`：预留参数，当前版本不支持，传空指针即可。
     - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。每个通信域实际占用一组2 * `HCCL_BUFFSIZE`大小的内存，其中前1MB为状态区，数据窗口还需预留`epWorldSize` * 1KB的rank偏移区。要求 >= 2且满足：
         - 配套Dispatch侧`commAlg`为"fullmesh_v1"或""（本算子使用默认空`commAlg`）：2 * `HCCL_BUFFSIZE` >= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * Align512(Align32(2 * `H`) + 44) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`)) + `epWorldSize` * 1KB + 1MB。
@@ -435,6 +444,29 @@
         - Dispatch侧`commAlg`为空值""时，按窗口容量自动选择模板：窗口满足fullmesh_v2公式时自动选用fullmesh_v2，否则按fullmesh_v1公式校验，即fullmesh_v1公式为允许回退时的最低容量要求。
         - 其中`480Align512(x) = ((x + 480 - 1) / 480) * 512`，`Align512(x) = ((x + 512 - 1) / 512) * 512`，`Align32(x) = ((x + 32 - 1) / 32) * 32`。
         - 对于<term>Ascend 950DT系列产品</term>，当dispatch侧`quantMode`为0（非量化）且`scalesOptional`非空时，式中每个token的长度取`max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`，再按fullmesh_v1的512B或fullmesh_v2的480B对齐。
+
+- <term>Ascend 960DT系列产品</term>：
+    - 参数说明里shape格式说明：
+        - `H`：表示hidden size隐藏层大小，取值范围[1024, 8192]。
+        - `BS`：表示batch sequence size，即本卡最终输出的token数量，取值范围为[1, 1024]。
+    - 参数约束：
+        - `epWorldSize`：取值支持[2, 1024]。
+        - `moeExpertNum`：取值范围(0, 1024]。
+        - `commAlg`仅支持默认空值（普通MTE路径）。
+        - `groupTp`当前版本不支持，传空字符即可。
+        - `tpWorldSize`当前版本不支持，传0即可。
+        - `tpRankId`当前版本不支持，传0即可。
+        - `expertShardType`当前仅支持传0，表示共享专家卡排在MoE专家卡前面。
+        - `sharedExpertNum`当前取值范围[0, 4]。
+        - `sharedExpertRankNum`取值范围[0, epWorldSize)；为0时需满足sharedExpertNum为0或1，不为0时需满足sharedExpertRankNum % sharedExpertNum = 0。
+        - `commQuantMode`取值范围0、2、3或4（0表示不量化，2表示int8量化，3表示mxfp8量化e5m2，4表示mxfp8量化e4m3）。
+    - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。<term>Ascend 960DT系列产品</term>的物理窗口为2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2字节，前1MB为状态区，数据窗口 = 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2；tiling按以下条件校验（`maxBS` = `globalBS` / `epWorldSize`，`globalBS`为0时取`BS` * `epWorldSize`）：
+        - RSW协议（优先尝试）：`CombinePage` = `SelectRswBufferTier(2 * H)`，`DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`，其中`SelectRswBufferTier(x)`取16KB、32KB、64KB、128KB、256KB、512KB、1MB、2MB中满足`x + 128 <= 挡位`的最小挡位；令`halfWin` = 数据窗口 / 2，需同时满足：
+            - `halfWin >= 1024 ^ 2 + maxBS * (K + sharedExpertNum) * CombinePage`；
+            - `ceil(maxBS / batch) * DispatchPage * epWorldSize * localExpertNum + DispatchPage - 1 <= halfWin - 1024 ^ 2 - maxBS * (K + sharedExpertNum) * CombinePage`；其中`batch = min(ubBatch, 1 + (DispatchPage - 128 - DispatchTokenBytes) / AlignUp(DispatchTokenBytes, 4KB))`，`DispatchTokenBytes`默认为`Align32(2 * H) + 32`（Dispatch侧启用通信量化/scale时以Dispatch侧实际token长度为准），`ubBatch`为UB容量可容纳的token数。
+          满足时tiling启用RSW；否则回退到下方480B打包块布局。
+        - 回退布局：`2 * (maxBS * epWorldSize * localExpertNum * 480Align512(Align32(2 * H) + 32) + maxBS * (K + sharedExpertNum) * 480Align512(2 * H)) <= 2 * HCCL_BUFFSIZE * 1024 ^ 2 - 1024 ^ 2`。
+        - 其中`Align32(x) = ((x + 32 - 1) / 32) * 32`，`AlignUp(x, y) = ((x + y - 1) / y) * y`，`480Align512(x) = ((x + 480 - 1) / 480) * 512`。
 
 ## 调用说明
 

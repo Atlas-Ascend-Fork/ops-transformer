@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id11 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id11 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -572,7 +575,14 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
       - For shared experts, A must satisfy (A = Bs *epWorldSize* sharedExpertNum / sharedExpertRankNum).
       - For MoE experts, when `globalBS` is 0, A must satisfy (A >= Bs *epWorldSize* min(localExpertNum, K)); when `globalBS` is non-zero, A must satisfy (A >= globalBS * min(localExpertNum, K)).
     - **H**: Indicates hidden size (hidden layer size), with a value range of [1024, 8192].
-    - **Bs**: Indicates batch sequence size (number of tokens finally output by the current device), with a value range of (0 < Bs ≤ 512).
+    - **Bs**: Indicates batch sequence size (number of tokens finally output by the current device), with a value range of:
+
+      <!-- npu="950,A3" id13 -->
+      - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: 0 < Bs ≤ 512.
+      <!-- end id13 -->
+      <!-- npu="960" id14 -->
+      - <term>Ascend 960DT products</term>: 0 < Bs ≤ 1024.
+      <!-- end id14 -->
     - **K**: Indicates the selection of topK experts. The value range is (0 < K ≤ 16), and (0 < K ≤ moeExpertNum) must be satisfied.
     - **localExpertNum**: Indicates the number of experts on the current card:
       - For a shared expert card, (localExpertNum = 1).
@@ -580,8 +590,19 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 
 6. **HCCL_BUFFSIZE**:
    Before calling this API, check whether the value of the `HCCL_BUFFSIZE` environment variable is appropriate. This environment variable indicates the memory size occupied by a single communicator, in MB. If it is not configured, the default value is 200MB.
-    - In the ep communicator: the configured size must be (≥ 2) and satisfy (1024^2 *(HCCL_BUFFSIZE - 2) / 2 ≥ Bs* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1)), where `localExpertNum` must be the number of local experts on the MoE expert device.
+    <!-- npu="A3" id15 -->
+    - <term>Atlas A3 products</term>: in the ep communicator, the configured size must be (≥ 2) and satisfy (1024^2 *(HCCL_BUFFSIZE - 2) / 2 ≥ Bs* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1)), where `localExpertNum` must be the number of local experts on the MoE expert device.
+    <!-- end id15 -->
     - In the tp communicator: reserved parameter, not supported in the current version.
+    <!-- npu="960" id12 -->
+    - <term>Ascend 960DT products</term>: The physical window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 bytes, the first 1 MB is the state area, and the data window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2; tiling checks the following conditions (`maxBS` = `globalBS` / `epWorldSize`; when `globalBS` is 0, use `BS` \* `epWorldSize`):
+        - RSW protocol (tried first): `CombinePage` = `SelectRswBufferTier(2 * H)`, `DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`, where `SelectRswBufferTier(x)` returns the smallest of 16KB, 32KB, 64KB, 128KB, 256KB, 512KB, 1MB, and 2MB that satisfies `x + 128 <= page size`; let `halfWin` = data window / 2, and both conditions below must be satisfied:
+            - `halfWin >= 1024 ^ 2 + maxBS * (K + sharedExpertNum) * CombinePage`;
+            - `ceil(maxBS / batch) * DispatchPage * epWorldSize * localExpertNum + DispatchPage - 1 <= halfWin - 1024 ^ 2 - maxBS * (K + sharedExpertNum) * CombinePage`, where `batch = min(ubBatch, 1 + (DispatchPage - 128 - DispatchTokenBytes) / AlignUp(DispatchTokenBytes, 4KB))`, `DispatchTokenBytes` defaults to `Align32(2 * H) + 32` (when communication quantization/scales are enabled on the Dispatch side, use the actual token length on the Dispatch side), and `ubBatch` is the number of tokens that the UB capacity can hold.
+          If satisfied, tiling enables RSW; otherwise, it falls back to the 480-byte packed block layout below.
+        - Fallback layout: `2 * (maxBS * epWorldSize * localExpertNum * 480Align512(Align32(2 * H) + 32) + maxBS * (K + sharedExpertNum) * 480Align512(2 * H)) <= 2 * HCCL_BUFFSIZE * 1024 ^ 2 - 1024 ^ 2`.
+        - Where `Align32(x) = ((x + 32 - 1) / 32) * 32`, `AlignUp(x, y) = ((x + y - 1) / y) * y`, and `480Align512(x) = ((x + 480 - 1) / 480) * 512`.
+    <!-- end id12 -->
 
 7. Communication domain usage constraints:
     - In a model, `aclnnMoeDistributeCombineAddRmsNorm` and `aclnnMoeDistributeDispatchV2` support only the same EP communicator, and no other operators are allowed in this communicator.
@@ -594,8 +615,8 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 
 8. Communication mode constraints:
 
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT products</term>: Only UB Memory communication is supported.
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: Only UB Memory communication is supported.
 
     <!-- end id8 -->
 

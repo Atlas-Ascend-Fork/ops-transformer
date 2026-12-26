@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         |  Supported   |
 | :----------------------------------------------------------- |:-------:|
+| <term>Ascend 960DT products</term>                             |    √    |
 | <term>Ascend 950DT products</term>                             |    √    |
 | <term>Atlas A3 products</term>       |    √    |
 | <term>Atlas A2 products</term> |    ×    |
@@ -263,7 +264,7 @@ English | [简体中文](./README.md)
   <tr>
    <td>comm_quant_mode</td>
    <td>Optional attribute</td>
-   <td><li>Communication quantization type. Value range: 0 or 2. 0 indicates that communication is not quantized, and 2 indicates int8 communication quantization.</li><li>Default value: 0.</li></td>
+   <td><li>Communication quantization type. Value range: 0, 2, 3, or 4. 0 indicates that communication is not quantized, 2 indicates int8 communication quantization, 3 indicates mxfp8 (e5m2) quantization, and 4 indicates mxfp8 (e4m3) quantization. For the value range supported by each product, see the description below.</li><li>Default value: 0.</li></td>
    <td>INT64</td>
    <td>ND</td>
   </tr>
@@ -361,6 +362,25 @@ English | [简体中文](./README.md)
         - `comm_quant_mode`: int8 quantization is supported.
         - `performance_info_optional`: Reserved parameter, not supported in the current version. Pass a null pointer.
         - `ccl_buffer_size`: Call the get_low_latency_ccl_buffer_size API (../common/torch_extension/moe_distribute_buffer.py).
+
+- <term>Ascend 960DT products</term>:
+    - Shape format description in the parameter description:
+        - `H`: Indicates the hidden size. Value range: [1024, 8192].
+        - `BS`: Indicates the batch sequence size, that is, the number of tokens finally output by the current card. Value range: [1, 1024].
+    - Parameter constraints:
+        - `ep_world_size`: Supported value range: [2, 1024].
+        - `moe_expert_num`: Value range: (0, 1024].
+        - `shared_expert_num`: Current value range: [0, 4].
+        - `comm_quant_mode`: Value range: 0, 2, 3, or 4 (0 indicates no quantization, 2 indicates int8 quantization, 3 indicates mxfp8 e5m2 quantization, and 4 indicates mxfp8 e4m3 quantization).
+        - `comm_alg`: Not supported. Pass an empty string.
+        - `expand_scales_optional`: Not supported. Pass a null pointer.
+    - `HCCL_BUFFSIZE`: Before invoking this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This variable indicates the memory size occupied by a single communicator, in MB; the default is 200 MB when not set. For <term>Ascend 960DT products</term>, the physical window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 bytes, the first 1 MB is the state area, and the data window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2. Tiling checks the following conditions (`maxBS` = `global_bs` / `ep_world_size`; when `global_bs` is 0, use `BS` \* `ep_world_size`):
+        - RSW protocol (tried first): `CombinePage` = `SelectRswBufferTier(2 * H)`, `DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`, where `SelectRswBufferTier(x)` returns the smallest of 16KB, 32KB, 64KB, 128KB, 256KB, 512KB, 1MB, and 2MB that satisfies `x + 128 <= page size`; let `halfWin` = data window / 2, and both conditions below must be satisfied:
+            - `halfWin >= 1024 ^ 2 + maxBS * (K + shared_expert_num) * CombinePage`;
+            - `ceil(maxBS / batch) * DispatchPage * ep_world_size * local_expert_num + DispatchPage - 1 <= halfWin - 1024 ^ 2 - maxBS * (K + shared_expert_num) * CombinePage`, where `batch = min(ubBatch, 1 + (DispatchPage - 128 - DispatchTokenBytes) / AlignUp(DispatchTokenBytes, 4KB))`, `DispatchTokenBytes` defaults to `Align32(2 * H) + 32` (when communication quantization/scales are enabled on the Dispatch side, use the actual token length on the Dispatch side), and `ubBatch` is the number of tokens that the UB capacity can hold.
+          If satisfied, tiling enables RSW; otherwise, it falls back to the 480-byte packed block layout below.
+        - Fallback layout: `2 * (maxBS * ep_world_size * local_expert_num * 480Align512(Align32(2 * H) + 32) + maxBS * (K + shared_expert_num) * 480Align512(2 * H)) <= 2 * HCCL_BUFFSIZE * 1024 ^ 2 - 1024 ^ 2`.
+        - Where `Align32(x) = ((x + 32 - 1) / 32) * 32`, `AlignUp(x, y) = ((x + y - 1) / y) * y`, and `480Align512(x) = ((x + 480 - 1) / 480) * 512`.
 
 ## Invocation Description
 

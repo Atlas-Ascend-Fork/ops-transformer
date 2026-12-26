@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                             |    √     |
 | <term>Ascend 950DT products</term>                             |    √     |
 | <term>Atlas A3 products</term>       |    √     |
 | <term>Atlas A2 products</term> |    √     |
@@ -265,7 +266,7 @@ English | [简体中文](./README.md)
   <tr>
    <td>commQuantMode</td>
    <td>Optional attribute</td>
-   <td><li>Communication quantization type. Value range: 0 or 2. 0 indicates that quantization is not performed during communication, and 2 indicates int8 quantization during communication.</li><li>Default value: 0.</li></td>
+   <td><li>Communication quantization type. Value range: 0, 2, 3, or 4. 0 indicates that quantization is not performed during communication, 2 indicates int8 quantization during communication, 3 indicates mxfp8 (e5m2) quantization, and 4 indicates mxfp8 (e4m3) quantization. For the value range supported by each product, see the description below.</li><li>Default value: 0.</li></td>
    <td>INT64</td>
    <td>ND</td>
   </tr>
@@ -334,6 +335,13 @@ English | [简体中文](./README.md)
     * Only the default empty `commAlg` (ordinary MTE path) is supported for this operator. For the `hierarchy` (RoCE) path, use the CombineV3 series Context entry or the ACLNN API. When the paired Dispatch is configured with "fullmesh_v1"/"fullmesh_v2", this operator still uses the default empty `commAlg` (for the pairing convention in the 950 K > 16 scenario, see the parameter consistency constraints below).
     * Only the EP domain is supported, and there is no TP domain. The `groupTp`, `tpWorldSize`, and `tpRankId` attributes are not supported, and the `tpSendCountsOptional` input is a reserved parameter, so pass a null pointer.
 
+- <term>Ascend 960DT products</term>:
+    * You can choose whether to enable the expertScales expert weight function. When a valid tensor with the shape of (BS, K) is passed for `expertScales`, the function is enabled and weighting is performed. When an empty tensor is passed, the function is disabled and the expert outputs are summed directly.
+    * `expandScalesOptional` is not supported.
+    * For this operator, only the default empty `commAlg` (ordinary MTE path) is supported, and only UB Memory communication is supported.
+    * Only the EP domain is supported, and there is no TP domain. The `groupTp`, `tpWorldSize`, and `tpRankId` attributes are not supported, and the `tpSendCountsOptional` input is a reserved parameter, so pass a null pointer.
+    * The value range of `BS` is [1, 1024], the value range of `epWorldSize` is [2, 1024], the value range of `moeExpertNum` is (0, 1024], and the value range of `K` is 0 < `K` ≤ 16.
+
 ## Constraints
 
 - `MoeDistributeDispatchV2` and the `CombineV2` series operators must be used together. For details, see the calling example.
@@ -375,6 +383,7 @@ English | [简体中文](./README.md)
         - `globalBs`: If `BS` differs across ranks, pass the same non-zero capacity, `globalBs = epWorldSize * maxBS`, to both Dispatch and Combine on all ranks. `maxBS` must be at least the largest `BS` across all ranks and must not exceed 512.
         - Insufficient CCL window capacity: If the log contains `ROCE ccl_buffer_size` or `ROCE bank=`, check the capacity of the intra-domain window and the inter-domain partition shared by Dispatch and Combine against the logged requirements. Set `HCCL_BUFFSIZE` in MiB before creating the EP communication domain so that the window meets the requirements of both Dispatch and Combine.
         - Insufficient UB or AIV cores: If the log contains `ROCE UB=`, check the logged on-chip buffer requirements for Scatter, Gather, Sender, and final reduction. If it contains `ROCE requires Scatter and Gather cores`, check the configured AIV core limit and leave enough cores for roles other than inter-domain sending. Increasing `HCCL_BUFFSIZE` does not increase on-chip UB capacity or the number of AIV cores.
+    - <term>Ascend 960DT products</term>: Only UB Memory communication is supported.
 
 - <term>Atlas A2 products</term>:
     - `commAlg`: The current version supports four input values: nullptr, "", "fullmesh", and "hierarchy". If "hierarchy" is configured, it is recommended to use a driver of version 25.0.RC1.1 or later.
@@ -429,7 +438,7 @@ English | [简体中文](./README.md)
         - Currently, only 0 can be passed for `expertShardType`, indicating that shared expert devices are placed before MoE expert devices.
         - The value range of `sharedExpertNum` is [0, 4].
         - The value range of `sharedExpertRankNum` is [0, epWorldSize). When the value is 0, sharedExpertNum must be 0 or 1. When the value is not 0, sharedExpertRankNum % sharedExpertNum = 0 must be satisfied.
-        - The value range of `commQuantMode` is 0 or 2 (0 indicates no quantization, and 2 indicates int8 quantization).
+        - The value range of `commQuantMode` is 0, 2, 3, or 4 (0 indicates no quantization, 2 indicates int8 quantization, 3 indicates mxfp8 e5m2 quantization, and 4 indicates mxfp8 e4m3 quantization).
         - `performanceInfoOptional`: Reserved parameter. Not supported in the current version. Pass a null pointer.
     - `HCCL_BUFFSIZE`: Before calling this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB. If it is not configured, the default value is 200MB. Each communicator actually occupies a group of 2 * `HCCL_BUFFSIZE` memory, in which the first 1MB is the state zone and the data window must also reserve an `epWorldSize` * 1KB rank offset area. The value must be >= 2 and satisfy:
         - When `commAlg` on the paired Dispatch side is "fullmesh_v1" or "" (this operator uses the default empty `commAlg`): 2 * `HCCL_BUFFSIZE` >= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * Align512(Align32(2 * `H`) + 44) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`)) + `epWorldSize` * 1KB + 1MB.
@@ -437,6 +446,29 @@ English | [简体中文](./README.md)
         - When `commAlg` on the Dispatch side is an empty string "", the template is automatically selected based on the window capacity: if the window satisfies the fullmesh_v2 formula, fullmesh_v2 is automatically used; otherwise, validation is performed based on the fullmesh_v1 formula. That is, the fullmesh_v1 formula is the minimum capacity requirement when fallback is allowed.
         - Where `480Align512(x) = ((x + 480 - 1) / 480) * 512`, `Align512(x) = ((x + 512 - 1) / 512) * 512`, and `Align32(x) = ((x + 32 - 1) / 32) * 32`.
         - For <term>Ascend 950DT products</term>, when `quantMode` on the dispatch side is 0 (non-quantization) and `scalesOptional` is not empty, the length of each token in the formula is `max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`, and the result is aligned to 512B for fullmesh_v1 or 480B for fullmesh_v2.
+
+- <term>Ascend 960DT products</term>:
+    - Shape format description in Parameter Description:
+        - `H`: Indicates the hidden size. The value range is [1024, 8192].
+        - `BS`: Indicates the batch sequence size, that is, the number of tokens finally output by the current device. The value range is [1, 1024].
+    - Parameter constraints:
+        - `epWorldSize`: Supported value range: [2, 1024].
+        - `moeExpertNum`: Value range: (0, 1024].
+        - `commAlg`: Only the default empty value (ordinary MTE path) is supported.
+        - `groupTp` is not supported in the current version. Pass an empty string.
+        - `tpWorldSize` is not supported in the current version. Pass 0.
+        - `tpRankId` is not supported in the current version. Pass 0.
+        - Currently, only 0 can be passed for `expertShardType`, indicating that shared expert devices are placed before MoE expert devices.
+        - The value range of `sharedExpertNum` is [0, 4].
+        - The value range of `sharedExpertRankNum` is [0, epWorldSize). When the value is 0, sharedExpertNum must be 0 or 1. When the value is not 0, sharedExpertRankNum % sharedExpertNum = 0 must be satisfied.
+        - The value range of `commQuantMode` is 0, 2, 3, or 4 (0 indicates no quantization, 2 indicates int8 quantization, 3 indicates mxfp8 e5m2 quantization, and 4 indicates mxfp8 e4m3 quantization).
+    - `HCCL_BUFFSIZE`: before invoking this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This variable indicates the memory size occupied by a single communicator, in MB; the default is 200 MB when not set. For <term>Ascend 960DT products</term>, the physical window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 bytes, the first 1 MB is the state area, and the data window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2. Tiling checks the following conditions (`maxBS` = `globalBS` / `epWorldSize`; when `globalBS` is 0, use `BS` * `epWorldSize`):
+        - RSW protocol (tried first): `CombinePage` = `SelectRswBufferTier(2 * H)`, `DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`, where `SelectRswBufferTier(x)` returns the smallest of 16KB, 32KB, 64KB, 128KB, 256KB, 512KB, 1MB, and 2MB that satisfies `x + 128 <= page size`; let `halfWin` = data window / 2, and both conditions below must be satisfied:
+            - `halfWin >= 1024 ^ 2 + maxBS * (K + sharedExpertNum) * CombinePage`;
+            - `ceil(maxBS / batch) * DispatchPage * epWorldSize * localExpertNum + DispatchPage - 1 <= halfWin - 1024 ^ 2 - maxBS * (K + sharedExpertNum) * CombinePage`, where `batch = min(ubBatch, 1 + (DispatchPage - 128 - DispatchTokenBytes) / AlignUp(DispatchTokenBytes, 4KB))`, `DispatchTokenBytes` defaults to `Align32(2 * H) + 32` (when communication quantization/scales are enabled on the Dispatch side, use the actual token length on the Dispatch side), and `ubBatch` is the number of tokens that the UB capacity can hold.
+          If satisfied, tiling enables RSW; otherwise, it falls back to the 480-byte packed block layout below.
+        - Fallback layout: `2 * (maxBS * epWorldSize * localExpertNum * 480Align512(Align32(2 * H) + 32) + maxBS * (K + sharedExpertNum) * 480Align512(2 * H)) <= 2 * HCCL_BUFFSIZE * 1024 ^ 2 - 1024 ^ 2`.
+        - Where `Align32(x) = ((x + 32 - 1) / 32) * 32`, `AlignUp(x, y) = ((x + y - 1) / y) * y`, and `480Align512(x) = ((x + 480 - 1) / 480) * 512`.
 
 ## Calling Instructions
 
