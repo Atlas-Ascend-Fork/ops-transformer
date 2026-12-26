@@ -72,6 +72,18 @@ constexpr uint32_t DTYPE_SIZE_HALF = 2;
 constexpr uint32_t SPLIT_BLOCK_DATA_SIZE = 480U;
 constexpr uint32_t SPLIT_BLOCK_FLAG_COUNT = 8U;
 constexpr uint32_t MAX_RECV_AIV_NUM = 32U;
+// 发送扫描向量/掩码份数, 与 kernel 侧同名常量保持一致
+constexpr uint32_t COMBINE_SCAN_VEC_NUM = 3U;  // tokenId / 索引 / 命中索引
+constexpr uint32_t COMBINE_SCAN_MASK_NUM = 2U; // GE / LT 区间掩码
+// A6 发送扫描向量化扫描区的最小 UB: COMBINE_SCAN_VEC_NUM 份向量(按 64 元素对齐, int32)
+// + COMBINE_SCAN_MASK_NUM 份掩码(按 32B 对齐) = 832B。与
+// op_kernel/arch92/moe_distribute_combine_v2_a6_mte.h 中 CombineScanUbBytes(1) 为同一公式,
+// 改动时两处同步。
+constexpr uint32_t COMBINE_SCAN_UB_MIN_BYTES =
+    COMBINE_SCAN_VEC_NUM * 64U * static_cast<uint32_t>(sizeof(int32_t)) + COMBINE_SCAN_MASK_NUM * 32U;
+// A6 发送扫描向量化仅在 batch 数 >= 该值时启用(与 kernel COMBINE_SCAN_MIN_BATCH_NUM 一致);
+// 小 batch 内核回退原标量扫描, 不预留扫描区。
+constexpr uint32_t COMBINE_SCAN_MIN_BATCH_NUM = 16U;
 constexpr uint8_t BUFFER_SINGLE = 1;
 constexpr uint8_t BUFFER_NUM = 2;
 
@@ -2605,6 +2617,20 @@ static uint64_t GetCommBufferSize(const gert::TilingContext* context,
     uint64_t commBufferSize = static_cast<uint64_t>(scaleNumAlignSize) + clearFlagBufSize;
     dispatchBufferSize =
         GetDispatchBufferSize(tilingData, moeQueueBytes, quantResultDataBytes, packedDataBytes, quantBufferSize);
+    NpuArch npuArch = mc2tiling::GetNpuArch(context);
+    if (npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {
+        // A6 发送扫描向量化(仅 arch92 kernel 使用): 仅 batch 数 >= COMBINE_SCAN_MIN_BATCH_NUM 时
+        // 内核才预留扫描区; 小 batch 回退原标量扫描。batch 口径与 kernel SplitCoreCal 一致
+        const uint32_t scanMaxBs =
+            tilingData->moeDistributeCombineV2Info.globalBs / tilingData->moeDistributeCombineV2Info.epWorldSize;
+        uint32_t scanRecvAivNum =
+            std::min(scanMaxBs, std::min(32U, tilingData->moeDistributeCombineV2Info.aivNum / 2U));
+        scanRecvAivNum = scanRecvAivNum == 0U ? 1U : scanRecvAivNum;
+        const uint32_t scanBatchTokenNum = (scanMaxBs + scanRecvAivNum - 1U) / scanRecvAivNum;
+        if (scanBatchTokenNum >= COMBINE_SCAN_MIN_BATCH_NUM) {
+            dispatchBufferSize += COMBINE_SCAN_UB_MIN_BYTES;
+        }
+    }
     moeQueueBytes = std::max(moeQueueBytes, (hExpandXTypeSize + 127U) / 128U * 128U);
     // 只扩接收队列，不改变发送侧预算；rsw计数检查使用独立临时区。
     fullFlagQueueBytes = moeQueueBytes;

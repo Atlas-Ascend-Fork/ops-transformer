@@ -46,6 +46,35 @@ constexpr uint32_t SPLIT_BLOCK_FLAG_SIZE = 32U;
 constexpr uint32_t SPLIT_BLOCK_FLAG_COUNT = SPLIT_BLOCK_FLAG_SIZE / sizeof(float);
 constexpr uint32_t SEND_GROUP_RANK_NUM = 4U;
 constexpr uint32_t MAX_INDEX_COPY_BLOCK_COUNT = 16U;
+// 发送扫描向量化仅在 batch 数不少于该值时启用; 小 batch 回退原标量扫描(与 host tiling 同阈值)
+constexpr uint32_t COMBINE_SCAN_MIN_BATCH_NUM = 16U;
+// 发送扫描向量/掩码份数, 分别对应 3 个向量 buffer 和 GE/LT 两份 1-bit 掩码
+constexpr uint32_t COMBINE_SCAN_VEC_NUM = 3U;  // tokenId / 索引 / 命中索引
+constexpr uint32_t COMBINE_SCAN_MASK_NUM = 2U; // GE / LT 区间掩码
+// 发送扫描向量化 UB: COMBINE_SCAN_VEC_NUM 份向量(tokenId/索引/命中索引, 按 64 元素对齐, int32)
+// + COMBINE_SCAN_MASK_NUM 份掩码(按 32B 对齐); 与 host 侧 tiling.cpp 的 COMBINE_SCAN_UB_MIN_BYTES
+// 同一公式(最小 1 条记录 = 832B)。
+constexpr uint32_t COMBINE_SCAN_ALIGN_TOKENS = 64U;
+
+__aicore__ constexpr inline uint32_t CombineScanVecUbBytes(uint32_t tokenNum)
+{
+    const uint32_t groups = (tokenNum + COMBINE_SCAN_ALIGN_TOKENS - 1U) / COMBINE_SCAN_ALIGN_TOKENS;
+    return groups * COMBINE_SCAN_ALIGN_TOKENS * static_cast<uint32_t>(sizeof(int32_t));
+}
+
+__aicore__ constexpr inline uint32_t CombineScanMaskUbBytes(uint32_t tokenNum)
+{
+    const uint32_t groups = (tokenNum + COMBINE_SCAN_ALIGN_TOKENS - 1U) / COMBINE_SCAN_ALIGN_TOKENS;
+    const uint32_t rawBytes = groups * 8U; // 单份掩码: 每个元素 1 bit, 64 元素 = 8B
+    return (rawBytes + 31U) / 32U * 32U;
+}
+
+__aicore__ constexpr inline uint32_t CombineScanUbBytes(uint32_t tokenNum)
+{
+    return COMBINE_SCAN_VEC_NUM * CombineScanVecUbBytes(tokenNum) +
+           COMBINE_SCAN_MASK_NUM * CombineScanMaskUbBytes(tokenNum);
+}
+
 // rsw_buffer: 每个slot(一个bs的专家结果)单独分配一个rsw_buffer, 尾部特殊区头8B为实时字节数计数
 constexpr uint32_t SLOT_TRAILER_SIZE = 128U;  // rsw_buffer尾部特殊区大小
 constexpr uint32_t SLOT_COUNT_BLK_SIZE = 32U; // count按32B块读写(头8B有效, 保DMA对齐)
@@ -116,9 +145,20 @@ private:
     __aicore__ inline uint32_t ExpertAlltoAllDispatchBatchCopyAdd(uint32_t tokenOffset, uint32_t currentTokenNum,
                                                                   uint32_t batchId, uint32_t sendRoundNum,
                                                                   uint32_t targetGroup);
+    __aicore__ inline uint32_t ExpertAlltoAllDispatchBatchFilter(uint32_t currentTokenNum, uint32_t batchId);
+    __aicore__ inline uint32_t ExpertAlltoAllDispatchBatchSendSelected(uint32_t tokenOffset, uint32_t selectedCount,
+                                                                       uint32_t sendRoundNum, uint32_t targetGroup,
+                                                                       uint32_t localSendPart,
+                                                                       uint32_t& localSendIndex);
+    __aicore__ inline uint32_t ExpertAlltoAllDispatchSendRecord(LocalTensor<ExpandIdxType>& expandIdxLocal,
+                                                                uint32_t tokenOffset, uint32_t localIdx,
+                                                                uint32_t tokenId, uint32_t sendRoundNum,
+                                                                uint32_t targetGroup, uint32_t localSendPart,
+                                                                uint32_t& localSendIndex);
     __aicore__ inline void ExpertAlltoAllDispatchGroupCopyAdd(uint32_t batchTokenNum, uint32_t sendRoundNum);
     __aicore__ inline uint32_t GetDispatchTokenIndex(uint32_t localIndex);
     __aicore__ inline void CopyDispatchIndices(uint32_t tokenOffset, uint32_t tokenCount);
+    __aicore__ inline void PrepareDispatchScan(uint32_t currentTokenNum);
     __aicore__ inline void ExpertAlltoAllDispatchCopyAdd();
     __aicore__ inline void ProcessConstantExpert(uint32_t tokenIndex, uint32_t const_expert_idx, float scaleVal);
     __aicore__ inline void AddConstantExpert(uint32_t tokenIndex, uint32_t const_expert_idx, float scaleVal,
@@ -259,6 +299,7 @@ private:
     uint32_t sendCntNum_{0};
     uint32_t dispatchTokenCount_{0};
     uint32_t maxTokenNumInUB_{0};
+    bool useVecScan_{false}; // batch < COMBINE_SCAN_MIN_BATCH_NUM 时回退原标量扫描, 不预留扫描区
     uint32_t ubSize_{0};
     uint32_t dataState_{0};
     uint64_t activeMaskBsCnt_{0};
@@ -314,6 +355,10 @@ private:
     TBuf<> sumFloatBuf_;
     TBuf<> mulBuf_;
     TBuf<> indexCountsBuf_;
+    TBuf<> tokenIdVecBuf_;
+    TBuf<> indexVecBuf_;
+    TBuf<> selectedIdxBuf_;
+    TBuf<> dispatchMaskBuf_;
     TBuf<> winTpSendCountFloatBuf_;
     TBuf<> tokenBuf_;
     TBuf<> gammaBuf_;
@@ -644,6 +689,9 @@ __aicore__ inline void MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::Init(
         selfSendCnt_ = epSendCountGM_(moeSendNum_ - 1);
     }
     SplitCoreCal();
+    // batch < COMBINE_SCAN_MIN_BATCH_NUM 时回退原标量扫描, 不预留扫描区(与 host tiling 口径一致)
+    const uint32_t maxBsPerRank = globalBS_ / epWorldSizeOriginal_;
+    useVecScan_ = Ceil(maxBsPerRank, recvAivNum_) >= COMBINE_SCAN_MIN_BATCH_NUM;
     flagRcvCount_ = axisK_ + sharedExpertNum_;
 }
 
@@ -788,12 +836,42 @@ __aicore__ inline void MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::Dispat
         indexRecordStride_ = UB_ALIGN / sizeof(ExpandIdxType);
     }
     uint32_t tokenBufSize = indexRecordStride_ * sizeof(ExpandIdxType);
-    maxTokenNumInUB_ = MIN(sendCntNum_, static_cast<uint32_t>(remainUbSize / tokenBufSize));
-    if (maxTokenNumInUB_ == 0U) {
-        maxTokenNumInUB_ = 1U;
+    if (useVecScan_) {
+        // 发送扫描向量化需要 3 份向量 + 2 份掩码: 用与 host 相同的公式精确求 remainUbSize 能容纳的
+        // 最大每片 token 数; host tiling 已按最小 1 条记录计入扫描区(COMBINE_SCAN_UB_MIN_BYTES),
+        // 因此 sendCntNum_ > 0 时 remainUbSize >= 864B、lo >= 1, 扫描 buffer 一定能分配, 无需回退
+        uint32_t lo = 0U;
+        uint32_t hi = MIN(sendCntNum_, static_cast<uint32_t>(remainUbSize / tokenBufSize));
+        while (lo < hi) {
+            const uint32_t mid = lo + (hi - lo + 1U) / 2U;
+            const uint64_t indexCountsBytes =
+                (static_cast<uint64_t>(mid) * tokenBufSize + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
+            if (indexCountsBytes + CombineScanUbBytes(mid) <= remainUbSize) {
+                lo = mid;
+            } else {
+                hi = mid - 1U;
+            }
+        }
+        // sendCntNum_ == 0 的空闲发送核 lo == 0, 仍按 1 条切片(不会再进入扫描/发送)
+        maxTokenNumInUB_ = lo > 0U ? lo : 1U;
+    } else {
+        // 小 batch 回退原标量扫描: 不占用扫描区, 每片 token 数与原实现一致
+        maxTokenNumInUB_ = MIN(sendCntNum_, static_cast<uint32_t>(remainUbSize / tokenBufSize));
+        if (maxTokenNumInUB_ == 0U) {
+            maxTokenNumInUB_ = 1U;
+        }
     }
     uint32_t indexCountsBufSize = Ceil(maxTokenNumInUB_ * tokenBufSize, UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(indexCountsBuf_, indexCountsBufSize);
+    if (useVecScan_) {
+        uint32_t scanVecSize = CombineScanVecUbBytes(maxTokenNumInUB_);
+        uint32_t maskSize = CombineScanMaskUbBytes(maxTokenNumInUB_);
+        tpipe_->InitBuffer(tokenIdVecBuf_, scanVecSize);
+        tpipe_->InitBuffer(indexVecBuf_, scanVecSize);
+        tpipe_->InitBuffer(selectedIdxBuf_, scanVecSize);
+        // GE / LT 两份 1-bit 区间掩码
+        tpipe_->InitBuffer(dispatchMaskBuf_, COMBINE_SCAN_MASK_NUM * maskSize);
+    }
 
     tpipe_->InitBuffer(calEndBuf_, UB_ALIGN);
     uint64_t endUbAddr = calEndBuf_.Get<uint8_t>().GetPhyAddr();
@@ -1076,50 +1154,154 @@ __aicore__ inline void MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::CopyDi
 }
 
 template <A6MteCombineTypeClass>
+__aicore__ inline void MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::PrepareDispatchScan(uint32_t currentTokenNum)
+{
+    LocalTensor<ExpandIdxType> expandIdxLocal = indexCountsBuf_.Get<ExpandIdxType>();
+    LocalTensor<ExpandIdxType> tokenIdVec = tokenIdVecBuf_.Get<ExpandIdxType>();
+    LocalTensor<ExpandIdxType> indexVec = indexVecBuf_.Get<ExpandIdxType>();
+    // 每个 token 片只抽一次 tokenId 列 + 生成索引向量; 之后各 (batch, phase) 复用
+    for (uint32_t i = 0U; i < currentTokenNum; i++) {
+        tokenIdVec.SetValue(i, expandIdxLocal.GetValue(i * indexRecordStride_ + 1U));
+    }
+    CreateVecIndex(indexVec, static_cast<ExpandIdxType>(0), currentTokenNum);
+    PipeBarrier<PIPE_V>();
+    SyncFunc<AscendC::HardEvent::S_V>();
+}
+
+template <A6MteCombineTypeClass>
 __aicore__ inline uint32_t MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::ExpertAlltoAllDispatchBatchCopyAdd(
     uint32_t tokenOffset, uint32_t currentTokenNum, uint32_t batchId, uint32_t sendRoundNum, uint32_t targetGroup)
 {
+    if (currentTokenNum == 0U) {
+        return 0U;
+    }
     LocalTensor<ExpandIdxType> expandIdxLocal = indexCountsBuf_.Get<ExpandIdxType>();
     uint32_t batchBegin = batchId * recvAivNum_;
     uint32_t batchEnd = batchBegin + recvAivNum_;
     uint32_t batchSendCount = 0U;
+    if (!useVecScan_) {
+        // 小 batch 回退原标量扫描: 按全集伪随机置换遍历, 逐条判断 batch/目标组
+        uint32_t permStride = 1U;
+        if (likely(currentTokenNum > 2U)) {
+            permStride = currentTokenNum / 2U + 1U;
+            if (((currentTokenNum & 1U) == 0U) && ((permStride & 1U) == 0U)) {
+                permStride++;
+            }
+        }
+        uint32_t localIdx = ((epRankId_ * currentTokenNum) / epWorldSize_) % currentTokenNum;
+        for (uint32_t loop = 0U; loop < currentTokenNum; loop++) {
+            uint32_t baseOffset = localIdx * indexRecordStride_;
+            uint32_t tokenId = static_cast<uint32_t>(expandIdxLocal.GetValue(baseOffset + 1U));
+            if ((tokenId >= batchBegin) && (tokenId < batchEnd)) {
+                batchSendCount +=
+                    ExpertAlltoAllDispatchSendRecord(expandIdxLocal, tokenOffset, localIdx, tokenId, sendRoundNum,
+                                                     targetGroup, localSendPart_, localSendIndex_);
+            }
+            localIdx += permStride;
+            if (localIdx >= currentTokenNum) {
+                localIdx -= currentTokenNum;
+            }
+        }
+        return batchSendCount;
+    }
+    // 向量路径: 过滤与发送分离; GroupCopyAdd 仍按 phase 调用本函数, 通用路径在 phase 外复用过滤结果
+    const uint32_t selectedCount = ExpertAlltoAllDispatchBatchFilter(currentTokenNum, batchId);
+    if (selectedCount == 0U) {
+        return 0U;
+    }
+    return ExpertAlltoAllDispatchBatchSendSelected(tokenOffset, selectedCount, sendRoundNum, targetGroup,
+                                                   localSendPart_, localSendIndex_);
+}
+
+template <A6MteCombineTypeClass>
+__aicore__ inline uint32_t MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::ExpertAlltoAllDispatchBatchFilter(
+    uint32_t currentTokenNum, uint32_t batchId)
+{
+    if (currentTokenNum == 0U) {
+        return 0U;
+    }
+    LocalTensor<ExpandIdxType> tokenIdVec = tokenIdVecBuf_.Get<ExpandIdxType>();
+    LocalTensor<ExpandIdxType> indexVec = indexVecBuf_.Get<ExpandIdxType>();
+    LocalTensor<ExpandIdxType> selectedIdx = selectedIdxBuf_.Get<ExpandIdxType>();
+    LocalTensor<uint8_t> maskU8 = dispatchMaskBuf_.Get<uint8_t>();
+    LocalTensor<uint32_t> maskU32 = dispatchMaskBuf_.Get<uint32_t>();
+    const uint32_t batchBegin = batchId * recvAivNum_;
+    const uint32_t batchEnd = batchBegin + recvAivNum_;
+    // 区间过滤只依赖 batch 的 tokenId 区间和当前片, 与 phase 无关; 通用路径在 phase 循环外复用结果
+    const uint32_t compareCount = Ceil(currentTokenNum, 64U) * 64U;
+    const uint32_t maskU32Cnt = compareCount / 32U;
+    const uint32_t maskOffset = Ceil(maskU32Cnt * sizeof(uint32_t), 32U) * 32U;
+    CompareScalar(maskU8, tokenIdVec, static_cast<ExpandIdxType>(batchBegin), AscendC::CMPMODE::GE, compareCount);
+    CompareScalar(maskU8[maskOffset], tokenIdVec, static_cast<ExpandIdxType>(batchEnd), AscendC::CMPMODE::LT,
+                  compareCount);
+    // 两次比较都写 mask 后再做 And; 需要显式 PIPE_V 屏障(本算子关闭了 cce-auto-sync)
+    PipeBarrier<PIPE_V>();
+    And(maskU32, maskU32, maskU32[maskOffset / sizeof(uint32_t)], maskU32Cnt);
+    // And 的结果写完后再压紧, 保证 GatherMask 读到完整区间掩码
+    PipeBarrier<PIPE_V>();
+    uint64_t rsvdCnt = 0U;
+    GatherMask(selectedIdx, indexVec, maskU32, true, currentTokenNum, {1, 1, 0, 0}, rsvdCnt);
+    SyncFunc<AscendC::HardEvent::V_S>();
+    return rsvdCnt > currentTokenNum ? currentTokenNum : static_cast<uint32_t>(rsvdCnt);
+}
+
+template <A6MteCombineTypeClass>
+__aicore__ inline uint32_t MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::ExpertAlltoAllDispatchSendRecord(
+    LocalTensor<ExpandIdxType>& expandIdxLocal, uint32_t tokenOffset, uint32_t localIdx, uint32_t tokenId,
+    uint32_t sendRoundNum, uint32_t targetGroup, uint32_t localSendPart, uint32_t& localSendIndex)
+{
+    uint32_t baseOffset = localIdx * indexRecordStride_;
+    uint32_t rankIdExpandIdx = static_cast<uint32_t>(expandIdxLocal.GetValue(baseOffset));
+    uint32_t toRankId = rankIdExpandIdx;
+    if (isScalingDownFlag_) {
+        toRankId = elasticInfoTensor_.GetValue(ELASTIC_INFO_OFFSET + epWorldSizeOriginal_ + rankIdExpandIdx);
+    }
+    uint32_t topkId = static_cast<uint32_t>(expandIdxLocal.GetValue(baseOffset + 2U));
+    uint32_t tkIndex = GetDispatchTokenIndex(tokenOffset + localIdx);
+    const uint32_t destinationGroup = toRankId / SEND_GROUP_RANK_NUM;
+    if ((sendRoundNum == 1U) || (destinationGroup == targetGroup)) {
+        const bool isLocalGroup = destinationGroup == epRankIdOriginal_ / SEND_GROUP_RANK_NUM;
+        bool sendRoute = true;
+        if (isLocalGroup && localSendParts_ > 1U) {
+            // 本组路由按序号取模，只发送当前分片
+            sendRoute = localSendIndex++ % localSendParts_ == localSendPart;
+        }
+        if (sendRoute) {
+            ExpertAlltoAllDispatchInnerCopyAdd(toRankId, tokenId, topkId, tkIndex);
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
+template <A6MteCombineTypeClass>
+__aicore__ inline uint32_t MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::ExpertAlltoAllDispatchBatchSendSelected(
+    uint32_t tokenOffset, uint32_t selectedCount, uint32_t sendRoundNum, uint32_t targetGroup, uint32_t localSendPart,
+    uint32_t& localSendIndex)
+{
+    if (selectedCount == 0U) {
+        return 0U;
+    }
+    LocalTensor<ExpandIdxType> expandIdxLocal = indexCountsBuf_.Get<ExpandIdxType>();
+    LocalTensor<ExpandIdxType> selectedIdx = selectedIdxBuf_.Get<ExpandIdxType>();
+    // 命中记录仍按伪随机置换遍历, 保持各 rank 发送/到达时间分散
     uint32_t permStride = 1U;
-    if (likely(currentTokenNum > 2U)) {
-        permStride = currentTokenNum / 2U + 1U;
-        if (((currentTokenNum & 1U) == 0U) && ((permStride & 1U) == 0U)) {
+    if (selectedCount > 2U) {
+        permStride = selectedCount / 2U + 1U;
+        if (((selectedCount & 1U) == 0U) && ((permStride & 1U) == 0U)) {
             permStride++;
         }
     }
-    uint32_t localIdx = ((epRankId_ * currentTokenNum) / epWorldSize_) % currentTokenNum;
-    for (uint32_t loop = 0U; loop < currentTokenNum; loop++) {
-        uint32_t baseOffset = localIdx * indexRecordStride_;
-        uint32_t tokenId = static_cast<uint32_t>(expandIdxLocal(baseOffset + 1U));
-        if ((tokenId >= batchBegin) && (tokenId < batchEnd)) {
-            uint32_t rankIdExpandIdx = static_cast<uint32_t>(expandIdxLocal(baseOffset));
-            uint32_t toRankId = rankIdExpandIdx;
-            if (isScalingDownFlag_) {
-                toRankId = elasticInfoTensor_.GetValue(ELASTIC_INFO_OFFSET + epWorldSizeOriginal_ + rankIdExpandIdx);
-            }
-            uint32_t topkId = static_cast<uint32_t>(expandIdxLocal(baseOffset + 2U));
-            uint32_t tkIndex = GetDispatchTokenIndex(tokenOffset + localIdx);
-            const uint32_t destinationGroup = toRankId / SEND_GROUP_RANK_NUM;
-            // 跳过其他组时仍需更新 localIdx
-            if ((sendRoundNum == 1U) || (destinationGroup == targetGroup)) {
-                const bool isLocalGroup = destinationGroup == epRankIdOriginal_ / SEND_GROUP_RANK_NUM;
-                bool sendRoute = true;
-                if (isLocalGroup && localSendParts_ > 1U) {
-                    // 本组路由按序号取模，只发送当前分片
-                    sendRoute = localSendIndex_++ % localSendParts_ == localSendPart_;
-                }
-                if (sendRoute) {
-                    ExpertAlltoAllDispatchInnerCopyAdd(toRankId, tokenId, topkId, tkIndex);
-                    batchSendCount++;
-                }
-            }
-        }
-        localIdx += permStride;
-        if (localIdx >= currentTokenNum) {
-            localIdx -= currentTokenNum;
+    uint32_t pos = ((epRankId_ * selectedCount) / epWorldSize_) % selectedCount;
+    uint32_t batchSendCount = 0U;
+    for (uint32_t loop = 0U; loop < selectedCount; loop++) {
+        uint32_t localIdx = static_cast<uint32_t>(selectedIdx.GetValue(pos));
+        uint32_t tokenId = static_cast<uint32_t>(expandIdxLocal.GetValue(localIdx * indexRecordStride_ + 1U));
+        batchSendCount += ExpertAlltoAllDispatchSendRecord(expandIdxLocal, tokenOffset, localIdx, tokenId, sendRoundNum,
+                                                           targetGroup, localSendPart, localSendIndex);
+        pos += permStride;
+        if (pos >= selectedCount) {
+            pos -= selectedCount;
         }
     }
     return batchSendCount;
@@ -1157,6 +1339,9 @@ __aicore__ inline void MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::Expert
     if (tokenLoopNum == 1U) {
         CopyDispatchIndices(0U, sendCntNum_);
         SyncFunc<AscendC::HardEvent::MTE2_S>();
+        if (useVecScan_) {
+            PrepareDispatchScan(sendCntNum_);
+        }
     }
 
     uint32_t maxBs = globalBS_ / epWorldSizeOriginal_;
@@ -1190,15 +1375,34 @@ __aicore__ inline void MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::Expert
                 SyncFunc<AscendC::HardEvent::S_MTE2>();
                 CopyDispatchIndices(tokenOffset, currentTokenNum);
                 SyncFunc<AscendC::HardEvent::MTE2_S>();
+                if (useVecScan_) {
+                    PrepareDispatchScan(currentTokenNum);
+                }
             }
-            for (uint32_t roundId = 0U; roundId < sendPhaseNum; ++roundId) {
-                localSendPart_ = roundId / 2U;
-                localSendIndex_ = 0U;
-                // 分片路径保持原顺序，仅在三组以上时插入本组数据
-                const uint32_t groupOffset = splitLocalGroup ? GetSendGroupOffset(roundId, sendRoundNum) : roundId;
-                const uint32_t targetGroup = GetSendTargetGroup(sourceGroup, groupOffset, sendRoundNum);
-                batchSendCount += ExpertAlltoAllDispatchBatchCopyAdd(tokenOffset, currentTokenNum, batchId,
-                                                                     sendRoundNum, targetGroup);
+            if (useVecScan_) {
+                // 过滤只依赖 batch 的 tokenId 区间和当前片, 提到 phase 循环外复用
+                const uint32_t selectedCount = ExpertAlltoAllDispatchBatchFilter(currentTokenNum, batchId);
+                if (selectedCount == 0U) {
+                    continue;
+                }
+                for (uint32_t roundId = 0U; roundId < sendPhaseNum; ++roundId) {
+                    localSendPart_ = roundId / 2U;
+                    localSendIndex_ = 0U;
+                    const uint32_t groupOffset = splitLocalGroup ? GetSendGroupOffset(roundId, sendRoundNum) : roundId;
+                    const uint32_t targetGroup = GetSendTargetGroup(sourceGroup, groupOffset, sendRoundNum);
+                    batchSendCount += ExpertAlltoAllDispatchBatchSendSelected(
+                        tokenOffset, selectedCount, sendRoundNum, targetGroup, localSendPart_, localSendIndex_);
+                }
+            } else {
+                for (uint32_t roundId = 0U; roundId < sendPhaseNum; ++roundId) {
+                    localSendPart_ = roundId / 2U;
+                    localSendIndex_ = 0U;
+                    // 分片路径保持原顺序，仅在三组以上时插入本组数据
+                    const uint32_t groupOffset = splitLocalGroup ? GetSendGroupOffset(roundId, sendRoundNum) : roundId;
+                    const uint32_t targetGroup = GetSendTargetGroup(sourceGroup, groupOffset, sendRoundNum);
+                    batchSendCount += ExpertAlltoAllDispatchBatchCopyAdd(tokenOffset, currentTokenNum, batchId,
+                                                                         sendRoundNum, targetGroup);
+                }
             }
         }
     }
