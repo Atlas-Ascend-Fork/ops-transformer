@@ -87,6 +87,9 @@ public:
 
     __aicore__ inline void Process()
     {
+        if (unlikely(!tokensValid)) {
+            return;
+        }
         tokensOffset = 0;
         tokens = 0;
         while (currentExpert < expertNum) {
@@ -164,6 +167,7 @@ protected:
 
     bool hasBias1 = false;
     bool hasBias2 = false;
+    bool tokensValid = true;
     uint32_t curBlockIdx;
     uint32_t subBlockIdx;
     uint32_t coreIdx;
@@ -223,7 +227,7 @@ protected:
         pipe->InitBuffer(tmpBuff, ubRestBytes);
 
         tmpUb = tmpBuff.Get<T>();
-        ubTokens = GetUbTokens(expertTokens, expertTokensGm, tilingData, pipe);
+        ubTokens = GetUbTokens(expertTokens, expertTokensGm, tilingData, pipe, tokensValid);
     }
 
     __aicore__ inline void InitTilingData()

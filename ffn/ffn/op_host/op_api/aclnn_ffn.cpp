@@ -18,6 +18,7 @@
 #include "aclnn_ffn_v3.h"
 
 #include <dlfcn.h>
+#include <limits>
 #include <new>
 
 #include "ffn.h"
@@ -135,13 +136,22 @@ static aclnnStatus CheckNotNull(const aclTensor* x, const aclTensor* weight1, co
 
 static inline bool CheckY(const FFNParams& ffnParams)
 {
-    auto xDimNum = ffnParams.x->GetViewShape().GetDimNum();
-    auto yDimNum = ffnParams.y->GetViewShape().GetDimNum();
+    auto xViewShape = ffnParams.x->GetViewShape();
+    auto yViewShape = ffnParams.y->GetViewShape();
+    auto xDimNum = xViewShape.GetDimNum();
+    auto yDimNum = yViewShape.GetDimNum();
     // y's dimNum should be equal to x's dimNum
     if (yDimNum != xDimNum) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "y's dimNum should be equal to x's dimNum, x dimNum is %zu, y dimNum is %zu",
                 xDimNum, yDimNum);
         return false;
+    }
+    for (size_t i = 0; i < xDimNum; ++i) {
+        if (xViewShape.GetDim(i) != yViewShape.GetDim(i)) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "y's shape should be equal to x's shape, dim %zu is %ld in x and %ld in y",
+                    i, xViewShape.GetDim(i), yViewShape.GetDim(i));
+            return false;
+        }
     }
 
     return true;
@@ -265,6 +275,9 @@ static aclnnStatus CheckFmapWeightShape(const FFNParams& ffnParams)
     bool isGlu = (static_cast<uint32_t>(ffnParams.activationType) >= static_cast<uint32_t>(ActiveType::GEGLU));
     if (isGlu) {
         CHECK_COND(GluShapeCheck(weight1NDimValue, weight2kDimValue), ACLNN_ERR_PARAM_INVALID, "GluShapeCheck failed.");
+        CHECK_COND(weight1kDimValue == weight2NDimValue, ACLNN_ERR_PARAM_INVALID,
+                   "in glu case, weight1 KDimValue[%ld] should be equal to weight2 NDimValue[%ld]", weight1kDimValue,
+                   weight2NDimValue);
         return ACLNN_SUCCESS;
     }
     // check n1=k2, n2=k1
@@ -812,23 +825,28 @@ static aclnnStatus OutputransFormat(const FFNParams& ffnParams, const aclTensor*
     return ACLNN_SUCCESS;
 }
 
-static int64_t GetBatchSizeX(const aclTensor* x)
+static aclnnStatus GetBatchSizeX(const aclTensor* x, int64_t& bs)
 {
-    int64_t bs = 1;
+    bs = 1;
     size_t xDimNum = x->GetViewShape().GetDimNum();
     if (xDimNum == 0) {
-        return bs;
+        return ACLNN_SUCCESS;
     }
     for (size_t i = 0; i < xDimNum - 1; i++) {
-        bs *= x->GetViewShape().GetDim(i);
+        const int64_t dim = x->GetViewShape().GetDim(i);
+        CHECK_COND(dim >= 0 && (dim == 0 || bs <= std::numeric_limits<int64_t>::max() / dim), ACLNN_ERR_PARAM_INVALID,
+                   "x shape product overflows int64_t at dim %zu", i);
+        bs *= dim;
     }
-    return bs;
+    return ACLNN_SUCCESS;
 }
 
 static aclnnStatus CheckExpertTokens(FFNParams& ffnParams)
 {
     size_t numExperts = ffnParams.expertTokensArr->Size();
-    int64_t bs = GetBatchSizeX(ffnParams.x);
+    int64_t bs = 0;
+    aclnnStatus ret = GetBatchSizeX(ffnParams.x, bs);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
     int64_t totalNumExpertTokens;
 
     if (ffnParams.tokensIndexFlag) {
@@ -846,19 +864,25 @@ static aclnnStatus CheckExpertTokens(FFNParams& ffnParams)
         }
         totalNumExpertTokens = (*ffnParams.expertTokensArr)[numExperts - 1];
     } else {
-        totalNumExpertTokens = 0;
+        totalNumExpertTokens = bs;
         for (size_t i = 0; i < numExperts; i++) {
             int64_t tokens = (*ffnParams.expertTokensArr)[i];
             CHECK_COND(tokens >= 0, ACLNN_ERR_PARAM_INVALID,
                        "Expert tokens should not be smaller than zero, but %ld is found.", tokens);
-            totalNumExpertTokens += tokens;
+            CHECK_COND(tokens <= totalNumExpertTokens, ACLNN_ERR_PARAM_INVALID,
+                       "Total number of expert tokens should not exceed the product of all x dimensions excluding "
+                       "the last one. But expert %zu has %ld tokens and remaining valid tokens is %ld.",
+                       i, tokens, totalNumExpertTokens);
+            totalNumExpertTokens -= tokens;
         }
     }
+    const int64_t actualTotalNumExpertTokens =
+        ffnParams.tokensIndexFlag ? totalNumExpertTokens : bs - totalNumExpertTokens;
     CHECK_COND(
-        totalNumExpertTokens == bs, ACLNN_ERR_PARAM_INVALID,
+        actualTotalNumExpertTokens == bs, ACLNN_ERR_PARAM_INVALID,
         "Total number of expert tokens should be equal to the product of all x dimensions excluding the last one. "
         "But they are %ld and %ld respectively.",
-        totalNumExpertTokens, bs);
+        actualTotalNumExpertTokens, bs);
     return ACLNN_SUCCESS;
 }
 

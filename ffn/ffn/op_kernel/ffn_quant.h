@@ -66,12 +66,15 @@ public:
         InitDequantScale(workSpace, deqScale1, deqScale2);
 
         InitQueue();
-        ubTokens = GetUbTokens(expertTokens, expertTokensGm, tilingData, pipe);
+        ubTokens = GetUbTokens(expertTokens, expertTokensGm, tilingData, pipe, tokensValid);
     }
     /** main logical function
      */
     __aicore__ inline void Process()
     {
+        if (unlikely(!tokensValid)) {
+            return;
+        }
         if (unlikely(this->ProcessZeroN1())) {
             return;
         }
@@ -211,6 +214,7 @@ protected:
 
     bool hasBias1 = false;
     bool hasBias2 = false;
+    bool tokensValid = true;
     uint32_t tokens;
     uint32_t tokensOffset; // tokensOffset = tilingData->ffnBaseParams.tokensArr[0...i-1];
     uint32_t curBlockIdx;

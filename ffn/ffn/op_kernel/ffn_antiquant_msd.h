@@ -62,6 +62,35 @@ struct TilingConfig {
     }
 };
 
+__aicore__ inline bool CalcUsedTmpBufferSize(uint32_t floatArrayCount, uint32_t ubCalcShape, uint32_t maxTokens,
+                                             uint64_t& usedSize)
+{
+    uint64_t floatElementCount = 0;
+    uint64_t aMaxElementCount = 0;
+    uint64_t floatBytes = 0;
+    uint64_t halfBytes = 0;
+    return SafeMulU64(floatArrayCount, ubCalcShape, floatElementCount) &&
+           SafeMulU64(maxTokens, FACTOR_FOR_FLOAT_ALIGN_TO_32BYTE, aMaxElementCount) &&
+           SafeAddU64(floatElementCount, aMaxElementCount, floatElementCount) &&
+           SafeMulU64(floatElementCount, sizeof(float), floatBytes) &&
+           SafeMulU64(ubCalcShape, sizeof(half), halfBytes) && SafeAddU64(floatBytes, halfBytes, usedSize);
+}
+
+__aicore__ inline void InitWorkspaceGm(GlobalTensor<float> workspace, uint64_t elementCount)
+{
+    uint64_t offset = 0;
+    while (offset < elementCount) {
+        uint64_t chunkElements = elementCount - offset;
+        if (chunkElements > UINT32_MAX) {
+            chunkElements = UINT32_MAX;
+        }
+        GlobalTensor<float> chunk;
+        chunk.SetGlobalBuffer(workspace.GetPhyAddr(offset), chunkElements);
+        InitOutput(chunk, static_cast<uint32_t>(chunkElements));
+        offset += chunkElements;
+    }
+}
+
 template <typename T>
 __aicore__ inline void DataCopyPad2D(const LocalTensor<T> dst, const GlobalTensor<T> src, uint32_t dim1, uint32_t dim0,
                                      uint32_t fullDim0)
@@ -223,7 +252,7 @@ public:
 
     // tiling data
     uint32_t totalTokens;
-    int64_t maxTokens;
+    uint32_t maxTokens;
     uint32_t k1;
     uint32_t n1;
     uint32_t k2;
@@ -237,13 +266,14 @@ public:
     uint32_t baseN2;
     uint32_t ubSize;
     uint32_t mm1DataTypeSize;
-    uint32_t workspace1Size;
-    uint32_t workspace2Size;
+    uint64_t workspace1Size;
+    uint64_t workspace2Size;
     uint32_t mm2ResUbSize;
     uint32_t maxTokenInParallelGroup = 0;
 
     bool hasBias1 = false;
     bool hasBias2 = false;
+    bool tokensValid = true;
     uint32_t subBlockIdx_;
     uint32_t tokens;
     uint32_t tokensOffset; // tokensOffset = tilingData->ffnBaseParams.tokensArr[0...i-1];
@@ -272,6 +302,9 @@ __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>
     pipe = tPipe;
     InitTilingData();
     GetMaxToken(expertTokens);
+    if (unlikely(!tokensValid)) {
+        return;
+    }
 
     // init global buffer
     xGm.SetGlobalBuffer((__gm__ xT*)x);
@@ -293,6 +326,9 @@ __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>
     yGm.SetGlobalBuffer((__gm__ yT*)y);
 
     InitWorkspace(workSpace);
+    if (unlikely(!tokensValid)) {
+        return;
+    }
     AllocLocalTensor(tPipe);
 }
 
@@ -328,18 +364,28 @@ __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>
     uint32_t expertTokensUbSize = AlignUp<UB_BLOCK_UNIT_SIZE>(expertNum * sizeof(int64_t));
     pipe->InitBuffer(eTokens64Buf, expertTokensUbSize); // 32Byte alignment
     ubTokens = eTokens64Buf.Get<int64_t>();
+    tokensValid = true;
+    maxTokens = 0;
     if (likely(expertTokens != nullptr)) {
         // copy tokens array from GM
         expertTokensGm.SetGlobalBuffer((__gm__ int64_t*)expertTokens);
-        DataCopy(ubTokens, expertTokensGm, AlignUp<EXPERT_NUM_ALIGN>(expertNum)); // 32Byte alignment
+        DataCopyExtParams copyParams;
+        copyParams.blockCount = 1;
+        copyParams.blockLen = expertNum * sizeof(int64_t);
+        copyParams.srcStride = 0;
+        copyParams.dstStride = 0;
+        DataCopyPadExtParams<int64_t> padParams;
+        DataCopyPad(ubTokens, expertTokensGm, copyParams, padParams);
         SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
         WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
-        if (tilingData->ffnBaseParams.tokensIndexFlag) {
-            TokensIndicesToValues(ubTokens, expertNum);
+        if (!ValidateAndConvertExpertTokens(ubTokens, expertNum, totalTokens,
+                                            tilingData->ffnBaseParams.tokensIndexFlag)) {
+            tokensValid = false;
+            Trap();
+            return;
         }
-        maxTokens = 0;
         for (uint32_t i = 0; i < expertNum; i++) {
-            int64_t curToken = ubTokens.GetValue(i);
+            uint32_t curToken = static_cast<uint32_t>(ubTokens.GetValue(i));
             maxTokens = Max(curToken, maxTokens);
         }
     } else {
@@ -355,32 +401,67 @@ __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>
     // init global buffer
     uint32_t maxParallelExpertNum1 = Max<uint32_t>(cubeCoreNum / Ceil(n1, tilingData->mm1TilingData.baseN), 1);
     uint32_t maxParallelExpertNum2 = Max<uint32_t>(cubeCoreNum / Ceil(n2, tilingData->mm2TilingData.baseN), 1);
-    uint32_t usedWorkspaceSize = 0;
-    workspaceMM1AMatrixGm_.SetGlobalBuffer((__gm__ int8_t*)(workSpace),
-                                           ANTIQUANT_MSD_STEP * maxTokens * k1 * maxParallelExpertNum1);
-    usedWorkspaceSize += ANTIQUANT_MSD_STEP * maxTokens * k1 * sizeof(int8_t) * maxParallelExpertNum1;
-    workspaceMM1OutputGm_.SetGlobalBuffer((__gm__ int32_t*)(workSpace + usedWorkspaceSize),
-                                          ANTIQUANT_MSD_STEP * maxTokens * n1 * maxParallelExpertNum1);
-    usedWorkspaceSize += ANTIQUANT_MSD_STEP * maxTokens * n1 * sizeof(int32_t) * maxParallelExpertNum1;
-    workspaceMM2AMatrixGm_.SetGlobalBuffer((__gm__ int8_t*)(workSpace + usedWorkspaceSize),
-                                           ANTIQUANT_MSD_STEP * maxTokens * k2 * maxParallelExpertNum1);
-    usedWorkspaceSize += ANTIQUANT_MSD_STEP * maxTokens * k2 * sizeof(int8_t) * maxParallelExpertNum1;
-    workspaceMM2OutputGm_.SetGlobalBuffer((__gm__ int32_t*)(workSpace + usedWorkspaceSize),
-                                          ANTIQUANT_MSD_STEP * maxTokens * n2 * maxParallelExpertNum2);
-    usedWorkspaceSize += ANTIQUANT_MSD_STEP * maxTokens * n2 * sizeof(int32_t) * maxParallelExpertNum2;
+    const uint64_t step = ANTIQUANT_MSD_STEP;
+    uint64_t mm1AElems = 0;
+    uint64_t mm1OutputElems = 0;
+    uint64_t mm2AElems = 0;
+    uint64_t mm2OutputElems = 0;
+    bool sizeValid = SafeMulU64(step, maxTokens, mm1AElems) && SafeMulU64(mm1AElems, k1, mm1AElems) &&
+                     SafeMulU64(mm1AElems, maxParallelExpertNum1, mm1AElems) &&
+                     SafeMulU64(step, maxTokens, mm1OutputElems) && SafeMulU64(mm1OutputElems, n1, mm1OutputElems) &&
+                     SafeMulU64(mm1OutputElems, maxParallelExpertNum1, mm1OutputElems) &&
+                     SafeMulU64(step, maxTokens, mm2AElems) && SafeMulU64(mm2AElems, k2, mm2AElems) &&
+                     SafeMulU64(mm2AElems, maxParallelExpertNum1, mm2AElems) &&
+                     SafeMulU64(step, maxTokens, mm2OutputElems) && SafeMulU64(mm2OutputElems, n2, mm2OutputElems) &&
+                     SafeMulU64(mm2OutputElems, maxParallelExpertNum2, mm2OutputElems);
+    uint64_t reduceMaxWorkspaceGmElems = 0;
+    uint64_t reduceMaxWorkspaceGmBytes = 0;
+    sizeValid = sizeValid && SafeMulU64(FACTOR_FOR_FLOAT_ALIGN_TO_32BYTE, totalTokens, reduceMaxWorkspaceGmElems) &&
+                SafeMulU64(reduceMaxWorkspaceGmElems, sizeof(float), reduceMaxWorkspaceGmBytes);
+    uint64_t mm1ABytes = mm1AElems;
+    uint64_t mm1OutputBytes = 0;
+    uint64_t mm2ABytes = mm2AElems;
+    uint64_t mm2OutputBytes = 0;
+    sizeValid = sizeValid && SafeMulU64(mm1OutputElems, sizeof(int32_t), mm1OutputBytes) &&
+                SafeMulU64(mm2OutputElems, sizeof(int32_t), mm2OutputBytes);
 
-    uint32_t reduceMaxWorkspaceGmSize = FACTOR_FOR_FLOAT_ALIGN_TO_32BYTE * totalTokens * sizeof(float);
-    reduceMax1WorkspaceGm_.SetGlobalBuffer((__gm__ float*)(workSpace + usedWorkspaceSize));
-    InitOutput(reduceMax1WorkspaceGm_, reduceMaxWorkspaceGmSize); // clear workspace
-    usedWorkspaceSize += reduceMaxWorkspaceGmSize;
-    reduceSum1WorkspaceGm_.SetGlobalBuffer((__gm__ float*)(workSpace + usedWorkspaceSize));
-    InitOutput(reduceSum1WorkspaceGm_, reduceMaxWorkspaceGmSize); // clear workspace
-    usedWorkspaceSize += reduceMaxWorkspaceGmSize;
-    reduceMax2WorkspaceGm_.SetGlobalBuffer((__gm__ float*)(workSpace + usedWorkspaceSize));
-    InitOutput(reduceMax2WorkspaceGm_, reduceMaxWorkspaceGmSize); // clear workspace
-    usedWorkspaceSize += reduceMaxWorkspaceGmSize;
-    reduceSum2WorkspaceGm_.SetGlobalBuffer((__gm__ float*)(workSpace + usedWorkspaceSize));
-    InitOutput(reduceSum2WorkspaceGm_, reduceMaxWorkspaceGmSize); // clear workspace
+    uint64_t availableWorkspaceSize = 0;
+    uint64_t usedWorkspaceSize = 0;
+    sizeValid = sizeValid && SafeAddU64(workspace1Size, workspace2Size, availableWorkspaceSize) &&
+                SafeAddU64(mm1ABytes, mm1OutputBytes, usedWorkspaceSize) &&
+                SafeAddU64(usedWorkspaceSize, mm2ABytes, usedWorkspaceSize) &&
+                SafeAddU64(usedWorkspaceSize, mm2OutputBytes, usedWorkspaceSize) &&
+                SafeAddU64(usedWorkspaceSize, reduceMaxWorkspaceGmBytes, usedWorkspaceSize) &&
+                SafeAddU64(usedWorkspaceSize, reduceMaxWorkspaceGmBytes, usedWorkspaceSize) &&
+                SafeAddU64(usedWorkspaceSize, reduceMaxWorkspaceGmBytes, usedWorkspaceSize) &&
+                SafeAddU64(usedWorkspaceSize, reduceMaxWorkspaceGmBytes, usedWorkspaceSize);
+    if (unlikely(!sizeValid || usedWorkspaceSize > availableWorkspaceSize)) {
+        tokensValid = false;
+        Trap();
+        return;
+    }
+
+    uint64_t offset = 0;
+    workspaceMM1AMatrixGm_.SetGlobalBuffer((__gm__ int8_t*)(workSpace + offset), mm1AElems);
+    offset += mm1ABytes;
+    workspaceMM1OutputGm_.SetGlobalBuffer((__gm__ int32_t*)(workSpace + offset), mm1OutputElems);
+    offset += mm1OutputBytes;
+    workspaceMM2AMatrixGm_.SetGlobalBuffer((__gm__ int8_t*)(workSpace + offset), mm2AElems);
+    offset += mm2ABytes;
+    workspaceMM2OutputGm_.SetGlobalBuffer((__gm__ int32_t*)(workSpace + offset), mm2OutputElems);
+    offset += mm2OutputBytes;
+
+    reduceMax1WorkspaceGm_.SetGlobalBuffer((__gm__ float*)(workSpace + offset));
+    InitWorkspaceGm(reduceMax1WorkspaceGm_, reduceMaxWorkspaceGmElems);
+    offset += reduceMaxWorkspaceGmBytes;
+    reduceSum1WorkspaceGm_.SetGlobalBuffer((__gm__ float*)(workSpace + offset));
+    InitWorkspaceGm(reduceSum1WorkspaceGm_, reduceMaxWorkspaceGmElems);
+    offset += reduceMaxWorkspaceGmBytes;
+    reduceMax2WorkspaceGm_.SetGlobalBuffer((__gm__ float*)(workSpace + offset));
+    InitWorkspaceGm(reduceMax2WorkspaceGm_, reduceMaxWorkspaceGmElems);
+    offset += reduceMaxWorkspaceGmBytes;
+    reduceSum2WorkspaceGm_.SetGlobalBuffer((__gm__ float*)(workSpace + offset));
+    InitWorkspaceGm(reduceSum2WorkspaceGm_, reduceMaxWorkspaceGmElems);
     SyncAll<true>();
 }
 
@@ -389,18 +470,39 @@ __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>
 {
     pipe = tPipe;
     // init ub Tbuf
-    uint32_t reduceMaxUbSize = FACTOR_FOR_FLOAT_ALIGN_TO_32BYTE * maxTokens * sizeof(float);
-    uint32_t expertTokensUbSize = AlignUp<UB_BLOCK_UNIT_SIZE>(expertNum * sizeof(int64_t));
-
-    tmpBuffSize = ubSize - ubCalcShape_ * (sizeof(float) + sizeof(half)) - reduceMaxUbSize - expertTokensUbSize;
+    const uint64_t expertTokensUbSize = AlignUp<UB_BLOCK_UNIT_SIZE>(expertNum * sizeof(int64_t));
+    uint64_t reduceMaxUbSize64 = 0;
+    uint64_t reduceMaxElementCount = 0;
+    uint64_t queueUbSize = 0;
+    uint64_t fixedUbSize = 0;
+    uint64_t middleResultUbSize = 0;
+    bool sizeValid = SafeMulU64(maxTokens, FACTOR_FOR_FLOAT_ALIGN_TO_32BYTE, reduceMaxElementCount) &&
+                     SafeMulU64(reduceMaxElementCount, sizeof(float), reduceMaxUbSize64) &&
+                     SafeMulU64(ubCalcShape_, sizeof(float) + sizeof(half), queueUbSize) &&
+                     SafeAddU64(queueUbSize, reduceMaxUbSize64, fixedUbSize) &&
+                     SafeAddU64(fixedUbSize, expertTokensUbSize, fixedUbSize) &&
+                     CalcUsedTmpBufferSize(4, ubCalcShape_, maxTokens, middleResultUbSize);
+    if (unlikely(!sizeValid || fixedUbSize >= ubSize)) {
+        tokensValid = false;
+        Trap();
+        return;
+    }
+    const uint64_t tmpBuffSize64 = uint64_t(ubSize) - fixedUbSize;
+    if (unlikely(middleResultUbSize > tmpBuffSize64 || reduceMaxUbSize64 > UINT32_MAX)) {
+        tokensValid = false;
+        Trap();
+        return;
+    }
+    tmpBuffSize = static_cast<uint32_t>(tmpBuffSize64);
     pipe->InitBuffer(tmpBuff_, tmpBuffSize);
 
     // init ub TQue
     pipe->InitBuffer(inQueueX_, 1, ubCalcShape_ * sizeof(float));
     pipe->InitBuffer(outQueueY_, 1, ubCalcShape_ * sizeof(half));
-    pipe->InitBuffer(inQueueReduceMax_, 1, reduceMaxUbSize);
+    pipe->InitBuffer(inQueueReduceMax_, 1, static_cast<uint32_t>(reduceMaxUbSize64));
 
     // scale should bigger than singleN, 32 alignment is required
+    countOfFloatUbCalcShape = 0;
     middleResult1 = tmpBuff_.GetWithOffset<float>(ubCalcShape_, 0);
     countOfFloatUbCalcShape += 1;
     middleResult2 = tmpBuff_.GetWithOffset<float>(ubCalcShape_, ubCalcShape_ * sizeof(float));
@@ -950,9 +1052,14 @@ __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>
 
     // add bias
     if (tilingParams.hasBias) {
-        uint32_t usedTmpBufferSize =
-            (countOfFloatUbCalcShape * ubCalcShape_ + maxTokens * FACTOR_FOR_FLOAT_ALIGN_TO_32BYTE) * sizeof(float) +
-            ubCalcShape_ * sizeof(half);
+        uint64_t usedTmpBufferSize64 = 0;
+        if (unlikely(!CalcUsedTmpBufferSize(countOfFloatUbCalcShape, ubCalcShape_, maxTokens, usedTmpBufferSize64) ||
+                     usedTmpBufferSize64 > tmpBuffSize)) {
+            tokensValid = false;
+            Trap();
+            return;
+        }
+        const uint32_t usedTmpBufferSize = static_cast<uint32_t>(usedTmpBufferSize64);
         LocalTensor<float> tmpLocal =
             tmpBuff_.GetWithOffset<float>((tmpBuffSize - usedTmpBufferSize) / sizeof(float), usedTmpBufferSize);
         for (uint32_t idxM = 0; idxM < curV2BaseM; ++idxM) {
@@ -985,9 +1092,14 @@ template <typename xT, typename wT, typename mm1Type, typename mm2Type, typename
 __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>::ActivationCompute(
     uint32_t computeSize)
 {
-    uint32_t usedTmpBufferSize =
-        (countOfFloatUbCalcShape * ubCalcShape_ + maxTokens * FACTOR_FOR_FLOAT_ALIGN_TO_32BYTE) * sizeof(float) +
-        ubCalcShape_ * sizeof(half);
+    uint64_t usedTmpBufferSize64 = 0;
+    if (unlikely(!CalcUsedTmpBufferSize(countOfFloatUbCalcShape, ubCalcShape_, maxTokens, usedTmpBufferSize64) ||
+                 usedTmpBufferSize64 > tmpBuffSize)) {
+        tokensValid = false;
+        Trap();
+        return;
+    }
+    const uint32_t usedTmpBufferSize = static_cast<uint32_t>(usedTmpBufferSize64);
     LocalTensor<uint8_t> tmpLocal =
         tmpBuff_.GetWithOffset<uint8_t>((tmpBuffSize - usedTmpBufferSize), usedTmpBufferSize);
 
@@ -1008,9 +1120,14 @@ template <typename xT, typename wT, typename mm1Type, typename mm2Type, typename
 __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>::CopyInBias(
     uint32_t curV2BaseN, uint32_t offsetAndScaleOffset, TilingConfig tilingParams, GlobalTensor<biasT> biasGm)
 {
-    uint32_t usedTmpBufferSize =
-        (countOfFloatUbCalcShape * ubCalcShape_ + maxTokens * FACTOR_FOR_FLOAT_ALIGN_TO_32BYTE) * sizeof(float) +
-        ubCalcShape_ * sizeof(half);
+    uint64_t usedTmpBufferSize64 = 0;
+    if (unlikely(!CalcUsedTmpBufferSize(countOfFloatUbCalcShape, ubCalcShape_, maxTokens, usedTmpBufferSize64) ||
+                 usedTmpBufferSize64 > tmpBuffSize)) {
+        tokensValid = false;
+        Trap();
+        return;
+    }
+    const uint32_t usedTmpBufferSize = static_cast<uint32_t>(usedTmpBufferSize64);
     LocalTensor<float> tmpLocal =
         tmpBuff_.GetWithOffset<float>((tmpBuffSize - usedTmpBufferSize) / sizeof(float), usedTmpBufferSize);
     // add bias, firstly convert to float32 if xT is float16
@@ -1289,6 +1406,9 @@ __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>
 template <typename xT, typename wT, typename mm1Type, typename mm2Type, typename c1T, typename yT, typename biasT>
 __aicore__ inline void FFNAntiQuantMSD<xT, wT, mm1Type, mm2Type, c1T, yT, biasT>::Process()
 {
+    if (unlikely(!tokensValid)) {
+        return;
+    }
     ExpertParallInfo mm1ExpertParallInfo(cubeCoreNum, Ceil(n1, tilingData->mm1TilingData.baseN));
     ExpertParallInfo mm2ExpertParallInfo(cubeCoreNum, Ceil(n2, tilingData->mm2TilingData.baseN));
     if (mm2ExpertParallInfo.maxSize < mm1ExpertParallInfo.maxSize) {

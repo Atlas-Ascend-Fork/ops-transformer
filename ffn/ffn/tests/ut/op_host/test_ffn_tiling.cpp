@@ -66,6 +66,38 @@ std::vector<TensorDesc> MakePlainFfnInputs(int64_t m, int64_t k, int64_t n1, int
     };
 }
 
+std::vector<TensorDesc> MakeGluFfnInputs(int64_t m, int64_t k, int64_t n1, int64_t n2, ge::DataType dtype)
+{
+    return {
+        MakeTensor({m, k}, dtype),
+        MakeTensor({k, n1}, dtype),
+        MakeTensor({n1 / 2, n2}, dtype),
+        TensorDesc(gert::StorageShape{}, ge::DT_INT64, ge::FORMAT_ND), // expert_tokens: absent
+        TensorDesc(gert::StorageShape{}, dtype, ge::FORMAT_ND),        // bias1: absent
+        TensorDesc(gert::StorageShape{}, dtype, ge::FORMAT_ND),        // bias2: absent
+    };
+}
+
+std::vector<TensorDesc> MakeMsdFfnInputs(int64_t m, int64_t k1, int64_t n1, int64_t n2, int64_t expertNum)
+{
+    return {
+        MakeTensor({m, k1}, ge::DT_FLOAT16),
+        MakeTensor({expertNum, k1, n1}, ge::DT_INT8),
+        MakeTensor({expertNum, n1, n2}, ge::DT_INT8),
+        MakeTensor({expertNum}, ge::DT_INT64),
+        TensorDesc(gert::StorageShape{}, ge::DT_FLOAT16, ge::FORMAT_ND), // bias1: absent
+        TensorDesc(gert::StorageShape{}, ge::DT_FLOAT16, ge::FORMAT_ND), // bias2: absent
+        TensorDesc(gert::StorageShape{}, ge::DT_FLOAT, ge::FORMAT_ND),   // scale: absent
+        TensorDesc(gert::StorageShape{}, ge::DT_FLOAT, ge::FORMAT_ND),   // offset: absent
+        TensorDesc(gert::StorageShape{}, ge::DT_FLOAT, ge::FORMAT_ND),   // deqScale1: absent
+        TensorDesc(gert::StorageShape{}, ge::DT_FLOAT, ge::FORMAT_ND),   // deqScale2: absent
+        MakeTensor({expertNum, n1}, ge::DT_FLOAT16),
+        MakeTensor({expertNum, n2}, ge::DT_FLOAT16),
+        MakeTensor({expertNum, n1}, ge::DT_FLOAT16),
+        MakeTensor({expertNum, n2}, ge::DT_FLOAT16),
+    };
+}
+
 std::vector<Attr> MakePlainFfnAttrs(const std::string& activation, int64_t innerPrecise)
 {
     return {
@@ -158,5 +190,43 @@ TEST_F(FFNTilingTest, EmptyN2ReturnsSuccessWithZeroBlockDim)
     TilingInfo result;
     ASSERT_TRUE(ExecuteTiling(context, result));
     EXPECT_EQ(result.blockNum, 0U);
+}
+
+TEST_F(FFNTilingTest, GluRejectsOutputWidthNotEqualInputWidth)
+{
+    auto compileInfo = MakeCompileInfo();
+    TilingContextPara context("FFN", MakeGluFfnInputs(16, 16, 64, 64, ge::DT_FLOAT16),
+                              {MakeTensor({16, 16}, ge::DT_FLOAT16)}, MakePlainFfnAttrs("swiglu", 1), &compileInfo,
+                              "Ascend910B", 40, 196608);
+    ExecuteTestCase(context, ge::GRAPH_FAILED);
+}
+
+TEST_F(FFNTilingTest, GluWorkspaceCalculationKeeps64BitSize)
+{
+    auto compileInfo = MakeCompileInfo();
+    constexpr int64_t m = 1048576;
+    TilingContextPara context("FFN", MakeGluFfnInputs(m, 16, 4096, 16, ge::DT_FLOAT16),
+                              {MakeTensor({m, 16}, ge::DT_FLOAT16)}, MakePlainFfnAttrs("swiglu", 1), &compileInfo,
+                              "Ascend910B", 40, 196608);
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(context, result));
+    ASSERT_FALSE(result.workspaceSizes.empty());
+    EXPECT_GE(result.workspaceSizes[0], static_cast<int64_t>((1ULL << 32) + 16ULL * 1024 * 1024));
+}
+
+TEST_F(FFNTilingTest, MsdWorkspaceReservesWorstCaseTokenDistribution)
+{
+    auto compileInfo = MakeCompileInfo();
+    constexpr int64_t m = 512;
+    constexpr int64_t k1 = 2560;
+    constexpr int64_t n1 = 1536;
+    constexpr int64_t n2 = 2560;
+    constexpr int64_t expertNum = 64;
+    TilingContextPara context("FFN", MakeMsdFfnInputs(m, k1, n1, n2, expertNum), {MakeTensor({m, k1}, ge::DT_FLOAT16)},
+                              MakePlainFfnAttrs("relu", 0), &compileInfo, "Ascend910B", 40, 196608);
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(context, result));
+    ASSERT_FALSE(result.workspaceSizes.empty());
+    EXPECT_GE(result.workspaceSizes[0], static_cast<int64_t>(104923136ULL));
 }
 } // namespace

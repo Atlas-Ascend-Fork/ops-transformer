@@ -64,6 +64,7 @@ protected:
     uint32_t activeType;
     uint32_t maxCoreNum;
     uint32_t aivCoreNum;
+    bool tokensValid = true;
 
 public:
     /** @brief constructor */
@@ -119,7 +120,7 @@ public:
             pipe->InitBuffer(tmpBuff, tilingData->ffnSingleCoreParams.ubRestBytes);
             ubTemp = tmpBuff.Get<uint8_t>();
         }
-        ubTokens = GetUbTokens(expertTokens, expertTokensGm, tilingData, pipe);
+        ubTokens = GetUbTokens(expertTokens, expertTokensGm, tilingData, pipe, tokensValid);
     }
 
 protected:
@@ -575,6 +576,9 @@ protected:
 
     __aicore__ inline bool ProcessZeroN1()
     {
+        if (unlikely(!tokensValid)) {
+            return true;
+        }
         if (likely(n1 > 0)) {
             return false;
         }
@@ -595,6 +599,9 @@ protected:
 
     __aicore__ inline void ProcessNormal()
     {
+        if (unlikely(!tokensValid)) {
+            return;
+        }
         uint32_t tokensThisLoop = 0; // backup tokens value, bacasue `tokens` will be modified soon after.
         ExpertParallInfo mm1ExpertParallInfo(maxCoreNum, Ceil(n1, tilingData->mm1TilingData.baseN));
         ExpertParallInfo mm2ExpertParallInfo(maxCoreNum, Ceil(n2, tilingData->mm2TilingData.baseN));

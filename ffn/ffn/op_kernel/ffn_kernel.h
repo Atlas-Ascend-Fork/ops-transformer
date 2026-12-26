@@ -245,31 +245,111 @@ struct UpdateKernelTilingInfo {
     uint32_t maxMM1ExpertParallelism;
 };
 
-__aicore__ inline void TokensIndicesToValues(LocalTensor<int64_t>& ubTokens, uint32_t expertNum)
+__aicore__ inline bool SafeMulU64(uint64_t lhs, uint32_t rhs, uint64_t& product)
 {
-    int64_t preOffset = 0;
-    for (uint32_t i = 0; i < expertNum; i++) {
-        int64_t offset = ubTokens.GetValue(i);
-        ubTokens.SetValue(i, offset - preOffset);
-        preOffset = offset;
+    const uint32_t lhs0 = static_cast<uint16_t>(lhs);
+    const uint32_t lhs1 = static_cast<uint16_t>(lhs >> 16);
+    const uint32_t lhs2 = static_cast<uint16_t>(lhs >> 32);
+    const uint32_t lhs3 = static_cast<uint16_t>(lhs >> 48);
+    const uint32_t rhs0 = static_cast<uint16_t>(rhs);
+    const uint32_t rhs1 = static_cast<uint16_t>(rhs >> 16);
+
+    // The device toolchain lowers uint64_t multiplication to __multi3, which is not linked in kernels.
+    // Split operands into 16-bit limbs so every multiplication stays in uint32_t.
+    uint64_t parts[5] = {
+        uint64_t(lhs0 * rhs0),
+        uint64_t(lhs1 * rhs0) + uint64_t(lhs0 * rhs1),
+        uint64_t(lhs2 * rhs0) + uint64_t(lhs1 * rhs1),
+        uint64_t(lhs3 * rhs0) + uint64_t(lhs2 * rhs1),
+        uint64_t(lhs3 * rhs1),
+    };
+    uint64_t carry = 0;
+    uint64_t normalized[5] = {0};
+    for (uint32_t i = 0; i < 5; ++i) {
+        const uint64_t value = parts[i] + carry;
+        normalized[i] = value & UINT16_MAX;
+        carry = value >> 16;
     }
+    if (normalized[4] != 0 || carry != 0) {
+        return false;
+    }
+    product = normalized[0] | (normalized[1] << 16) | (normalized[2] << 32) | (normalized[3] << 48);
+    return true;
+}
+
+__aicore__ inline bool SafeAddU64(uint64_t lhs, uint64_t rhs, uint64_t& sum)
+{
+    if (rhs > UINT64_MAX - lhs) {
+        return false;
+    }
+    sum = lhs + rhs;
+    return true;
+}
+
+__aicore__ inline bool ValidateAndConvertExpertTokens(LocalTensor<int64_t>& ubTokens, uint32_t expertNum,
+                                                      uint32_t totalTokens, bool tokensIndexFlag)
+{
+    uint64_t totalCount = 0;
+    int64_t previousOffset = 0;
+    for (uint32_t i = 0; i < expertNum; i++) {
+        const int64_t value = ubTokens.GetValue(i);
+        if (value < 0 || static_cast<uint64_t>(value) > totalTokens) {
+            return false;
+        }
+        if (tokensIndexFlag) {
+            if (value < previousOffset) {
+                return false;
+            }
+            previousOffset = value;
+        } else {
+            const uint64_t count = static_cast<uint64_t>(value);
+            if (count > totalTokens - totalCount) {
+                return false;
+            }
+            totalCount += count;
+        }
+    }
+    if (tokensIndexFlag) {
+        if (static_cast<uint64_t>(previousOffset) != totalTokens) {
+            return false;
+        }
+        int64_t preOffset = 0;
+        for (uint32_t i = 0; i < expertNum; i++) {
+            const int64_t offset = ubTokens.GetValue(i);
+            ubTokens.SetValue(i, offset - preOffset);
+            preOffset = offset;
+        }
+        return true;
+    }
+    return totalCount == totalTokens;
 }
 
 __aicore__ inline LocalTensor<int64_t> GetUbTokens(__gm__ uint8_t* expertTokens, GlobalTensor<int64_t>& expertTokensGm,
-                                                   const FFNTilingData* __restrict tilingData, TPipe* pipe)
+                                                   const FFNTilingData* __restrict tilingData, TPipe* pipe,
+                                                   bool& tokensValid)
 {
     uint32_t expertNum = tilingData->ffnBaseParams.expertNum;
     TBuf<QuePosition::VECCALC> eTokens64Buf;
     pipe->InitBuffer(eTokens64Buf, AlignUp<UB_BLOCK_UNIT_SIZE>(expertNum * sizeof(int64_t))); // 32-byte alignment
     LocalTensor<int64_t> ubTokens = eTokens64Buf.Get<int64_t>();
+    tokensValid = true;
     if (likely(expertTokens != nullptr)) {
         // copy tokens array from GM
         expertTokensGm.SetGlobalBuffer((__gm__ int64_t*)expertTokens);
-        DataCopy(ubTokens, expertTokensGm, AlignUp<EXPERT_NUM_ALIGN>(expertNum)); // 32-byte alignment
+        DataCopyExtParams copyParams;
+        copyParams.blockCount = 1;
+        copyParams.blockLen = expertNum * sizeof(int64_t);
+        copyParams.srcStride = 0;
+        copyParams.dstStride = 0;
+        DataCopyPadExtParams<int64_t> padParams;
+        DataCopyPad(ubTokens, expertTokensGm, copyParams, padParams);
         SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
         WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
-        if (tilingData->ffnBaseParams.tokensIndexFlag) {
-            TokensIndicesToValues(ubTokens, expertNum);
+        tokensValid = ValidateAndConvertExpertTokens(ubTokens, expertNum, tilingData->ffnBaseParams.totalTokens,
+                                                     tilingData->ffnBaseParams.tokensIndexFlag);
+        if (unlikely(!tokensValid)) {
+            Trap();
+            return ubTokens;
         }
     } else {
         ubTokens.SetValue(0, static_cast<int64_t>(tilingData->ffnBaseParams.maxTokens));

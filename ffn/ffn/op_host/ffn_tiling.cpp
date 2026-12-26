@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <limits>
 #include <register/op_impl_registry.h>
 
 #include "op_host/tiling_templates_registry.h"
@@ -180,6 +181,59 @@ inline static uint32_t Ceil(uint32_t a, uint32_t b)
         return a;
     }
     return (a + b - 1) / b;
+}
+
+inline static bool CheckedMulU64(uint64_t lhs, uint64_t rhs, uint64_t& product)
+{
+    if (lhs != 0 && rhs > std::numeric_limits<uint64_t>::max() / lhs) {
+        return false;
+    }
+    product = lhs * rhs;
+    return true;
+}
+
+inline static bool CheckedAddU64(uint64_t lhs, uint64_t rhs, uint64_t& sum)
+{
+    if (rhs > std::numeric_limits<uint64_t>::max() - lhs) {
+        return false;
+    }
+    sum = lhs + rhs;
+    return true;
+}
+
+inline static bool CalcMsdWorkspaceUsage(uint32_t totalTokens, uint32_t k1, uint32_t n1, uint32_t n2,
+                                         uint32_t parallelExpertNum1, uint32_t parallelExpertNum2,
+                                         uint64_t& usedWorkspaceSize)
+{
+    uint64_t mm1AElems = 0;
+    uint64_t mm1OutputElems = 0;
+    uint64_t mm2AElems = 0;
+    uint64_t mm2OutputElems = 0;
+    bool valid =
+        CheckedMulU64(CONSTANT_TWO, totalTokens, mm1AElems) && CheckedMulU64(mm1AElems, k1, mm1AElems) &&
+        CheckedMulU64(mm1AElems, parallelExpertNum1, mm1AElems) &&
+        CheckedMulU64(CONSTANT_TWO, totalTokens, mm1OutputElems) && CheckedMulU64(mm1OutputElems, n1, mm1OutputElems) &&
+        CheckedMulU64(mm1OutputElems, parallelExpertNum1, mm1OutputElems) &&
+        CheckedMulU64(CONSTANT_TWO, totalTokens, mm2AElems) && CheckedMulU64(mm2AElems, n1, mm2AElems) &&
+        CheckedMulU64(mm2AElems, parallelExpertNum1, mm2AElems) &&
+        CheckedMulU64(CONSTANT_TWO, totalTokens, mm2OutputElems) && CheckedMulU64(mm2OutputElems, n2, mm2OutputElems) &&
+        CheckedMulU64(mm2OutputElems, parallelExpertNum2, mm2OutputElems);
+
+    uint64_t mm1OutputBytes = 0;
+    uint64_t mm2OutputBytes = 0;
+    valid = valid && CheckedMulU64(mm1OutputElems, FP32_DATATYPE_SIZE, mm1OutputBytes) &&
+            CheckedMulU64(mm2OutputElems, FP32_DATATYPE_SIZE, mm2OutputBytes);
+
+    uint64_t reduceMaxWorkspaceGmBytes = 0;
+    valid = valid && CheckedMulU64(totalTokens, 8, reduceMaxWorkspaceGmBytes) &&
+            CheckedMulU64(reduceMaxWorkspaceGmBytes, FP32_DATATYPE_SIZE, reduceMaxWorkspaceGmBytes);
+    uint64_t reduceWorkspaceTotal = 0;
+    valid = valid && CheckedMulU64(reduceMaxWorkspaceGmBytes, 4, reduceWorkspaceTotal);
+
+    return valid && CheckedAddU64(mm1AElems, mm1OutputBytes, usedWorkspaceSize) &&
+           CheckedAddU64(usedWorkspaceSize, mm2AElems, usedWorkspaceSize) &&
+           CheckedAddU64(usedWorkspaceSize, mm2OutputBytes, usedWorkspaceSize) &&
+           CheckedAddU64(usedWorkspaceSize, reduceWorkspaceTotal, usedWorkspaceSize);
 }
 
 static bool IsPrivateFormat(ge::Format format)
@@ -394,20 +448,31 @@ ActiveType FFNTiling::GetActiveType(const gert::TilingContext* context, const ch
 
 ge::graphStatus FFNTiling::GetBs(const gert::TilingContext* context, const gert::StorageShape* xShape)
 {
-    int64_t tempBs;
+    int64_t tempBs = 0;
     if (is310P) {
-        tempBs = xShape->GetStorageShape().GetDim(1) * xShape->GetStorageShape().GetDim(DIMS_2);
+        const int64_t dimM = xShape->GetStorageShape().GetDim(1);
+        const int64_t dimK = xShape->GetStorageShape().GetDim(DIMS_2);
+        OP_CHECK_IF(dimM < 0 || dimK < 0 || (dimM != 0 && dimK > std::numeric_limits<int64_t>::max() / dimM),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(context->GetNodeName(), "x", "overflow",
+                                                              "x M dim product overflows int64_t"),
+                    return ge::GRAPH_FAILED);
+        tempBs = dimM * dimK;
     } else {
         tempBs = xShape->GetStorageShape().GetDim(0);
         size_t dimNum = xShape->GetStorageShape().GetDimNum() >= 1 ? xShape->GetStorageShape().GetDimNum() - 1 : 0;
         for (size_t i = 1; i < dimNum; i++) {
-            tempBs *= xShape->GetStorageShape().GetDim(i);
+            const int64_t dim = xShape->GetStorageShape().GetDim(i);
+            OP_CHECK_IF(dim < 0 || (dim != 0 && tempBs > std::numeric_limits<int64_t>::max() / dim),
+                        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(context->GetNodeName(), "x", "overflow",
+                                                                  "x M dim product overflows int64_t"),
+                        return ge::GRAPH_FAILED);
+            tempBs *= dim;
         }
     }
     OP_CHECK_IF(xDataTypeSize == 0, ReportTilingFailure(context, "get x dtype size is 0"), return ge::GRAPH_FAILED);
     int32_t numInOneBlk = BLOCK_SIZE_FFN / xDataTypeSize;
     int32_t maxBs = INT_MAX / numInOneBlk * numInOneBlk;
-    OP_CHECK_IF(tempBs > maxBs,
+    OP_CHECK_IF(tempBs < 0 || tempBs > maxBs,
                 OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(context->GetNodeName(), "x", std::to_string(tempBs),
                                                           "32Byte-aligned M dim cannot be greater than INT32_MAX"),
                 return ge::GRAPH_FAILED);
@@ -1316,8 +1381,9 @@ ge::graphStatus FFNTiling::FFNGlu(gert::TilingContext* context, uint64_t ubSize,
 
     context->SetTilingKey(2); // 2: for glu template
     size_t* workspaces = context->GetWorkspaceSizes(1);
-    auto workspace1Size = baseM1_ * baseN1_ * xDataTypeSize * 4 * aivNum; // 4: pingpong buffer and left/right part
-    auto workspace2Size = maxTokens * n1 / 2 * xDataTypeSize;             // 2: dim in n1 should be divided by 2
+    uint64_t workspace1Size =
+        uint64_t(baseM1_) * baseN1_ * xDataTypeSize * 4 * aivNum; // 4: pingpong buffer and left/right part
+    uint64_t workspace2Size = uint64_t(maxTokens) * (n1 / 2) * xDataTypeSize;
     tilingData.ffnBaseParams.set_workspace1Size(workspace1Size);
     tilingData.ffnBaseParams.set_workspace2Size(workspace2Size);
     workspaces[0] = workspace1Size + workspace2Size + SYS_WORKSPACE_SIZE;
@@ -1342,6 +1408,10 @@ ge::graphStatus FFNTiling::FFNGluParamsCheck(const gert::TilingContext* context)
                 OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "x",
                                                       TypeUtils::DataTypeToSerialString(xDataType).c_str(),
                                                       "the glu activation function only supports float16"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(n2 != k1,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "weight2 n2", std::to_string(n2),
+                                                      "the glu activation function only supports n2 equal to k1"),
                 return ge::GRAPH_FAILED);
     // only supported in no-expert scenario
     bool hasExperts = context->GetOptionalInputTensor(TOKENS_ARR_INDEX) != nullptr;
@@ -1984,22 +2054,66 @@ ge::graphStatus FFNTiling::FFNSetTilingData(gert::TilingContext* context)
         workspace2Size = (workspace2Size + ALIGN64 - 1) / ALIGN64 * ALIGN64;
     }
     auto syncWorkspaceSize = (aicNum << 1) * 32;
+
+    uint64_t workspaceAntiW1Size = 0;
+    uint64_t workspaceAntiW2Size = 0;
+    if (key == ANTI_QUANT_KEY || key == ANTI_QUANT_PERGROUP_KEY || key == ANTI_QUANT_MSD_KEY) {
+        workspaceAntiW1Size = static_cast<uint64_t>(k1) * static_cast<uint64_t>(n1) * xDataTypeSize * 2;
+        workspaceAntiW2Size = static_cast<uint64_t>(n1) * static_cast<uint64_t>(n2) * xDataTypeSize * 2;
+    }
+
+    if (key == ANTI_QUANT_MSD_KEY) {
+        const uint64_t mm1Loops =
+            (static_cast<uint64_t>(n1) + mm1TilingBaseN - 1) / std::max<uint32_t>(mm1TilingBaseN, 1);
+        const uint32_t mm2TilingBaseN = tilingData.mm2TilingData.get_baseN();
+        const uint64_t mm2Loops =
+            (static_cast<uint64_t>(n2) + mm2TilingBaseN - 1) / std::max<uint32_t>(mm2TilingBaseN, 1);
+        const uint32_t parallelExpertNum1 = std::max<uint64_t>(aicNum / std::max<uint64_t>(mm1Loops, 1), 1);
+        const uint32_t parallelExpertNum2 = std::max<uint64_t>(aicNum / std::max<uint64_t>(mm2Loops, 1), 1);
+        uint64_t msdWorkspaceRequired = 0;
+        uint64_t reservedWorkspaceSize = 0;
+        if (!CalcMsdWorkspaceUsage(bs, k1, n1, n2, parallelExpertNum1, parallelExpertNum2, msdWorkspaceRequired) ||
+            !CheckedAddU64(workspace1Size, workspace2Size, reservedWorkspaceSize) ||
+            (reservedWorkspaceSize < msdWorkspaceRequired &&
+             !CheckedAddU64(workspace2Size, msdWorkspaceRequired - reservedWorkspaceSize, workspace2Size))) {
+            ReportTilingFailure(context, "msd workspace size overflows uint64_t");
+            return ge::GRAPH_FAILED;
+        }
+    }
+
     tilingData.ffnBaseParams.set_workspace1Size(workspace1Size);
     tilingData.ffnBaseParams.set_workspace2Size(workspace2Size);
     tilingData.ffnBaseParams.set_syncWorkspaceSize(syncWorkspaceSize);
-    workspaces[0] = workspace1Size + workspace2Size + syncWorkspaceSize + SYS_WORKSPACE_SIZE;
+
+    uint64_t totalWorkspaceSize = 0;
+    bool workspaceSizeValid = CheckedAddU64(workspace1Size, workspace2Size, totalWorkspaceSize) &&
+                              CheckedAddU64(totalWorkspaceSize, syncWorkspaceSize, totalWorkspaceSize) &&
+                              CheckedAddU64(totalWorkspaceSize, SYS_WORKSPACE_SIZE, totalWorkspaceSize);
     if (isQuantBf16) {
-        workspaces[0] = workspaces[0] + uint64_t(bs) * n2 * sizeof(int32_t);
+        uint64_t quantBf16WorkspaceSize = 0;
+        workspaceSizeValid = workspaceSizeValid && CheckedMulU64(bs, n2, quantBf16WorkspaceSize) &&
+                             CheckedMulU64(quantBf16WorkspaceSize, sizeof(int32_t), quantBf16WorkspaceSize) &&
+                             CheckedAddU64(totalWorkspaceSize, quantBf16WorkspaceSize, totalWorkspaceSize);
     }
     if (key == QUANT_DEQ_FLOAT32_KEY) {
-        workspaces[0] = workspaces[0] + expertNum * n1 * sizeof(uint64_t) + expertNum * n2 * sizeof(uint64_t);
+        uint64_t deqScaleWorkspaceSize = 0;
+        workspaceSizeValid = workspaceSizeValid && CheckedMulU64(expertNum, n1, deqScaleWorkspaceSize) &&
+                             CheckedMulU64(deqScaleWorkspaceSize, sizeof(uint64_t), deqScaleWorkspaceSize) &&
+                             CheckedAddU64(totalWorkspaceSize, deqScaleWorkspaceSize, totalWorkspaceSize) &&
+                             CheckedMulU64(expertNum, n2, deqScaleWorkspaceSize) &&
+                             CheckedMulU64(deqScaleWorkspaceSize, sizeof(uint64_t), deqScaleWorkspaceSize) &&
+                             CheckedAddU64(totalWorkspaceSize, deqScaleWorkspaceSize, totalWorkspaceSize);
     }
-
     if (key == ANTI_QUANT_KEY || key == ANTI_QUANT_PERGROUP_KEY || key == ANTI_QUANT_MSD_KEY) {
-        uint64_t workspaceAntiW1Size = static_cast<uint64_t>(k1) * static_cast<uint64_t>(n1) * xDataTypeSize * 2;
-        uint64_t workspaceAntiW2Size = static_cast<uint64_t>(n1) * static_cast<uint64_t>(n2) * xDataTypeSize * 2;
-        workspaces[0] += (workspaceAntiW1Size + workspaceAntiW2Size);
+        workspaceSizeValid = workspaceSizeValid &&
+                             CheckedAddU64(totalWorkspaceSize, workspaceAntiW1Size, totalWorkspaceSize) &&
+                             CheckedAddU64(totalWorkspaceSize, workspaceAntiW2Size, totalWorkspaceSize);
     }
+    if (!workspaceSizeValid) {
+        ReportTilingFailure(context, "workspace size overflows uint64_t");
+        return ge::GRAPH_FAILED;
+    }
+    workspaces[0] = totalWorkspaceSize;
 
     tilingData.SaveToBuffer(context->GetRawTilingData()->GetData(), context->GetRawTilingData()->GetCapacity());
     context->GetRawTilingData()->SetDataSize(tilingData.GetDataSize());
