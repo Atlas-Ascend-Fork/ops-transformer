@@ -126,13 +126,11 @@ ge::graphStatus MoeGatingTopKSoftmaxV2BaseTiling::CheckInShape(const gert::Shape
                                              std::to_string(gatingShape.GetDimNum()).c_str(), "2 or 3"),
                 return ge::GRAPH_FAILED);
     for (size_t i = 0; i < gatingShape.GetDimNum(); i++) {
-        if (i == gatingShape.GetDimNum() - 1) {
-            OP_CHECK_IF((gatingShape.GetDim(i) == 0),
-                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x",
-                                                              Ops::Base::ToString(gatingShape).c_str(),
-                                                              "The last dim of input x should not be zero"),
-                        return ge::GRAPH_FAILED);
-        }
+        OP_CHECK_IF((gatingShape.GetDim(i) == 0),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x",
+                                                          Ops::Base::ToString(gatingShape).c_str(),
+                                                          "Input x shape should not contain zero."),
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((gatingShape.GetDim(i) > MAX_INT32),
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                         context_->GetNodeName(), "x", Ops::Base::ToString(gatingShape).c_str(),

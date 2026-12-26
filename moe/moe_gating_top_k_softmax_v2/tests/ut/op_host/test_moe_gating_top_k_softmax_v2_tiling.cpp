@@ -673,6 +673,50 @@ TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_regbase_rows_ov
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
 }
 
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_tiling_fail_zero_dim)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{0, 16}, {0, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{0, 4}, {0, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{0, 4}, {0, 4}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{0, 16}, {0, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", 48ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_tiling_fail_zero_last_dim)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{4, 0}, {4, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 0}, {4, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{4, 0}, {4, 0}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 0}, {4, 0}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", 48ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
 TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_910b_rows_over_int32_accepted)
 {
     optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 196608};
@@ -715,4 +759,218 @@ TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_910b_renorm_inv
         },
         &compileInfo, "Ascend910B", 48ULL, 196608ULL);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_tiling_fail_out_stride_dim_mismatch)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {40, 196608};
+    fe::PlatFormInfos platformInfo;
+    InitTilingPlatformInfo(platformInfo);
+
+    std::vector<std::unique_ptr<gert::Tensor>> tensorKeepAlive;
+    std::vector<gert::Tensor*> inputs;
+    auto xTensor =
+        std::make_unique<gert::Tensor>(gert::StorageShape({1, 256, 16}, {1, 256, 16}),
+                                       gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                                       gert::TensorPlacement::kOnHost, ge::DT_BF16, nullptr);
+    inputs.push_back(xTensor.get());
+    tensorKeepAlive.push_back(std::move(xTensor));
+
+    // yOut stride has the right dimnum but dim 1 stride (32) differs from the
+    // contiguous expectation (16), so the output must be rejected.
+    auto yOut =
+        std::make_unique<gert::TensorV2>(gert::StorageShape({1, 256, 16}, {1, 256, 16}),
+                                         gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                                         gert::TensorPlacement::kOnHost, ge::DT_BF16, nullptr);
+    yOut->MutableStride() = gert::Stride({4096, 32, 1});
+    std::vector<gert::Tensor*> outputs = {reinterpret_cast<gert::Tensor*>(yOut.get())};
+    std::unique_ptr<gert::TensorV2> yOutKeepAlive = std::move(yOut);
+
+    auto addPlainOutput = [&](ge::DataType dtype) {
+        auto tensor =
+            std::make_unique<gert::Tensor>(gert::StorageShape({1, 256, 16}, {1, 256, 16}),
+                                           gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                                           gert::TensorPlacement::kOnHost, dtype, nullptr);
+        outputs.push_back(tensor.get());
+        tensorKeepAlive.push_back(std::move(tensor));
+    };
+    addPlainOutput(ge::DT_INT32);
+    addPlainOutput(ge::DT_FLOAT);
+
+    auto tilingData = gert::TilingData::CreateCap(4096);
+    auto workspaceHolder = gert::ContinuousVector::Create<size_t>(4096);
+    auto* workspace = reinterpret_cast<gert::ContinuousVector*>(workspaceHolder.get());
+    auto contextHolder = gert::TilingContextFaker()
+                             .SetOpType("MoeGatingTopKSoftmaxV2")
+                             .IrInstanceNum({1}, {1, 1, 1})
+                             .InputTensors(inputs)
+                             .OutputTensors(outputs)
+                             .Attr("k", static_cast<int64_t>(16))
+                             .CompileInfo(&compileInfo)
+                             .PlatformInfo(reinterpret_cast<char*>(&platformInfo))
+                             .TilingData(tilingData.get())
+                             .Workspace(workspace)
+                             .Build();
+    auto* context = contextHolder.GetContext();
+    ASSERT_NE(context, nullptr);
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("MoeGatingTopKSoftmaxV2");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling, nullptr);
+    EXPECT_EQ(opImpl->tiling(context), ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_k_full_load_regbase_large_col)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{1, 9000}, {1, 9000}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{1, 16}, {1, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1, 16}, {1, 16}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{1, 9000}, {1, 9000}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", 48ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max(), "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_k_full_load_small_ub_fail)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {40, 384};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{4, 17}, {4, 17}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4, 16}, {4, 16}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 17}, {4, 17}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend910B", 40ULL, 384ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_k_renorm_large_col)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {40, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{1, 9000}, {1, 9000}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{1, 16}, {1, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1, 16}, {1, 16}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{1, 9000}, {1, 9000}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend910B", 40ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max(), "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_k_renorm_small_ub_fail)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {40, 384};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{4, 17}, {4, 17}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4, 16}, {4, 16}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 17}, {4, 17}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend910B", 40ULL, 384ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_perf_renorm1)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {40, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 8}, {4, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4, 8}, {4, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend910B", 40ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max(), "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_perf_small_ub)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {40, 512};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 8}, {4, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4, 8}, {4, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend910B", 40ULL, 512ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max(), "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_regbase_perf_small_ub)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 512};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 8}, {4, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4, 8}, {4, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", 48ULL, 512ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max(), "", {});
 }

@@ -1,0 +1,7 @@
+testcase_name,api_name,tensor_view_shapes,tensor_dtypes,attributes,input_data_ranges,remark
+moe_gating_top_k_softmax_094_float16_2d_e2e_fin,torch_npu.npu_moe_gating_top_k_softmax,"((4, 16), (4,))","('float16', 'bool')",{'k': 4},"((-1, 1), (0, 1))",e2e; dtype=float16; dim=2d; finished=present
+moe_gating_top_k_softmax_095_bfloat16_2d_e2e_nofin,torch_npu.npu_moe_gating_top_k_softmax,"((4, 16),)","('bfloat16',)",{'k': 4},"((-1, 1),)",e2e; dtype=bfloat16; dim=2d; finished=absent
+moe_gating_top_k_softmax_096_float32_3d_e2e_fin,torch_npu.npu_moe_gating_top_k_softmax,"((2, 4, 16), (2, 4))","('float32', 'bool')",{'k': 4},"((-1, 1), (0, 1))",e2e; dtype=float32; dim=3d; finished=present
+moe_gating_top_k_softmax_097_float16_3d_e2e_nofin,torch_npu.npu_moe_gating_top_k_softmax,"((2, 4, 16),)","('float16',)",{'k': 4},"((-1, 1),)",e2e; dtype=float16; dim=3d; finished=absent
+moe_gating_top_k_softmax_098_bfloat16_2d_e2e_fin,torch_npu.npu_moe_gating_top_k_softmax,"((4, 16), (4,))","('bfloat16', 'bool')",{'k': 4},"((-1, 1), (0, 1))",e2e; dtype=bfloat16; dim=2d; finished=present
+moe_gating_top_k_softmax_099_float32_2d_e2e_nofin,torch_npu.npu_moe_gating_top_k_softmax,"((4, 16),)","('float32',)",{'k': 4},"((-1, 1),)",e2e; dtype=float32; dim=2d; finished=absent
