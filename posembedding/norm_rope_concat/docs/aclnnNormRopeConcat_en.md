@@ -119,7 +119,7 @@ Disclaimer: This document is licensed under the [Creative Commons License versio
 
       When the total lengths of the two sequences are different, `seqRope` can be the larger of the two total lengths. The tail positions not covered by `seqRope` are not processed by RoPE.
 
-    6. In training scenarios, `normQueryMean`, `normQueryRstd`, `normKeyMean`, `normKeyRstd`, `normAddedQueryMean`, `normAddedQueryRstd`, `normAddedKeyMean`, and `normAddedKeyRstd` are output for subsequent backward propagation.
+    6. When `isTraining=true`, the operator returns statistics for the backward pass. If `normType` is 1 or 2, it returns `normQueryMean`, `normQueryRstd`, `normKeyMean`, and `normKeyRstd`. If `normAddedType` is 1 or 2, it returns `normAddedQueryMean`, `normAddedQueryRstd`, `normAddedKeyMean`, and `normAddedKeyRstd`.
 
 ## Function Prototype
 
@@ -360,7 +360,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>normType</td>
-        <td>attribute</td>
+        <td>Input</td>
         <td>Indicates the normalization type applied to q and k. 0: no normalization, 1: LayerNorm, 2: LayerNormAffine, 3: RmsNorm, 4: RmsNormAffine.</td>
         <td>None.</td>
         <td>int64</td>
@@ -370,7 +370,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>normAddedType</td>
-        <td>attribute</td>
+        <td>Input</td>
         <td>Indicates the normalization type applied to encoderQuery and encoderKey. 0: no normalization, 1: LayerNorm, 2: LayerNormAffine, 3: RmsNorm, 4: RmsNormAffine.</td>
         <td>None.</td>
         <td>int64</td>
@@ -380,7 +380,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>ropeType</td>
-        <td>attribute</td>
+        <td>Input</td>
         <td>Indicates the RoPE mode, of the int64 type. 0: no RoPE, 1: Interleave, 2: Half.</td>
         <td>None.</td>
         <td>int64</td>
@@ -390,7 +390,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>concatOrder</td>
-        <td>attribute</td>
+        <td>Input</td>
         <td>Indicates the concatenation order, of the int64 type. 0: query first, 1: query last.</td>
         <td>None.</td>
         <td>int64</td>
@@ -400,7 +400,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>eps</td>
-        <td>attribute</td>
+        <td>Input</td>
         <td>Indicates the epsilon value in normalization. The corresponding interface parameter type is double.</td>
         <td>None.</td>
         <td>DOUBLE</td>
@@ -410,7 +410,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>isTraining</td>
-        <td>attribute</td>
+        <td>Input</td>
         <td>Indicates whether it is the training phase, determining whether to output values used for backward.</td>
         <td>None.</td>
         <td>bool</td>
@@ -551,7 +551,15 @@ aclnnStatus aclnnNormRopeConcat(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>The input query, key, or value is a null pointer.</td>
+      <td>
+        <ul>
+          <li>The input query, key, or value is a null pointer.</li>
+          <li>When isTraining=true and normType is 1 or 2, at least one of normQueryMean, normQueryRstd, normKeyMean, and normKeyRstd is null.</li>
+          <li>When isTraining=true and normAddedType is 1 or 2, at least one of normAddedQueryMean, normAddedQueryRstd, normAddedKeyMean, and normAddedKeyRstd is null.</li>
+          <li>When normType=4, normQueryWeight or normKeyWeight is null.</li>
+          <li>When normAddedType=4 and either encoderQuery or encoderKey is provided, normAddedQueryWeight or normAddedKeyWeight is null.</li>
+        </ul>
+      </td>
     </tr>
     <tr>
       <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>

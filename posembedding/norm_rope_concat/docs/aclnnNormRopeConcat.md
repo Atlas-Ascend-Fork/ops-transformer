@@ -117,7 +117,7 @@
 
       当两路序列总长度不同时，`seqRope`可取到两路总长度的较大值，未被`seqRope`覆盖的尾部位置不做RoPE。
 
-    6. 当场景为训练时，会输出`normQueryMean`、`normQueryRstd`、`normKeyMean`、`normKeyRstd`、`normAddedQueryMean`、`normAddedQueryRstd`、`normAddedKeyMean`、`normAddedKeyRstd`供后续反向使用。
+    6. 当`isTraining=true`时，算子输出反向计算所需的统计量。`normType`为1或2时，输出`normQueryMean`、`normQueryRstd`、`normKeyMean`和`normKeyRstd`。`normAddedType`为1或2时，输出`normAddedQueryMean`、`normAddedQueryRstd`、`normAddedKeyMean`和`normAddedKeyRstd`。
 
 ## 函数原型
 
@@ -358,7 +358,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>normType</td>
-        <td>属性</td>
+        <td>输入</td>
         <td>表示作用在q、k上的归一化类型，0: 不做归一化，1: LayerNorm, 2: LayerNormAffine, 3: RmsNorm, 4: RmsNormAffine。</td>
         <td>无。</td>
         <td>int64</td>
@@ -368,7 +368,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>normAddedType</td>
-        <td>属性</td>
+        <td>输入</td>
         <td>表示作用在encoderQuery、encoderKey上的归一化类型，0: 不做归一化，1: LayerNorm, 2: LayerNormAffine, 3: RmsNorm, 4: RmsNormAffine。</td>
         <td>无。</td>
         <td>int64</td>
@@ -378,7 +378,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>ropeType</td>
-        <td>属性</td>
+        <td>输入</td>
         <td>表示RoPE的模式，int64类型，0: 不做RoPE，1: Interleave, 2: Half。</td>
         <td>无。</td>
         <td>int64</td>
@@ -388,7 +388,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>concatOrder</td>
-        <td>属性</td>
+        <td>输入</td>
         <td>表示拼接的顺序，int64类型，0: query在前，1: query在后。</td>
         <td>无。</td>
         <td>int64</td>
@@ -398,7 +398,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>eps</td>
-        <td>属性</td>
+        <td>输入</td>
         <td>表示归一化中的epsilon值，对应接口参数类型double。</td>
         <td>无。</td>
         <td>DOUBLE</td>
@@ -408,7 +408,7 @@ aclnnStatus aclnnNormRopeConcat(
       </tr>
       <tr>
         <td>isTraining</td>
-        <td>属性</td>
+        <td>输入</td>
         <td>表示是否为训练阶段，决定是否输出反向使用的值。</td>
         <td>无。</td>
         <td>bool</td>
@@ -549,7 +549,15 @@ aclnnStatus aclnnNormRopeConcat(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>传入的query、key或value是空指针。</td>
+      <td>
+        <ul>
+          <li>传入的query、key或value是空指针。</li>
+          <li>isTraining=true且normType为1或2时，normQueryMean、normQueryRstd、normKeyMean、normKeyRstd中至少一个是空指针。</li>
+          <li>isTraining=true且normAddedType为1或2时，normAddedQueryMean、normAddedQueryRstd、normAddedKeyMean、normAddedKeyRstd中至少一个是空指针。</li>
+          <li>normType=4时，normQueryWeight或normKeyWeight是空指针。</li>
+          <li>normAddedType=4且传入了encoderQuery或encoderKey时，normAddedQueryWeight或normAddedKeyWeight是空指针。</li>
+        </ul>
+      </td>
     </tr>
     <tr>
       <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>

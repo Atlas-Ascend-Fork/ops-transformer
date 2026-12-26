@@ -97,7 +97,7 @@ English | [简体中文](./README.md)
     seqRope <= max(seqQuery+seqEncoderQuery, seqKey+seqEncoderKey)
     $$
 
-    6. In the training scenario, `queryMean, queryRstd, encoderQueryMean, encoderQueryRstd` are output for subsequent backward computation.
+    6. When `isTraining=true`, the operator returns statistics for the backward pass. If `normType` is 1 or 2, it returns `normQueryMean`, `normQueryRstd`, `normKeyMean`, and `normKeyRstd`. If `normAddedType` is 1 or 2, it returns `normAddedQueryMean`, `normAddedQueryRstd`, `normAddedKeyMean`, and `normAddedKeyRstd`.
 
 ## Parameter Description
 
@@ -302,7 +302,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>normQueryRstd</td>
       <td>Output</td>
-      <td>Query standard deviation output in LayerNorm, used for backward computation</td>
+      <td>Reciprocal standard deviation of query in LayerNorm, used for backward computation</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
@@ -316,35 +316,35 @@ English | [简体中文](./README.md)
     <tr>
       <td>normKeyRstd</td>
       <td>Output</td>
-      <td>Key standard deviation output in LayerNorm, used for backward computation</td>
+      <td>Reciprocal standard deviation of key in LayerNorm, used for backward computation</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
-      <td>normEncoderQueryMean</td>
+      <td>normAddedQueryMean</td>
       <td>Output</td>
       <td>encoderQuery mean output in LayerNorm, used for backward computation</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
-      <td>normEncoderQueryRstd</td>
+      <td>normAddedQueryRstd</td>
       <td>Output</td>
-      <td>encoderQuery standard deviation output in LayerNorm, used for backward computation</td>
+      <td>Reciprocal standard deviation of encoderQuery in LayerNorm, used for backward computation</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
-      <td>normEncoderKeyMean</td>
+      <td>normAddedKeyMean</td>
       <td>Output</td>
       <td>encoderKey mean output in LayerNorm, used for backward computation</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
-      <td>normEncoderKeyRstd</td>
+      <td>normAddedKeyRstd</td>
       <td>Output</td>
-      <td>encoderKey standard deviation output in LayerNorm, used for backward computation</td>
+      <td>Reciprocal standard deviation of encoderKey in LayerNorm, used for backward computation</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>

@@ -361,7 +361,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       </tr>
       <tr>
           <td>normType</td>
-          <td>可选输入</td>
+          <td>输入</td>
           <td>指定query、key归一化操作类型。</td>
           <td>0：不进行归一化操作，1：层归一化操作，2：带仿射变换参数层归一化操作，用户不特意指定时建议传入为0。</td>
           <td>INT64</td>
@@ -371,7 +371,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       </tr>
       <tr>
           <td>normAddedType</td>
-          <td>可选输入</td>
+          <td>输入</td>
           <td>指定encoderQuery、encoderKey归一化操作类型。</td>
           <td>0：不进行归一化操作，1：层归一化操作，2：带仿射变换参数层归一化操作，用户不特意指定时建议传入为0。</td>
           <td>INT64</td>
@@ -381,7 +381,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       </tr>
       <tr>
           <td>ropeType</td>
-          <td>可选输入</td>
+          <td>输入</td>
           <td>指定query与encoderQuery、key与encoderKey进行Concat后的旋转位置编码操作类型。</td>
           <td>0：不进行旋转位置编码操作，1：Interleave类型旋转位置编码，2：Half类型旋转位置编码，用户不特意指定时建议传入为0。</td>
           <td>INT64</td>
@@ -391,7 +391,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       </tr>
       <tr>
           <td>concatOrder</td>
-          <td>可选输入</td>
+          <td>输入</td>
           <td>指定query与encoderQuery、key与encoderKey、value与其encoder部分（长度由seqEncoderKey确定）的Concat操作叠加顺序。</td>
           <td>以query为例，0：[query, encoderQuery]，1：[encoderQuery, query]，用户不特意指定时建议传入为0。</td>
           <td>INT64</td>

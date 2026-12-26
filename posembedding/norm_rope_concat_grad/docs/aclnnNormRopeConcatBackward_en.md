@@ -363,7 +363,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       </tr>
       <tr>
           <td>normType</td>
-          <td>Optional input</td>
+          <td>Input</td>
           <td>Specifies the normalization operation type of query and key.</td>
           <td>0: no normalization operation is performed, 1: layer normalization operation, 2: layer normalization operation with affine transformation parameters. It is recommended to pass in 0 if the user does not specifically specify it.</td>
           <td>INT64</td>
@@ -373,7 +373,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       </tr>
       <tr>
           <td>normAddedType</td>
-          <td>Optional input</td>
+          <td>Input</td>
           <td>Specifies the normalization operation type of encoderQuery and encoderKey.</td>
           <td>0: no normalization operation is performed, 1: layer normalization operation, 2: layer normalization operation with affine transformation parameters. It is recommended to pass in 0 if the user does not specifically specify it.</td>
           <td>INT64</td>
@@ -383,7 +383,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       </tr>
       <tr>
           <td>ropeType</td>
-          <td>Optional input</td>
+          <td>Input</td>
           <td>Specifies the rotary positional encoding operation type after Concat of query with encoderQuery and of key with encoderKey.</td>
           <td>0: no rotary positional encoding operation is performed, 1: Interleave rotary positional encoding, 2: Half rotary positional encoding. It is recommended to pass in 0 when the user does not specifically specify it.</td>
           <td>INT64</td>
@@ -393,7 +393,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       </tr>
       <tr>
           <td>concatOrder</td>
-          <td>Optional input</td>
+          <td>Input</td>
           <td>Specifies the stacking order of the Concat operation between query and encoderQuery, key and encoderKey, and value and its encoder part (whose length is determined by seqEncoderKey).</td>
           <td>Taking query as an example: 0: [query, encoderQuery], 1: [encoderQuery, query]. If the user does not specifically specify it, it is recommended to pass in 0.</td>
           <td>INT64</td>

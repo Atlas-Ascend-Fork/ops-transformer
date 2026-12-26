@@ -95,7 +95,7 @@
     seqRope <= max(seqQuery+seqEncoderQuery, seqKey+seqEncoderKey)
     $$
 
-    6. 当场景为训练时，会输出`queryMean, queryRstd, encoderQueryMean, encoderQueryRstd`供后续反向使用。
+    6. 当`isTraining=true`时，算子输出反向计算所需的统计量。`normType`为1或2时，输出`normQueryMean`、`normQueryRstd`、`normKeyMean`和`normKeyRstd`。`normAddedType`为1或2时，输出`normAddedQueryMean`、`normAddedQueryRstd`、`normAddedKeyMean`和`normAddedKeyRstd`。
 
 ## 参数说明
 
@@ -300,7 +300,7 @@
     <tr>
       <td>normQueryRstd</td>
       <td>输出</td>
-      <td>LayerNorm中的query标准差输出，用于反向</td>
+      <td>LayerNorm中的query标准差倒数输出，用于反向</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
@@ -314,35 +314,35 @@
     <tr>
       <td>normKeyRstd</td>
       <td>输出</td>
-      <td>LayerNorm中的key标准差输出，用于反向</td>
+      <td>LayerNorm中的key标准差倒数输出，用于反向</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
-      <td>normEncoderQueryMean</td>
+      <td>normAddedQueryMean</td>
       <td>输出</td>
       <td>LayerNorm中的encoderQuery均值输出，用于反向</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
-      <td>normEncoderQueryRstd</td>
+      <td>normAddedQueryRstd</td>
       <td>输出</td>
-      <td>LayerNorm中的encoderQuery标准差输出，用于反向</td>
+      <td>LayerNorm中的encoderQuery标准差倒数输出，用于反向</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
-      <td>normEncoderKeyMean</td>
+      <td>normAddedKeyMean</td>
       <td>输出</td>
       <td>LayerNorm中的encoderKey均值输出，用于反向</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
-      <td>normEncoderKeyRstd</td>
+      <td>normAddedKeyRstd</td>
       <td>输出</td>
-      <td>LayerNorm中的encoderKey标准差输出，用于反向</td>
+      <td>LayerNorm中的encoderKey标准差倒数输出，用于反向</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>

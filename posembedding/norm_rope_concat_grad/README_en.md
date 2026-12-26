@@ -161,42 +161,42 @@ English | [简体中文](./README.md)
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddQueryWeight</td>
+          <td>normAddedQueryWeight</td>
           <td>Optional input</td>
           <td>Weight value for the normalization of the forward encoderQuery, corresponding to γ in the formula. This parameter is passed in when text Query and Key are normalized by LayerNorm with affine transformation. The data type must be the same as that of gradQueryOutput. The shape is [headDim].</td>
           <td>FLOAT32, FLOAT16, BFLOAT16</td>
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddQueryMean</td>
+          <td>normAddedQueryMean</td>
           <td>Optional input</td>
           <td>Mean output during the normalization of the forward encoderQuery, corresponding to μ in the formula. This parameter is passed in when text Query and Key are normalized. The shape is [batch, seqEncoderQuery, headNum, 1].</td>
           <td>FLOAT32</td>
           <td>ND</td>
         </tr>
             <tr>
-          <td>normAddQueryRstd</td>
+          <td>normAddedQueryRstd</td>
           <td>Optional input</td>
           <td>Variance-related item output during the normalization of the forward encoderQuery, corresponding to rstd in the formula. This parameter is passed in when text Query and Key are normalized. The shape is [batch, seqEncoderQuery, headNum, 1].</td>
           <td>FLOAT32</td>
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddKeyWeight</td>
+          <td>normAddedKeyWeight</td>
           <td>Optional input</td>
           <td>Weight value for the normalization of the forward encoderKey, corresponding to γ in the formula. This parameter is passed in when text Query and Key are normalized by LayerNorm with affine transformation. The data type must be the same as that of gradQueryOutput. The shape is [headDim].</td>
           <td>FLOAT32, FLOAT16, BFLOAT16</td>
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddKeyMean</td>
+          <td>normAddedKeyMean</td>
           <td>Optional input</td>
           <td>Mean output during the normalization of the forward encoderKey, corresponding to μ in the formula. This parameter is passed in when text Query and Key are normalized. The shape is [batch, seqEncoderKey, headNum, 1].</td>
           <td>FLOAT32</td>
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddKeyRstd</td>
+          <td>normAddedKeyRstd</td>
           <td>Optional input</td>
           <td>Variance-related item rstd output during the normalization of the forward encoderKey, corresponding to rstd in the formula. This parameter is passed in when text Query and Key are normalized. The shape is [batch, seqEncoderKey, headNum, 1].</td>
           <td>FLOAT32</td>
@@ -346,7 +346,9 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-None.
+- `headDim` must be even and no greater than 1024.
+- The API has no `encoderValue` input. `seqValue` equals `seqKey`, and `seqEncoderValue` equals `seqEncoderKey`. The sequence length of `gradValueOutput` must equal `seqValue + seqEncoderValue`.
+- The data types of all weight and bias gradients (`gradNormQueryWeight`, `gradNormQueryBias`, `gradNormKeyWeight`, `gradNormKeyBias`, `gradNormAddedQueryWeight`, `gradNormAddedQueryBias`, `gradNormAddedKeyWeight`, and `gradNormAddedKeyBias`) must match that of `gradQueryOutput`.
 
 ## Calling Instructions
 

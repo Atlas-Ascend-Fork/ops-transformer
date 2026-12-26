@@ -159,42 +159,42 @@
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddQueryWeight</td>
+          <td>normAddedQueryWeight</td>
           <td>可选输入</td>
           <td>正向encoderQuery进行归一化操作的权重值，对应公式中的γ，当文本Query、Key进行带仿射LayerNorm归一化操作时传入，数据类型与参数gradQueryOutput保持一致，shape为[headDim]。</td>
           <td>FLOAT32、FLOAT16、BFLOAT16</td>
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddQueryMean</td>
+          <td>normAddedQueryMean</td>
           <td>可选输入</td>
           <td>正向encoderQuery进行归一化操作时输出的均值，对应公式中的μ，当文本Query、Key进行归一化操作时传入，shape为[batch, seqEncoderQuery, headNum, 1]。</td>
           <td>FLOAT32</td>
           <td>ND</td>
         </tr>
             <tr>
-          <td>normAddQueryRstd</td>
+          <td>normAddedQueryRstd</td>
           <td>可选输入</td>
           <td>正向encoderQuery进行归一化操作时输出的方差相关项，对应公式中的rstd，当文本Query、Key进行归一化操作时传入，shape为[batch, seqEncoderQuery, headNum, 1]。</td>
           <td>FLOAT32</td>
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddKeyWeight</td>
+          <td>normAddedKeyWeight</td>
           <td>可选输入</td>
           <td>正向encoderKey进行归一化操作的权重值，对应公式中的γ，当文本Query、Key进行带仿射LayerNorm归一化操作时传入，数据类型与参数gradQueryOutput保持一致，shape为[headDim]。</td>
           <td>FLOAT32、FLOAT16、BFLOAT16</td>
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddKeyMean</td>
+          <td>normAddedKeyMean</td>
           <td>可选输入</td>
           <td>正向encoderKey进行归一化操作时输出的均值，对应公式中的μ，当文本Query、Key进行归一化操作时传入，shape为[batch, seqEncoderKey, headNum, 1]。</td>
           <td>FLOAT32</td>
           <td>ND</td>
         </tr>
         <tr>
-          <td>normAddKeyRstd</td>
+          <td>normAddedKeyRstd</td>
           <td>可选输入</td>
           <td>正向encoderKey进行归一化操作时输出的方差相关项，对应公式中的rstd，当文本Query、Key进行归一化操作时传入，shape为[batch, seqEncoderKey, headNum, 1]。</td>
           <td>FLOAT32</td>
@@ -344,7 +344,9 @@
 
 ## 约束说明
 
-无。
+- `headDim`必须为偶数且不大于1024。
+- 接口无`encoderValue`入参。`seqValue`与`seqKey`相等，`seqEncoderValue`与`seqEncoderKey`相等，`gradValueOutput`的序列长度必须等于`seqValue + seqEncoderValue`。
+- 权重和偏置梯度（`gradNormQueryWeight`、`gradNormQueryBias`、`gradNormKeyWeight`、`gradNormKeyBias`、`gradNormAddedQueryWeight`、`gradNormAddedQueryBias`、`gradNormAddedKeyWeight`、`gradNormAddedKeyBias`）的数据类型必须与`gradQueryOutput`一致。
 
 ## 调用说明
 
