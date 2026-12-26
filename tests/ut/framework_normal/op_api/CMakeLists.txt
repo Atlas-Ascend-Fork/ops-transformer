@@ -78,6 +78,7 @@ if(UT_TEST_ALL OR OP_API_UT)
           -Wl,--as-needed
               op_api_ut_common
               ${OPAPI_NAME}_ut
+              opapi_stub
               nnopbase
           -Wl,--no-as-needed
           -Wl,--whole-archive
