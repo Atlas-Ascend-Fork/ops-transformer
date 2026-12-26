@@ -75,10 +75,10 @@ def _compute_attention_update(lse, go, *, update_type=0):
     lse_sub = all_lse - lse_max_expand
     lse_sub_exp = torch.exp(lse_sub)
     lse_sub_exp_sum = torch.sum(lse_sub_exp, dim=0)
-    lse_out = lse_max + torch.log(lse_sub_exp_sum)
+    lse_log_sum = torch.log(lse_sub_exp_sum)
+    lse_out = lse_max + lse_log_sum
 
-    lse_out_expand = lse_out.unsqueeze(0)
-    lse_out_expand = all_lse - lse_out_expand
+    lse_out_expand = lse_sub - lse_log_sum.unsqueeze(0)
 
     lse_out_expand = lse_out_expand.unsqueeze(2)
     lse_out_expand = lse_out_expand.expand(sp, total_length, hd)
