@@ -35,7 +35,7 @@
 $$
 rsOut = ReduceScatterV(expandX)\\
 ataOut = AllToAllV(rsOut)\\
-combineOut = Sum(expertScales * ataOut + expertScales * sharedExpertX)\\
+combineOut = Sum(expertScales * ataOut) + sharedExpertX\\
 x = combineOut + residualX\\
 y = \frac{x}{RMS(x)} * gamma,\quad\text{where}\ RMS(x) = \sqrt{\frac{1}{H}\sum_{i=1}^{H}x_{i}^{2}+normEps}
 $$
@@ -59,9 +59,16 @@ Compared with the `aclnnMoeDistributeCombineAddRmsNorm` API, this API introduces
 
   - **constExpert ≠ 0**: Enabled by passing a value greater than 0 to the `constExpertNum` parameter, and valid `oriXOptional`, `constExpertAlpha1Optional`, `constExpertAlpha2Optional`, and `constExpertVOptional` parameters must be passed.
 
+    If the expert in slot `k` for token `t` is a const expert, its index among const experts is `e = expertIds[t, k] - (moeExpertNum + zeroExpertNum + copyExpertNum)`. The operator computes two dot products along the H dimension and applies softmax to the two scalars to obtain the weights `w1` and `w2`.
+
     $$
-        Moe(oriXOptional) = constExpertAlpha1Optional * oriXOptional + constExpertAlpha2Optional * constExpertVOptional
+        a_1 = \langle \mathrm{constExpertAlpha1Optional}[e], \mathrm{oriXOptional}[t] \rangle \\
+        a_2 = \langle \mathrm{constExpertAlpha2Optional}[e], \mathrm{oriXOptional}[t] \rangle \\
+        (w_1, w_2) = \operatorname{softmax}([a_1, a_2]) \\
+        \mathrm{Moe}_e(\mathrm{oriXOptional}[t]) = w_1 \cdot \mathrm{oriXOptional}[t] + w_2 \cdot \mathrm{constExpertVOptional}[e]
     $$
+
+    The operator multiplies this expert's output by `expertScales[t, k]` and adds it to the result for token `t`.
 
 ## Function Prototype
 
@@ -313,7 +320,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <tr>
     <td>constExpertAlpha1Optional</td>
     <td>Input</td>
-    <td>Calculation coefficient for the constExpert use case (constExpertAlpha1Optional in the formula).</td>
+    <td>First set of gating weights for const experts. The dot product of the selected expert's weight vector and the current token vector in oriXOptional gives the first softmax input.</td>
     <td>Required when constExpertNum>0; if passed, it is a 2D tensor with shape (constExpertNum, H).</td>
     <td>BFLOAT16</td>
     <td>ND</td>
@@ -323,7 +330,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <tr>
     <td>constExpertAlpha2Optional</td>
     <td>Input</td>
-    <td>Computation coefficient for the constExpert use case (constExpertAlpha2Optional in the formula).</td>
+    <td>Second set of gating weights for const experts. The dot product of the selected expert's weight vector and the current token vector in oriXOptional gives the second softmax input.</td>
     <td>Required when constExpertNum>0; if passed, it is a 2D tensor with shape (constExpertNum, H).</td>
     <td>BFLOAT16</td>
     <td>ND</td>
@@ -333,7 +340,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <tr>
     <td>constExpertVOptional</td>
     <td>Input</td>
-    <td>Calculation coefficient for the constExpert use case (constExpertVOptional in the formula).</td>
+    <td>Base vector for the residual branch of each const expert. The operator multiplies the selected vector by the second softmax weight and adds it to the weighted original token vector.</td>
     <td>Required when constExpertNum>0; if provided, it is a 2D tensor with shape (constExpertNum, H).</td>
     <td>BFLOAT16</td>
     <td>ND</td>

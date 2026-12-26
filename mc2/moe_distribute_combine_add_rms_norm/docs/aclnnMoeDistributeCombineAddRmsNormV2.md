@@ -57,9 +57,16 @@ $$
 
   - **constExpert ≠ 0**：通过传入大于0的`constExpertNum`参数开启，且需传入有效的`oriXOptional`、`constExpertAlpha1Optional`、`constExpertAlpha2Optional`、`constExpertVOptional`参数。
 
+    当token `t`的第`k`个路由专家为const专家时，其在const专家中的索引为`e = expertIds[t, k] - (moeExpertNum + zeroExpertNum + copyExpertNum)`。沿H维分别计算两个点积，对这两个标量做softmax，得到权重`w1`和`w2`。
+
     $$
-        Moe(oriXOptional) = constExpertAlpha1Optional * oriXOptional + constExpertAlpha2Optional * constExpertVOptional
+        a_1 = \langle \mathrm{constExpertAlpha1Optional}[e], \mathrm{oriXOptional}[t] \rangle \\
+        a_2 = \langle \mathrm{constExpertAlpha2Optional}[e], \mathrm{oriXOptional}[t] \rangle \\
+        (w_1, w_2) = \operatorname{softmax}([a_1, a_2]) \\
+        \mathrm{Moe}_e(\mathrm{oriXOptional}[t]) = w_1 \cdot \mathrm{oriXOptional}[t] + w_2 \cdot \mathrm{constExpertVOptional}[e]
     $$
+
+    将该专家的输出乘以`expertScales[t, k]`后累加到该token的结果中。
 
 ## 函数原型
 
@@ -311,7 +318,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <tr>
     <td>constExpertAlpha1Optional</td>
     <td>输入</td>
-    <td>constExpert场景的计算系数（公式中的constExpertAlpha1Optional）。</td>
+    <td>const专家的第一组门控权重。对应专家的权重向量与oriXOptional中当前token的向量做点积，得到第一个softmax输入。</td>
     <td>constExpertNum>0时必传；传入时为2D Tensor，shape为(constExpertNum, H)。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
@@ -321,7 +328,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <tr>
     <td>constExpertAlpha2Optional</td>
     <td>输入</td>
-    <td>constExpert场景的计算系数（公式中的constExpertAlpha2Optional）。</td>
+    <td>const专家的第二组门控权重。对应专家的权重向量与oriXOptional中当前token的向量做点积，得到第二个softmax输入。</td>
     <td>constExpertNum>0时必传；传入时为2D Tensor，shape为(constExpertNum, H)。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
@@ -331,7 +338,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <tr>
     <td>constExpertVOptional</td>
     <td>输入</td>
-    <td>constExpert场景的计算系数（公式中的constExpertVOptional）。</td>
+    <td>const专家的残差分支基向量。对应专家的向量乘以第二个softmax权重后，与加权后的原始token向量相加。</td>
     <td>constExpertNum>0时必传；传入时为2D Tensor，shape为(constExpertNum, H)。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
