@@ -199,6 +199,11 @@ SCALE_BF16_OFF_CMP = 128  # CMP scale offset in BF16 elements.
 FD_SLOTS_PER_CORE = 2
 FD_O_ELEMS = N1 * D  # FP32 output elements per slot.
 FD_MS_ELEMS = 2 * N1  # FP32 max[64] and sum[64] per slot.
+# FD statistics use masked strided loads, so each staged row keeps the compact
+# max[64] + sum[64] layout. The separate 64-element weight slots remain
+# 256-byte aligned for the reduction arithmetic.
+FD_VF_WIDTH = 64
+FD_MS_STRIDE = FD_MS_ELEMS
 FD_SLOT_ELEMS = FD_O_ELEMS + FD_MS_ELEMS  # 32896 fp32 = 131584 B
 FD_SLOT_BYTES = FD_SLOT_ELEMS * 4
 WS_BYTES_PER_CORE = FD_SLOTS_PER_CORE * FD_SLOT_BYTES
@@ -1363,8 +1368,13 @@ class Vector:
         ms_offset = slot0 * FD_MS_ELEMS
         ms_count = k * FD_MS_ELEMS
         ms_source = fd_ms[ms_offset : ms_offset + ms_count,].view(k, FD_MS_ELEMS)
-        mem_copy(
+        ms_target = tile_slice(
             self.fd_ms_ub.next_write(),
+            (_FD_MP_SLOTS, FD_MS_ELEMS),
+            (0, 0),
+        )
+        mem_copy(
+            ms_target,
             tile_slice(ms_source, (_FD_MP_SLOTS, FD_MS_ELEMS), (0, 0)),
         )
         ms_buf = self.fd_ms_ub.next_read()
@@ -1396,7 +1406,7 @@ class Vector:
             )
             right_o = fd_ub.next_read()
             if const_expr(self.batch_consistency):
-                offset = p * FD_MS_ELEMS + stats_offset
+                offset = p * FD_MS_STRIDE + stats_offset
                 self._merge_stats(
                     self.sm_max_tb[0],
                     self.sm_sum_tb[0],
@@ -1506,10 +1516,20 @@ class Vector:
     def _fd_acc_max_save(self, p: int, lse_buf, sub):
         # Cache m_p and accumulate the global maximum; the next pass reuses
         # the same weight slot for t_p = s_p * exp(m_p - M).
-        mp_buf = tile_slice(self.fd_mp_tb, (self.tile_vec_m, 1), (p, 0))
+        mp_buf = tile_slice(
+            self.fd_mp_tb,
+            (self.tile_vec_m, 1),
+            (p * (FD_VF_WIDTH // self.tile_vec_m), 0),
+        )
         with vf(mode="simd"):
             rowmask, _ = rr.update_mask(self.tile_vec_m, elem_bits=32)
-            mp = rr.vload(lse_buf, p * FD_MS_ELEMS + sub * self.tile_vec_m + 0)
+            mp = rr.vload_strided(
+                lse_buf,
+                p * FD_MS_STRIDE + sub * self.tile_vec_m + 0,
+                rowmask,
+                block_stride=1,
+                repeat_stride=0,
+            )
             nm = rr.vmax(rr.vload(self.sm_max_tb[0], 0), mp, mask=rowmask)
             rr.vstore(self.sm_max_tb[0], 0, nm, rowmask)
             rr.vstore(mp_buf, 0, mp, rowmask)
@@ -1519,14 +1539,24 @@ class Vector:
     def _fd_acc_sum(self, p: int, lse_buf, sub):
         # Bulk max/sum landing: t_p = s_p·exp(m_p−M); G += t_p. Cache t_p.
         # Reuse cached m_p for t_p, then form t_p/G during output accumulation.
-        mp_buf = tile_slice(self.fd_mp_tb, (self.tile_vec_m, 1), (p, 0))
+        mp_buf = tile_slice(
+            self.fd_mp_tb,
+            (self.tile_vec_m, 1),
+            (p * (FD_VF_WIDTH // self.tile_vec_m), 0),
+        )
         with vf(mode="simd"):
             rowmask, _ = rr.update_mask(self.tile_vec_m, elem_bits=32)
             e = rr.vexp_sub(
                 rr.vload(mp_buf, 0), rr.vload(self.sm_max_tb[0], 0), mask=rowmask
             )
             t = rr.vmul(
-                rr.vload(lse_buf, p * FD_MS_ELEMS + sub * self.tile_vec_m + 64),
+                rr.vload_strided(
+                    lse_buf,
+                    p * FD_MS_STRIDE + sub * self.tile_vec_m + 64,
+                    rowmask,
+                    block_stride=1,
+                    repeat_stride=0,
+                ),
                 e,
                 mask=rowmask,
             )
@@ -1555,7 +1585,11 @@ class Vector:
     def _fd_acc_full(self, fd_ub, p: int, first: cannbotdsl.Constexpr[bool]):
         # Compute each head weight in registers while consuming partial O.
         # Part zero initializes the accumulator; later parts retain slot order.
-        mp_buf = tile_slice(self.fd_mp_tb, (self.tile_vec_m, 1), (p, 0))
+        mp_buf = tile_slice(
+            self.fd_mp_tb,
+            (self.tile_vec_m, 1),
+            (p * (FD_VF_WIDTH // self.tile_vec_m), 0),
+        )
         with vf(mode="simd"):
             full = rr.full_mask()
             for r in range(self.tile_vec_m):
@@ -1586,7 +1620,10 @@ class Vector:
             depth=1,
         )
         self.fd_ms_ub = RingBuffer(
-            MemLoc.UB, dtypes.float32, make_layout((_FD_MP_SLOTS, FD_MS_ELEMS)), depth=1
+            MemLoc.UB,
+            dtypes.float32,
+            make_layout((_FD_MP_SLOTS, FD_MS_STRIDE)),
+            depth=1,
         )
         self.res_o = Buffer(
             MemLoc.UB, dtypes.float32, make_layout((self.tile_vec_m, self.tile_d))
@@ -1600,13 +1637,13 @@ class Vector:
             MemLoc.UB, dtypes.float32, make_layout((self.tile_vec_m, 1)), depth=1
         )
         self.sm_max_tb[0] = Buffer(
-            MemLoc.UB, dtypes.float32, make_layout((self.tile_vec_m, 1))
+            MemLoc.UB, dtypes.float32, make_layout((FD_VF_WIDTH, 1))
         )
         self.sm_sum_tb[0] = Buffer(
-            MemLoc.UB, dtypes.float32, make_layout((self.tile_vec_m, 1))
+            MemLoc.UB, dtypes.float32, make_layout((FD_VF_WIDTH, 1))
         )
         self.tmp_new_max = Buffer(
-            MemLoc.UB, dtypes.float32, make_layout((self.tile_vec_m, 1))
+            MemLoc.UB, dtypes.float32, make_layout((FD_VF_WIDTH, 1))
         )
         if const_expr(self.batch_consistency):
             self._setup_merge_weights()
@@ -1614,7 +1651,7 @@ class Vector:
             self.fd_mp_tb = Buffer(
                 MemLoc.UB,
                 dtypes.float32,
-                make_layout((_FD_MP_SLOTS * self.tile_vec_m, 1)),
+                make_layout((_FD_MP_SLOTS * FD_VF_WIDTH, 1)),
             )
 
 
