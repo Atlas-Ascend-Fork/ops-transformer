@@ -9,7 +9,11 @@
 """A5/A6 共用高精度参考（支持 CPU / GPU(CUDA) / NPU 三设备运行与落盘），以及按 --plat/架构切换的低精度模拟与 FLA 三方参考。"""
 
 import dataclasses
+import importlib
+from itertools import accumulate
+import logging
 import os
+from types import SimpleNamespace
 
 import torch
 import torch.nn.functional as F
@@ -519,8 +523,69 @@ def empty():
     return torch.empty(0, dtype=torch.float32)
 
 
+def _remote_template(c, inputs, profile, cores):
+    """Supply the device inputs to the same Host selector used by KDA metadata."""
+    from .kda_ttk_ops import sequence_kwargs
+
+    arch = profile.split("_")[0]
+    md = importlib.import_module(f".op_dsl.{arch}.flash_kda_metadata", __package__)
+    b, s = c["batch_size"], c["seqlens"]
+    hq, hv = c["nheads_qk"], c["nheads_v"]
+    layout = c["layout"]
+    seq = sequence_kwargs(inputs, c)
+    cu, used = seq.get("cu_seqlens"), seq.get("seqused")
+    spec = md.SequenceSpec(b, hq, hv, s, layout)
+    md.validate_sizes(b, hq, hv, s)
+    md.validate_length_specs(cu, used, spec)
+    lengths = md.read_lengths(cu, used, spec)
+    has_cu = cu is not None or used is not None
+    short = (
+        c["enable_grad"]
+        and layout == "BNSD"
+        and b == 1
+        and hq == hv == md.SHORT_TRAIN_HEADS
+        and s >= md.SHORT_TRAIN_MIN_LENGTH
+        and s % md.CHUNK_SIZE == 0
+        and not has_cu
+        and cores == md.MAX_AIC_CORES
+    )
+    if arch == "arch35":
+        dt = profile == "arch35_dt"
+        coefficients = md._DT_ROUTE_PARAMETERS if dt else md._ROUTE_PARAMETERS
+        calibrated = True
+    else:
+        coefficients, calibrated = md._get_route_parameters(None)
+    packed = layout == "TND"
+    capacity = md.metadata_capacity_upper_bound(b, s, is_packed=packed, value_heads=hv)
+    args = SimpleNamespace(
+        cu_seqlens=list(accumulate(lengths, initial=0)),
+        route_coefficients=coefficients,
+        calibration_enabled=calibrated,
+        layout_kind=int(layout != "BNSD"),
+        layout=layout,
+        metadata={},
+        metadata_word_capacity=capacity,
+        batch=b,
+        storage_length=s,
+        value_heads=hv,
+        query_heads=hq,
+        has_cu=int(has_cu),
+        is_packed=int(packed),
+        core_num=cores,
+        workspace_slots=md.WORKSPACE_SLOTS,
+        max_chunk_group=md.SHORT_TRAIN_CHUNK_GROUP if short else md.MAX_CHUNK_GROUP,
+        template_kind=md.TEMPLATE_AUTO,
+    )
+    template, _ = md._select_template_on_host(args)
+    logging.info("FlashKDA XPU %s cores=%d template=%d", profile, cores, template)
+    return template
+
+
 def _routed_persistent(c, inputs) -> bool:
     """metadata 为空时，按算子 host 选路决定 persistent，而不是固定 staged。"""
+    target = c.get("xpu_target")
+    if target:
+        return _remote_template(c, inputs, *target) == PERSISTENT_TEMPLATE_ID
     npu = getattr(torch, "npu", None)
     if npu is None or not npu.is_available():
         return False
@@ -718,6 +783,8 @@ def reference(
 ):
     """Return the three public tensors when requested, otherwise the flat forward slots."""
     raw_metadata = inputs[5] if len(inputs) > 5 else None
+    if kind == "npu_chunk" and c.get("xpu_target"):
+        arch = c["xpu_target"][0].split("_")[0]
     selected_arch = arch or architecture(metadata=raw_metadata)
     if raw_metadata is not None:
         inputs_mod.validate_metadata(raw_metadata, arch=selected_arch)
@@ -1066,6 +1133,7 @@ class CpuSimulation:
             seqused,
         ]
         c = inputs_mod.configuration(inputs, kwargs)
+        c["xpu_target"] = kwargs.pop("route_target", None)
         if c["suite"] != "accuracy":
             return golden(
                 q,
@@ -1191,6 +1259,7 @@ def op_third_party(
     **kwargs,
 ):
     """Three-output third-party peer for ``torch.ops.cann_ops_transformer.flash_kda``."""
+    target = kwargs.pop("route_target", None)
     arch, _, inputs, config = inputs_mod.extract_op_inputs_and_config(
         q,
         k,
@@ -1215,7 +1284,9 @@ def op_third_party(
         lower_bound=lower_bound,
         layout=layout,
         extra_kwargs=kwargs,
+        resolve_arch=target is None,
     )
+    config["xpu_target"] = target
     if fla_mod.enabled():
         fla_outputs = fla_mod.FLAThirdParty()(
             q,
@@ -1271,6 +1342,7 @@ def adapter_third_party(
 ):
     """Unified third-party peer for ``spec.flash_kda``."""
     if fla_mod.enabled():
+        kwargs.pop("route_target", None)
         return fla_mod.FLAThirdParty()(
             q,
             k,
