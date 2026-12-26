@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         |  Supported   |
 | :----------------------------------------------------------- |:-------:|
+| <term>Ascend 960DT products</term>                                   |    √    |
 | <term>Ascend 950PR&950DT products</term>                             |    √    |
 | <term>Atlas A3 products</term>       |    √    |
 | <term>Atlas A2 products</term> |    √    |
@@ -80,7 +81,7 @@ English | [简体中文](./README.md)
       =\frac{1}{2}\mathbf{Z}\left(1+\tanh\!\left(\sqrt{\tfrac{2}{\pi}}\left(\mathbf{Z}+0.044715\,\mathbf{Z}^{3}\right)\right)\right)
       =\mathbf{Z}\odot\sigma\!\left(\sqrt{\tfrac{8}{\pi}}\left(\mathbf{Z}+0.044715\,\mathbf{Z}^{3}\right)\right).
       $$
-      where $\mathbf{Z}$ is the complete output of Linear1. The Linear1 output width of `weight1` is always 2 × `intermediateHidden`, regardless of `activation`: gated activation splits it into halves for gate and up, and the activation output width is `intermediateHidden`; `gelu` does not split, and the entire segment participates in the activation, so the activation output width is 2 × `intermediateHidden`. Therefore, the expressions used elsewhere in this document, such as "$W_1$ is split into two halves along the column direction", "activation output dimension $N/2$", and using `intermediateHidden` to denote the activation output width, the input dimension of `weight2`, and the last dimension of `weightScales2`, are all premised on gated activation; when `activation` = "gelu", the corresponding positions are 2 × `intermediateHidden`, while the `weight1`-side expressions in the form of 2 × `intermediateHidden` apply to both activations.
+      Here $\mathbf{Z}$ is the full Linear1 output. In the formulas below, `intermediateHidden` denotes half the Linear1 output width. Gated activations split the output into gate and up halves and produce `intermediateHidden` columns. GELU uses all 2 × `intermediateHidden` columns. The descriptions that split $W_1$ by column or give the activation output width as $N/2$ apply only to gated activations. For GELU, use the full output width to determine the input width of `weight2` and the number of groups in `weightScales2`. When creating the Torch communication buffer, set `intermediate_hidden` to the actual activation output width.
 - Computation process
 
     The data types of the activation matrix A and the weight matrix W during **Linear computation** supported by each product are as follows:
@@ -98,6 +99,7 @@ English | [简体中文](./README.md)
     - <term>Ascend 950PR&950DT products</term>: the A8W8-INT and A8W4-INT scenarios in the preceding table are not supported.
     - The dispatch stage of <term>Ascend 950PR&950DT products</term> has three paths: when `dispatchQuantMode` = 4, the operator performs MX group-wise quantization on BF16 `x` internally as described in each quantization scenario below; when `dispatchQuantMode` = 0 and `dispatchQuantOutDtype` is 23, 24, or 296, it is pre-quantized pass-through, where `x` is already quantized data and the scale factors are given by the `scales` input parameter, so the operator skips the quantization step of the first stage described below and directly uses `x` and `scales` in the subsequent matrix multiplications; when `dispatchQuantMode` = 0, `x` is BF16, and `dispatchQuantOutDtype` keeps its default value DT_UNDEFINED, it is A16W16 non-quantization pass-through, where the operator performs neither quantization nor dequantization at any stage and `scales`, `weightScales1`, and `weightScales2` are all passed as null pointers. The other stages are the same as described below.
     - <term>Ascend 950PR&950DT products</term>: MoE experts and shared experts can adopt different weight types and quantization types. The quantization output type of the shared experts is specified by `sharedExpertQuantOutDtype`; when not explicitly configured, it is the same as `dispatchQuantOutDtype`.
+    - <term>Ascend 960DT products</term>: A8W8-FP, A8W4-FP, and A4W4-FP are supported. See the Ascend 960DT constraints for input, weight, and activation restrictions by topology.
 
     <details>
     <summary> A16W16 non-quantization scenario</summary>
@@ -822,7 +824,7 @@ English | [简体中文](./README.md)
   <tr>
    <td>activation</td>
    <td>Optional attribute</td>
-   <td>Activation function type. The default value is "swiglu". Optional values are "swiglu", "swiglustep", "swigluoai", "situglu", and "gelu". Among them, "gelu" is supported only on <term>Ascend 950PR&950DT products</term>. For the values supported by each product, see the Constraints section.</td>
+   <td>Activation function type. The default value is "swiglu". Optional values are "swiglu", "swiglustep", "swigluoai", "situglu", and "gelu". Among them, "gelu" is supported only on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>. For the values supported by each product, see the Constraints section.</td>
    <td>STRING</td>
    <td></td>
   </tr>
@@ -920,12 +922,14 @@ English | [简体中文](./README.md)
   - The driver versions of all nodes in the communicator must be the same.
   - <term>Ascend 950PR&950DT products</term>: Use a communicator dedicated to MegaMoE. Do not share this communicator with any other operator that performs communication.
   - <term>Ascend 950PR&950DT products</term>: the Torch interface automatically computes and requests `cclBufferSize` through `get_symm_buffer_for_mega_moe`, covering both the communication window and the intermediate computation data area of the operator, so users do not need to compute or set it themselves; the framework workspace retains only the system space and no longer carries service data. `numMaxTokensPerRank`, `intermediateHidden`, `dispatchQuantOutDtype`, and `combineCommMode` all affect the required capacity. When an insufficient value is set by directly calling the aclnn API, the operator reports an error directly in the tiling stage and provides the required minimum number of bytes, without silent truncation.
+  - <term>Ascend 960DT products</term>: Use a dedicated EP communicator. All ranks must create `SymmBuffer` with matching settings. The topology and per-rank token limit determine the communication buffer size.
 
 - **Networking constraints**:
   - <term>Atlas A2 products</term>: the multi-machine communicator requires switch-based networking; direct connection between two machines is not supported.
   - <term>Atlas A3 products</term>: the multi-machine communicator must be within one supernode; direct connection between two machines and cross-supernode networking are not supported.
   - <term>Ascend 950PR&950DT products</term>: when `topoType` = 0 or 1, only the UB Memory communication protocol is used; when `topoType` = 2 (hybrid topology of URMA and RoCE), the UB Memory communication protocol is used within UB domains, and RoCE is used between UB domains.
   - <term>Ascend 950PR&950DT products</term>: `topoType` = 2 (the hybrid topology of URMA and RoCE) and `topoType` = 3 (the hybrid topology of URMA and UBoE) require that both the operator programming development kit and the communication foundation library used to build the operator package be at version 9.3.0 or later, and the Layered topology (`topoType` = 1, 2, or 3) as a whole requires 9.2.0 or later. An operator package built with earlier component versions does not contain the execution branch of the corresponding topology: the tiling stage does not intercept it, the kernel performs no computation, `y` and `expertTokenNums` are not written, and the operator neither reports an error nor falls back. Confirm the component versions of the operator package before using these three topologies.
+  - <term>Ascend 960DT products</term>: The communication context selects UBMEM within one UB domain or URMA across UB domains. Hybrid topologies 2 and 3 are not supported. URMA requires equal-sized domains whose rank count divides the EP size. Both the operator development toolkit and the communication library must be version 9.2.0 or later for URMA.
 
 - **Parameter constraints**:
   - **<term>Atlas A2 products</term> and <term>Atlas A3 products</term>**:
@@ -1003,7 +1007,7 @@ English | [简体中文](./README.md)
     - `scales` is required only in the pre-quantized pass-through scenario (`dispatchQuantMode` = 0 and `dispatchQuantOutDtype` is FLOAT8_E5M2, FLOAT8_E4M3FN, or FLOAT4_E2M1), with shape (`BS`, CeilDiv(`H`, 32)); the data type must be FLOAT8_E8M0. In other scenarios, a null pointer must be passed in.
     - In the A16W16 scenario, the shapes and TensorList layouts of `weight1`, `weight2`, `sharedWeight1`, and `sharedWeight2` are the same as in the "MXFP quantization scenario constraints" below; the only difference is that this scenario does not need `weightScales1`, `weightScales2`, `sharedWeightScales1`, or `sharedWeightScales2`.
 
-  - **MXFP quantization scenario constraints**:
+    - **MXFP quantization scenario constraints**:
       - `weight1` shape is (`localMoeExpertNum`, 2 × `intermediateHidden`, `H`), and `weight2` shape is (`localMoeExpertNum`, `H`, `intermediateHidden`).
       - `weightScales1` shape is (`localMoeExpertNum`, 2 × `intermediateHidden`, CeilDiv(`H`, 64), 2).
       - `weightScales2` shape is (`localMoeExpertNum`, `H`, CeilDiv(`intermediateHidden`, 64), 2).
@@ -1013,6 +1017,34 @@ English | [简体中文](./README.md)
       - In the A8W4-FP scenario, `weight1` of the FLOAT4_E2M1 type must use the FORMAT_FRACTAL_NZ_C0_32 format; in the A4W4-FP scenario, `weight1` of the FLOAT4_E2M1 type must use the FRACTAL_NZ format. In both scenarios, `weight2` must use the FORMAT_FRACTAL_NZ_C0_32 format. When shared experts are enabled, the formats of `sharedWeight1` and `sharedWeight2` are determined by the quantization type of the shared experts themselves (W8 uses ND or FRACTAL_NZ, and W4 uses FRACTAL_NZ or FORMAT_FRACTAL_NZ_C0_32), which can differ from the formats of `weight1` and `weight2`.
       - In the A8W8-FP scenario, `weight1` and `weight2` must be both FLOAT8_E5M2 or both FLOAT8_E4M3FN. In the A8W4-FP and A4W4-FP scenarios, the weights of both layers are FLOAT4_E2M1.
       - The weights and their scales support two TensorList layouts. For `weight1`, `weight2`, `weightScales1`, and `weightScales2`, in the per-expert layout, the lengths of the four TensorLists are all `localMoeExpertNum`; the tensors in the weight lists are two-dimensional, and the tensors in the weight scale lists are three-dimensional. In the stacked layout, the lengths of the four TensorLists are all 1; the weight tensors are three-dimensional, the weight scale tensors are four-dimensional, and dim0 of each tensor is `localMoeExpertNum`. The four inputs must adopt the same layout; when shared experts are enabled, the corresponding four shared expert inputs must also adopt the same layout as the MoE experts.
+
+  - **<term>Ascend 960DT products</term>**:
+
+    The operator supports UBMEM (MTE, `topoType=0`) and URMA (`topoType=1`). Select a configuration for each group of routed or shared experts. E5M2 and E4M3FN denote MXFP8, E2M1 denotes MXFP4, and NZ denotes FRACTAL_NZ.
+
+    | Mode | GMM1 input | Both weights | GMM2 input | W1 / W2 formats |
+    | --- | --- | --- | --- | --- |
+    | A8W8-FP | E5M2 | E5M2 | E5M2 | ND / ND |
+    | A8W8-FP | E4M3FN | E4M3FN | E4M3FN | ND / ND or NZ / NZ |
+    | A8W4-FP | E4M3FN | E2M1 | E4M3FN | NZ / NZ |
+    | A4W4-FP | E2M1 | E2M1 | E4M3FN | ND / NZ or NZ / NZ |
+
+    - W4 in NZ uses native FP4 (C0=64), not FORMAT_FRACTAL_NZ_C0_32. A4W4-FP describes GMM1 only. Quantization after activation produces E4M3FN, so GMM2 runs in A8W4 mode.
+    - Let `H` be the logical input width, `N` the full Linear1 output width, and `I` the activation output width. Use `I=N/2` for gated activations and `I=N` for GELU. H must be a multiple of 64 in [1024, 8192] and N a multiple of 256 in [512, 8192]. Pass `hidden=H` and `intermediate_hidden=I` when creating the Torch communication buffer.
+    - For a group of E local experts, the logical weight shapes are `(E, N, H)` and `(E, H, I)`. Their FLOAT8_E8M0 scales have shapes `(E, N, CeilDiv(H, 64), 2)` and `(E, H, CeilDiv(I, 64), 2)`. For per-expert lists, drop the leading dimension and supply E tensors per list. For stacked lists, supply one tensor per list. Both expert groups must use the same list layout.
+    - The EP size is in [2, 1024]. The total routed expert count must be a multiple of the EP size and at most 2048. Each rank has 1 to 1024 routed experts and 0 to 4 additional shared experts. Select 1 to 32 experts per token without repeating valid IDs. Use INT32 for `topkIds` and BF16 or FLOAT32 for `topkWeights`. The output `y` is BF16. The INT32 output `expertTokenNums` counts only local routed experts.
+    - Both topologies support `topkWeightsType=0/1` and `combineQuantMode=0/3/4`. Combine deduplication or reduction requires `combineQuantMode=0`. Omit biases, `xActiveMask`, and `maskBuffer`.
+    - URMA requires equal numbers of AICs and AIVs (1C1V), with at most 64 AICs.
+
+    | Constraint | UBMEM | URMA |
+    | --- | --- | --- |
+    | Dispatch | `dispatchQuantMode=4`: BF16 input with internal MX quantization. Mode `0`: pre-quantized input with mandatory `scales`. | Only mode `4`, BF16 input without `scales` |
+    | Shared experts | Independent configurations with internal quantization. Pre-quantized input requires the same input type and scales as the routed group. | Match the routed GMM1 input type and both weight types and formats. |
+    | Activations | swiglu, swiglustep, swigluoai, situglu, gelu | swiglu, situglu, gelu |
+    | Disabled routes | A `topkIds` entry of -1 skips that route. An entirely disabled row produces zeros without shared expert contributions. | No -1 entries |
+    | `combineCommMode` | 0 or 1 (intra-rank deduplication). With pre-quantized input, mode 1 requires `topkWeightsType=1`. | 0 or 2 (intra-server reduction followed by inter-domain transfer) |
+
+    For pre-quantized input, `dispatchQuantOutDtype` specifies the logical type of `x`. Use FLOAT8_E8M0 `scales` of shape `(BS, H / 32)`. See the [MegaMoE Torch API](docs/torchapi_mega_moe_en.md) for communicator and capacity constraints, FP4 packing, and an example.
 
 ## Invocation Description
 

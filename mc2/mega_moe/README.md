@@ -4,6 +4,7 @@
 
 | 产品                                                         |  是否支持   |
 | :----------------------------------------------------------- |:-------:|
+| <term>Ascend 960DT系列产品</term>                                     |    √    |
 | <term>Ascend 950PR&950DT系列产品</term>                             |    √    |
 | <term>Atlas A3系列产品</term>       |    √    |
 | <term>Atlas A2系列产品</term> |    √    |
@@ -78,7 +79,7 @@
       =\frac{1}{2}\mathbf{Z}\left(1+\tanh\!\left(\sqrt{\tfrac{2}{\pi}}\left(\mathbf{Z}+0.044715\,\mathbf{Z}^{3}\right)\right)\right)
       =\mathbf{Z}\odot\sigma\!\left(\sqrt{\tfrac{8}{\pi}}\left(\mathbf{Z}+0.044715\,\mathbf{Z}^{3}\right)\right).
       $$
-      其中 $\mathbf{Z}$ 为 Linear1 的完整输出。`weight1` 的 Linear1 输出宽度恒为 2 × `intermediateHidden`，与 `activation` 无关：门控激活把它按 gate、up 各分一半，激活输出宽度为 `intermediateHidden`；`gelu` 不拆分、整段参与激活，激活输出宽度即 2 × `intermediateHidden`。因此本文其余位置出现的「$W_1$ 沿列方向分为两半」「激活输出维度 $N/2$」，以及用 `intermediateHidden` 表示激活输出宽度、`weight2` 输入维、`weightScales2` 末维的表述，均以门控激活为前提，`activation` = "gelu" 时相应位置为 2 × `intermediateHidden`；而 2 × `intermediateHidden` 形式的 `weight1` 侧表述对两种激活同时适用。
+      其中$\mathbf{Z}$为Linear1的完整输出。以下公式中的`intermediateHidden`表示Linear1完整输出宽度的一半。门控激活将输出等分为gate和up两段，激活输出宽度为`intermediateHidden`；`gelu`不拆分，激活输出宽度为2 × `intermediateHidden`。因此，下文将$W_1$沿列方向分为两半、将激活输出宽度记为$N/2$的描述仅适用于门控激活。使用`gelu`时，`weight2`的输入宽度及`weightScales2`的分组数按完整输出宽度计算。Torch建窗参数`intermediate_hidden`取实际激活输出宽度。
 - 计算过程
 
     各产品支持的**Linear计算时**的激活矩阵A和权重矩阵W的数据类型如下：
@@ -96,6 +97,7 @@
     - <term>Ascend 950PR&950DT系列产品</term>：不支持上表中A8W8-INT、A8W4-INT场景。
     - <term>Ascend 950PR&950DT系列产品</term>的dispatch阶段有三条路径：`dispatchQuantMode` = 4时，按下文各量化场景的描述由算子内部对BF16的`x`做MX逐组量化；`dispatchQuantMode` = 0且`dispatchQuantOutDtype`为23、24或296时为预量化直通，`x`已经是量化后的数据、缩放因子由`scales`入参给出，算子跳过下文第一阶段的量化步骤，直接用`x`与`scales`参与后续矩阵乘；`dispatchQuantMode` = 0、`x`为BF16且`dispatchQuantOutDtype`保持默认值DT_UNDEFINED时为A16W16非量化直通，算子全程不做量化与反量化，`scales`、`weightScales1`、`weightScales2`均传入空指针。其余阶段与下文一致。
     - <term>Ascend 950PR&950DT系列产品</term>：MoE专家与共享专家可以采用不同的权重类型与量化类型，共享专家的量化输出类型由`sharedExpertQuantOutDtype`指定，未显式配置时与`dispatchQuantOutDtype`一致。
+    - <term>Ascend 960DT系列产品</term>：支持A8W8-FP、A8W4-FP和A4W4-FP。不同拓扑的输入、权重和激活函数限制见下文Ascend 960DT系列产品约束。
 
     <details>
     <summary> A16W16 非量化场景</summary>
@@ -820,7 +822,7 @@
   <tr>
    <td>activation</td>
    <td>可选属性</td>
-   <td>激活函数类型。默认值为"swiglu"。可选值为"swiglu"、"swiglustep"、"swigluoai"、"situglu"和"gelu"。其中"gelu"仅<term>Ascend 950PR&950DT系列产品</term>支持，各产品支持的取值详见约束说明。</td>
+   <td>激活函数类型。默认值为"swiglu"。可选值为"swiglu"、"swiglustep"、"swigluoai"、"situglu"和"gelu"。其中"gelu"仅<term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>支持，各产品支持的取值详见约束说明。</td>
    <td>STRING</td>
    <td></td>
   </tr>
@@ -918,12 +920,14 @@
   - 通信域各节点的驱动版本应当相同。
   - <term>Ascend 950PR&950DT系列产品</term>：必须为MegaMoE配置专用通信域，不得与其他涉及通信的算子共享该通信域。
   - <term>Ascend 950PR&950DT系列产品</term>：Torch接口通过`get_symm_buffer_for_mega_moe`自动计算并申请`cclBufferSize`，同时覆盖通信窗口与算子中间计算数据区，用户无需自行计算或设置；框架workspace仅保留系统空间、不再承载业务数据。`numMaxTokensPerRank`、`intermediateHidden`、`dispatchQuantOutDtype`、`combineCommMode`均会影响所需容量，直接调用aclnn接口自行设置时取值不足，算子在tiling阶段直接报错并给出所需的最小字节数，不做静默截断。
+  - <term>Ascend 960DT系列产品</term>：使用独立的EP通信域。各Rank以相同配置创建`SymmBuffer`，通信窗口根据拓扑和单卡token上限自动分配。
 
 - **组网约束**：
   - <term>Atlas A2系列产品</term>：多机通信域要求交换机组网，不支持双机直连组网。
   - <term>Atlas A3系列产品</term>：多机通信域要求在一个超节点内，不支持双机直连组网和跨超节点组网。
   - <term>Ascend 950PR&950DT系列产品</term>：`topoType` = 0、1时仅使用UB Memory通信协议；`topoType` = 2（URMA与RoCE混合拓扑）下UB域内使用UB Memory通信协议、UB域之间使用RoCE。
   - <term>Ascend 950PR&950DT系列产品</term>：`topoType` = 2（URMA与RoCE混合拓扑）与`topoType` = 3（URMA与UBoE混合拓扑）要求算子包构建时配套的算子编程开发工具包与通信基础库版本均不低于9.3.0，Layered拓扑（`topoType` = 1、2或3）整体要求均不低于9.2.0。低于该版本的算子包不包含对应拓扑的执行分支，此时tiling阶段不会拦截、kernel不执行任何计算，`y`与`expertTokenNums`不会被写入，算子也不会主动报错或回退；使用这三类拓扑前请先确认算子包的配套组件版本。
+  - <term>Ascend 960DT系列产品</term>：通信域上下文自动选择单UB域的UBMEM或跨UB域的URMA，不支持混合拓扑2、3。URMA要求各UB域Rank数相同且整除EP大小，配套算子编程开发工具包和通信基础库版本均须不低于9.2.0。
 
 - **参数约束**：
   - **<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>**：
@@ -1001,7 +1005,7 @@
     - `scales`仅在预量化直通（`dispatchQuantMode` = 0且`dispatchQuantOutDtype`为FLOAT8_E5M2、FLOAT8_E4M3FN或FLOAT4_E2M1）场景为必选，shape为(`BS`, CeilDiv(`H`, 32))，数据类型必须为FLOAT8_E8M0；其余场景必须传入空指针。
     - A16W16场景的`weight1`、`weight2`、`sharedWeight1`、`sharedWeight2`的shape与TensorList布局与下文「MXFP量化场景约束」一致，区别仅在于该场景不需要`weightScales1`、`weightScales2`、`sharedWeightScales1`、`sharedWeightScales2`。
 
-  - **MXFP量化场景约束**：
+    - **MXFP量化场景约束**：
       - `weight1` shape为(`localMoeExpertNum`, 2 × `intermediateHidden`, `H`)，`weight2` shape为(`localMoeExpertNum`, `H`, `intermediateHidden`)。
       - `weightScales1` shape为(`localMoeExpertNum`, 2 × `intermediateHidden`, CeilDiv(`H`, 64), 2)。
       - `weightScales2` shape为(`localMoeExpertNum`, `H`, CeilDiv(`intermediateHidden`, 64), 2)。
@@ -1011,6 +1015,34 @@
       - A8W4-FP场景下，FLOAT4_E2M1类型的`weight1`必须使用FORMAT_FRACTAL_NZ_C0_32格式；A4W4-FP场景下，FLOAT4_E2M1类型的`weight1`必须使用FRACTAL_NZ格式。两种场景的`weight2`均必须使用FORMAT_FRACTAL_NZ_C0_32格式。启用共享专家时，`sharedWeight1`和`sharedWeight2`的格式按共享专家自身的量化类型确定（W8走ND或FRACTAL_NZ、W4走FRACTAL_NZ或FORMAT_FRACTAL_NZ_C0_32），与`weight1`、`weight2`的格式可以不同。
       - A8W8-FP场景下，`weight1`和`weight2`必须同为FLOAT8_E5M2或同为FLOAT8_E4M3FN。A8W4-FP和A4W4-FP场景下，两层权重均为FLOAT4_E2M1。
       - 权重及其scale支持两种TensorList布局。对于`weight1`、`weight2`、`weightScales1`和`weightScales2`，逐专家布局下四个TensorList的长度均为`localMoeExpertNum`，权重列表中的Tensor为二维，权重scale列表中的Tensor为三维；堆叠布局下四个TensorList的长度均为1，权重Tensor为三维，权重scale Tensor为四维，且各Tensor的dim0均为`localMoeExpertNum`。四个输入必须采用同一种布局；启用共享专家时，对应的四个共享专家输入也必须采用与MoE专家相同的布局。
+
+  - **<term>Ascend 960DT系列产品</term>**：
+
+    支持UBMEM（MTE，`topoType=0`）和URMA（`topoType=1`）。路由专家和共享专家分别按下表选择配置。E5M2、E4M3FN表示MXFP8，E2M1表示MXFP4，NZ表示FRACTAL_NZ。
+
+    | 场景 | GMM1输入 | 两层权重 | GMM2输入 | W1 / W2格式 |
+    | --- | --- | --- | --- | --- |
+    | A8W8-FP | E5M2 | E5M2 | E5M2 | ND / ND |
+    | A8W8-FP | E4M3FN | E4M3FN | E4M3FN | ND / ND或NZ / NZ |
+    | A8W4-FP | E4M3FN | E2M1 | E4M3FN | NZ / NZ |
+    | A4W4-FP | E2M1 | E2M1 | E4M3FN | ND / NZ或NZ / NZ |
+
+    - W4使用原生FP4 NZ（C0=64），不使用FORMAT_FRACTAL_NZ_C0_32。A4W4-FP只描述GMM1；激活后量化为E4M3FN，GMM2按A8W4计算。
+    - 设`H`为逻辑输入宽度，`N`为第一层完整输出宽度，`I`为激活输出宽度。门控激活取`I=N/2`，GELU取`I=N`。H在[1024, 8192]内且为64的倍数，N在[512, 8192]内且为256的倍数。Torch建窗时传`hidden=H`、`intermediate_hidden=I`。
+    - 每组专家的两层权重逻辑形状分别为`(E, N, H)`、`(E, H, I)`，对应的FLOAT8_E8M0缩放因子为`(E, N, CeilDiv(H, 64), 2)`、`(E, H, CeilDiv(I, 64), 2)`。E是该组的本地专家数。逐专家传入时去掉首维，每个列表有E个元素；堆叠传入时每个列表只有一个元素。两组专家必须使用同一种列表布局。
+    - EP大小在[2, 1024]内。路由专家总数是EP大小的整数倍，最多2048个，每个Rank有1至1024个；另支持0至4个本地共享专家。每个token选择1至32个专家，有效专家编号不可重复。`topkIds`为INT32，`topkWeights`为BF16或FLOAT32。输出`y`为BF16，`expertTokenNums`为INT32，仅统计本地路由专家。
+    - 两种拓扑均支持`topkWeightsType=0/1`和`combineQuantMode=0/3/4`。启用Combine去重或归约时，`combineQuantMode`必须为0。不传bias、`xActiveMask`和`maskBuffer`。
+    - URMA要求AIC和AIV的核数相等（1C1V），且AIC核数不超过64。
+
+    | 约束 | UBMEM | URMA |
+    | --- | --- | --- |
+    | Dispatch | `dispatchQuantMode=4`：BF16输入、算子内MX量化；`0`：预量化输入，必须传`scales` | 仅支持`4`，输入BF16，不传`scales` |
+    | 共享专家 | 内部量化时可独立选择配置；预量化时须与路由专家共用输入类型和scale | GMM1输入类型、两层权重类型及格式均须与路由专家相同 |
+    | 激活函数 | swiglu、swiglustep、swigluoai、situglu、gelu | swiglu、situglu、gelu |
+    | 路由关闭 | `topkIds=-1`跳过该项；整行关闭时输出全零，不叠加共享专家 | 不支持-1 |
+    | `combineCommMode` | 0或1（卡内去重）；预量化配合1时须设置`topkWeightsType=1` | 0或2（Server内归约、域间回传） |
+
+    预量化时`dispatchQuantOutDtype`指定`x`的逻辑类型，`scales`为FLOAT8_E8M0，形状为`(BS, H / 32)`。通信域、容量上限、FP4打包规则和调用示例见[MegaMoE Torch接口文档](docs/torchapi_mega_moe.md)。
 
 ## 调用说明
 

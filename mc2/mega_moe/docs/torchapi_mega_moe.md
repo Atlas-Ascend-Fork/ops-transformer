@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id38 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id38 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -66,7 +69,7 @@
       =\operatorname{Swish}_1(\mathbf{G}_c)\odot\mathbf{U}_c
       =\operatorname{SiLU}(\mathbf{G}_c)\odot\mathbf{U}_c.
       $$
-    <!-- npu="950" id25 -->
+    <!-- npu="950,960" id25 -->
     - `swiglustep`：
       $$
       \mathbf{A}=\operatorname{SwiGLUStep}(\mathbf{G},\mathbf{U})=\min\!\left(\operatorname{SiLU}(\mathbf{G}),c\right)\odot\mathbf{U}_c.
@@ -94,7 +97,7 @@
       =\frac{1}{2}\mathbf{Z}\left(1+\tanh\!\left(\sqrt{\tfrac{2}{\pi}}\left(\mathbf{Z}+0.044715\,\mathbf{Z}^{3}\right)\right)\right)
       =\mathbf{Z}\odot\sigma\!\left(\sqrt{\tfrac{8}{\pi}}\left(\mathbf{Z}+0.044715\,\mathbf{Z}^{3}\right)\right).
       $$
-      其中 $\mathbf{Z}$ 为 Linear1 的完整输出。l1_weights 的 Linear1 输出宽度恒为 2 × intermediate_hidden，与 activation 无关：门控激活把它按 gate、up 各分一半，激活输出宽度为 intermediate_hidden；"gelu" 不拆分、整段参与激活，激活输出宽度即 2 × intermediate_hidden。因此本文其余位置出现的「$W_1$ 沿列方向分为两半」「激活输出维度 $N/2$」，以及用 intermediate_hidden 表示激活输出宽度、l2_weights 输入维、l2_weights_sf 末维的表述，均以门控激活为前提，activation = "gelu" 时相应位置为 2 × intermediate_hidden；而 2 × intermediate_hidden 形式的 l1_weights 侧表述对两种激活同时适用。
+      其中$\mathbf{Z}$为Linear1的完整输出，宽度为N。下列公式和通用形状表中的`intermediate_hidden`表示N / 2。调用`get_symm_buffer_for_mega_moe`时，同名参数取实际激活输出宽度，即Linear2的输入宽度：门控激活取N / 2，GELU不拆分，取N。
     <!-- end id25 -->
 
 - 计算说明：
@@ -116,6 +119,9 @@
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：支持A16W16、A8W8-FP、A8W4-FP和A4W4-FP场景。
   <!-- end id8 -->
+  <!-- npu="960" id39 -->
+  - <term>Ascend 960DT系列产品</term>：支持A8W8-FP、A8W4-FP和A4W4-FP，不支持A16W16和INT量化。场景名按GMM1命名，A4W4-FP的GMM2使用A8W4。以下MXFP公式以算子内量化为例，预量化输入省略第一步量化。
+  <!-- end id39 -->
 
     <details>
     <summary> A16W16 非量化场景</summary>
@@ -439,7 +445,7 @@
 
     </details>
 
-    <!-- npu="950" id23 -->
+    <!-- npu="950,960" id23 -->
     <details>
     <summary> A8W8-FP量化场景</summary>
 
@@ -670,6 +676,9 @@ sym_buffer.update_group(group) -> None
 <!-- npu="950,910b" id28 -->
 - <term>Ascend 950PR&950DT系列产品</term>、<term>Atlas A2系列产品</term>：不支持`mask_buffer`及上述五个`SymmBuffer`弹性扩缩容接口，上述五个接口不可调用。
 <!-- end id28 -->
+<!-- npu="960" id40 -->
+- <term>Ascend 960DT系列产品</term>：不支持`mask_buffer`和上述五个弹性扩缩容接口。
+<!-- end id40 -->
 
 ## 参数说明
 
@@ -692,9 +701,9 @@ sym_buffer.update_group(group) -> None
 <tbody>
     <tr>
         <td>group</td>
-        <td>str</td>
+        <td>torch.distributed.ProcessGroup</td>
         <td>必选</td>
-        <td>EP通信域名称（专家并行通信域）。</td>
+        <td>专家并行（EP）通信进程组，传入由torch.distributed创建的group对象。</td>
     </tr>
     <tr>
         <td>num_experts</td>
@@ -718,13 +727,13 @@ sym_buffer.update_group(group) -> None
         <td>hidden</td>
         <td>int</td>
         <td>必选</td>
-        <td>每个token的隐藏层维度，即x的dim1。取值范围为1024≤hidden≤8192。</td>
+        <td>每个token的逻辑隐藏维H，1024 ≤ hidden ≤ 8192。未打包时为x.size(1)；预量化FP4以uint8打包，hidden为2 × x.size(1)。</td>
     </tr>
     <tr>
         <td>intermediate_hidden</td>
         <td>int</td>
         <td>必选</td>
-        <td>激活后的中间特征维度。l1_weights的Linear1输出宽度恒为2 × intermediate_hidden，与activation无关：门控激活下Linear1同时生成gate和up两个分支、各占intermediate_hidden；"gelu"为逐元素激活、不拆分，激活输出宽度即2 × intermediate_hidden。该值参与通信缓冲区大小计算，必须与l1_weights、l2_weights的实际shape一致，取值偏小会使申请的缓冲区不足并在tiling阶段报错。Atlas A2/A3系列产品要求该值在[256, 4096]范围内，且必须128对齐。</td>
+        <td>激活输出宽度，即Linear2的输入宽度，用于计算通信缓冲区大小。取值偏小可能导致建窗容量不足。各产品的取值要求见表下方说明。</td>
     </tr>
     <tr>
         <td>max_recv_token_num</td>
@@ -772,13 +781,14 @@ sym_buffer.update_group(group) -> None
 </table>
 
 <!-- npu="A3,910b" id36 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：要求`hidden % 512 == 0`。
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`hidden`必须是512的倍数。`intermediate_hidden`取Linear1完整输出宽度的一半，范围为[256, 4096]，且必须是128的倍数。
 <!-- end id36 -->
 <!-- npu="A3" id32 -->
 - <term>Atlas A3系列产品</term>：开启combine阶段通信去重后，算子内部仍有能力校验与收益门控（不可行配置报错或自动回退、低收益形状静默回退，详见约束说明）。
 <!-- end id32 -->
 <!-- npu="950" id33 -->
 - <term>Ascend 950PR&950DT系列产品</term>：是否开启combine阶段通信去重完全由调用方决定，算子内部不做收益裁决。
+- <term>Ascend 950PR&950DT系列产品</term>：设N为Linear1完整输出宽度。建窗时，门控激活的`intermediate_hidden`取N / 2，GELU取N。
 <!-- end id33 -->
 
 <!-- npu="950" id29 -->
@@ -786,6 +796,11 @@ sym_buffer.update_group(group) -> None
   - `dispatch_quant_mode` = 4（算子内MX量化）时必须显式指定23、24或296之一，表示算子内量化的输出类型。
   - `dispatch_quant_mode` = 0时，取23、24或296表示预量化直通，该值是预量化`x`的逻辑类型、必须与`x`的实际数据类型一致；**保持默认值None即表示A16W16非量化直通**（`x`为BFLOAT16），创建`sym_buffer`时不需要、也不应显式传入该参数，通信容量按BF16口径计算，`mega_moe`下发算子属性时自动置为DT_UNDEFINED，调用方无需额外处理。
 <!-- end id29 -->
+<!-- npu="960" id41 -->
+- <term>Ascend 960DT系列产品</term>：建窗时必须显式传入`dispatch_quant_out_dtype`，取`torch.float8_e5m2`（23）、`torch.float8_e4m3fn`（24）或`torch_npu.float4_e2m1fn_x2`（296）。不能以`None`表示BF16直通。
+  - `dispatch_quant_mode=4`：传入BF16的`x`，由算子执行MX量化，不传`scales`。`dispatch_quant_mode=0`：传入预量化的`x`和`scales`，仅UBMEM支持。
+  - `hidden`传逻辑宽度H。设N为第一层完整输出宽度，I为第二层输入宽度，建窗传`intermediate_hidden=I`。例如N=4096时，门控激活传2048，GELU传4096。预量化FP4的`x.shape=(128, 3584)`时，传`hidden=7168`，`scales.shape=(128, 224)`。
+<!-- end id41 -->
 
 ### mega_moe
 
@@ -797,6 +812,9 @@ sym_buffer.update_group(group) -> None
 <!-- npu="950" id10 -->
 - <term>Ascend 950PR&950DT系列产品</term>：不支持参数表上角标<sup>2</sup>的描述，不支持的参数使用默认值即可。
 <!-- end id10 -->
+<!-- npu="960" id42 -->
+- <term>Ascend 960DT系列产品</term>：只使用下表中的MXFP权重及其缩放因子，不传bias和`x_active_mask`。下表的权重形状按门控激活、堆叠布局举例。GELU和逐专家布局请按下方Ascend 960DT的N、I和E换算。
+<!-- end id42 -->
 
 <table style="undefined;table-layout: fixed; width:1400px"><colgroup>
 <col style="width: 120px">
@@ -892,7 +910,7 @@ sym_buffer.update_group(group) -> None
     </tr>
     <tr>
         <td>FLOAT4_E2M1(uint8)<sup>1</sup></td>
-        <td>FRACTAL_NZ/FORMAT_FRACTAL_NZ_C0_32</td>
+        <td>ND/FRACTAL_NZ/FORMAT_FRACTAL_NZ_C0_32</td>
         <td>(local_moe_expert_num, 2 × intermediate_hidden, hidden / 2)</td>
     </tr>
     <tr>
@@ -931,7 +949,7 @@ sym_buffer.update_group(group) -> None
     </tr>
     <tr>
         <td>FLOAT4_E2M1(uint8)<sup>1</sup></td>
-        <td>FORMAT_FRACTAL_NZ_C0_32</td>
+        <td>FRACTAL_NZ/FORMAT_FRACTAL_NZ_C0_32</td>
         <td>(local_moe_expert_num, hidden, intermediate_hidden / 2)</td>
     </tr>
     <tr>
@@ -1055,7 +1073,7 @@ sym_buffer.update_group(group) -> None
     </tr>
     <tr>
         <td>FLOAT4_E2M1(uint8)</td>
-        <td>FRACTAL_NZ/FORMAT_FRACTAL_NZ_C0_32</td>
+        <td>ND/FRACTAL_NZ/FORMAT_FRACTAL_NZ_C0_32</td>
         <td>(shared_expert_num_per_rank, 2 × intermediate_hidden, hidden / 2)</td>
     </tr>
     <tr>
@@ -1079,7 +1097,7 @@ sym_buffer.update_group(group) -> None
     </tr>
     <tr>
         <td>FLOAT4_E2M1(uint8)</td>
-        <td>FORMAT_FRACTAL_NZ_C0_32</td>
+        <td>FRACTAL_NZ/FORMAT_FRACTAL_NZ_C0_32</td>
         <td>(shared_expert_num_per_rank, hidden, intermediate_hidden / 2)</td>
     </tr>
     <tr>
@@ -1143,6 +1161,13 @@ sym_buffer.update_group(group) -> None
 - **shared_weight1_type**（int，可选）：共享专家第一线性层权重的逻辑数据类型，取值与weight1_type同口径。默认值为None，表示与weight1_type一致；MoE专家与共享专家采用不同权重类型（如MoE专家W8配共享专家W4）时必须显式设置。
 - **shared_weight2_type**（int，可选）：共享专家第二线性层权重的逻辑数据类型，取值与weight2_type同口径。默认值为None，表示与weight2_type一致；取值必须与shared_weight1_type一致。
 <!-- end id22 -->
+<!-- npu="960" id43 -->
+<term>Ascend 960DT系列产品</term>的权重与共享专家参数：
+
+- <code>weight1_type</code>和<code>weight2_type</code>（int，可选）：两层权重的逻辑类型必须一致。FP8默认从权重Tensor推导；FP4权重用<code>torch.uint8</code>打包，两项都传<code>torch_npu.float4_e2m1fn_x2</code>。
+- <code>shared_expert_quant_out_dtype</code>（torch.dtype或int，可选）：共享专家的GMM1输入类型，默认沿用<code>dispatch_quant_out_dtype</code>。<code>shared_weight1_type</code>、<code>shared_weight2_type</code>默认沿用路由专家对应层的权重类型。共享专家类型不同时，显式指定相应参数。
+- <code>shared_l1_weights</code>、<code>shared_l2_weights</code>、<code>shared_l1_weights_sf</code>、<code>shared_l2_weights_sf</code>同时传入或同时省略。共享专家使用同一份本地输入，不参与EP路由，也不计入<code>expert_token_nums</code>。
+<!-- end id43 -->
 
 ## 返回值说明
 
@@ -1303,6 +1328,9 @@ sym_buffer.update_group(group) -> None
     <!-- npu="950" id21 -->
     - <term>Ascend 950PR&950DT系列产品</term>：A16W16与MXFP场景支持两种TensorList布局。对于`l1_weights`、`l2_weights`、`l1_weights_sf`和`l2_weights_sf`，逐专家布局下四个TensorList的长度均为`local_moe_expert_num`、每个元素是该专家的一份权重或缩放因子；堆叠布局下四个TensorList的长度均为1、唯一元素的首维为`local_moe_expert_num`。采用哪种布局由`l1_weights`中Tensor的维数决定，**启用共享专家时`shared_l1_weights`、`shared_l2_weights`、`shared_l1_weights_sf`和`shared_l2_weights_sf`必须与MoE专家侧采用同一种布局**，不可一侧逐专家、另一侧堆叠；两组的权重format仍可以不同。A16W16场景不需要缩放因子，只涉及权重两个TensorList。
     <!-- end id21 -->
+    <!-- npu="960" id44 -->
+    - <term>Ascend 960DT系列产品</term>：每组的两份权重和两份scale必须采用同一种列表布局。启用共享专家时，两组也必须采用相同的列表布局。每组内所有专家的同一层权重须具有相同的形状、类型和格式。
+    <!-- end id44 -->
     <!-- npu="A3,910b" id27 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`l1_weights`、`l2_weights`、`l1_weights_sf`、`l2_weights_sf`仅支持逐专家布局，四个TensorList的长度均为`num_experts_per_rank`（= `num_experts` / `ep_world_size`，与`local_moe_expert_num`同值）。
     <!-- end id27 -->
@@ -1376,6 +1404,11 @@ sym_buffer.update_group(group) -> None
 
     通信buffer由`get_symm_buffer_for_mega_moe`根据通信域配置、`num_max_tokens_per_rank`等参数自动计算并申请，用户无需自行计算或设置`ccl_buffer_size`。`num_max_tokens_per_rank`越大，内部申请的通信内存越多，建议按预期最大单卡token数合理设置。
     <!-- end id13 -->
+    <!-- npu="960" id45 -->
+    **<term>Ascend 960DT系列产品</term>：**
+
+    使用专用的HCCL EP进程组。所有Rank按相同顺序创建<code>SymmBuffer</code>，由<code>get_symm_buffer_for_mega_moe</code>按拓扑和容量上限申请通信窗口。无需传入窗口字节数。可在配置不变时复用，实际token数可以因Rank而异。增大上限或切换影响窗口布局的配置时需重新建窗。
+    <!-- end id45 -->
   - 通信域各节点的驱动版本应当相同。
 
 - **组网约束**：
@@ -1389,6 +1422,9 @@ sym_buffer.update_group(group) -> None
   <!-- npu="950" id16 -->
   - <term>Ascend 950PR&950DT系列产品</term>：topo_type = 0（MTE拓扑）使用UB Memory协议，由各卡直接访问对端的通信窗口完成跨卡数据搬运；topo_type = 1（URMA跨超节点拓扑）对所有对端均使用URMA（UB_CTP）；topo_type = 2（URMA与RoCE混合拓扑）按对端所在的UB域分流，同一UB域内使用URMA（UB_CTP）、跨UB域使用RoCE。
   <!-- end id16 -->
+  <!-- npu="960" id46 -->
+  - <term>Ascend 960DT系列产品</term>：<code>topo_type</code>和<code>rank_num_per_server</code>由通信域上下文确定，不是建窗接口的入参。单UB域采用UBMEM（MTE，0），跨UB域采用URMA（1，UB_CTP）。URMA至少需要两个等宽UB域，每域Rank数必须整除EP大小；配套算子编程开发工具包和通信基础库版本均须不低于9.2.0。不支持混合拓扑2、3。以通信域实际识别结果为准，不按物理主机数判断。
+  <!-- end id46 -->
 
 - **参数约束**：
 
@@ -1499,6 +1535,50 @@ sym_buffer.update_group(group) -> None
     - 所有共享专家的 FFN 中间维度 `I_s` 必须相同。`I_s` 与路由专家的中间维度 `I_r` 可独立配置，两者遵循相同的取值约束。两者不同时的目标设备精度尚待验收。
     - 共享专家支持 `swiglu`、`swiglustep`、`swigluoai` 和 `situglu`，激活参数与路由专家相同。
   <!-- end id35 -->
+  <!-- npu="960" id47 -->
+  - **<term>Ascend 960DT系列产品</term>：**
+
+    **专家配置**
+
+    每组专家按下表选择一组数据类型和格式。E5M2和E4M3FN表示MXFP8，E2M1表示MXFP4。NZ指FRACTAL_NZ。
+
+    <table>
+    <thead>
+    <tr><th>场景</th><th>GMM1输入</th><th>两层权重</th><th>GMM2输入</th><th>W1 / W2格式</th></tr>
+    </thead>
+    <tbody>
+    <tr><td>A8W8-FP</td><td>E5M2</td><td>E5M2</td><td>E5M2</td><td>ND / ND</td></tr>
+    <tr><td>A8W8-FP</td><td>E4M3FN</td><td>E4M3FN</td><td>E4M3FN</td><td>ND / ND或NZ / NZ</td></tr>
+    <tr><td>A8W4-FP</td><td>E4M3FN</td><td>E2M1</td><td>E4M3FN</td><td>NZ / NZ</td></tr>
+    <tr><td>A4W4-FP</td><td>E2M1</td><td>E2M1</td><td>E4M3FN</td><td>ND / NZ或NZ / NZ</td></tr>
+    </tbody>
+    </table>
+
+    - UBMEM内部量化允许路由和共享专家分别选择表中的配置。预量化时两组共用同一份`x`和`scales`，GMM1输入类型必须相同，但权重仍可不同，例如E4M3FN输入可搭配路由A8W8-FP、共享A8W4-FP。
+    - URMA仅支持BF16输入、`dispatch_quant_mode=4`。启用共享专家时，两组的GMM1输入类型、权重类型以及W1、W2格式均须一致。
+    - FP4权重按原生FP4的NZ格式转换，C0=64，不使用FORMAT_FRACTAL_NZ_C0_32。A4W4-FP可以只将W2转成NZ；A8W4-FP两层都需要NZ。
+
+    **形状与参数**
+
+    - EP大小P的取值范围为[2, 1024]。`num_experts`在[P, 2048]内且能被P整除。每Rank的路由专家数`L = num_experts / P`在[1, 1024]内。每Rank另有0至4个共享专家，不计入`num_experts`。
+    - `B = x.size(0)`，满足`1 ≤ B ≤ num_max_tokens_per_rank ≤ UINT32_MAX`。逻辑输入宽度H范围为[1024, 8192]，64对齐。第一层完整输出宽度N范围为[512, 8192]，256对齐。两组专家共用H、N和激活函数。
+    - UBMEM支持`swiglu`、`swiglustep`、`swigluoai`、`situglu`、`gelu`。URMA仅支持`swiglu`、`situglu`、`gelu`。UBMEM支持的前四种激活函数为门控激活，`I=N/2`；`gelu`不拆分，`I=N`，不传`activation_clamp`和激活参数键。
+    - 每组有E个本地专家时，堆叠布局的四个列表各含一个Tensor。W1、W2的逻辑形状为`(E, N, H)`、`(E, H, I)`。对应的`l1_weights_sf`、`l2_weights_sf`形状为`(E, N, CeilDiv(H, 64), 2)`、`(E, H, CeilDiv(I, 64), 2)`。逐专家布局改为每个列表含E个Tensor，去掉上述形状的首维。权重和scale须连续；scale使用ND格式的`torch.float8_e8m0fnu`。
+    - FP4的`x`和权重以`torch.uint8`传入，每字节存两个元素，末维减半。预量化时FP4的`x`为`(B, H / 2)`，FP8的`x`为`(B, H)`，`scales`均为ND格式的`torch.float8_e8m0fnu`，形状`(B, H / 32)`。内部量化时`x`为`(B, H)`，`scales=None`。
+    - `topk_ids`（INT32）和`topk_weights`（BF16或FLOAT32）形状均为`(B, num_topk)`。`num_topk`在[1, 32]内，URMA还要求不超过`num_experts`。同一token的有效专家编号在`[0, num_experts)`内且不能重复。只有UBMEM支持`-1`，表示跳过该项，不重新归一化其他权重。整行均为`-1`时输出全零，不叠加共享专家。
+    - `y`为BF16，形状`(B, H)`。`expert_token_nums`为INT32，形状`(L,)`，按本地路由专家分别计数，不是前缀和。
+
+    **通信配置与容量**
+
+    - `topk_weights_type=0`表示关闭提前乘权，`1`表示随Dispatch发送权重并在激活阶段提前乘权。`combine_quant_mode`可取0（不量化）、3（E5M2）、4（E4M3FN）。`comm_alg`保持空字符串。以下通信模式在建窗时设置，所有Rank取值一致。
+    - `combine_comm_mode=0`不做Combine去重或归约。非零模式要求`combine_quant_mode=0`。归约顺序与中间舍入可能改变，结果不保证与模式0逐位相同。
+    - UBMEM还支持`combine_comm_mode=1`，同一token在同一卡的多个专家结果先合并再回传。预量化时须同时设`topk_weights_type=1`。要求`num_max_tokens_per_rank ≤ 128 × min(512, floor(4608 / num_topk))`。例如，`num_topk`为8、16、32时，上限分别为65536、36864、18432。
+    - URMA还支持`combine_comm_mode=2`，先在Server内归约，再跨域回传。URMA不支持模式1，UBMEM不支持模式2。
+    - URMA要求AIC和AIV的核数相等（1C1V），且AIC核数不超过64。
+    - 设`M = num_max_tokens_per_rank`，`R = M × P × min(num_topk, L)`。`max_recv_token_num=0`时按R建窗。手动指定时，必须覆盖所有Rank中最大的实际接收路由行数，同一token命中本Rank的多个专家按多行计，不能用平均负载代替。容量不足可能导致结果错误或等待超时。
+    - 生效接收容量不得超过UINT32_MAX。URMA还要求`M × num_topk`和R均不超过INT32_MAX，`max_recv_token_num`不超过R。
+  <!-- end id47 -->
+
   <!-- npu="950" id18 -->
   - **<term>Ascend 950PR&950DT系列产品</term>：**
     - `activation`支持"swiglu"、"swiglustep"、"swigluoai"、"situglu"和"gelu"。`activation_clamp`用于配置前三种激活的截断值，"situglu"忽略该值、"gelu"不支持该参数；`activation_params`用于配置"swigluoai"的`alpha`、`beta`以及"situglu"的`beta`、`linear_beta`，"gelu"不接受任何参数键。
@@ -1508,7 +1588,7 @@ sym_buffer.update_group(group) -> None
     - num_topk（topk_ids.dim1）支持[1, 32]。
     - topk_ids的元素除[0, num_experts)外还支持-1，表示该位置的路由被关闭：该位置不参与dispatch发送、也不参与combine加权累加，topk_weights中对应位置的权重不参与计算、取值任意（建议填0），无需对剩余有效权重重新归一化；某个token的num_topk个位置全为-1时该token的输出为全0，且不叠加共享专家输出。topk_weights_type = 1（topk_weights前移）下同样不发送关闭位置。仅topo_type = 0（MTE拓扑）支持-1，Layered拓扑（topo_type = 1、2或3）不支持。算子不校验topk_ids的元素值，取值合法性由调用方保证。算子只把**精确的 -1** 识别为路由关闭，其余越界值（如 -5 或 ≥ num_experts）在dispatch阶段被丢弃、在combine阶段却会被当作有效槽去读未写入的返回行，结果不可预期。
     - local_moe_expert_num（= num_experts / ep_world_size）范围 [1, 1024]；shared_expert_num_per_rank 另按 [0, 4] 单独约束，不计入该上限。
-    - intermediate_hidden为l1_weights的Linear1输出宽度的一半，范围[256, 4096]且128对齐（即该输出宽度为2 × intermediate_hidden，范围[512, 8192]且256对齐），取值范围与`activation`无关。门控激活将该宽度按gate、up各分一半，激活输出宽度为intermediate_hidden；"gelu"为逐元素激活、不拆分，激活输出宽度即2 × intermediate_hidden。
+    - 本节权重和缩放因子形状中的`intermediate_hidden`表示Linear1完整输出宽度N的一半，范围为[256, 4096]，128对齐（N在[512, 8192]内，256对齐）。建窗时，`intermediate_hidden`参数取实际激活输出宽度：门控激活取N / 2，`gelu`取N。
     - ep_world_size范围 [2, 1024]。
     - num_experts范围 [ep_world_size, 2048]，且num_experts % ep_world_size == 0。
     - `max_recv_token_num`：取值范围为 `[0, num_max_tokens_per_rank × ep_world_size × min(num_topk, local_moe_expert_num)]`。
@@ -1819,6 +1899,75 @@ sym_buffer.update_group(group) -> None
 - 单算子模式调用：
 
   下面示例将两个接口按调用顺序串联：先初始化通信域，再用get_symm_buffer_for_mega_moe构造sym_buffer，最后调用mega_moe运行算子。
+
+  <!-- npu="960" id48 -->
+  - **<term>Ascend 960DT系列产品</term>**：
+
+    在同一UB域内使用两张卡，将以下示例命名为`mega_moe_960.py`，执行`torchrun --standalone --nproc-per-node=2 mega_moe_960.py`。默认使用A8W4-FP；修改`scene`为`"A8W8"`或`"A4W4"`可切换模式。示例用随机数据模拟已量化权重，实际模型请使用配套的权重和scale。
+
+    ```python
+    import os
+
+    import torch
+    import torch.distributed as dist
+    import torch_npu
+    from cann_ops_transformer.ops import get_symm_buffer_for_mega_moe, mega_moe
+
+
+    def main():
+        torch.npu.set_device(int(os.environ["LOCAL_RANK"]))
+        torch.npu.config.allow_internal_format = True
+        dist.init_process_group(backend="hccl")
+        rank, world = dist.get_rank(), dist.get_world_size()
+        group = dist.new_group(ranks=list(range(world)), backend="hccl")
+        group._get_backend(torch.device("npu")).get_hccl_comm_name(rank)
+        torch.manual_seed(1234 + rank)
+
+        scene = "A8W4"
+        B, H, N, K, E = 128, 4096, 1024, 2, 4
+        I = N // 2
+        fp4 = torch_npu.float4_e2m1fn_x2
+        fp8 = torch.float8_e4m3fn
+        is_w4 = scene in ("A8W4", "A4W4")
+
+        def weight(rows, cols):
+            if not is_w4:
+                return torch.randn(E, rows, cols).to(fp8).npu()
+            packed = torch.randint(0, 256, (E, rows, cols // 2), dtype=torch.uint8).npu()
+            return torch_npu.npu_format_cast(packed, 29, customize_dtype=fp4, input_dtype=fp4)
+
+        def scale(rows, cols):
+            bits = torch.full((E, rows, (cols + 63) // 64, 2), 127, dtype=torch.uint8)
+            return bits.view(torch.float8_e8m0fnu).npu()
+
+        x = torch.randn(B, H, dtype=torch.bfloat16).npu()
+        ids = torch.arange(B * K).reshape(B, K) % (world * E)
+        probs = torch.full((B, K), 1.0 / K, dtype=torch.float32).npu()
+        buf = get_symm_buffer_for_mega_moe(
+            group, num_experts=world * E, num_max_tokens_per_rank=B, num_topk=K,
+            hidden=H, intermediate_hidden=I, dispatch_quant_mode=4,
+            dispatch_quant_out_dtype=fp4 if scene == "A4W4" else fp8,
+            topk_weights_type=0, combine_quant_mode=0, combine_comm_mode=0,
+        )
+        y, counts = mega_moe(
+            x, ids.to(torch.int32).npu(), probs, [weight(N, H)], [weight(H, I)], buf,
+            l1_weights_sf=[scale(N, H)], l2_weights_sf=[scale(H, I)],
+            weight1_type=fp4 if is_w4 else None, weight2_type=fp4 if is_w4 else None,
+            activation="swiglu",
+        )
+        torch.npu.synchronize()
+        print(rank, buf.topo_type, y.shape, y.dtype, counts.cpu().tolist())
+        buf.destroy()
+        dist.destroy_process_group(group)
+        dist.destroy_process_group()
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+
+    两卡示例中，每个Rank的`y`形状为`(128, 4096)`，类型为BF16。每个Rank有4个路由专家，按示例的均匀路由，`counts`为`[64, 64, 64, 64]`。跨UB域运行时，所有Rank使用同一EP组和兼容URMA的参数，建窗后可通过`buf.topo_type`确认实际拓扑。
+  <!-- end id48 -->
 
   <!-- npu="950" id19 -->
   - **<term>Ascend 950PR&950DT系列产品</term>**：
