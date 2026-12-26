@@ -3424,7 +3424,8 @@ public:
     static at::Tensor EngramFetchWait(const at::Tensor& context, const at::Tensor& fetched);
 
     // Stateless static method for training backward (graph-mode compatible).
-    // Outputs: gradUnique [maxR, H], uniqueLocalEntry [maxR], numUnique [1] (NOT narrowed).
+    // Outputs: gradUnique [min(maxR, numEntries), H], uniqueLocalEntry [same rows], numUnique [1] (NOT narrowed).
+    // unique 行数不可能超过本地表行数 numEntries，按此收紧上界，避免 EP×长序列下按 maxR 分配数十 GiB。
     // Caller is responsible for narrowing by numUnique.item() outside the graph.
     using EngramFetchGradOutput = std::tuple<at::Tensor, at::Tensor, at::Tensor>;
     // 感知数（HCCL 感知 → python get_ranks_per_supernode → 透传）：缺省 0 = 未感知
@@ -3953,10 +3954,11 @@ ElasticBuffer::EngramFetchGradOutput ElasticBuffer::EngramFetchGrad(
                 "numMaxTokensPerRank * rankSize overflow, got numMaxTokensPerRank=", numMaxTokensPerRank,
                 ", rankSize=", rankSize);
     int64_t maxR = numMaxTokensPerRank * rankSize;
+    int64_t gradRows = (maxR < numEntries) ? maxR : numEntries;
 
     auto gradUnique =
-        at::empty({maxR, hidden}, at::TensorOptions().dtype(gradFetched.dtype()).device(gradFetched.device()));
-    auto uniqueLocalEntry = at::empty({maxR}, at::TensorOptions().dtype(at::kInt).device(gradFetched.device()));
+        at::empty({gradRows, hidden}, at::TensorOptions().dtype(gradFetched.dtype()).device(gradFetched.device()));
+    auto uniqueLocalEntry = at::empty({gradRows}, at::TensorOptions().dtype(at::kInt).device(gradFetched.device()));
     auto numUnique = at::empty({1}, at::TensorOptions().dtype(at::kInt).device(gradFetched.device()));
 
     ACLNN_CMD(aclnnEngramFetchGrad, context, gradFetched, perm, sendCounts, recvCounts, recvLocalEntry, numRecv,

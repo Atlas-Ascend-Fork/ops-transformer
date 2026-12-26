@@ -125,10 +125,13 @@ ge::graphStatus EngramFetchGradTiling::CalcRailWinRows(const char* nodeName, con
 
 ge::graphStatus EngramFetchGradTiling::CheckRailCollectCap(const char* nodeName,
                                                            const EngramFetchGradTilingData& tilingData,
-                                                           int64_t totalRecv, int64_t gradUniqueRows, int64_t& cap)
+                                                           int64_t totalRecv, int64_t gradUniqueRows,
+                                                           int64_t uniqueLocalEntryRows, int64_t& cap)
 {
-    // 收集数组容量 cap = recv_local_entry.dim0，由前向算子输出直接给出，不新增 attr
+    // 收集数组容量 cap = recv_local_entry.dim0，由前向算子输出直接给出，不新增 attr。
+    // grad_unique / unique_local_entry 行数上界可按本地表行数收紧（unique 行数不可能超过 numEntriesPerRank）
     cap = totalRecv;
+    int64_t uniqueCap = (cap < tilingData.numEntriesPerRank) ? cap : tilingData.numEntriesPerRank;
     OP_TILING_CHECK(cap < 0 || cap > INT64_MAX / tilingData.hiddenBytes,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         nodeName, "recv_local_entry", std::to_string(cap).c_str(),
@@ -137,10 +140,20 @@ ge::graphStatus EngramFetchGradTiling::CheckRailCollectCap(const char* nodeName,
                             .c_str()),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
-        gradUniqueRows < cap,
+        gradUniqueRows < uniqueCap,
         OP_LOGE_FOR_INVALID_VALUE(nodeName, "grad_unique_out", std::to_string(gradUniqueRows).c_str(),
-                                  (std::string(">= cap (") + std::to_string(cap) +
-                                   " = recv_local_entry.dim0; rail output rows must cover expected reverse inflow)")
+                                  (std::string(">= uniqueCap (") + std::to_string(uniqueCap) +
+                                   " = min(recv_local_entry.dim0, numEntriesPerRank); rail output rows must cover "
+                                   "expected unique reverse inflow)")
+                                      .c_str()),
+        return ge::GRAPH_FAILED);
+    // unique_local_entry_out 按 numUnique 行写回(WriteBatchUnique)，与 grad_unique_out 同一上界
+    OP_TILING_CHECK(
+        uniqueLocalEntryRows < uniqueCap,
+        OP_LOGE_FOR_INVALID_VALUE(nodeName, "unique_local_entry_out", std::to_string(uniqueLocalEntryRows).c_str(),
+                                  (std::string(">= uniqueCap (") + std::to_string(uniqueCap) +
+                                   " = min(recv_local_entry.dim0, numEntriesPerRank); rail output rows must cover "
+                                   "expected unique reverse inflow)")
                                       .c_str()),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
@@ -229,7 +242,7 @@ ge::graphStatus EngramFetchGradTiling::SetRailTilingData(const gert::TilingConte
                                                          EngramFetchGradTilingData& tilingData,
                                                          const RailTopology& topoArg, int64_t numTokens,
                                                          uint32_t worldSize, int64_t totalRecv, int64_t hiddenDim,
-                                                         int64_t gradUniqueRows)
+                                                         int64_t gradUniqueRows, int64_t uniqueLocalEntryRows)
 {
     const char* nodeName = context->GetNodeName();
     tilingData.numTokens = numTokens;
@@ -247,7 +260,8 @@ ge::graphStatus EngramFetchGradTiling::SetRailTilingData(const gert::TilingConte
     OP_TILING_CHECK(CalcRailWinRows(nodeName, topo, tilingData, rowStride, batchRows) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "CalcRailWinRows failed."), return ge::GRAPH_FAILED);
     int64_t cap = 0;
-    OP_TILING_CHECK(CheckRailCollectCap(nodeName, tilingData, totalRecv, gradUniqueRows, cap) != ge::GRAPH_SUCCESS,
+    OP_TILING_CHECK(CheckRailCollectCap(nodeName, tilingData, totalRecv, gradUniqueRows, uniqueLocalEntryRows, cap) !=
+                        ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "CheckRailCollectCap failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CalcRailCorePartition(nodeName, tilingData) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "CalcRailCorePartition failed."), return ge::GRAPH_FAILED);

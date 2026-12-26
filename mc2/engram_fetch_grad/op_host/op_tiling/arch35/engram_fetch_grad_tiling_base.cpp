@@ -17,6 +17,7 @@
 #include <climits>
 #include <cstdint>
 #include <algorithm>
+#include <numeric>
 #include "mc2_log.h"
 #include "graph/utils/type_utils.h"
 #include "register/op_def_registry.h"
@@ -25,6 +26,13 @@
 
 using namespace AscendC;
 using namespace ge;
+
+namespace {
+constexpr int64_t ENGRAM_GRAD_STAGE_BUDGET_BYTES = 2LL << 30;
+constexpr int64_t ENGRAM_GRAD_MULTI_STAGE_THRESHOLD_BYTES = 4LL << 30;
+constexpr int64_t ENGRAM_GRAD_STAGE_SYNC_BYTES = 1024;
+constexpr uint32_t ENGRAM_GRAD_SERIAL_AIV_NUM = 2U; // 纯串(无 sort 核)不支持分块落地，退回整段落地
+} // namespace
 
 namespace Mc2Tiling {
 
@@ -127,6 +135,7 @@ ge::graphStatus EngramFetchGradTiling::CalcHiddenBytesLayout(const gert::TilingC
     auto gradUniqueDesc = context->GetOutputDesc(OUT_GRAD_UNIQUE);
     OP_CHECK_NULL_WITH_CONTEXT(context, gradUniqueDesc);
     tilingData.outputDtype = static_cast<int32_t>(gradUniqueDesc->GetDataType());
+
     return ge::GRAPH_SUCCESS;
 }
 
@@ -393,13 +402,70 @@ ge::graphStatus EngramFetchGradTiling::SetTilingData(const gert::TilingContext* 
     OP_TILING_CHECK(CalcGradSubBatch(nodeName, bytesPerElem, pool, tilingData) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "CalcGradSubBatch failed."), return ge::GRAPH_FAILED);
 
+    // 落地预算的乘法(totalRecv × hiddenBytes、× hiddenDim × 4)须在溢出校验之后：CheckWorkSpaceOverflow 原只在
+    // SetWorkSpace 执行，晚于此处的乘法
+    OP_TILING_CHECK(CheckWorkSpaceOverflow(nodeName, numTokens, tilingData.hiddenBytes, tilingData.totalRecv,
+                                           tilingData.hiddenDim) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check workspace overflow failed."), return ge::GRAPH_FAILED);
+    // grad_unique_out / unique_local_entry_out 的 dim0 均须覆盖 unique 行数上界 min(totalRecv, numEntriesPerRank)
+    OP_TILING_CHECK(
+        CheckOutputCapacity(context, nodeName, tilingData.totalRecv, tilingData.numEntriesPerRank) != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(nodeName, "check output capacity failed."), return ge::GRAPH_FAILED);
+
+    // 不再按 maxR 最坏情况预留：实际 numRecv 通常 ≈ numTokens。落地缓冲 = stageRows 行。
+    tilingData.stageRows = tilingData.totalRecv;
+    tilingData.chunkRows = 0;
+    tilingData.stageAccumRows = 0;
+    const int64_t hiddenBytes = std::max<int64_t>(tilingData.hiddenBytes, 1);
+    const int64_t fullLandingBytes = tilingData.totalRecv * hiddenBytes;
+    const bool multiStageCapable = fullLandingBytes > ENGRAM_GRAD_MULTI_STAGE_THRESHOLD_BYTES;
+    const int64_t stageBudgetRows = std::max<int64_t>(ENGRAM_GRAD_STAGE_BUDGET_BYTES / hiddenBytes, 1);
+    int64_t stageRows = std::max<int64_t>(std::min(stageBudgetRows, (tilingData.totalRecv + 1) / 2), 1);
+    int64_t alignRows =
+        static_cast<int64_t>(Mc2Kernel::UB_ALIGN) / std::gcd(hiddenBytes, static_cast<int64_t>(Mc2Kernel::UB_ALIGN));
+    stageRows = ((stageRows + alignRows - 1) / alignRows) * alignRows;
+    if (tilingData.aivNum <= ENGRAM_GRAD_SERIAL_AIV_NUM || !multiStageCapable || stageRows >= tilingData.totalRecv) {
+        stageRows = tilingData.totalRecv;
+    }
+    if (stageRows < tilingData.totalRecv) {
+        tilingData.stageRows = stageRows;
+        tilingData.chunkRows = stageRows;
+    }
+    if (tilingData.chunkRows > 0 && tilingData.outputDtype != static_cast<int32_t>(ge::DT_FLOAT)) {
+        const int64_t tableRows = std::min<int64_t>(tilingData.numEntriesPerRank, tilingData.totalRecv);
+        const int64_t tableBytes = tableRows * tilingData.hiddenDim * static_cast<int64_t>(sizeof(float));
+        const int64_t ringBytes = Mc2Kernel::STAGE_BUF_NUM * tilingData.chunkRows * hiddenBytes;
+        // chunkRows>0 时 ringBytes(<= 2GiB) < fullLandingBytes(> 4GiB)，减法不溢出；避免 ring+table 求和溢出
+        if (tableBytes < fullLandingBytes - ringBytes) {
+            tilingData.stageAccumRows = tableRows;
+        } else {
+            tilingData.stageRows = tilingData.totalRecv;
+            tilingData.chunkRows = 0;
+        }
+    }
+
+    const int64_t predictChunkRows = std::min(stageBudgetRows, (tilingData.totalRecv + 1) / 2);
+    const int64_t predictedRecv =
+        (tilingData.rankSize > 0U) ? tilingData.totalRecv / static_cast<int64_t>(tilingData.rankSize) : 0;
+    uint32_t sortCoreDivisor = SORT_CORE_DIVISOR;
+    if (multiStageCapable && predictedRecv > Mc2Kernel::STAGE_BUF_NUM * predictChunkRows) {
+        sortCoreDivisor = SORT_CORE_DIVISOR_MULTI_STAGE;
+    }
+    OP_LOGD(nodeName,
+            "grad landing: totalRecv=%lld, numTokens=%lld, predictedRecv=%lld, fullLanding=%lld, "
+            "capable=%d -> stageRows=%lld, "
+            "chunkRows=%lld, multiStage=%d, stageAccumRows=%lld, sortCoreDivisor=%u",
+            tilingData.totalRecv, tilingData.numTokens, predictedRecv, fullLandingBytes,
+            static_cast<int32_t>(multiStageCapable), tilingData.stageRows, tilingData.chunkRows,
+            static_cast<int32_t>(tilingData.chunkRows > 0), tilingData.stageAccumRows, sortCoreDivisor);
+
     uint64_t sortTileCalibReserve =
         Mc2Kernel::HCOMM_INIT_SIZE +
         static_cast<uint64_t>(AlignTo(static_cast<int64_t>(rankSize) * Mc2Kernel::STATE_OFFSET, Mc2Kernel::UB_ALIGN)) +
         A2A_COPY_BUFFER_NUM * Mc2Kernel::A2A_COPY_HALF_BYTES +
         SORT_CALIB_ENTRY_BATCH_NUM * Mc2Kernel::ENTRY_BATCH_CAP * sizeof(int32_t);
     OP_TILING_CHECK(
-        CalcSortLibTiling(nodeName, totalRecv, sortTileCalibReserve, kSortCoreDivisor, tilingData) != ge::GRAPH_SUCCESS,
+        CalcSortLibTiling(nodeName, totalRecv, sortTileCalibReserve, sortCoreDivisor, tilingData) != ge::GRAPH_SUCCESS,
         OP_LOGE_WITHOUT_REPORT(nodeName, "CalcSortLibTiling failed."), return ge::GRAPH_FAILED);
 
     OP_LOGD(nodeName, "gradSubBatch=%u chunkElems=%u (hiddenBytes=%lld, hiddenDim=%lld, maxByPong=%u)",
@@ -496,13 +562,23 @@ ge::graphStatus EngramFetchGradTiling::SetWorkSpace(gert::TilingContext* context
     int64_t numTokens = tilingData.numTokens;
     int64_t hiddenBytes = tilingData.hiddenBytes;
     int64_t totalRecv = tilingData.totalRecv;
+    int64_t stageRows = tilingData.stageRows; // 落地缓冲行数(多阶段复用同一缓冲)
+    int64_t chunkRows = tilingData.chunkRows;
 
     OP_TILING_CHECK(
         CheckWorkSpaceOverflow(nodeName, numTokens, hiddenBytes, totalRecv, tilingData.hiddenDim) != ge::GRAPH_SUCCESS,
         OP_LOGE_WITHOUT_REPORT(nodeName, "check workspace overflow failed."), return ge::GRAPH_FAILED);
 
     int64_t wsGradSorted = AlignTo(numTokens * hiddenBytes, Mc2Kernel::UB_ALIGN);
-    int64_t wsRecvGrad = AlignTo(totalRecv * hiddenBytes, Mc2Kernel::UB_ALIGN);
+    int64_t wsRecvGrad =
+        AlignTo(stageRows * ((chunkRows > 0) ? Mc2Kernel::STAGE_BUF_NUM : 1) * hiddenBytes, Mc2Kernel::UB_ALIGN);
+    int64_t wsStageSync = (chunkRows > 0) ? ENGRAM_GRAD_STAGE_SYNC_BYTES : 0;
+    // 非 fp32 输出的跨块 fp32 部分和表：stageAccumRows 行(= unique 数上界) × hiddenDim fp32
+    int64_t wsStageAccum =
+        (chunkRows > 0) ?
+            AlignTo(tilingData.stageAccumRows * tilingData.hiddenDim * static_cast<int64_t>(sizeof(float)),
+                    Mc2Kernel::UB_ALIGN) :
+            0;
     int64_t wsSdispls = numRanks * Mc2Kernel::UB_ALIGN;
     int64_t wsRdispls = numRanks * Mc2Kernel::UB_ALIGN;
     int64_t wsCounterScratch = static_cast<int64_t>(tilingData.aivNum) * Mc2Kernel::UB_ALIGN;
@@ -516,16 +592,17 @@ ge::graphStatus EngramFetchGradTiling::SetWorkSpace(gert::TilingContext* context
     OP_TILING_CHECK(CalcSortWorkspaceTotal(nodeName, tilingData, totalRecv, wsSortTotal) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "calc sort workspace total failed."), return ge::GRAPH_FAILED);
 
-    int64_t wsTotal = wsGradSorted + wsRecvGrad + wsSdispls + wsRdispls + wsCounterScratch + wsFlagScratch +
-                      wsSegCount + wsCoreStart + wsSortTotal;
+    int64_t wsTotal = wsGradSorted + wsRecvGrad + wsStageSync + wsStageAccum + wsSdispls + wsRdispls +
+                      wsCounterScratch + wsFlagScratch + wsSegCount + wsCoreStart + wsSortTotal;
     wsTotal = AlignTo(wsTotal, BUFFER_ALIGNMENT);
     wsTotal += SYSTEM_NEED_WORKSPACE;
 
     workSpaces[0] = static_cast<size_t>(wsTotal);
     OP_LOGD(nodeName,
-            "backward workspace: gradSorted=%lld, recvGrad=%lld, sdispls=%lld, rdispls=%lld, "
-            "counterScratch=%lld, flagScratch=%lld, total=%zu",
-            wsGradSorted, wsRecvGrad, wsSdispls, wsRdispls, wsCounterScratch, wsFlagScratch, workSpaces[0]);
+            "backward workspace: gradSorted=%lld, recvGrad(stageRows=%lld, bufs=%d)=%lld, "
+            "stageSync/Accum=%lld/%lld, sdispls=%lld, rdispls=%lld, counterScratch=%lld, flagScratch=%lld, total=%zu",
+            wsGradSorted, stageRows, (chunkRows > 0) ? Mc2Kernel::STAGE_BUF_NUM : 1, wsRecvGrad, wsStageSync,
+            wsStageAccum, wsSdispls, wsRdispls, wsCounterScratch, wsFlagScratch, workSpaces[0]);
     return ge::GRAPH_SUCCESS;
 }
 } // namespace Mc2Tiling

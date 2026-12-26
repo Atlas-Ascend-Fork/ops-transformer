@@ -88,6 +88,35 @@ private:
     __aicore__ inline void RunSortPhase(uint32_t numRecv);
     __aicore__ inline bool RunExchangeAndSortPhase(uint32_t numRecv, bool countInSortGroup);
     __aicore__ inline void RunScatterStage(uint32_t numRecv, bool countInSortGroup);
+    __aicore__ inline void PrepareScatterUb();
+    __aicore__ inline void InitStageScratch();
+    __aicore__ inline void RecvStageLoop(uint32_t numRecv); // 接收 job：收满一阶段(整槽对齐) → 握手 → 续收
+    __aicore__ inline void RunMultiStageScatter(uint32_t numRecv); // sort 核：round0 整段散射 + 逐溢出块处理
+    struct StageScatterArgs {
+        uint32_t numRecv;
+        GM_ADDR entryGM;
+        GM_ADDR uniqueEntryGM;
+        GM_ADDR numUniqueGM;
+        GM_ADDR gradUniqueGM;
+        GM_ADDR ringGM;
+        GM_ADDR sortCompanionGM;
+        GM_ADDR coreStartGM;
+        GM_ADDR segCountGM;
+        bool writeOutputs;
+    };
+    __aicore__ inline StageScatterArgs MakeStageScatterArgs(uint32_t numRecv, GM_ADDR ringGM, bool writeOutputs) const
+    {
+        return StageScatterArgs{numRecv, recvLocalEntryGM_, uniqueLocalEntryOutGM_, numUniqueOutGM_, gradUniqueOutGM_,
+                                ringGM,  sortCompanionGM_,  coreStartGM_,           segCountGM_,     writeOutputs};
+    }
+    __aicore__ inline void RunStageScatterWorkers(const StageScatterArgs& args);
+    __aicore__ inline void CopySelfRowsToRing(int64_t base, int64_t end, GM_ADDR ringGM);
+    __aicore__ inline void StageCountAdd(uint32_t slot);
+    __aicore__ inline int32_t StageReadCounter(uint32_t slot);
+    __aicore__ inline void StageWaitCount(uint32_t slot, int32_t target);
+    __aicore__ inline void StageWaitJobsLanded(int64_t end); // 逐接收 job 确认本块已全部落地
+    __aicore__ inline void StagePublishRound(int64_t landedEnd);
+    __aicore__ inline void SortGroupBarrier();
     __aicore__ inline void PrepareGradientPayload(uint32_t numRecv);
     __aicore__ inline void StoreSelfLanes(int64_t base, uint32_t count, const LocalTensor<uint8_t>& buf);
     __aicore__ inline void RemapGradientCompanion(uint32_t numRecv);
@@ -124,6 +153,8 @@ private:
     int64_t hiddenBytes_{0};
     int64_t hiddenDim_{0};
     int64_t totalRecv_{0};
+    int64_t stageRows_{0}; // 落地环半区行数（tiling 下发；chunkRows==0 时为整段落地缓冲行数，行为与旧版一致）
+    int64_t chunkRows_{0}; // 多阶段每块行数(= stageRows，块 k 落在半区 k&1)；0 = 单阶段
     int32_t inputDtype_{0};
     int32_t outputDtype_{0};
     uint64_t winSize_{0};
@@ -150,7 +181,11 @@ private:
     GM_ADDR coreStartGM_{nullptr};
     GM_ADDR sortCompanionGM_{nullptr};
     GM_ADDR sortWorkspaceGm_{nullptr};
+    GM_ADDR stageSyncGM_{nullptr}; // 多阶段 sort 核 ↔ 接收 job 的握手计数区
+    int64_t stageAccumRows_{0};    // 非 fp32 输出多阶段：fp32 部分和表行数(unique 数上界)，0=不需要
+    GM_ADDR stageAccumGM_{nullptr}; // stageAccum[compactIdx][hidden] fp32，全部块散射后统一量化写回 gradUnique
     bool directPayload_{false};
+    // recvGrad 按落地环申请：chunkRows==0 时 stageRows 行(单阶段)，否则 STAGE_BUF_NUM × stageRows 行(双缓冲)
     int64_t selfSendStart_{0};
     int64_t selfRecvStart_{0};
     uint32_t selfRows_{0};
@@ -209,6 +244,19 @@ private:
     uint32_t softBarrierGen_{0};
     uint32_t softBarrierPageInts_{0};
     GM_ADDR sortBarrierGM_{nullptr};
+
+    bool multiStage_{false}; // numRecv > 2×chunkRows：按 dense 行区间分块落地(双缓冲环)，逐块散射累加（整段排序已完成）
+    uint32_t stageBarrierGen_{0}; // 多阶段 sort 核组内屏障代数（计数单调递增，无需复位）
+    static constexpr uint32_t STAGE_SYNC_BYTES = 1024U;
+    static constexpr uint32_t STAGE_SYNC_MAX_RECV_JOBS = 96U; // LANDED_BASE + 96 ≤ 128，不与 SORT_BAR/计数槽重叠
+    // stageSync 计数区槽位（int32 下标；REPORT/DONE/SORT_BAR 计数槽按 32B 间隔，LANDED 按 int32 连续）
+    static constexpr uint32_t STAGE_SYNC_REPORT = 0U;    // 接收 job 每轮汇报次数
+    static constexpr uint32_t STAGE_SYNC_DONE = 8U;      // sort 核每轮完成次数
+    static constexpr uint32_t STAGE_SYNC_SORT_BAR = 24U; // sort 核组内屏障计数
+    static constexpr uint32_t STAGE_SYNC_LANDED_BASE =
+        32U; // [32, 32+numRecvCores) 各接收 job 已落地 dense 行末尾(sort 核逐 job 等待 >= 本块末尾)
+    static constexpr uint32_t STAGE_SYNC_SPIN_PAUSE_ITERS = 64U;
+    static constexpr int32_t STAGE_SYNC_SPIN_LIMIT = RECV_WAIT_SPIN_LIMIT; // 与 a2a 接收等待共用同一自旋上限
 
     friend struct EngramSortSoftBarrier;
 };
@@ -332,6 +380,9 @@ __aicore__ inline void EngramFetchGradArch35::LoadTilingData(const EngramFetchGr
     hiddenBytes_ = tilingData->hiddenBytes;
     hiddenDim_ = tilingData->hiddenDim;
     totalRecv_ = tilingData->totalRecv;
+    stageRows_ = tilingData->stageRows;
+    chunkRows_ = tilingData->chunkRows;
+    stageAccumRows_ = tilingData->stageAccumRows;
     inputDtype_ = tilingData->inputDtype;
     outputDtype_ = tilingData->outputDtype;
     ubSize_ = tilingData->ubSize;
@@ -368,17 +419,26 @@ __aicore__ inline static uint64_t AlignUpU64(uint64_t bytes, uint64_t align)
     return (bytes + align - 1U) / align * align;
 }
 
-// workspace 布局 GM 区段地址。
-// gradSorted | recvGrad | sdispls | rdispls | counterScratch | flagScratch |
-// segCount | coreStart | sortCompanion | sortWorkspace(6段) | sortBarrier(软同步区)
 __aicore__ inline void EngramFetchGradArch35::CalcWorkSpaceOffset(const EngramFetchGradTilingData* tilingData)
 {
     uint64_t workSpaceOffset = 0;
     gradSortedGM_ = workspaceGM_ + workSpaceOffset;
     workSpaceOffset += AlignUpU64(static_cast<uint64_t>(numTokens_) * hiddenBytes_, UB_ALIGN);
-    int64_t totalRecvUB = totalRecv_;
     recvGradGM_ = workspaceGM_ + workSpaceOffset;
-    workSpaceOffset += AlignUpU64(static_cast<uint64_t>(totalRecvUB) * hiddenBytes_, UB_ALIGN);
+    // 多阶段-capable 配置(chunkRows>0)为双缓冲落地环：块 k 落在半区 k&1，两半区连续；单阶段运行期整块使用
+    workSpaceOffset += AlignUpU64(
+        static_cast<uint64_t>(stageRows_) * ((chunkRows_ > 0) ? Mc2Kernel::STAGE_BUF_NUM : 1U) * hiddenBytes_,
+        UB_ALIGN);
+    // 多阶段辅助区段：单阶段(chunkRows==0)时与 host 一致，全部为 0 字节，workspace 与旧版完全相同
+    stageSyncGM_ = workspaceGM_ + workSpaceOffset;
+    workSpaceOffset += (chunkRows_ > 0) ? STAGE_SYNC_BYTES : 0U;
+    // 非 fp32 输出多阶段：跨块 unique 的 fp32 部分和表 stageAccumRows_ 行 × hiddenDim fp32(与 host 一致)
+    stageAccumGM_ = workspaceGM_ + workSpaceOffset;
+    workSpaceOffset +=
+        (chunkRows_ > 0) ?
+            AlignUpU64(static_cast<uint64_t>(stageAccumRows_) * static_cast<uint64_t>(hiddenDim_) * sizeof(float),
+                       UB_ALIGN) :
+            0U;
     sdisplsGM_ = workspaceGM_ + workSpaceOffset;
     workSpaceOffset += numRanks_ * UB_ALIGN;
     rdisplsGM_ = workspaceGM_ + workSpaceOffset;
@@ -869,6 +929,24 @@ __aicore__ inline void EngramFetchGradArch35::InitFlagsAndDispls(uint32_t numRec
     rdGM.SetGlobalBuffer((__gm__ int64_t*)rdisplsGM_);
     DataCopyPad(rdGM, rdisplUb, displParams);
     EngramFetchGradSyncFunc<HardEvent::MTE3_S>();
+
+    if (multiStage_) {
+        InitStageScratch(); // 握手计数区清零（多阶段直连落地）
+    }
+}
+
+__aicore__ inline void EngramFetchGradArch35::InitStageScratch()
+{
+    ascendc_assert(numRecvCores_ <= STAGE_SYNC_MAX_RECV_JOBS, "stage sync area overflow: recvJobs=%u", numRecvCores_);
+    constexpr uint32_t zeroInts = STAGE_SYNC_BYTES / sizeof(int32_t);
+    LocalTensor<int32_t> zeroInt = entryBuf_.Get<int32_t>();
+    Duplicate<int32_t>(zeroInt, 0, zeroInts);
+    EngramFetchGradSyncFunc<HardEvent::V_MTE3>();
+    GlobalTensor<int32_t> syncGM;
+    syncGM.SetGlobalBuffer((__gm__ int32_t*)stageSyncGM_);
+    DataCopyExtParams sp{1U, zeroInts * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+    DataCopyPad(syncGM, zeroInt, sp);
+    EngramFetchGradSyncFunc<HardEvent::MTE3_S>();
 }
 
 __aicore__ inline void EngramFetchGradArch35::CrossRankBarrierIssue()
@@ -1002,7 +1080,13 @@ __aicore__ inline void EngramFetchGradArch35::SoftBarrier()
                                                                         softBarrierPageInts_ * sizeof(int32_t));
     AscendC::PipeBarrier<PIPE_ALL>();
     AscendC::AtomicAdd(counterPtr, static_cast<int32_t>(1));
+    int32_t spins = 0;
     while (AscendC::ReadGmBypassDCache(counterPtr) < static_cast<int32_t>(numSortCores_)) {
+        if (++spins > STAGE_SYNC_SPIN_LIMIT) {
+            ascendc_assert(false, "soft barrier timeout: gen=%u cur=%d sortCores=%u aiv=%u", softBarrierGen_,
+                           AscendC::ReadGmBypassDCache(counterPtr), numSortCores_, aivId_);
+            AscendC::Trap();
+        }
         for (volatile int32_t d = 0; d < static_cast<int32_t>(SOFT_BARRIER_SPIN_PAUSE_ITERS); d++) {
         }
     }
@@ -1062,27 +1146,49 @@ __aicore__ inline bool EngramFetchGradArch35::RunExchangeAndSortPhase(uint32_t n
         // 若采用并行策略且为a2a核
         if (isAllToAllvCore_) {
             allToAllv_.SendPhase();
-            allToAllv_.RecvPhase();
+            if (multiStage_ && isReceiver_) {
+                RecvStageLoop(numRecv); // 接收 job：收满当前阶段即暂停，待 sort 核处理完再续收
+            } else {
+                allToAllv_.RecvPhase();
+            }
             allToAllv_.Drain();
         } else {
             // 采用并且策略且为sort核
-            RunSortPhase(numRecv);
-            if (countInSortGroup) {
-                RunScatterCount(numRecv);
-            }
-            if (directPayload_) {
-                if (!countInSortGroup) {
-                    // Remap 依赖 gradBuf_; countInSortGroup=false 时未在 RunScatterCount
-                    // 里分配(sort 前的 Reset 已释放 Init 期分配), 此处补一次续分配。
-                    tpipe_->InitBuffer(gradBuf_, Mc2Kernel::GRAD_BUF_BYTES);
+            if (multiStage_) {
+                // 落地环放不下全部行：整段排序与接收 job 的首轮落地并行(接收 job 落满 stageRows 即暂停)，
+                // 随后做 round0 整段计数/重映射/散射，再逐溢出块过滤/局部散射/归并加；与接收 job 通过
+                // stageSync 计数区握手。发送 job 不参与握手：它只受对端 credit 限流，若参与会与暂停的接收 job 互等。
+                // 排序后与单阶段 RunScatterCount 同口径先续分配 tempBuf/gradBuf(消费 SortLib TQue 遗留的
+                // free 事件，并供 CopySelfRowsToRing 使用)，其后的 Reset(PrepareScatterUb) 才不会等待超时。
+                RunSortPhase(numRecv);
+                tpipe_->InitBuffer(tempBuf_, tempBufBytes_);
+                tpipe_->InitBuffer(gradBuf_, Mc2Kernel::GRAD_BUF_BYTES);
+                RunMultiStageScatter(numRecv);
+            } else {
+                RunSortPhase(numRecv);
+                if (countInSortGroup) {
+                    RunScatterCount(numRecv);
                 }
-                RemapGradientCompanion(numRecv);
+                if (directPayload_) {
+                    if (!countInSortGroup) {
+                        // Remap 依赖 gradBuf_; countInSortGroup=false 时未在 RunScatterCount
+                        // 里分配(sort 前的 Reset 已释放 Init 期分配), 此处补一次续分配。
+                        tpipe_->InitBuffer(gradBuf_, Mc2Kernel::GRAD_BUF_BYTES);
+                    }
+                    RemapGradientCompanion(numRecv);
+                }
             }
         }
         // 确保a2a与排序均已完成，为后续scatteradd做准备
         SyncAll<true>();
     } else {
-        // 串行
+        // 串行(无 sort 核)：a2a 与排序无法与落地阶段并发，多阶段握手无从建立。tiling 对 aivNum<=2 已退回
+        // 整段落地(stageRows=totalRecv)，此处仅防御运行期核数与 tiling 不一致的情形。
+        ascendc_assert(!multiStage_, "multi-stage landing requires core partition (numRecv=%u, stageRows=%lld)",
+                       numRecv, stageRows_);
+        if (multiStage_) {
+            AscendC::Trap();
+        }
         allToAllv_.SendPhase();
         allToAllv_.RecvPhase();
         allToAllv_.Drain();
@@ -1093,7 +1199,8 @@ __aicore__ inline bool EngramFetchGradArch35::RunExchangeAndSortPhase(uint32_t n
 }
 
 // scatteradd阶段: 重建 scatter 用 UB 布局并执行 unique 统计与 scatter/cast
-__aicore__ inline void EngramFetchGradArch35::RunScatterStage(uint32_t numRecv, bool countInSortGroup)
+// scatter 阶段 UB 布局重建（Reset 后按 unique 阶段需要重新分配）；多阶段时可重复进入
+__aicore__ inline void EngramFetchGradArch35::PrepareScatterUb()
 {
     // Reset 前必须等全部流水（V/MTE2/MTE3/S）静默后再重置 TPipe 资源分配，故用 PIPE_ALL 而非单流水屏障
     AscendC::PipeBarrier<PIPE_ALL>();
@@ -1113,6 +1220,11 @@ __aicore__ inline void EngramFetchGradArch35::RunScatterStage(uint32_t numRecv, 
     uniqueScatter_.SetAccumBuf(accumBuf_);
     uniqueScatter_.SetGradSubBatch(gradSubBatch_);
     uniqueScatter_.SetEntryBufBytes(uniqueEntryBytes_);
+}
+
+__aicore__ inline void EngramFetchGradArch35::RunScatterStage(uint32_t numRecv, bool countInSortGroup)
+{
+    PrepareScatterUb();
     // 均分numRecv -> 每核一段[rawStart,RawEnd) -> 保证一个重复组归一个核 -> 向量计算unique的entry数
     // -> 写回GM，coreStart[核] = 实际起点，segCount[核] = 段内unique数。
     // countInSortGroup: sort 核已在 a2a 窗口内完成计数(见 RunScatterCount), 本处仅硬件 SyncAll
@@ -1131,14 +1243,8 @@ __aicore__ inline void EngramFetchGradArch35::RunScatterStage(uint32_t numRecv, 
 __aicore__ inline void EngramFetchGradArch35::PrepareGradientPayload(uint32_t numRecv)
 {
     uint32_t lanes = allToAllv_.Pipelines();
-    if (!useCorePartition_ || numRecv == 0U || chunkElems_ != 0U || hiddenBytes_ % UB_ALIGN != 0U ||
-        hiddenBytes_ > MAX_BLOCK_BYTES || inputDtype_ != outputDtype_ ||
-        static_cast<uint64_t>(numRecv) * hiddenBytes_ > INT32_MAX || winSize_ > INT32_MAX ||
-        static_cast<uint64_t>(numRecv) * hiddenBytes_ + static_cast<uint64_t>(winSize_) > INT32_MAX ||
-        numRanks_ * lanes > MAP_CUTS || static_cast<uint64_t>(totalBlocks_) * UB_ALIGN > Mc2Kernel::GRAD_BUF_BYTES) {
-        return;
-    }
-
+    // self 行(rank 内自发自收)在发送侧/接收侧 dense 序列中的位置：多阶段下 sort 核按阶段范围把
+    // self 行从 gradSorted 补入落地缓冲(发送 job 不维护阶段)，非直读模式也需要，故先于直读判定计算。
     int64_t sends = 0;
     int64_t receives = 0;
     bool selfCountMatches = false;
@@ -1157,6 +1263,16 @@ __aicore__ inline void EngramFetchGradArch35::PrepareGradientPayload(uint32_t nu
         }
         sends += send;
         receives += recv;
+    }
+    // 多阶段落地必须关闭窗口直读：直读行的数据只存在于通信窗口槽中，接收 job 暂停续收后槽已被复用，
+    // 溢出块无法再取回；且直读行的 companion 被重映射为窗口偏移(无 DENSE 标志)，溢出块过滤会漏掉这些行。
+    // 关闭后所有行统一落到落地环，companion 保持 dense 行号，与单阶段非直读路径同口径。
+    if (multiStage_ || !useCorePartition_ || numRecv == 0U || chunkElems_ != 0U || hiddenBytes_ % UB_ALIGN != 0U ||
+        hiddenBytes_ > MAX_BLOCK_BYTES || inputDtype_ != outputDtype_ ||
+        static_cast<uint64_t>(numRecv) * hiddenBytes_ > INT32_MAX || winSize_ > INT32_MAX ||
+        static_cast<uint64_t>(numRecv) * hiddenBytes_ + static_cast<uint64_t>(winSize_) > INT32_MAX ||
+        numRanks_ * lanes > MAP_CUTS || static_cast<uint64_t>(totalBlocks_) * UB_ALIGN > Mc2Kernel::GRAD_BUF_BYTES) {
+        return;
     }
     if (!selfCountMatches || sends != numTokens_ || receives != numRecv) {
         return;
@@ -1317,6 +1433,291 @@ __aicore__ inline void EngramFetchGradArch35::RunScatterCount(uint32_t numRecv)
     }
 }
 
+__aicore__ inline void EngramFetchGradArch35::StageCountAdd(uint32_t slot)
+{
+    __gm__ int32_t* counter = reinterpret_cast<__gm__ int32_t*>(stageSyncGM_) + slot;
+    EngramFetchGradSyncFunc<HardEvent::MTE3_S>();
+    AscendC::AtomicAdd(counter, 1);
+}
+
+__aicore__ inline int32_t EngramFetchGradArch35::StageReadCounter(uint32_t slot)
+{
+    __gm__ int32_t* counter = reinterpret_cast<__gm__ int32_t*>(stageSyncGM_) + slot;
+    return AscendC::ReadGmBypassDCache(counter);
+}
+
+__aicore__ inline void EngramFetchGradArch35::StageWaitCount(uint32_t slot, int32_t target)
+{
+    int32_t spins = 0;
+    while (StageReadCounter(slot) < target) {
+        // 防御: 握手计数长期不推进(远超正常落地/散射耗时)时写调试标记并 trap, 避免 60s 级硬件看门狗无信息挂死
+        if (++spins > STAGE_SYNC_SPIN_LIMIT) {
+            ascendc_assert(false, "stage wait timeout: slot=%u target=%d cur=%d aiv=%u", slot, target,
+                           StageReadCounter(slot), aivId_);
+            AscendC::Trap();
+        }
+        for (volatile int32_t d = 0; d < static_cast<int32_t>(STAGE_SYNC_SPIN_PAUSE_ITERS); d++) {
+        }
+    }
+}
+
+__aicore__ inline void EngramFetchGradArch35::StageWaitJobsLanded(int64_t end)
+{
+    __gm__ int32_t* landed = reinterpret_cast<__gm__ int32_t*>(stageSyncGM_) + STAGE_SYNC_LANDED_BASE;
+    const int32_t target = static_cast<int32_t>(end);
+    int32_t spins = 0;
+    for (uint32_t job = 0; job < numRecvCores_; ++job) {
+        while (AscendC::ReadGmBypassDCache(landed + job) < target) {
+            if (++spins > STAGE_SYNC_SPIN_LIMIT) {
+                ascendc_assert(false, "stage landed timeout: job=%u end=%d cur=%d aiv=%u", job, target,
+                               AscendC::ReadGmBypassDCache(landed + job), aivId_);
+                AscendC::Trap();
+            }
+            for (volatile int32_t d = 0; d < static_cast<int32_t>(STAGE_SYNC_SPIN_PAUSE_ITERS); d++) {
+            }
+        }
+    }
+}
+
+// 接收 job 发布本轮状态(UB → MTE3 写 GM，与 a2a credit 计数同一可见性口径)，先于 REPORT 发布：
+// landedEnd 供 sort 核 StageWaitJobsLanded 逐 job 确认本块已落地(值随轮次单调不减，被下一轮覆写也只会变大)
+__aicore__ inline void EngramFetchGradArch35::StagePublishRound(int64_t landedEnd)
+{
+    uint32_t jobIdx = aivId_ - numSendCores_;
+    LocalTensor<int32_t> pub = tempBuf_.Get<int32_t>();
+    pub.SetValue(0, static_cast<int32_t>(landedEnd));
+    EngramFetchGradSyncFunc<HardEvent::S_MTE3>();
+    GlobalTensor<int32_t> syncGM;
+    syncGM.SetGlobalBuffer((__gm__ int32_t*)stageSyncGM_);
+    AscendC::DataCopyExtParams one{1U, static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+    DataCopyPad(syncGM[STAGE_SYNC_LANDED_BASE + jobIdx], pub, one);
+    EngramFetchGradSyncFunc<HardEvent::MTE3_S>();
+}
+
+// sort 核组内屏障(仅 sort 核调用；计数单调累加，目标 = 核数 × 代数)
+__aicore__ inline void EngramFetchGradArch35::SortGroupBarrier()
+{
+    if (numSortCores_ <= 1U) {
+        stageBarrierGen_++;
+        return;
+    }
+    __gm__ int32_t* counter = reinterpret_cast<__gm__ int32_t*>(stageSyncGM_) + STAGE_SYNC_SORT_BAR;
+    EngramFetchGradSyncFunc<HardEvent::MTE3_S>();
+    AscendC::AtomicAdd(counter, 1);
+    stageBarrierGen_++;
+    int32_t target = static_cast<int32_t>(numSortCores_) * static_cast<int32_t>(stageBarrierGen_);
+    int32_t spins = 0;
+    while (AscendC::ReadGmBypassDCache(counter) < target) {
+        if (++spins > STAGE_SYNC_SPIN_LIMIT) {
+            ascendc_assert(false, "sort group barrier timeout: gen=%u cur=%d target=%d aiv=%u", stageBarrierGen_,
+                           AscendC::ReadGmBypassDCache(counter), target, aivId_);
+            AscendC::Trap();
+        }
+        for (volatile int32_t d = 0; d < static_cast<int32_t>(STAGE_SYNC_SPIN_PAUSE_ITERS); d++) {
+        }
+    }
+}
+
+__aicore__ inline void EngramFetchGradArch35::RecvStageLoop(uint32_t numRecv)
+{
+    for (uint32_t round = 0;; ++round) {
+        allToAllv_.RecvPhase();
+        bool finished = allToAllv_.RecvFinished();
+        StagePublishRound(finished ? static_cast<int64_t>(numRecv) : allToAllv_.PausedLandedEnd());
+        StageCountAdd(STAGE_SYNC_REPORT);
+        int64_t base = static_cast<int64_t>(round + 1U) * chunkRows_;
+        if (base >= static_cast<int64_t>(numRecv)) {
+            return;
+        }
+        // 下一阶段落地范围 [base, min(base + chunkRows, numRecv))：接收按精确行号暂停，落地环无需整槽余量
+        int64_t stageEnd = base + chunkRows_;
+        if (stageEnd > static_cast<int64_t>(numRecv)) {
+            stageEnd = static_cast<int64_t>(numRecv);
+        }
+        if (round >= 1U) {
+            StageWaitCount(STAGE_SYNC_DONE, static_cast<int32_t>(numSortCores_) * static_cast<int32_t>(round));
+        }
+        allToAllv_.SetStage(base, stageEnd, (round + 1U) & 1U);
+    }
+}
+
+__aicore__ inline void EngramFetchGradArch35::RunStageScatterWorkers(const StageScatterArgs& args)
+{
+    uniqueScatter_.SetWriteOutputs(args.writeOutputs);
+    uniqueScatter_.SetGradientWindow(nullptr, 0U); // 多阶段关闭窗口直读：comp 为 dense/环内相对行号，直接读落地缓冲
+    for (uint32_t worker = sortCoreIdx_; worker < totalBlocks_; worker += numSortCores_) {
+        uniqueScatter_.SetWorkerOverride(static_cast<int32_t>(worker));
+        uniqueScatter_.RunScatterCast(args.numRecv, args.entryGM, args.uniqueEntryGM, args.numUniqueGM,
+                                      args.gradUniqueGM, args.ringGM, args.coreStartGM, args.segCountGM,
+                                      args.sortCompanionGM);
+    }
+    uniqueScatter_.SetWorkerOverride(-1);
+}
+
+__aicore__ inline void EngramFetchGradArch35::RunMultiStageScatter(uint32_t numRecv)
+{
+    uniqueScatter_.SetStageAccumTable(outputDtype_ != Mc2Kernel::ENGRAM_DT_FLOAT ? stageAccumGM_ : nullptr,
+                                      outputDtype_ != Mc2Kernel::ENGRAM_DT_FLOAT ? stageAccumRows_ : 0);
+    int64_t base = 0;
+    for (uint32_t round = 0;; ++round) {
+        GM_ADDR ringGM = recvGradGM_ + static_cast<uint64_t>(round & 1U) * static_cast<uint64_t>(chunkRows_) *
+                                           static_cast<uint64_t>(hiddenBytes_);
+        // 块末尾按 dense 行区间静态切分：接收 job 在块边界精确暂停(越过边界的单元直接暂停、不落地)
+        int64_t end = base + chunkRows_;
+        if (end > static_cast<int64_t>(numRecv)) {
+            end = static_cast<int64_t>(numRecv);
+        }
+        CopySelfRowsToRing(base, end, ringGM);
+        if (round == 0U) {
+            PrepareScatterUb(); // 切到散射 UB 布局
+            for (uint32_t worker = sortCoreIdx_; worker < totalBlocks_; worker += numSortCores_) {
+                uniqueScatter_.CountUniquesForWorker(numRecv, recvLocalEntryGM_, coreStartGM_, segCountGM_, worker);
+            }
+            SortGroupBarrier(); // coreStart/segCount 与 self 行(MTE3)跨核可见
+        }
+        StageWaitCount(STAGE_SYNC_REPORT, static_cast<int32_t>(numRecvCores_) * static_cast<int32_t>(round + 1U));
+        StageWaitJobsLanded(end); // REPORT 求和计数不足以证明各 job 均已落地本块(见函数注释)
+        if (round == 0U) {
+            // 环外 dense 行不参与累加；首行即在环外的 unique 在本轮写 0 初始化，其余 unique 从 0 起累加环内行
+            uniqueScatter_.SetStageBase(0);
+            uniqueScatter_.SetStageRows(static_cast<uint32_t>(end));
+            uniqueScatter_.SetStageAccum(false);
+            RunStageScatterWorkers(MakeStageScatterArgs(numRecv, ringGM, true));
+        } else if (end > base) {
+            if (selfRows_ > 0U && base < selfRecvStart_ + static_cast<int64_t>(selfRows_) && end > selfRecvStart_) {
+                SortGroupBarrier(); // self 行由各 sort 核分片写入(MTE3)，须全部可见后再由各核散射读取
+            }
+            uniqueScatter_.SetStageBase(base);
+            uniqueScatter_.SetStageRows(static_cast<uint32_t>(end - base));
+            uniqueScatter_.SetStageAccum(true);
+            RunStageScatterWorkers(MakeStageScatterArgs(numRecv, ringGM, false));
+        }
+        SortGroupBarrier(); // 全部 sort 核完成本轮(含部分和落盘)，接收 job 才可覆写落地环/块内辅助区
+        StageCountAdd(STAGE_SYNC_DONE);
+        if (end >= static_cast<int64_t>(numRecv)) {
+            if (uniqueScatter_.UseStageAccumTable()) {
+                // 非 fp32 输出：各块部分和(fp32)已在屏障前全部写入 stageAccum 表，这里按 sort 核分片统一量化
+                uniqueScatter_.QuantizeStageAccumTable(gradUniqueOutGM_, numUniqueOutGM_, sortCoreIdx_, numSortCores_);
+            }
+            return;
+        }
+        base = end;
+    }
+}
+
+// self 行补齐：多阶段下发送 job 不维护阶段(置空)，self 行改由 sort 核按本轮范围 [base,end) 从 gradSorted 拷入
+// 本块所在的环半区(环内行号 = dense - base)。
+__aicore__ inline void EngramFetchGradArch35::CopySelfRowsToRing(int64_t base, int64_t end, GM_ADDR ringGM)
+{
+    if (selfRows_ == 0U) {
+        return;
+    }
+    int64_t selfStart = selfRecvStart_;
+    int64_t selfEnd = selfStart + static_cast<int64_t>(selfRows_);
+    int64_t start = (base > selfStart) ? base : selfStart;
+    int64_t stop = (end < selfEnd) ? end : selfEnd;
+    if (start >= stop) {
+        return;
+    }
+    uint32_t rowBytes = static_cast<uint32_t>(hiddenBytes_);
+    constexpr uint32_t kStagingBytes = Mc2Kernel::GRAD_BUF_BYTES;
+    constexpr uint32_t kHalfBytes = kStagingBytes / 2U;
+    GlobalTensor<uint8_t> srcGM;
+    srcGM.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(gradSortedGM_));
+    GlobalTensor<uint8_t> dstGM;
+    dstGM.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(ringGM));
+    LocalTensor<uint8_t> staging = gradBuf_.Get<uint8_t>();
+    AscendC::DataCopyPadExtParams<uint8_t> pad{false, 0, 0, 0};
+    // 单行超过半个 gradBuf_ 时无法乒乓，退回单缓冲逐块搬运
+    if (rowBytes > kHalfBytes) {
+        AscendC::DataCopyExtParams cp{1U, kStagingBytes, 0U, 0U, 0U};
+        for (int64_t i = start + static_cast<int64_t>(sortCoreIdx_); i < stop;
+             i += static_cast<int64_t>(numSortCores_)) {
+            uint32_t rel = static_cast<uint32_t>(i - selfStart);
+            uint64_t srcBase = static_cast<uint64_t>(selfSendStart_ + static_cast<int64_t>(rel)) * rowBytes;
+            uint64_t dstBase = static_cast<uint64_t>(i - base) * rowBytes;
+            for (uint32_t off = 0; off < rowBytes; off += kStagingBytes) {
+                uint32_t len = (rowBytes - off > kStagingBytes) ? kStagingBytes : (rowBytes - off);
+                cp.blockLen = len;
+                DataCopyPad(staging, srcGM[srcBase + off], cp, pad);
+                EngramFetchGradSyncFunc<HardEvent::MTE2_MTE3>();
+                DataCopyPad(dstGM[dstBase + off], staging, cp);
+                EngramFetchGradSyncFunc<HardEvent::MTE3_MTE2>();
+            }
+        }
+        EngramFetchGradSyncFunc<HardEvent::MTE3_S>();
+        return;
+    }
+    uint32_t stageStride = AlignRowStride(rowBytes);
+    // ping-pong 两个半区：本批 MTE2 装载与上一批 MTE3 写出重叠
+    uint32_t rowsPerBatch = kHalfBytes / stageStride;
+    AscendC::DataCopyExtParams cp{1U, rowBytes, 0U, 0U, 0U};
+    int64_t coreStep = static_cast<int64_t>(numSortCores_);
+    int64_t batchStep = coreStep * static_cast<int64_t>(rowsPerBatch);
+    event_t evtMte2Mte3[2];
+    event_t evtMte3Mte2[2];
+    for (uint32_t h = 0U; h < 2U; h++) {
+        evtMte2Mte3[h] = static_cast<event_t>(tpipe_->AllocEventID<HardEvent::MTE2_MTE3>());
+        evtMte3Mte2[h] = static_cast<event_t>(tpipe_->AllocEventID<HardEvent::MTE3_MTE2>());
+    }
+    uint32_t half = 0U;
+    bool stored[2] = {false, false}; // 半区已有 MTE3 写出且尚未被 MTE2 等待
+    int64_t pendingFirst = -1;       // 已装载、尚未写出的批次首行
+    uint32_t pendingFilled = 0U;
+    for (int64_t first = start + static_cast<int64_t>(sortCoreIdx_); first < stop; first += batchStep) {
+        if (stored[half]) {
+            AscendC::WaitFlag<HardEvent::MTE3_MTE2>(evtMte3Mte2[half]); // 本半区上一次写出完成后才可覆写
+            stored[half] = false;
+        }
+        uint32_t filled = 0U;
+        for (int64_t r = first; r < stop && filled < rowsPerBatch; r += coreStep, ++filled) {
+            uint32_t rel = static_cast<uint32_t>(r - selfStart);
+            uint64_t srcBase = static_cast<uint64_t>(selfSendStart_ + static_cast<int64_t>(rel)) * rowBytes;
+            DataCopyPad(staging[static_cast<uint64_t>(half) * kHalfBytes + static_cast<uint64_t>(filled) * stageStride],
+                        srcGM[srcBase], cp, pad);
+        }
+        AscendC::SetFlag<HardEvent::MTE2_MTE3>(evtMte2Mte3[half]);
+        if (pendingFirst >= 0) {
+            uint32_t prev = half ^ 1U;
+            AscendC::WaitFlag<HardEvent::MTE2_MTE3>(evtMte2Mte3[prev]); // 上一批装载完成后写出，与本批装载重叠
+            uint32_t drained = 0U;
+            for (int64_t r = pendingFirst; r < stop && drained < pendingFilled; r += coreStep, ++drained) {
+                uint64_t dstBase = static_cast<uint64_t>(r - base) * rowBytes;
+                DataCopyPad(
+                    dstGM[dstBase],
+                    staging[static_cast<uint64_t>(prev) * kHalfBytes + static_cast<uint64_t>(drained) * stageStride],
+                    cp);
+            }
+            AscendC::SetFlag<HardEvent::MTE3_MTE2>(evtMte3Mte2[prev]);
+            stored[prev] = true;
+        }
+        pendingFirst = first;
+        pendingFilled = filled;
+        half ^= 1U;
+    }
+    if (pendingFirst >= 0) {
+        uint32_t prev = half ^ 1U;
+        AscendC::WaitFlag<HardEvent::MTE2_MTE3>(evtMte2Mte3[prev]);
+        uint32_t drained = 0U;
+        for (int64_t r = pendingFirst; r < stop && drained < pendingFilled; r += coreStep, ++drained) {
+            uint64_t dstBase = static_cast<uint64_t>(r - base) * rowBytes;
+            DataCopyPad(
+                dstGM[dstBase],
+                staging[static_cast<uint64_t>(prev) * kHalfBytes + static_cast<uint64_t>(drained) * stageStride], cp);
+        }
+        AscendC::SetFlag<HardEvent::MTE3_MTE2>(evtMte3Mte2[prev]);
+        stored[prev] = true;
+    }
+    EngramFetchGradSyncFunc<HardEvent::MTE3_S>();
+    for (uint32_t h = 0U; h < 2U; h++) {
+        if (stored[h]) {
+            AscendC::WaitFlag<HardEvent::MTE3_MTE2>(evtMte3Mte2[h]); // 收敛未消费的事件，归还前保持 Set/Wait 成对
+        }
+        tpipe_->ReleaseEventID<HardEvent::MTE2_MTE3>(evtMte2Mte3[h]);
+        tpipe_->ReleaseEventID<HardEvent::MTE3_MTE2>(evtMte3Mte2[h]);
+    }
+}
+
 __aicore__ inline void EngramFetchGradArch35::Process()
 {
     if ASCEND_IS_AIV {
@@ -1325,10 +1726,17 @@ __aicore__ inline void EngramFetchGradArch35::Process()
         DataCacheCleanAndInvalid<int32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(numRecvGM);
         const int32_t numRecv = numRecvGM.GetValue(0);
         CheckEngramReceiveRows(numRecv, totalRecv_);
+        multiStage_ = chunkRows_ > 0 && static_cast<int64_t>(numRecv) > Mc2Kernel::STAGE_BUF_NUM * chunkRows_;
+        allToAllv_.SetStageBufferRows((chunkRows_ > 0) ? chunkRows_ : 0);
+        allToAllv_.SetStage(0, Mc2Kernel::ALLTOALLV_STAGE_UNBOUNDED);
 
         // 初始化核预算/核角色/pipelinesPerRank（每rank分核数）/窗口布局
         InitCorePartition();
         PrepareGradientPayload(numRecv);
+        if (multiStage_) {
+            // 接收 job 首轮(块 0)最多落地 chunkRows 行到半区 0；发送 job 置空阶段：self 行不再由发送侧落地
+            allToAllv_.SetStage(0, isReceiver_ ? chunkRows_ : 0, 0U);
+        }
 
         InitFlagsAndDispls(numRecv);
         // write/read计数器清零
@@ -1336,8 +1744,6 @@ __aicore__ inline void EngramFetchGradArch35::Process()
         SyncAll<true>();
         // 发送跨rank barrier标志写入
         CrossRankBarrierIssue();
-        // sort软同步状态区清零仅core0执行: 挪出init段、藏进unsort窗口与其余核的UnsortGrad重叠,
-        // 不再串行拖慢init段末尾的SyncAll; 完成仍早于RunSortPhase(barrierWait内SyncAll兜底可见性)
         if (numRecv > 0 && useCorePartition_) {
             InitSortBarrierArea();
         }
@@ -1351,7 +1757,9 @@ __aicore__ inline void EngramFetchGradArch35::Process()
         if (!RunExchangeAndSortPhase(numRecv, countInSortGroup)) {
             return;
         }
-        RunScatterStage(numRecv, countInSortGroup);
+        if (!multiStage_) {
+            RunScatterStage(numRecv, countInSortGroup); // 多阶段时各块散射已在 RunExchangeAndSortPhase 内完成
+        }
     }
 }
 

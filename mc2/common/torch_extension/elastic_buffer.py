@@ -350,12 +350,14 @@ class ElasticBufferOpBuilder(OpBuilder):
             rank_size,
             ranks_per_supernode=0,
         ):
-            # Outputs are NOT narrowed; full maxR rows. Caller narrows by num_unique.
+            # Outputs are NOT narrowed; rows = min(maxR, num_entries) (unique rows never exceed the
+            # local table). Caller narrows by num_unique.
             _ = (ranks_per_supernode,)
             num_max_tokens_per_rank = (
                 1 if num_max_tokens_per_rank <= 0 else num_max_tokens_per_rank
             )
             max_r = num_max_tokens_per_rank * rank_size
+            max_r = min(max_r, num_entries)
             grad_unique = torch.empty(
                 (max_r, grad_fetched.size(1)),
                 dtype=grad_fetched.dtype,

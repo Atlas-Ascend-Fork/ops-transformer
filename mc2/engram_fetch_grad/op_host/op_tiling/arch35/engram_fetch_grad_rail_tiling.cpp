@@ -266,7 +266,8 @@ ge::graphStatus EngramFetchGradTiling::CheckRailGradUniqueShape(const gert::Tili
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus EngramFetchGradTiling::CheckRailOutputShapes(const gert::TilingContext* context, const char* nodeName)
+ge::graphStatus EngramFetchGradTiling::CheckRailOutputShapes(const gert::TilingContext* context, const char* nodeName,
+                                                             int64_t& uniqueLocalEntryRows)
 {
     const gert::StorageShape* uniqueLocalEntryShape = context->GetOutputShape(OUT_UNIQUE_LOCAL_ENTRY);
     OP_TILING_CHECK(uniqueLocalEntryShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "uniqueLocalEntryOut"),
@@ -277,6 +278,7 @@ ge::graphStatus EngramFetchGradTiling::CheckRailOutputShapes(const gert::TilingC
                         (std::to_string(uniqueLocalEntryShape->GetStorageShape().GetDimNum()) + "D").c_str(),
                         "The shape dim of uniqueLocalEntryOut must be 1D."),
                     return ge::GRAPH_FAILED);
+    uniqueLocalEntryRows = uniqueLocalEntryShape->GetStorageShape().GetDim(0);
 
     const gert::StorageShape* numUniqueShape = context->GetOutputShape(OUT_NUM_UNIQUE);
     OP_TILING_CHECK(numUniqueShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "numUniqueOut"),
@@ -293,7 +295,7 @@ ge::graphStatus EngramFetchGradTiling::CheckRailOutputShapes(const gert::TilingC
 
 ge::graphStatus EngramFetchGradTiling::CheckRailTensorDim(const gert::TilingContext* context, int64_t& numTokens,
                                                           uint32_t& worldSize, int64_t& totalRecv, int64_t& hiddenDim,
-                                                          int64_t& gradUniqueRows)
+                                                          int64_t& gradUniqueRows, int64_t& uniqueLocalEntryRows)
 {
     const char* nodeName = context->GetNodeName();
     int64_t world = 0;
@@ -316,7 +318,7 @@ ge::graphStatus EngramFetchGradTiling::CheckRailTensorDim(const gert::TilingCont
     OP_TILING_CHECK(CheckRailGradUniqueShape(context, nodeName, gradUniqueRows) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "rail check gradUniqueOut shape failed."),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckRailOutputShapes(context, nodeName) != ge::GRAPH_SUCCESS,
+    OP_TILING_CHECK(CheckRailOutputShapes(context, nodeName, uniqueLocalEntryRows) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "rail check output shapes failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -441,13 +443,14 @@ ge::graphStatus EngramFetchGradTiling::EngramFetchGradRailAlignedTilingFunc(gert
     int64_t totalRecv = 0;
     int64_t hiddenDim = 0;
     int64_t gradUniqueRows = 0;
+    int64_t uniqueLocalEntryRows = 0;
     RailTopology topoAttr;
     OP_TILING_CHECK(CheckRailTensorDataType(context) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "rail check input/output dtype/format failed."),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        CheckRailTensorDim(context, numTokens, worldSize, totalRecv, hiddenDim, gradUniqueRows) != ge::GRAPH_SUCCESS,
-        OP_LOGE_WITHOUT_REPORT(nodeName, "rail check input/output shape failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckRailTensorDim(context, numTokens, worldSize, totalRecv, hiddenDim, gradUniqueRows,
+                                       uniqueLocalEntryRows) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "rail check input/output shape failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckRailAttrs(context, topoAttr) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "rail check attrs failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(SetPlatformInfo(context, *tilingData, MIN_AIV_NUM) != ge::GRAPH_SUCCESS,
@@ -457,7 +460,7 @@ ge::graphStatus EngramFetchGradTiling::EngramFetchGradRailAlignedTilingFunc(gert
                                               (std::vector<const char*>{nodeName, "rail SetScheduleMode(1) failed"})),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(SetRailTilingData(context, *tilingData, topoAttr, numTokens, worldSize, totalRecv, hiddenDim,
-                                      gradUniqueRows) != ge::GRAPH_SUCCESS,
+                                      gradUniqueRows, uniqueLocalEntryRows) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "rail set tiling data failed."), return ge::GRAPH_FAILED);
 
     // 框架按分轨 tilingKey 选择对应的 kernel 模板

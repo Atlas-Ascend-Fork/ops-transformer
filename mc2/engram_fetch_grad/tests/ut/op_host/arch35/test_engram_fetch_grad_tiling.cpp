@@ -26,6 +26,7 @@
 #include <iterator>
 #include <cstring>
 #include <iostream>
+#include <vector>
 #include <gtest/gtest.h>
 #include "../../../../op_kernel/engram_fetch_grad_tiling_data.h"
 #include "tiling_case_executor.h"
@@ -38,21 +39,21 @@ constexpr uint32_t UT_AIV_NUM = 64U;
 
 struct EngramFetchGradTestParam {
     std::string caseName;
-    std::initializer_list<int64_t> commContextShape;
+    std::vector<int64_t> commContextShape;
     ge::DataType commContextDtype;
     ge::Format commContextFormat;
-    std::initializer_list<int64_t> gradFetchedShape;
+    std::vector<int64_t> gradFetchedShape;
     ge::DataType gradFetchedDtype;
     ge::Format gradFetchedFormat;
-    std::initializer_list<int64_t> permShape;
+    std::vector<int64_t> permShape;
     ge::DataType permDtype;
-    std::initializer_list<int64_t> sendCountsShape;
-    std::initializer_list<int64_t> recvCountsShape;
-    std::initializer_list<int64_t> recvLocalEntryShape;
-    std::initializer_list<int64_t> gradUniqueShape;
+    std::vector<int64_t> sendCountsShape;
+    std::vector<int64_t> recvCountsShape;
+    std::vector<int64_t> recvLocalEntryShape;
+    std::vector<int64_t> gradUniqueShape;
     ge::DataType gradUniqueDtype;
-    std::initializer_list<int64_t> uniqueLocalEntryShape;
-    std::initializer_list<int64_t> numUniqueShape;
+    std::vector<int64_t> uniqueLocalEntryShape;
+    std::vector<int64_t> numUniqueShape;
     int64_t numEntriesPerRank;
     int64_t commBufferSize;
     std::string socVersion;
@@ -63,7 +64,7 @@ struct EngramFetchGradTestParam {
     // UT 默认模拟 host 已透传感知 attr（真实 op 缺省 = 0 未感知）
     int64_t ranksPerSupernode = 128;
     // numRecv 输入独立 shape（缺省空 = 复用 numUniqueShape，保持存量用例行为不变）
-    std::initializer_list<int64_t> numRecvShape = {};
+    std::vector<int64_t> numRecvShape = {};
     // UB 总量（较小值用于复刻 chunk 模式预算紧张的现场；默认与框架一致 256KB）
     uint64_t ubSize = 262144;
     // chunk 档位看护：非 0 时额外断言 tilingData.chunkElems 恰为此值，
@@ -1045,20 +1046,38 @@ protected:
 static struct EngramFetchGradCompileInfo {
 } compileInfo;
 
+static gert::Shape MakeShape(const std::vector<int64_t>& dims)
+{
+    gert::Shape shape;
+    shape.SetDimNum(dims.size());
+    for (size_t i = 0; i < dims.size(); ++i) {
+        shape.SetDim(i, dims[i]);
+    }
+    return shape;
+}
+
+static gert::StorageShape MakeStorageShape(const std::vector<int64_t>& dims)
+{
+    gert::StorageShape storageShape;
+    storageShape.MutableOriginShape() = MakeShape(dims);
+    storageShape.MutableStorageShape() = MakeShape(dims);
+    return storageShape;
+}
+
 static gert::TilingContextPara BuildTilingContextPara(const EngramFetchGradTestParam& param)
 {
     std::cout << "[TEST_CASE] " << param.caseName << std::endl;
-    gert::StorageShape commContextShape = {param.commContextShape, param.commContextShape};
-    gert::StorageShape gradFetchedShape = {param.gradFetchedShape, param.gradFetchedShape};
-    gert::StorageShape permShape = {param.permShape, param.permShape};
-    gert::StorageShape sendCountsShape = {param.sendCountsShape, param.sendCountsShape};
-    gert::StorageShape recvCountsShape = {param.recvCountsShape, param.recvCountsShape};
-    gert::StorageShape recvLocalEntryShape = {param.recvLocalEntryShape, param.recvLocalEntryShape};
-    gert::StorageShape gradUniqueShape = {param.gradUniqueShape, param.gradUniqueShape};
-    gert::StorageShape uniqueLocalEntryShape = {param.uniqueLocalEntryShape, param.uniqueLocalEntryShape};
-    gert::StorageShape numUniqueShape = {param.numUniqueShape, param.numUniqueShape};
+    gert::StorageShape commContextShape = MakeStorageShape(param.commContextShape);
+    gert::StorageShape gradFetchedShape = MakeStorageShape(param.gradFetchedShape);
+    gert::StorageShape permShape = MakeStorageShape(param.permShape);
+    gert::StorageShape sendCountsShape = MakeStorageShape(param.sendCountsShape);
+    gert::StorageShape recvCountsShape = MakeStorageShape(param.recvCountsShape);
+    gert::StorageShape recvLocalEntryShape = MakeStorageShape(param.recvLocalEntryShape);
+    gert::StorageShape gradUniqueShape = MakeStorageShape(param.gradUniqueShape);
+    gert::StorageShape uniqueLocalEntryShape = MakeStorageShape(param.uniqueLocalEntryShape);
+    gert::StorageShape numUniqueShape = MakeStorageShape(param.numUniqueShape);
     gert::StorageShape numRecvShape =
-        param.numRecvShape.size() > 0 ? gert::StorageShape{param.numRecvShape, param.numRecvShape} : numUniqueShape;
+        param.numRecvShape.size() > 0 ? MakeStorageShape(param.numRecvShape) : numUniqueShape;
 
     std::vector<gert::TilingContextPara::TensorDescription> inputTensorDesc_(
         {{commContextShape, param.commContextDtype, param.commContextFormat},
@@ -1130,6 +1149,209 @@ TEST(EngramFetchGradBounds, RejectInvalidTrainingBounds)
     param.commBufferSize = 16704;
     auto parallelWindowContext = BuildTilingContextPara(param);
     ExecuteTestCase(parallelWindowContext, ge::GRAPH_FAILED, 0UL, "", {});
+}
+
+// fp32/bf16/fp16 与大 hidden 分块模式均启用；不超过预算的用例保持单阶段(chunkRows=0，workspace 与旧版一致)。
+TEST(EngramFetchGradLandingStage, StageRowsFollowBudgetForAllDtypesAndChunkMode)
+{
+    const auto* fp32 = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                    [](const auto& test) { return test.caseName == "success_fp32_basic"; });
+    ASSERT_NE(fp32, std::end(g_testCases));
+    auto run = [](const EngramFetchGradTestParam& param, EngramFetchGradTilingData& data, TilingInfo& info) {
+        ASSERT_TRUE(ExecuteTiling(BuildTilingContextPara(param), info));
+        ASSERT_GE(info.tilingDataSize, sizeof(data));
+        std::memcpy(&data, info.tilingData.get(), sizeof(data));
+        ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    };
+    // EP=8、numTokens=100000、hidden=512(fp32 行 2048B)：整段落地 3000000 行 = 5.7GiB > 4GiB 预算 => capable；
+    // 半区行数只由 totalRecv 决定：ceil(3000000/2) > 2GiB 预算 1048576 行 => chunkRows=1048576。
+    // 不能按本卡 numTokens x rankSize(800000)收紧：各卡 token 数可不同，该值不是 numRecv 的上界
+    auto large = *fp32;
+    large.caseName = "stage_fp32_ep8";
+    large.gradFetchedShape = {100000, 512};
+    large.permShape = {100000};
+    large.sendCountsShape = {64};
+    large.recvCountsShape = {8};
+    large.recvLocalEntryShape = {3000000};
+    large.gradUniqueShape = {4, 512};
+    large.uniqueLocalEntryShape = {4};
+    EngramFetchGradTilingData largeData = {};
+    TilingInfo largeInfo;
+    run(large, largeData, largeInfo);
+    ASSERT_EQ(largeData.rankSize, 8U);
+    EXPECT_EQ(largeData.numTokens, 100000);
+    EXPECT_EQ(largeData.totalRecv, 3000000);
+    EXPECT_EQ(largeData.chunkRows, (2LL << 30) / largeData.hiddenBytes);
+    EXPECT_EQ(largeData.stageRows, largeData.chunkRows);
+    EXPECT_EQ(largeData.stageAccumRows, 0); // fp32 输出：gradUnique 自身即 fp32 部分和，无需 stageAccum 表
+    const int64_t rowBytes = largeData.hiddenBytes;
+    // 落地环双缓冲：两半区各 stageRows 行(块 k+1 接收与块 k 散射并行)，不再按 maxR 整段申请
+    EXPECT_GE(largeInfo.workspaceSizes.at(0), (largeData.numTokens + 2 * largeData.stageRows) * rowBytes);
+    EXPECT_LT(largeInfo.workspaceSizes.at(0), largeData.totalRecv * rowBytes);
+    EXPECT_EQ(largeData.sortCoreCnt, largeData.aivNum / 4U);
+    auto largeTokens = large;
+    largeTokens.caseName = "stage_fp32_ep8_many_tokens";
+    largeTokens.gradFetchedShape = {400000, 512};
+    largeTokens.permShape = {400000};
+    EngramFetchGradTilingData largeTokensData = {};
+    TilingInfo largeTokensInfo;
+    run(largeTokens, largeTokensData, largeTokensInfo);
+    EXPECT_EQ(largeTokensData.chunkRows, (2LL << 30) / largeTokensData.hiddenBytes);
+    EXPECT_EQ(largeTokensData.stageRows, largeTokensData.chunkRows);
+    EXPECT_EQ(largeTokensData.sortCoreCnt, largeTokensData.aivNum / 4U);
+
+    auto manyTokens = large;
+    manyTokens.caseName = "stage_fp32_ep8_truly_multi_stage";
+    manyTokens.gradFetchedShape = {2100000, 512};
+    manyTokens.permShape = {2100000};
+    manyTokens.recvLocalEntryShape = {16800000};
+    EngramFetchGradTilingData manyTokensData = {};
+    TilingInfo manyTokensInfo;
+    run(manyTokens, manyTokensData, manyTokensInfo);
+    EXPECT_EQ(manyTokensData.totalRecv, 16800000);
+    EXPECT_EQ(manyTokensData.chunkRows, (2LL << 30) / manyTokensData.hiddenBytes);
+    EXPECT_EQ(manyTokensData.stageRows, manyTokensData.chunkRows);
+    EXPECT_EQ(manyTokensData.sortCoreCnt, manyTokensData.aivNum / 2U);
+
+    // 整段落地不超过预算(totalRecv=800000 行 × 2048B = 1.5GiB <= 4GiB)：即使 2GiB 预算行数 < totalRecv，
+    // 也保持单阶段(旧路径：核分区 1/4 sort 核、无多阶段辅助区段)，性能与旧版一致
+    auto withinBudget = large;
+    withinBudget.caseName = "stage_fp32_ep8_within_budget";
+    withinBudget.recvLocalEntryShape = {800000};
+    EngramFetchGradTilingData withinBudgetData = {};
+    TilingInfo withinBudgetInfo;
+    run(withinBudget, withinBudgetData, withinBudgetInfo);
+    EXPECT_EQ(withinBudgetData.totalRecv, 800000);
+    EXPECT_EQ(withinBudgetData.stageRows, withinBudgetData.totalRecv);
+    EXPECT_EQ(withinBudgetData.chunkRows, 0);
+    EXPECT_EQ(withinBudgetData.sortCoreCnt, withinBudgetData.aivNum / 4U);
+    EXPECT_GE(withinBudgetInfo.workspaceSizes.at(0),
+              (withinBudgetData.numTokens + withinBudgetData.totalRecv) * rowBytes);
+
+    // 小负载(totalRecv=16)：单阶段，chunkRows=0，workspace 与旧版一致(16MiB 系统区 + 2MiB 对齐内)
+    EngramFetchGradTilingData small = {};
+    TilingInfo smallInfo;
+    run(*fp32, small, smallInfo);
+    EXPECT_EQ(small.stageRows, small.totalRecv);
+    EXPECT_EQ(small.chunkRows, 0);
+    EXPECT_LT(smallInfo.workspaceSizes.at(0), static_cast<int64_t>(24U * 1024U * 1024U));
+
+    // bf16 梯度、hidden=512(行 1KiB)：整段落地 3000000 行 = 2.9GiB <= 4GiB 预算 => 单阶段，chunkRows=0
+    auto largeBf16 = large;
+    largeBf16.caseName = "stage_bf16_ep8_small_row";
+    largeBf16.gradFetchedDtype = ge::DT_BF16;
+    largeBf16.gradUniqueDtype = ge::DT_BF16;
+    EngramFetchGradTilingData bf16Data = {};
+    TilingInfo bf16Info;
+    run(largeBf16, bf16Data, bf16Info);
+    EXPECT_EQ(bf16Data.stageRows, bf16Data.totalRecv);
+    EXPECT_EQ(bf16Data.chunkRows, 0);
+
+    auto wideBf16 = large;
+    wideBf16.caseName = "stage_bf16_ep8_wide_row";
+    wideBf16.gradFetchedDtype = ge::DT_BF16;
+    wideBf16.gradUniqueDtype = ge::DT_BF16;
+    wideBf16.gradFetchedShape = {100000, 5120};
+    wideBf16.gradUniqueShape = {4, 5120};
+    EngramFetchGradTilingData wideBf16Data = {};
+    TilingInfo wideBf16Info;
+    run(wideBf16, wideBf16Data, wideBf16Info);
+    EXPECT_EQ(wideBf16Data.chunkRows, (2LL << 30) / wideBf16Data.hiddenBytes);
+    EXPECT_EQ(wideBf16Data.stageRows, wideBf16Data.chunkRows);
+    EXPECT_NE(wideBf16Data.chunkElems, 0U);
+    // 非 fp32 输出：跨块 unique 的 fp32 部分和表 = min(numEntriesPerRank, totalRecv) 行 × hiddenDim fp32
+    EXPECT_EQ(wideBf16Data.stageAccumRows, 4);
+    const int64_t bf16RowBytes = wideBf16Data.hiddenBytes;
+    EXPECT_GE(wideBf16Info.workspaceSizes.at(0),
+              (wideBf16Data.numTokens + 2 * wideBf16Data.stageRows) * bf16RowBytes +
+                  wideBf16Data.stageAccumRows * wideBf16Data.hiddenDim * static_cast<int64_t>(sizeof(float)));
+    EXPECT_LT(wideBf16Info.workspaceSizes.at(0), wideBf16Data.totalRecv * bf16RowBytes);
+
+    // 非 fp32 输出且 unique 数上界 = totalRecv(无去重)：部分和表(4B/元素)比整段落地(2B/元素)还大，退回单阶段
+    auto wideBf16NoDup = wideBf16;
+    wideBf16NoDup.caseName = "stage_bf16_ep8_wide_row_no_dup";
+    wideBf16NoDup.gradUniqueShape = {3000000, 5120};
+    wideBf16NoDup.uniqueLocalEntryShape = {3000000};
+    wideBf16NoDup.numEntriesPerRank = 3000000;
+    EngramFetchGradTilingData noDupData = {};
+    TilingInfo noDupInfo;
+    run(wideBf16NoDup, noDupData, noDupInfo);
+    EXPECT_EQ(noDupData.chunkRows, 0);
+    EXPECT_EQ(noDupData.stageRows, noDupData.totalRecv);
+    EXPECT_EQ(noDupData.stageAccumRows, 0);
+
+    // fp16 大 hidden=8192(行 16KiB，需 cast 缓冲)：整行放不进 UB 池 => 分块模式(chunkElems!=0)，
+    // 同样按 stageRows 分阶段(预算 2GiB/16KiB = 131072 行 => chunkRows=131072)
+    auto chunkFp16 = large;
+    chunkFp16.caseName = "stage_fp16_ep8_chunk_mode";
+    chunkFp16.gradFetchedDtype = ge::DT_FLOAT16;
+    chunkFp16.gradUniqueDtype = ge::DT_FLOAT16;
+    chunkFp16.gradFetchedShape = {100000, 8192};
+    chunkFp16.gradUniqueShape = {4, 8192};
+    EngramFetchGradTilingData chunkData = {};
+    TilingInfo chunkInfo;
+    run(chunkFp16, chunkData, chunkInfo);
+    EXPECT_NE(chunkData.chunkElems, 0U);
+    EXPECT_LT(chunkData.stageRows, chunkData.totalRecv);
+    EXPECT_EQ(chunkData.chunkRows, 131072);
+    EXPECT_EQ(chunkData.stageRows, chunkData.chunkRows);
+    EXPECT_EQ(chunkData.stageAccumRows, 4);
+    const int64_t chunkRowBytes = chunkData.hiddenBytes;
+    EXPECT_LT(chunkInfo.workspaceSizes.at(0), chunkData.totalRecv * chunkRowBytes);
+}
+
+TEST(EngramFetchGradLandingStage, SortCoreDivisorIsRankInvariant)
+{
+    const auto* bf16 = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                    [](const auto& test) { return test.caseName == "success_bf16_basic"; });
+    ASSERT_NE(bf16, std::end(g_testCases));
+    auto run = [](const EngramFetchGradTestParam& param, EngramFetchGradTilingData& data) {
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(BuildTilingContextPara(param), info));
+        ASSERT_GE(info.tilingDataSize, sizeof(data));
+        std::memcpy(&data, info.tilingData.get(), sizeof(data));
+    };
+    auto smallTokens = *bf16;
+    smallTokens.caseName = "stage_core_divisor_rank_small_tokens";
+    smallTokens.gradFetchedShape = {128, 512};
+    smallTokens.permShape = {128};
+    smallTokens.sendCountsShape = {32};
+    smallTokens.recvCountsShape = {4};
+    smallTokens.recvLocalEntryShape = {20971520};
+    smallTokens.gradUniqueShape = {2000000, 512};
+    smallTokens.uniqueLocalEntryShape = {2000000};
+    smallTokens.numEntriesPerRank = 2000000;
+    EngramFetchGradTilingData smallData = {};
+    run(smallTokens, smallData);
+    ASSERT_EQ(smallData.rankSize, 4U);
+    ASSERT_EQ(smallData.totalRecv, 20971520);
+    EXPECT_EQ(smallData.chunkRows, (2LL << 30) / smallData.hiddenBytes);
+    EXPECT_EQ(smallData.stageAccumRows, 2000000);
+
+    auto manyTokens = smallTokens;
+    manyTokens.caseName = "stage_core_divisor_rank_many_tokens";
+    manyTokens.gradFetchedShape = {1048576, 512};
+    manyTokens.permShape = {1048576};
+    EngramFetchGradTilingData manyData = {};
+    run(manyTokens, manyData);
+    EXPECT_EQ(manyData.chunkRows, smallData.chunkRows);
+    EXPECT_EQ(manyData.stageAccumRows, smallData.stageAccumRows);
+
+    // predictedRecv(5242880) > 2×predictChunkRows(1048576) -> 多阶段占比，两端一致
+    EXPECT_EQ(smallData.sortCoreCnt, manyData.sortCoreCnt);
+    EXPECT_EQ(smallData.sortCoreCnt, smallData.aivNum / 2U);
+
+    // 整段落地不超过 4GiB：两端均单阶段，分核比例同样一致(1/4)
+    auto smallRecv = smallTokens;
+    smallRecv.caseName = "stage_core_divisor_rank_small_recv";
+    smallRecv.recvLocalEntryShape = {1000};
+    smallRecv.gradUniqueShape = {1000, 512};
+    smallRecv.uniqueLocalEntryShape = {1000};
+    smallRecv.numEntriesPerRank = 1000;
+    EngramFetchGradTilingData smallRecvData = {};
+    run(smallRecv, smallRecvData);
+    EXPECT_EQ(smallRecvData.chunkRows, 0);
+    EXPECT_EQ(smallRecvData.sortCoreCnt, smallRecvData.aivNum / 4U);
 }
 
 INSTANTIATE_TEST_CASE_P(EngramFetchGradTilingUT, EngramFetchGradArch35TilingTest, testing::ValuesIn(g_testCases));

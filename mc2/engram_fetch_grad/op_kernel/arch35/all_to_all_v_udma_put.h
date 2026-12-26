@@ -54,6 +54,8 @@ static constexpr int32_t ALLTOALLV_CREDIT_SENTINEL = -1;
 static constexpr uint32_t ALLTOALLV_MAX_PENDING = 8U; // 每 job 暂存未排空句柄的上限(攒满一批再统一 Drain)
 static constexpr uint32_t ALLTOALLV_MAX_COPY_BYTES = 65504U; // 单次 DataCopy 块上限
 static constexpr uint32_t ALLTOALLV_RETRY_COUNT = 3U;        // NBI 写失败重试
+static constexpr int32_t RECV_WAIT_SPIN_LIMIT = 20000000; // 接收等对端写槽/多阶段握手等待共用自旋上限
+static constexpr int64_t ALLTOALLV_STAGE_UNBOUNDED = static_cast<int64_t>(0x7FFFFFFFFFFFFFFFLL); // 单阶段：落地不设上界
 
 // a2a 槽写 WQE 配置, 必须与 hcomm 默认(URMA_DEFAULT_CFG)一致: odr=5(RO)+fence=1+cqe=1。
 // cqe=1: hcomm URMA 的 SQ 环槽位仅随 CQE 消费释放(PollCqImpl 中 sqTail 只按 CQE 的
@@ -130,6 +132,44 @@ public:
     {
         directPayload_ = true;
         earlyWriteEnd_ = earlyWriteEnd;
+    }
+
+    __aicore__ inline void SetStage(int64_t base, int64_t end, uint32_t bufIdx = 0U)
+    {
+        stageBase_ = base;
+        stageEnd_ = end;
+        stageBufRowOff_ = static_cast<int64_t>(bufIdx) * stageBufRows_;
+    }
+    __aicore__ inline void SetStageBufferRows(int64_t rowsPerBuf)
+    {
+        stageBufRows_ = rowsPerBuf;
+    }
+    __aicore__ inline bool RecvFinished() const
+    {
+        return recvFinished_;
+    }
+    // 本次暂停时该 job 已落地的 dense 行末尾(不含)：跨阶段边界的槽整槽读入，故可能超过 stageEnd
+    __aicore__ inline int64_t PausedLandedEnd() const
+    {
+        return pauseLandedEnd_;
+    }
+
+    // dense 落地行号 -> 落地环地址：块内相对行号 + 本块所在半区起始行
+    __aicore__ inline GM_ADDR StageDst(int64_t denseRow) const
+    {
+        return config_.dstGM + static_cast<uint64_t>(denseRow - stageBase_ + stageBufRowOff_) * config_.rowBytes;
+    }
+
+    // 本 rank 自发行（dst == self）非直读路径：只拷当前阶段范围内的行，其余行由溢出块阶段从 gradSorted 延迟拷贝
+    __aicore__ inline void CopySelfRowsToStage(int64_t dstDense, int64_t srcDense, uint32_t rows)
+    {
+        int64_t room = stageEnd_ - dstDense;
+        uint32_t rowsNow = (room >= static_cast<int64_t>(rows)) ? rows : (room > 0 ? static_cast<uint32_t>(room) : 0U);
+        if (rowsNow == 0U) {
+            return;
+        }
+        LocalCopy(StageDst(dstDense), config_.srcGM + static_cast<uint64_t>(srcDense) * config_.rowBytes,
+                  static_cast<uint64_t>(rowsNow) * config_.rowBytes);
     }
 
     __aicore__ inline uint32_t Pipelines() const
@@ -217,9 +257,7 @@ public:
                 DataCacheCleanAndInvalid<int64_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(rDisplSlotGM);
                 int64_t rdispl = rDisplSlotGM.GetValue(0);
                 int64_t myRdispl = rdispl + static_cast<int64_t>(pipelineIdx) * baseShare;
-                LocalCopy(config_.dstGM + static_cast<uint64_t>(myRdispl) * config_.rowBytes,
-                          config_.srcGM + static_cast<uint64_t>(mySdispl) * config_.rowBytes,
-                          static_cast<uint64_t>(mySendCount) * config_.rowBytes);
+                CopySelfRowsToStage(myRdispl, mySdispl, static_cast<uint32_t>(mySendCount));
                 continue;
             }
             SendUnitRemote(dstRank, pipelineIdx, mySendCount, mySdispl);
@@ -259,8 +297,7 @@ public:
         uint32_t firstSlotIdx = pipelineIdx * slotsPerSender + firstSegIdx;
         uint64_t firstSlotOffset = slotAreaBase + static_cast<uint64_t>(firstSlotIdx) * tokenSlotSize_;
 
-        LocalCopy(config_.dstGM + static_cast<uint64_t>(pipelineBase + pipelineReceived) * config_.rowBytes,
-                  localWinBase_ + firstSlotOffset,
+        LocalCopy(StageDst(pipelineBase + static_cast<int64_t>(pipelineReceived)), localWinBase_ + firstSlotOffset,
                   static_cast<uint64_t>(totalTokens) * config_.rowBytes); // 读槽数据到recvGrad
         slotsRead = batchSlots;
         tokensRead = totalTokens;
@@ -284,35 +321,53 @@ public:
                 thisTokens = remaining - tokensRead;
             }
 
-            LocalCopy(
-                config_.dstGM + static_cast<uint64_t>(pipelineBase + pipelineReceived + tokensRead) * config_.rowBytes,
-                localWinBase_ + slotOffset, static_cast<uint64_t>(thisTokens) * config_.rowBytes);
+            LocalCopy(StageDst(pipelineBase + static_cast<int64_t>(pipelineReceived + tokensRead)),
+                      localWinBase_ + slotOffset, static_cast<uint64_t>(thisTokens) * config_.rowBytes);
 
             tokensRead += thisTokens;
             slotsRead++; // 一个一个slot挨着处理
         }
     }
 
-    // 单发送者对端流水线收包：等对端写槽数够批后按批/逐槽拷贝，并回写消费 credit
     __aicore__ inline void DrainSenderSlots(uint32_t srcRank, uint32_t pipelineIdx, int64_t pipelineBase,
-                                            uint32_t pipelineRecvCount)
+                                            uint32_t pipelineRecvCount, uint32_t resumeReceived,
+                                            uint32_t resumeLocalReadCnt)
     {
         uint32_t slotsPerSender = config_.numSlots / pipelinesPerRank_;
         uint64_t slotAreaBase = tokenDataOffset_ + static_cast<uint64_t>(srcRank) * config_.numSlots * tokenSlotSize_;
 
-        uint32_t pipelineReceived = 0;
-        uint32_t localReadCnt = 0;
-        bool readFromSlot = CanReadLaneSlot(srcRank, pipelineIdx, pipelineRecvCount);
+        uint32_t pipelineReceived = resumeReceived;
+        uint32_t localReadCnt = resumeLocalReadCnt;
+        // 多阶段下窗口直读 lane 若跨越阶段末尾，整槽直读会越过落地环末尾，改走精确落地路径(读入环内，credit 按整槽归还)
+        bool readFromSlot = CanReadLaneSlot(srcRank, pipelineIdx, pipelineRecvCount) &&
+                            (stageEnd_ == ALLTOALLV_STAGE_UNBOUNDED ||
+                             pipelineBase + static_cast<int64_t>(pipelineRecvCount) <= stageEnd_);
+        int64_t denseNext = pipelineBase + static_cast<int64_t>(pipelineReceived);
         // 没收完就一直while收
         while (pipelineReceived < pipelineRecvCount) {
+            if (!readFromSlot && stageEnd_ != ALLTOALLV_STAGE_UNBOUNDED) {
+                DrainStageSlots(slotAreaBase, srcRank, pipelineIdx, slotsPerSender, pipelineRecvCount, denseNext,
+                                pipelineReceived, localReadCnt);
+                return;
+            }
+            uint32_t remaining = pipelineRecvCount - pipelineReceived;
             int32_t remoteWriteCnt = ReadLocalCounter(tokenWriteOffset_, srcRank, pipelineIdx); // 对端写的槽数
             // 如果对端写的槽数不够我读，就while等待新槽到达
+            int32_t spin = 0;
             while (remoteWriteCnt <= 0 || static_cast<uint32_t>(remoteWriteCnt) <= localReadCnt) {
                 remoteWriteCnt = ReadLocalCounter(tokenWriteOffset_, srcRank, pipelineIdx);
+                if (++spin > RECV_WAIT_SPIN_LIMIT) {
+                    ascendc_assert(false,
+                                   "a2a recv starve(single): src=%u lane=%u readCnt=%u writeCnt=%d recvCnt=%u "
+                                   "recv=%u base=%lld stageEnd=%lld job=%u",
+                                   srcRank, pipelineIdx, localReadCnt, remoteWriteCnt, pipelineRecvCount,
+                                   pipelineReceived, static_cast<long long>(pipelineBase),
+                                   static_cast<long long>(stageEnd_), jobIndex_);
+                    AscendC::Trap();
+                }
             }
 
             uint32_t availSlots = static_cast<uint32_t>(remoteWriteCnt) - localReadCnt;
-            uint32_t remaining = pipelineRecvCount - pipelineReceived;
             uint32_t remainingChunks = (remaining + maxTokensPerSlot_ - 1U) / maxTokensPerSlot_;
             uint32_t localSlotIdx = localReadCnt % slotsPerSender;
             uint32_t maxBatchFromHere = slotsPerSender - localSlotIdx; // 从当前槽到本流水线槽组末尾的槽数
@@ -345,9 +400,100 @@ public:
 
             localReadCnt += slotsRead; // recv消费值更新
             pipelineReceived += tokensRead;
+            denseNext += static_cast<int64_t>(tokensRead);
             WriteLocalCounter(
                 tokenReadOffset_, srcRank, pipelineIdx,
                 static_cast<int32_t>(localReadCnt)); // 记录recv消费值到本rank窗口的credit位置，便于发送卡读
+        }
+    }
+
+    // 多阶段精确落地：按批读入
+    __aicore__ inline void DrainStageSlots(uint64_t slotAreaBase, uint32_t srcRank, uint32_t pipelineIdx,
+                                           uint32_t slotsPerSender, uint32_t pipelineRecvCount, int64_t& denseNext,
+                                           uint32_t& pipelineReceived, uint32_t& localReadCnt)
+    {
+        const bool noSlotSlack = (tokenSlotSize_ == static_cast<uint64_t>(maxTokensPerSlot_) * config_.rowBytes);
+        while (pipelineReceived < pipelineRecvCount) {
+            int64_t room = stageEnd_ - denseNext;
+            if (room <= 0) {
+                recvPaused_ = true;
+                resumeWIdx_ = resumeWIdxCur_;
+                pauseRecvCount_ = pipelineReceived;
+                pauseLocalReadCnt_ = localReadCnt;
+                pauseLandedEnd_ = stageEnd_;
+                return;
+            }
+            uint32_t remaining = pipelineRecvCount - pipelineReceived;
+            if (static_cast<int64_t>(remaining) > room) {
+                remaining = static_cast<uint32_t>(room);
+            }
+            uint32_t availSlots = 1U; // 半槽续读时该槽已完整写入，只需继续本槽
+            if (partialRows_ == 0U) { // 新槽需等对端写计数；一次读取后按可用整槽数成批拷贝
+                int32_t remoteWriteCnt = ReadLocalCounter(tokenWriteOffset_, srcRank, pipelineIdx);
+                int32_t spin = 0;
+                while (remoteWriteCnt <= 0 || static_cast<uint32_t>(remoteWriteCnt) <= localReadCnt) {
+                    remoteWriteCnt = ReadLocalCounter(tokenWriteOffset_, srcRank, pipelineIdx);
+                    if (++spin > RECV_WAIT_SPIN_LIMIT) {
+                        ascendc_assert(false,
+                                       "a2a recv starve(stage): src=%u lane=%u readCnt=%u writeCnt=%d "
+                                       "recvCnt=%u recv=%u denseNext=%lld stageEnd=%lld job=%u",
+                                       srcRank, pipelineIdx, localReadCnt, remoteWriteCnt, pipelineRecvCount,
+                                       pipelineReceived, static_cast<long long>(denseNext),
+                                       static_cast<long long>(stageEnd_), jobIndex_);
+                        AscendC::Trap();
+                    }
+                }
+                availSlots = static_cast<uint32_t>(remoteWriteCnt) - localReadCnt;
+            }
+            uint32_t segIdx = localReadCnt % slotsPerSender;
+            // 批内槽数：可用整槽数，且不跨本流水线槽组末尾(窗口内槽组首尾不连续)
+            uint32_t batchSlots = slotsPerSender - segIdx;
+            if (availSlots < batchSlots) {
+                batchSlots = availSlots;
+            }
+            // 本批行数：从断点起不超过批内整槽行数、本 (src,lane) 剩余行数(末槽可能不满)与阶段余量
+            uint32_t laneRowsLeft = pipelineRecvCount - localReadCnt * maxTokensPerSlot_ - partialRows_;
+            uint32_t batchRows = batchSlots * maxTokensPerSlot_ - partialRows_;
+            if (batchRows > laneRowsLeft) {
+                batchRows = laneRowsLeft;
+            }
+            if (batchRows > remaining) {
+                batchRows = remaining;
+            }
+            uint64_t slotArea = slotAreaBase + static_cast<uint64_t>(pipelineIdx * slotsPerSender) * tokenSlotSize_;
+            uint64_t srcBase = slotArea + static_cast<uint64_t>(segIdx) * tokenSlotSize_ +
+                               static_cast<uint64_t>(partialRows_) * config_.rowBytes;
+            if (noSlotSlack || batchSlots == 1U) {
+                LocalCopy(StageDst(denseNext), localWinBase_ + srcBase,
+                          static_cast<uint64_t>(batchRows) * config_.rowBytes);
+            } else {
+                // 槽间有脏数据空隙：逐槽拷贝，但对端计数只读一次
+                uint32_t rowsLeft = batchRows;
+                uint32_t off = partialRows_;
+                uint32_t slot = segIdx;
+                while (rowsLeft > 0U) {
+                    uint32_t thisTokens = maxTokensPerSlot_ - off;
+                    if (thisTokens > rowsLeft) {
+                        thisTokens = rowsLeft;
+                    }
+                    LocalCopy(StageDst(denseNext + static_cast<int64_t>(batchRows - rowsLeft)),
+                              localWinBase_ + slotArea + static_cast<uint64_t>(slot) * tokenSlotSize_ +
+                                  static_cast<uint64_t>(off) * config_.rowBytes,
+                              static_cast<uint64_t>(thisTokens) * config_.rowBytes);
+                    rowsLeft -= thisTokens;
+                    off = 0U;
+                    slot++;
+                }
+            }
+            uint32_t rowsDone = partialRows_ + batchRows;
+            uint32_t fullSlots = rowsDone / maxTokensPerSlot_;
+            partialRows_ = rowsDone % maxTokensPerSlot_;
+            localReadCnt += fullSlots;
+            pipelineReceived += batchRows;
+            denseNext += static_cast<int64_t>(batchRows);
+            if (fullSlots > 0U) {
+                WriteLocalCounter(tokenReadOffset_, srcRank, pipelineIdx, static_cast<int32_t>(localReadCnt));
+            }
         }
     }
 
@@ -356,20 +502,44 @@ public:
         if (jobIndex_ < sendJobCnt_ || jobIndex_ >= sendJobCnt_ + recvJobCnt_) {
             return; // 非 recv job 不参与接收
         }
+        if (recvFinished_) {
+            return; // 多阶段：已全部收完，不得重复消费(credit/槽已被记为消费)
+        }
+        recvPaused_ = false; // 续收：上一轮的暂停标记失效，本轮是否再暂停由 DrainSenderSlots 重新判定
         uint32_t recvJobIdx = jobIndex_ - sendJobCnt_;
         uint32_t totalWorkUnits = (config_.rankSize - 1U) * pipelinesPerRank_;
-        for (uint32_t wIdx = recvJobIdx; wIdx < totalWorkUnits; wIdx += recvJobCnt_) {
+        uint32_t wIdx = recvJobIdx;
+        uint32_t resumeReceived = 0U;
+        uint32_t resumeLocalReadCnt = 0U;
+        if (hasResume_) { // 多阶段暂停后的断点：继续同一个 (src, lane)
+            wIdx = resumeWIdx_;
+            resumeReceived = pauseRecvCount_;
+            resumeLocalReadCnt = pauseLocalReadCnt_;
+            hasResume_ = false;
+        }
+        for (; wIdx < totalWorkUnits; wIdx += recvJobCnt_) {
             uint32_t adjustedSrcRank = wIdx / pipelinesPerRank_;
             uint32_t srcRank = (adjustedSrcRank >= config_.rankId) ? (adjustedSrcRank + 1U) : adjustedSrcRank;
             uint32_t pipelineIdx = wIdx % pipelinesPerRank_;
 
             uint32_t pipelineRecvCount = 0;
             int64_t pipelineBase = LoadRecvPipelineBase(srcRank, pipelineIdx, pipelineRecvCount);
-            if (pipelineRecvCount == 0U) {
+            if (pipelineRecvCount == 0U && resumeReceived == 0U) {
                 continue;
             }
-            DrainSenderSlots(srcRank, pipelineIdx, pipelineBase, pipelineRecvCount);
+            resumeWIdxCur_ = wIdx;
+            if (resumeReceived == 0U) {
+                partialRows_ = 0U; // 从 (src, lane) 起点开始，无半槽断点
+            }
+            DrainSenderSlots(srcRank, pipelineIdx, pipelineBase, pipelineRecvCount, resumeReceived, resumeLocalReadCnt);
+            if (recvPaused_) {
+                hasResume_ = true;
+                return;
+            }
+            resumeReceived = 0U;
+            resumeLocalReadCnt = 0U;
         }
+        recvFinished_ = true;
     }
 
     __aicore__ inline void Drain()
@@ -672,6 +842,20 @@ private:
 
     bool directPayload_{false};
     uint64_t earlyWriteEnd_{0U};
+    // 多阶段落地状态（仅接收 job 使用）
+    int64_t stageBase_{0};
+    int64_t stageEnd_{ALLTOALLV_STAGE_UNBOUNDED};
+    int64_t stageBufRows_{0};   // 落地环每个半区行数(0 = 单缓冲)
+    int64_t stageBufRowOff_{0}; // 当前块所在半区在落地环内的起始行
+    bool recvPaused_{false};
+    bool recvFinished_{false};
+    bool hasResume_{false};
+    uint32_t resumeWIdx_{0};
+    uint32_t resumeWIdxCur_{0};
+    uint32_t pauseRecvCount_{0};
+    uint32_t pauseLocalReadCnt_{0};
+    int64_t pauseLandedEnd_{0};
+    uint32_t partialRows_{0}; // 多阶段：当前槽(localReadCnt 对应槽)已读行数，>0 表示半槽断点(该槽尚未归还 credit)
     uint64_t pendingHandles_[ALLTOALLV_MAX_PENDING]{0};
     uint32_t pendingHandleCount_{0};
     bool creditReadInFlight_{false};

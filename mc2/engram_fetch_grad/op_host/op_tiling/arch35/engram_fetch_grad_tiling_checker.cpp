@@ -396,6 +396,28 @@ ge::graphStatus EngramFetchGradTiling::CheckOutputEntryShapes(const gert::Tiling
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus EngramFetchGradTiling::CheckOutputCapacity(const gert::TilingContext* context, const char* nodeName,
+                                                           int64_t totalRecv, int32_t numEntriesPerRank)
+{
+    int64_t uniqueCap = (totalRecv < numEntriesPerRank) ? totalRecv : static_cast<int64_t>(numEntriesPerRank);
+    const gert::StorageShape* gradUniqueShape = context->GetOutputShape(OUT_GRAD_UNIQUE);
+    const gert::StorageShape* uniqueLocalEntryShape = context->GetOutputShape(OUT_UNIQUE_LOCAL_ENTRY);
+    OP_TILING_CHECK(gradUniqueShape == nullptr || uniqueLocalEntryShape == nullptr,
+                    OP_LOGE_WITH_INVALID_INPUT(nodeName, "gradUniqueOut/uniqueLocalEntryOut"), return ge::GRAPH_FAILED);
+    int64_t gradUniqueRows = gradUniqueShape->GetStorageShape().GetDim(0);
+    int64_t uniqueLocalEntryRows = uniqueLocalEntryShape->GetStorageShape().GetDim(0);
+    OP_TILING_CHECK(gradUniqueRows < uniqueCap || uniqueLocalEntryRows < uniqueCap,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "gradUniqueOut/uniqueLocalEntryOut",
+                        (std::to_string(gradUniqueRows) + "/" + std::to_string(uniqueLocalEntryRows)).c_str(),
+                        (std::string("dim0 must be >= uniqueCap (") + std::to_string(uniqueCap) +
+                         " = min(recv_local_entry.dim0, numEntriesPerRank)); output rows must cover expected unique "
+                         "reverse inflow)")
+                            .c_str()),
+                    return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus EngramFetchGradTiling::CheckTensorDim(const gert::TilingContext* context, int64_t& numTokens,
                                                       uint32_t& rankSize, int64_t& totalRecv, int64_t& hiddenDim)
 {

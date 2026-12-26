@@ -28,6 +28,9 @@ constexpr int64_t RAIL_POOL_BUDGET = 256LL * 1024LL * 1024LL; // B2 rail 生产�
 constexpr int64_t STREAM_POOL_BUDGET =
     2LL * 1024LL * 1024LL * 1024LL;             // B2 流式生产池（cat 区按对端请求数上限严格定尺）
 constexpr int64_t CAT_REGION_MARGIN_BLOCKS = 2; // cat 区 = maxK×P + 余量槽数（kernel 与 tiling 同源）
+// 直连路径发送中转区按核分片：每核最多 ENGRAM_SEND_CHUNK_ROWS 行（kernel GatherRowsToStaging/SendRemoteChunk 与 tiling
+// 同源）
+constexpr uint32_t ENGRAM_SEND_CHUNK_ROWS = 128U;
 
 struct EngramFetchTilingData {
     int64_t numTokens;
@@ -57,7 +60,7 @@ struct EngramFetchTilingData {
     uint32_t fwdCoreCnt;        // F 消费+暂存组核数
     uint32_t ownerCoreCnt;      // O 收集组核数
     int64_t sfTableRows;        // 推理态 SF 表行数，按全局词表 ID 索引。
-    uint32_t relayRingMult; // F 暂存环容量倍率：每槽 = mult×批块字节（S 惰性 drain 的在途深度，
-                            // 总量预算钳制 2..4；批行数 < 环行数时 F 背压永不触发）
+    uint32_t relayRingMult;
+    uint32_t stagingRingSlots;
 };
 #endif

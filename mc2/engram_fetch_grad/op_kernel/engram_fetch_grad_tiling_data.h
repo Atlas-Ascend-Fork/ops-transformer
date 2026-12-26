@@ -29,6 +29,7 @@ constexpr uint32_t HCOMM_INIT_SIZE = 512U;
 constexpr uint32_t STATE_OFFSET = 32U;         // 通信窗口状态槽步长
 constexpr uint32_t ENTRY_BUF_INT32_SLOTS = 5U; // entryBuf 头部被 int32 槽位占用的批数
 constexpr uint32_t ACCUM_BUF_COPIES = 2U;      // fp32 累加行双缓冲份数（AccumBufBytes）
+constexpr uint32_t STAGE_BUF_NUM = 2U; // 多阶段落地环双缓冲半区数：块 k 落在半区 k&1，两半区在 workspace 内连续
 constexpr uint32_t FLUSH_CAST_HEAD_BYTES =
     static_cast<uint32_t>(ENTRY_BUF_INT32_SLOTS * ENTRY_BATCH_CAP * sizeof(int32_t));
 constexpr uint32_t HIDDEN_CHUNK_ELEMS = 2048U;
@@ -44,14 +45,18 @@ struct EngramFetchGradTilingData {
     uint64_t ubSize;           // UB 空间
     uint32_t rankSize;         // 通信域 rank 数（从 sendCounts dim0 获取）
     int64_t totalRecv;         // recvLocalEntry dim0（a2a 接收上界）
-    int64_t commBufferSize;    // a2a GM 收发缓冲大小（即 commBuffer 200MB）
-    int32_t inputDtype;        // gradFetched 的 dtype（ge::DataType）
-    int32_t outputDtype;       // gradUniqueOut 的 dtype（ge::DataType）
-    uint32_t gradSubBatch;     // unique 阶段每批处理的 grad 数量
-    uint32_t sortNumTileData;  // SortLib: 每 tile 元素数
-    uint32_t sortTileCount;    // SortLib: tile 数
-    uint32_t sortTmpUbSize;    // SortLib: AscendC::Sort 临时 UB 字节
-    uint32_t sortCoreCnt;      // sort 参与核数
+    int64_t stageRows; // 直连路径落地缓冲行数（numRecv<=stageRows 为单阶段，行为与旧版一致）
+    int64_t chunkRows; // 直连路径 numRecv>stageRows 时每个溢出块的落地容量（<=stageRows），0=单阶段
+    int64_t
+        stageAccumRows; // 多阶段 + 非 fp32 输出：跨块 fp32 部分和表行数(=min(numEntriesPerRank,totalRecv))，0=不需要
+    int64_t commBufferSize;   // a2a GM 收发缓冲大小（即 commBuffer 200MB）
+    int32_t inputDtype;       // gradFetched 的 dtype（ge::DataType）
+    int32_t outputDtype;      // gradUniqueOut 的 dtype（ge::DataType）
+    uint32_t gradSubBatch;    // unique 阶段每批处理的 grad 数量
+    uint32_t sortNumTileData; // SortLib: 每 tile 元素数
+    uint32_t sortTileCount;   // SortLib: tile 数
+    uint32_t sortTmpUbSize;   // SortLib: AscendC::Sort 临时 UB 字节
+    uint32_t sortCoreCnt;     // sort 参与核数
     uint32_t chunkElems;
     uint32_t ranksPerSupernode; // 每超节点卡数（感知透传）
     uint32_t numRows;           // N：收件区行格数（按 commBufferSize 分满反解，非 2 的幂）

@@ -60,7 +60,8 @@ private:
     static constexpr uint64_t SORT_MIN_TILE_ELEMS = 64U;
     static constexpr uint32_t TILES_PER_SORT_CORE = 2U;
     static constexpr uint32_t RAIL_SORT_CORE_DIVISOR = 2U;
-    static constexpr uint32_t kSortCoreDivisor = 4U;
+    static constexpr uint32_t SORT_CORE_DIVISOR = 4U;
+    static constexpr uint32_t SORT_CORE_DIVISOR_MULTI_STAGE = 2U; // 分阶段落地：sort 核占比 1/2
 
     static constexpr int64_t BUFFER_ALIGNMENT = 2 * 1024 * 1024;
     static constexpr uint32_t MIN_AIV_NUM = 4U;
@@ -282,6 +283,9 @@ private:
     ge::graphStatus CheckNumRecvShape(const gert::TilingContext* context, const char* nodeName);
     ge::graphStatus CheckGradUniqueOutShape(const gert::TilingContext* context, const char* nodeName);
     ge::graphStatus CheckOutputEntryShapes(const gert::TilingContext* context, const char* nodeName);
+    // grad_unique_out / unique_local_entry_out 的 dim0 均须覆盖 unique 行数上界 min(totalRecv, numEntriesPerRank)
+    ge::graphStatus CheckOutputCapacity(const gert::TilingContext* context, const char* nodeName, int64_t totalRecv,
+                                        int32_t numEntriesPerRank);
     ge::graphStatus CheckTensorDim(const gert::TilingContext* context, int64_t& numTokens, uint32_t& rankSize,
                                    int64_t& totalRecv, int64_t& hiddenDim);
     ge::graphStatus CheckMainInputsFormat(const gert::TilingContext* context, const char* nodeName);
@@ -332,9 +336,11 @@ private:
     ge::graphStatus CheckRailNumRecvShape(const gert::TilingContext* context, const char* nodeName);
     ge::graphStatus CheckRailGradUniqueShape(const gert::TilingContext* context, const char* nodeName,
                                              int64_t& gradUniqueRows);
-    ge::graphStatus CheckRailOutputShapes(const gert::TilingContext* context, const char* nodeName);
+    ge::graphStatus CheckRailOutputShapes(const gert::TilingContext* context, const char* nodeName,
+                                          int64_t& uniqueLocalEntryRows);
     ge::graphStatus CheckRailTensorDim(const gert::TilingContext* context, int64_t& numTokens, uint32_t& worldSize,
-                                       int64_t& totalRecv, int64_t& hiddenDim, int64_t& gradUniqueRows);
+                                       int64_t& totalRecv, int64_t& hiddenDim, int64_t& gradUniqueRows,
+                                       int64_t& uniqueLocalEntryRows);
     ge::graphStatus CheckRailEntryAttrs(const gert::RuntimeAttrs* attrs, const char* nodeName);
     ge::graphStatus GetRailRanksPerSupernode(const gert::RuntimeAttrs* attrs, const char* nodeName,
                                              int64_t& ranksPerSupernode);
@@ -347,14 +353,16 @@ private:
     ge::graphStatus CalcRailWinRows(const char* nodeName, const RailTopology& topo,
                                     EngramFetchGradTilingData& tilingData, uint32_t& rowStride, uint32_t& batchRows);
     ge::graphStatus CheckRailCollectCap(const char* nodeName, const EngramFetchGradTilingData& tilingData,
-                                        int64_t totalRecv, int64_t gradUniqueRows, int64_t& cap);
+                                        int64_t totalRecv, int64_t gradUniqueRows, int64_t uniqueLocalEntryRows,
+                                        int64_t& cap);
     ge::graphStatus CalcRailCorePartition(const char* nodeName, EngramFetchGradTilingData& tilingData);
     ge::graphStatus CalcRailPermanentUb(const char* nodeName, const EngramFetchGradTilingData& tilingData,
                                         uint32_t rowStride, uint32_t batchRows, uint32_t& statusBytes,
                                         uint64_t& permanentUb);
     ge::graphStatus SetRailTilingData(const gert::TilingContext* context, EngramFetchGradTilingData& tilingData,
                                       const RailTopology& topoArg, int64_t numTokens, uint32_t worldSize,
-                                      int64_t totalRecv, int64_t hiddenDim, int64_t gradUniqueRows);
+                                      int64_t totalRecv, int64_t hiddenDim, int64_t gradUniqueRows,
+                                      int64_t uniqueLocalEntryRows);
     int64_t RailWriterSlots(const EngramFetchGradTilingData& tilingData);
     ge::graphStatus CalcRailRowStride(const char* nodeName, int64_t hiddenBytes, uint32_t& rowStride);
     ge::graphStatus CheckRailWorkSpaceOverflow(const char* nodeName, int64_t numTokens, int64_t hiddenBytes,

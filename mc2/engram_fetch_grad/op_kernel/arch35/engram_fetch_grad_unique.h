@@ -30,8 +30,10 @@ constexpr uint32_t UNIQUE_DIFF_UB_OFFSET = 2U;
 constexpr uint32_t DUP_START_UB_OFFSET = 3U;
 constexpr uint32_t DUP_END_UB_OFFSET = 4U;
 constexpr uint32_t RUN_COMPACT_UB_OFFSET = 4U;
-constexpr uint32_t CHUNK_EVT_BUFS = 4U; // 分块列通道的乒乓事件缓冲数
-
+constexpr uint32_t CHUNK_EVT_BUFS = 4U;           // 分块列通道的乒乓事件缓冲数
+constexpr uint32_t STAGE_JUMP_PROBE_MAX = 65536U; // 多阶段环外连续段跳跃的首选探测行数(不足时按 /4 递减)
+constexpr uint32_t STAGE_JUMP_PROBE_SHRINK = 4U;
+constexpr int32_t SCATTER_BATCH_GUARD_LIMIT = 200000;
 template <AscendC::HardEvent event>
 __aicore__ inline void SyncFunc(AscendC::TPipe& pipe)
 {
@@ -466,6 +468,36 @@ public:
         gradWindowGM_ = window;
         gradientWindowSize_ = windowSize;
     }
+
+    __aicore__ inline void SetStageRows(uint32_t stageRows)
+    {
+        stageRows_ = stageRows;
+    }
+    __aicore__ inline void SetStageAccum(bool enable)
+    {
+        stageAccumMode_ = enable;
+    }
+    __aicore__ inline void SetStageBase(int64_t base)
+    {
+        stageBase_ = base;
+    }
+    __aicore__ inline void SetWriteOutputs(bool enable)
+    {
+        writeOutputs_ = enable;
+    }
+    __aicore__ inline void SetStageAccumTable(GM_ADDR tableGM, int64_t rows)
+    {
+        stageAccumGM_ = tableGM;
+        stageAccumRows_ = rows;
+    }
+    __aicore__ inline bool UseStageAccumTable() const
+    {
+        return stageAccumGM_ != nullptr && stageRows_ != STAGE_ROWS_UNBOUNDED;
+    }
+    __aicore__ inline void SetWorkerOverride(int32_t worker)
+    {
+        workerOverride_ = worker;
+    }
     __aicore__ inline void RunScatterCast(uint32_t numRecv, GM_ADDR recvLocalEntryOutGM, GM_ADDR uniqueLocalEntryOutGM,
                                           GM_ADDR numUniqueOutGM, GM_ADDR gradUniqueOutGM, GM_ADDR recvGradGM,
                                           GM_ADDR coreStartGM, GM_ADDR segCountGM, GM_ADDR sortCompanionGM);
@@ -580,7 +612,8 @@ private:
                                             uint32_t& accumCursor, GM_ADDR gradUniqueOutGM);
     __aicore__ inline void ProcessAccumRowChunk(int32_t pos, uint32_t subStart, uint32_t chunkIdx,
                                                 uint32_t chunkSrcElems, AscendC::LocalTensor<uint8_t>& gradRaw,
-                                                AscendC::LocalTensor<float>& castChunk, GM_ADDR gradUniqueOutGM);
+                                                AscendC::LocalTensor<float>& castChunk, GM_ADDR gradUniqueOutGM,
+                                                bool outOfStage);
     __aicore__ inline void FlushAccumChunk(uint32_t chunkIdx, GM_ADDR gradUniqueOutGM);
     __aicore__ inline void RunScatterTilesV1(uint32_t batchLen, uint32_t maxGradPerBatch, bool singleRowMode,
                                              bool canDirectCopy, AscendC::LocalTensor<uint8_t>& gradPing,
@@ -593,7 +626,8 @@ private:
     __aicore__ inline void DrainScatterEvtV1(uint32_t tileIdx, bool singleRowMode, bool canDirectCopy,
                                              event_t evtMte2V_0, event_t evtMte2V_1, event_t evtVMte2_0,
                                              event_t evtVMte2_1, event_t evtMte2Mte3_0, event_t evtMte2Mte3_1,
-                                             event_t evtMte3Mte2_0, event_t evtMte3Mte2_1);
+                                             event_t evtMte3Mte2_0, event_t evtMte3Mte2_1, bool vMte2Pending0,
+                                             bool vMte2Pending1);
     __aicore__ inline uint32_t FindBatchStartBoundary(const AscendC::GlobalTensor<int32_t>& sortedEntryGM,
                                                       uint32_t rawStart, uint32_t rawEnd);
     __aicore__ inline uint32_t CountLocalUniquesInRange(const AscendC::GlobalTensor<int32_t>& sortedEntryGM,
@@ -607,9 +641,10 @@ private:
                                             AscendC::LocalTensor<uint8_t>& gradBase, uint32_t& tileIdx,
                                             uint32_t& accumCursor, GM_ADDR recvGradGM, GM_ADDR gradUniqueOutGM,
                                             event_t* evtMte2V, event_t* evtVMte2, event_t* evtMte2Mte3,
-                                            event_t* evtMte3Mte2, uint32_t evtBufs);
+                                            event_t* evtMte3Mte2, uint32_t evtBufs, bool* flagPending = nullptr);
     __aicore__ inline void DrainChunkColEvents(uint32_t tileIdx, event_t* evtMte2V, event_t* evtVMte2,
-                                               event_t* evtMte2Mte3, event_t* evtMte3Mte2, uint32_t evtBufs);
+                                               event_t* evtMte2Mte3, event_t* evtMte3Mte2, uint32_t evtBufs,
+                                               bool* flagPending = nullptr);
     __aicore__ inline void ClampCoreRange(uint32_t& start, uint32_t& end, uint32_t numRecv);
     __aicore__ inline void FlushAccumFp32(AscendC::LocalTensor<float>& accum, uint32_t bufIdx, uint64_t gmByteOffset,
                                           GM_ADDR gradUniqueOutGM);
@@ -638,6 +673,27 @@ private:
                                             GM_ADDR uniqueLocalEntryOutGM);
 
     __aicore__ inline void FlushAccum(GM_ADDR gradUniqueOutGM);
+    // 从 srcGM 的 [compactIdx] 行(或其第 chunkIdx 列块)载入 fp32 部分和(srcGM = gradUnique 或 stageAccum 表)
+    // fp32 部分和行(srcGM = gradUnique 或 stageAccum 表)第 compactIdx 行的字节偏移；上界按来源区分(表按 stageAccumRows_
+    // 申请)
+    __aicore__ inline uint64_t StageAccumRowBytes(int32_t compactIdx, GM_ADDR srcGM) const;
+    __aicore__ inline void LoadStageAccum(AscendC::LocalTensor<float>& accum, int32_t compactIdx, GM_ADDR srcGM);
+    __aicore__ inline void LoadStageAccumChunk(AscendC::LocalTensor<float>& accum, int32_t outIdx, uint32_t chunkIdx,
+                                               uint32_t chunkSrcElems, GM_ADDR srcGM);
+    __aicore__ inline void StoreStageAccumFp32(AscendC::LocalTensor<float>& accum, uint32_t bufIdx, int32_t compactIdx);
+    __aicore__ inline void StoreStageAccumFp32Chunk(AscendC::LocalTensor<float>& accum, uint32_t chunkIdx,
+                                                    int32_t compactIdx, uint32_t chunkSrcElems);
+    __aicore__ inline void QuantizeAccumChunkOut(AscendC::LocalTensor<float>& accum, uint32_t chunkIdx, uint32_t bufIdx,
+                                                 uint32_t chunkSrcElems, uint64_t gmByteOffset, GM_ADDR dstGM);
+    __aicore__ inline void AcquireFlushEvents();
+    __aicore__ inline void ReleaseFlushEvents();
+
+public:
+    // 末块散射完成后：sort 核按 coreIdx 分片把 stageAccum 表量化写回 gradUnique(与单阶段单次量化一致)
+    __aicore__ inline void QuantizeStageAccumTable(GM_ADDR gradUniqueOutGM, GM_ADDR numUniqueGM, uint32_t coreIdx,
+                                                   uint32_t numCores);
+
+private:
     __aicore__ inline void AccumulateSubBatch(AscendC::LocalTensor<float>& gradFp32, uint32_t rowStrideFloats,
                                               uint32_t subStart, uint32_t subLen, GM_ADDR gradUniqueOutGM);
     __aicore__ inline void AccumulateDirectSubBatch(AscendC::LocalTensor<uint8_t>& gradRaw, uint32_t subStart,
@@ -690,6 +746,16 @@ private:
     int32_t myPreCoreOffset_{0};
     GM_ADDR gradWindowGM_{nullptr};
     uint32_t gradientWindowSize_{0U};
+    static constexpr uint32_t STAGE_ROWS_UNBOUNDED = 0xFFFFFFFFU;
+    uint32_t stageRows_{STAGE_ROWS_UNBOUNDED}; // 落地环内行数上限（单阶段=不限制）
+    bool stageAccumMode_{false};
+    int64_t stageBase_{0};          // 溢出块 dense 起始行(companion -> 环内相对行号的换算基准)
+    bool accumLoaded_{false};       // 当前累加器是否已按本块首个环内行初始化(多阶段懒载入)
+    bool writeOutputs_{true};       // 是否回写 uniqueLocalEntry/numUnique 输出(仅 round0 整段散射需要)
+    GM_ADDR stageAccumGM_{nullptr}; // 非 fp32 输出多阶段：fp32 部分和表 [unique 上界][hiddenDim]
+    int64_t stageAccumRows_{0}; // stageAccum 表行数(host 按 min(numEntriesPerRank, totalRecv) 申请)，寻址上界
+    int32_t accumOutIdx_{-1};   // 当前 accum 落盘的 gradUnique 行号(单阶段 = accumCompactIdx_)
+    int32_t workerOverride_{-1}; // >= 0 时 core range 按 worker 下标而非 aivId 取
     __aicore__ inline void LoadGradientRows(uint32_t subStart, uint32_t subLen, GM_ADDR recvGradGM,
                                             AscendC::LocalTensor<uint8_t>& gradRaw);
 
@@ -745,14 +811,9 @@ __aicore__ inline void EngramFetchGradUnique::RunScatterCast(uint32_t numRecv, G
                                                              GM_ADDR coreStartGM, GM_ADDR segCountGM,
                                                              GM_ADDR sortCompanionGM)
 {
-    flushEvtVMte3Arr_[0] = static_cast<int32_t>(pipe_->FetchEventID(AscendC::HardEvent::V_MTE3));
-    flushEvtVMte3Arr_[1] = static_cast<int32_t>(pipe_->FetchEventID(AscendC::HardEvent::V_MTE3));
-    flushEvtMte3VArr_[0] = static_cast<int32_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE3_V));
-    flushEvtMte3VArr_[1] = static_cast<int32_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE3_V));
+    AcquireFlushEvents();
     numRecv_ = numRecv;
     accumIdx_ = 0;
-    flushPending_[0] = false;
-    flushPending_[1] = false;
 
     ScatterAccumulateParallel(numRecv, recvLocalEntryOutGM, uniqueLocalEntryOutGM, gradUniqueOutGM, recvGradGM,
                               coreStartGM, segCountGM, sortCompanionGM);
@@ -762,19 +823,11 @@ __aicore__ inline void EngramFetchGradUnique::RunScatterCast(uint32_t numRecv, G
         accumDirty_ = false;
     }
 
-    for (uint32_t i = 0; i < 2U; i++) {
-        if (flushPending_[i]) {
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[i]);
-            flushPending_[i] = false;
-        }
+    ReleaseFlushEvents();
+
+    if (writeOutputs_) {
+        WriteNumUnique(segCountGM, numUniqueOutGM);
     }
-
-    WriteNumUnique(segCountGM, numUniqueOutGM);
-
-    pipe_->ReleaseEventID<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[0]);
-    pipe_->ReleaseEventID<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[1]);
-    pipe_->ReleaseEventID<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[0]);
-    pipe_->ReleaseEventID<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[1]);
 }
 
 __aicore__ inline void EngramFetchGradUnique::WriteNumUniqueZero(GM_ADDR numUniqueOutGM)
@@ -971,6 +1024,7 @@ __aicore__ inline void EngramFetchGradUnique::ChunkedScatterRange(uint32_t start
     for (uint32_t c = 0U; c < numChunks_; c++) {
         accumCompactIdx_ = -1;
         accumDirty_ = false;
+        accumLoaded_ = false;
         accumRowCnt_ = 0U;
         ChunkColumnPass(c, start, end, preCoreOffset, recvLocalEntryOutGM, uniqueLocalEntryOutGM, recvGradGM,
                         sortCompanionGM, gradUniqueOutGM);
@@ -1015,7 +1069,7 @@ __aicore__ inline void EngramFetchGradUnique::RunChunkSubTiles(
     uint32_t batchLen, uint32_t maxRows, uint32_t chunkIdx, uint32_t chunkSrcElems, uint32_t chunkSrcBytes,
     uint64_t srcByteOff, AscendC::LocalTensor<uint8_t>& gradBase, uint32_t& tileIdx, uint32_t& accumCursor,
     GM_ADDR recvGradGM, GM_ADDR gradUniqueOutGM, event_t* evtMte2V, event_t* evtVMte2, event_t* evtMte2Mte3,
-    event_t* evtMte3Mte2, uint32_t evtBufs)
+    event_t* evtMte3Mte2, uint32_t evtBufs, bool* flagPending)
 {
     ascendc_assert(evtBufs > 0U && evtBufs <= CHUNK_EVT_BUFS, "evtBufs out of range: %u", evtBufs);
     constexpr uint32_t kBufBytes = Mc2Kernel::GRAD_PING_BYTES / 2U;
@@ -1027,28 +1081,55 @@ __aicore__ inline void EngramFetchGradUnique::RunChunkSubTiles(
         }
         uint32_t evtBufIdx = tileIdx % evtBufs;
         AscendC::LocalTensor<uint8_t> gradRaw = gradBase[evtBufIdx * kBufBytes];
-        if (tileIdx >= evtBufs) {
+        // 多阶段整段扫描时约 (K-1)/K 的子批全部是环外行：不搬数据也不做 MTE2/事件往返(否则每块的同步开销与整段
+        // 行数成正比)，只保留 ProcessChunkTile 的累加器逻辑(环外行不读 gradRaw)
+        bool skipLoad = false;
+        if (stageRows_ != STAGE_ROWS_UNBOUNDED) {
+            skipLoad = true;
+            for (uint32_t j = 0U; j < subLen; j++) {
+                int64_t probe = static_cast<int64_t>(CompUb().GetValue(subStart + j)) - stageBase_;
+                if (probe >= 0 && static_cast<uint64_t>(probe) < static_cast<uint64_t>(stageRows_)) {
+                    skipLoad = false;
+                    break;
+                }
+            }
+        }
+        if (flagPending[evtBufIdx]) {
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(evtVMte2[evtBufIdx]);
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evtMte3Mte2[evtBufIdx]);
+            flagPending[evtBufIdx] = false;
         }
-        for (uint32_t j = 0U; j < subLen; j++) {
-            int32_t recvIdx = CompUb().GetValue(subStart + j);
-            if (recvIdx < 0 || static_cast<uint32_t>(recvIdx) >= numRecv_) {
-                recvIdx = 0;
+        if (!skipLoad) {
+            for (uint32_t j = 0U; j < subLen; j++) {
+                int64_t recvIdx = static_cast<int64_t>(CompUb().GetValue(subStart + j)) - stageBase_;
+                // 多阶段(stageRows_ 有限)：companion 为整段 dense 行号，减本块起点得环内相对行号，
+                // [0, stageRows_) 之外的行不在本块落地缓冲内，不搬运数据，由 ProcessChunkTile 以 outOfStage 跳过；
+                // 单阶段 stageBase_=0 且 stageRows_ 无界，仍按 numRecv_ 兜底到第 0 行
+                if (stageRows_ != STAGE_ROWS_UNBOUNDED &&
+                    (recvIdx < 0 || static_cast<uint64_t>(recvIdx) >= static_cast<uint64_t>(stageRows_))) {
+                    continue;
+                }
+                if (stageRows_ == STAGE_ROWS_UNBOUNDED && (recvIdx < 0 || static_cast<uint64_t>(recvIdx) >= numRecv_)) {
+                    recvIdx = 0;
+                }
+                GM_ADDR gradAddr = recvGradGM + static_cast<uint64_t>(recvIdx) * hiddenBytes_ + srcByteOff;
+                AscendC::GlobalTensor<uint8_t> gradSrcGM;
+                gradSrcGM.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(gradAddr));
+                AscendC::DataCopyExtParams gradParams{1U, chunkSrcBytes, 0U, 0U, 0U};
+                AscendC::DataCopyPad(gradRaw[static_cast<uint64_t>(j) * chunkInStride_], gradSrcGM, gradParams,
+                                     gradPad);
             }
-            GM_ADDR gradAddr = recvGradGM + static_cast<uint64_t>(recvIdx) * hiddenBytes_ + srcByteOff;
-            AscendC::GlobalTensor<uint8_t> gradSrcGM;
-            gradSrcGM.SetGlobalBuffer((__gm__ uint8_t*)gradAddr);
-            AscendC::DataCopyExtParams gradParams{1U, chunkSrcBytes, 0U, 0U, 0U};
-            AscendC::DataCopyPad(gradRaw[static_cast<uint64_t>(j) * chunkInStride_], gradSrcGM, gradParams, gradPad);
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(evtMte2V[evtBufIdx]);
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(evtMte2Mte3[evtBufIdx]);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(evtMte2V[evtBufIdx]);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(evtMte2Mte3[evtBufIdx]);
         }
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(evtMte2V[evtBufIdx]);
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(evtMte2Mte3[evtBufIdx]);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(evtMte2V[evtBufIdx]);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(evtMte2Mte3[evtBufIdx]);
         ProcessChunkTile(subStart, subLen, chunkIdx, chunkSrcElems, gradRaw, accumCursor, gradUniqueOutGM);
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(evtMte3Mte2[evtBufIdx]);
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(evtVMte2[evtBufIdx]);
+        if (!skipLoad) {
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(evtMte3Mte2[evtBufIdx]);
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(evtVMte2[evtBufIdx]);
+            flagPending[evtBufIdx] = true;
+        }
         tileIdx++;
     }
 }
@@ -1056,14 +1137,27 @@ __aicore__ inline void EngramFetchGradUnique::RunChunkSubTiles(
 // 分块列通道：排空未消费事件并归还全部事件 ID
 __aicore__ inline void EngramFetchGradUnique::DrainChunkColEvents(uint32_t tileIdx, event_t* evtMte2V,
                                                                   event_t* evtVMte2, event_t* evtMte2Mte3,
-                                                                  event_t* evtMte3Mte2, uint32_t evtBufs)
+                                                                  event_t* evtMte3Mte2, uint32_t evtBufs,
+                                                                  bool* flagPending)
 {
     ascendc_assert(evtBufs > 0U && evtBufs <= CHUNK_EVT_BUFS, "evtBufs out of range: %u", evtBufs);
-    uint32_t drainFrom = (tileIdx > evtBufs) ? (tileIdx - evtBufs) : 0U;
-    for (uint32_t t = drainFrom; t < tileIdx; t++) {
-        uint32_t evtBufIdx = t % evtBufs;
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(evtVMte2[evtBufIdx]);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evtMte3Mte2[evtBufIdx]);
+    if (flagPending != nullptr) {
+        // 按实际发出的标志排空(多阶段全环外子批不发标志)
+        for (uint32_t evtBufIdx = 0U; evtBufIdx < evtBufs; evtBufIdx++) {
+            if (!flagPending[evtBufIdx]) {
+                continue;
+            }
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(evtVMte2[evtBufIdx]);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evtMte3Mte2[evtBufIdx]);
+            flagPending[evtBufIdx] = false;
+        }
+    } else {
+        uint32_t drainFrom = (tileIdx > evtBufs) ? (tileIdx - evtBufs) : 0U;
+        for (uint32_t t = drainFrom; t < tileIdx; t++) {
+            uint32_t evtBufIdx = t % evtBufs;
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(evtVMte2[evtBufIdx]);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evtMte3Mte2[evtBufIdx]);
+        }
     }
     for (uint32_t evtBufIdx = 0U; evtBufIdx < evtBufs; evtBufIdx++) {
         pipe_->ReleaseEventID<AscendC::HardEvent::MTE2_V>(evtMte2V[evtBufIdx]);
@@ -1087,6 +1181,7 @@ __aicore__ inline void EngramFetchGradUnique::ChunkColumnPass(uint32_t chunkIdx,
     event_t evtVMte2[CHUNK_EVT_BUFS];
     event_t evtMte2Mte3[CHUNK_EVT_BUFS];
     event_t evtMte3Mte2[CHUNK_EVT_BUFS];
+    bool flagPending[CHUNK_EVT_BUFS] = {false, false, false, false}; // 各事件缓冲是否有未消费的 V_MTE2/MTE3_MTE2 标志
     AllocChunkColEvents(evtMte2V, evtVMte2, evtMte2Mte3, evtMte3Mte2, CHUNK_EVT_BUFS);
     AscendC::LocalTensor<uint8_t> gradBase = gradBuf_->Get<uint8_t>();
     constexpr uint32_t kBufBytes = Mc2Kernel::GRAD_PING_BYTES / 2U;
@@ -1118,7 +1213,7 @@ __aicore__ inline void EngramFetchGradUnique::ChunkColumnPass(uint32_t chunkIdx,
         int32_t inclusiveSum = 0;
         uint32_t tileUniqueCnt = ProcessBatchUnique(cur, batchLen, runningOffset, prevEntry, isFirstElement,
                                                     inclusiveSum, recvLocalEntryOutGM, sortCompanionGM, true, false);
-        if (chunkIdx == 0U && tileUniqueCnt > 0) {
+        if (chunkIdx == 0U && tileUniqueCnt > 0 && writeOutputs_) {
             int32_t uniqOff = runningUniqueOffset;
             WriteBatchUnique(tileUniqueCnt, uniqOff, uniqueLocalEntryOutGM);
             runningUniqueOffset = uniqOff;
@@ -1127,17 +1222,18 @@ __aicore__ inline void EngramFetchGradUnique::ChunkColumnPass(uint32_t chunkIdx,
         uint32_t accumCursor = 0U;
         RunChunkSubTiles(batchLen, maxRows, chunkIdx, chunkSrcElems, chunkSrcBytes, srcByteOff, gradBase, tileIdx,
                          accumCursor, recvGradGM, gradUniqueOutGM, evtMte2V, evtVMte2, evtMte2Mte3, evtMte3Mte2,
-                         CHUNK_EVT_BUFS);
+                         CHUNK_EVT_BUFS, flagPending);
         cur += batchLen;
     }
-    DrainChunkColEvents(tileIdx, evtMte2V, evtVMte2, evtMte2Mte3, evtMte3Mte2, CHUNK_EVT_BUFS);
+    DrainChunkColEvents(tileIdx, evtMte2V, evtVMte2, evtMte2Mte3, evtMte3Mte2, CHUNK_EVT_BUFS, flagPending);
 }
 __aicore__ inline void EngramFetchGradUnique::ProcessChunkTile(uint32_t subStart, uint32_t subLen, uint32_t chunkIdx,
                                                                uint32_t chunkSrcElems,
                                                                AscendC::LocalTensor<uint8_t>& gradRaw,
                                                                uint32_t& accumCursor, GM_ADDR gradUniqueOutGM)
 {
-    bool directAllowed = (inputDtype_ == outputDtype_);
+    // 多阶段(落地缓冲有限)一律走累加路径：块内 compactIdx 不是 gradUnique 行号，且单行 unique 需在已初始化的 0 上累加
+    bool directAllowed = (inputDtype_ == outputDtype_) && (stageRows_ == STAGE_ROWS_UNBOUNDED);
     uint32_t outDtypeSize = GetDtypeSize(outputDtype_);
     uint32_t inDtypeSize = GetDtypeSize(inputDtype_);
     uint32_t chunkSrcBytes = chunkSrcElems * inDtypeSize;
@@ -1155,8 +1251,12 @@ __aicore__ inline void EngramFetchGradUnique::ProcessChunkTile(uint32_t subStart
             isAccum = (accumCursor < accumCnt_ && static_cast<uint32_t>(AccumListUb().GetValue(accumCursor)) == pos);
         }
         if (isAccum) {
+            // 多阶段整段散射：companion 减本块起点得环内相对行号，环外行不读 GM
+            int64_t stageRel = static_cast<int64_t>(CompUb().GetValue(pos)) - stageBase_;
+            bool outOfStage = (stageRows_ != STAGE_ROWS_UNBOUNDED) &&
+                              (stageRel < 0 || static_cast<uint64_t>(stageRel) >= static_cast<uint64_t>(stageRows_));
             ProcessAccumRowChunk(static_cast<int32_t>(pos), subStart, chunkIdx, chunkSrcElems, gradRaw, castChunk,
-                                 gradUniqueOutGM);
+                                 gradUniqueOutGM, outOfStage);
         } else {
             int32_t compactIdx = CompactIdxUb().GetValue(pos);
             if (compactIdx < 0 || compactIdx >= numEntriesPerRank_) {
@@ -1175,7 +1275,7 @@ __aicore__ inline void EngramFetchGradUnique::ProcessAccumRowChunk(int32_t pos, 
                                                                    uint32_t chunkSrcElems,
                                                                    AscendC::LocalTensor<uint8_t>& gradRaw,
                                                                    AscendC::LocalTensor<float>& castChunk,
-                                                                   GM_ADDR gradUniqueOutGM)
+                                                                   GM_ADDR gradUniqueOutGM, bool outOfStage)
 {
     AscendC::LocalTensor<float> accumBase = accumBuf_->Get<float>();
     int32_t compactIdx = CompactIdxUb().GetValue(pos);
@@ -1192,12 +1292,36 @@ __aicore__ inline void EngramFetchGradUnique::ProcessAccumRowChunk(int32_t pos, 
             }
         }
         accumCompactIdx_ = compactIdx;
+        accumOutIdx_ = compactIdx; // 整段分核在各块间一致，compactIdx 即 gradUnique 行号
         accumRowCnt_ = 0;
     }
     AscendC::LocalTensor<float> accum = accumBase[accumIdx_ * accumFloats_];
     uint32_t rowOff = static_cast<uint32_t>(pos - static_cast<int32_t>(subStart)) * chunkInStride_;
     if (accumRowCnt_ == 0U) {
-        if (inputDtype_ != Mc2Kernel::ENGRAM_DT_FLOAT) {
+        if (outOfStage) {
+            if (stageAccumMode_) {
+                accumDirty_ = false; // 溢出块：本块该 unique 无环内行，不置脏不回写，保留已有部分和
+                return;
+            }
+            // 整段散射(round0)的环外行：不读 gradRaw，累加器置 0 后由后续环内行/落盘 0 初始化接手
+            AscendC::Duplicate<float>(accum, 0.0f, chunkSrcElems);
+            AscendC::PipeBarrier<PIPE_V>();
+        } else if (stageAccumMode_) {
+            // 溢出块初值 = 前面各块的 fp32 部分和(fp32 输出取 gradUnique 行，非 fp32 输出取 stageAccum 表)，
+            // 首个环内行同样要累加进部分和(与整行路径 AccumulateSubBatch 一致)，不能只载入不累加
+            LoadStageAccumChunk(accum, accumOutIdx_, chunkIdx, chunkSrcElems,
+                                UseStageAccumTable() ? stageAccumGM_ : gradUniqueOutGM);
+            AscendC::PipeBarrier<PIPE_V>();
+            if (inputDtype_ != Mc2Kernel::ENGRAM_DT_FLOAT) {
+                CastToFP32(castChunk, gradRaw[rowOff], chunkSrcElems);
+                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::Add<float>(accum, accum, castChunk, chunkSrcElems);
+            } else {
+                AscendC::LocalTensor<float> gradFp32 = gradRaw[rowOff].ReinterpretCast<float>();
+                AscendC::Add<float>(accum, accum, gradFp32, chunkSrcElems);
+            }
+            AscendC::PipeBarrier<PIPE_V>();
+        } else if (inputDtype_ != Mc2Kernel::ENGRAM_DT_FLOAT) {
             CastToFP32(accum, gradRaw[rowOff], chunkSrcElems);
             AscendC::PipeBarrier<PIPE_V>();
         } else {
@@ -1205,6 +1329,8 @@ __aicore__ inline void EngramFetchGradUnique::ProcessAccumRowChunk(int32_t pos, 
             AscendC::Adds<float>(accum, gradFp32, 0.0f, chunkSrcElems);
             AscendC::PipeBarrier<PIPE_V>();
         }
+    } else if (outOfStage) {
+        // 环外行按 0 累加：不读 gradRaw、不做加法
     } else if (inputDtype_ != Mc2Kernel::ENGRAM_DT_FLOAT) {
         CastToFP32(castChunk, gradRaw[rowOff], chunkSrcElems);
         AscendC::PipeBarrier<PIPE_V>();
@@ -1227,10 +1353,11 @@ __aicore__ inline void EngramFetchGradUnique::FlushAccumChunk(uint32_t chunkIdx,
     uint32_t chunkSrcElems =
         (chunkIdx + 1U == numChunks_) ? (static_cast<uint32_t>(hiddenDim_) - chunkIdx * chunkElems_) : chunkElems_;
     uint32_t chunkOutBytes = chunkSrcElems * outDtypeSize;
-    if (accumCompactIdx_ < 0 || accumCompactIdx_ >= numEntriesPerRank_) {
+    // 寻址用 accumOutIdx_ = compactIdx(整段分核在各块间一致，即 gradUnique 行号)
+    if (accumOutIdx_ < 0 || accumOutIdx_ >= numEntriesPerRank_) {
         return;
     }
-    uint64_t gmByteOffset = static_cast<uint64_t>(accumCompactIdx_) * static_cast<uint64_t>(hiddenDim_) * outDtypeSize +
+    uint64_t gmByteOffset = static_cast<uint64_t>(accumOutIdx_) * static_cast<uint64_t>(hiddenDim_) * outDtypeSize +
                             static_cast<uint64_t>(chunkIdx) * chunkElems_ * outDtypeSize;
     if (outputDtype_ == Mc2Kernel::ENGRAM_DT_FLOAT) {
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[bufIdx]);
@@ -1241,27 +1368,10 @@ __aicore__ inline void EngramFetchGradUnique::FlushAccumChunk(uint32_t chunkIdx,
         AscendC::DataCopyPad(dstGM, accum, params);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[bufIdx]);
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[bufIdx]);
+    } else if (UseStageAccumTable()) {
+        StoreStageAccumFp32Chunk(accum, chunkIdx, accumOutIdx_, chunkSrcElems); // 多阶段非 fp32：fp32 部分和进表
     } else {
-        AscendC::LocalTensor<uint8_t> entryRaw = entryBuf_->Get<uint8_t>();
-        uint32_t flushCastOffset = Mc2Kernel::FLUSH_CAST_HEAD_BYTES;
-        uint32_t castTailBytes = flushCastOffset + 2U * chunkOutStride_;
-        ascendc_assert(castTailBytes <= entryBufBytes_,
-                       "FlushAccumChunk staging overflow: need %u bytes, entryBuf=%u bytes", castTailBytes,
-                       entryBufBytes_);
-        AscendC::LocalTensor<uint8_t> flushCastBuf = entryRaw[flushCastOffset + bufIdx * chunkOutStride_];
-        if (outputDtype_ == Mc2Kernel::ENGRAM_DT_BFLOAT16) {
-            AscendC::LocalTensor<bfloat16_t> outT = flushCastBuf.ReinterpretCast<bfloat16_t>();
-            AscendC::Cast(outT, accum, AscendC::RoundMode::CAST_RINT, chunkSrcElems);
-        } else {
-            AscendC::LocalTensor<half> outT = flushCastBuf.ReinterpretCast<half>();
-            AscendC::Cast(outT, accum, AscendC::RoundMode::CAST_RINT, chunkSrcElems);
-        }
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[bufIdx]);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[bufIdx]);
-        AscendC::GlobalTensor<uint8_t> dstGM;
-        dstGM.SetGlobalBuffer((__gm__ uint8_t*)(gradUniqueOutGM + gmByteOffset));
-        AscendC::DataCopyParams params{1U, static_cast<uint16_t>(chunkOutBytes), 0U, 0U};
-        AscendC::DataCopyPad(dstGM, flushCastBuf, params);
+        QuantizeAccumChunkOut(accum, chunkIdx, bufIdx, chunkSrcElems, gmByteOffset, gradUniqueOutGM);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[bufIdx]);
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[bufIdx]);
     }
@@ -1307,6 +1417,7 @@ __aicore__ inline void EngramFetchGradUnique::LoadCoreRange(uint32_t numRecv, GM
 
     int32_t nextValidStart = -1;
     preCoreOffset = 0;
+    int32_t selfWorker = (workerOverride_ >= 0) ? workerOverride_ : static_cast<int32_t>(aivId_);
     for (int32_t core = static_cast<int32_t>(totalBlocks_) - 1; core >= 0; core--) {
         int32_t segCnt = segUb.GetValue(core);
         if (segCnt == 0) {
@@ -1318,16 +1429,16 @@ __aicore__ inline void EngramFetchGradUnique::LoadCoreRange(uint32_t numRecv, GM
         } else {
             nextValidStart = ub.GetValue(core);
         }
-        if (static_cast<uint32_t>(core) < aivId_) {
+        if (core < selfWorker) {
             preCoreOffset += segCnt;
         }
     }
 
-    start = static_cast<uint32_t>(ub.GetValue(aivId_));
-    if (aivId_ == totalBlocks_ - 1U) {
+    start = static_cast<uint32_t>(ub.GetValue(selfWorker));
+    if (selfWorker == static_cast<int32_t>(totalBlocks_) - 1) {
         end = numRecv;
     } else {
-        end = static_cast<uint32_t>(ub.GetValue(aivId_ + 1U));
+        end = static_cast<uint32_t>(ub.GetValue(selfWorker + 1));
     }
 
     ClampCoreRange(start, end, numRecv);
@@ -1440,13 +1551,15 @@ __aicore__ inline void EngramFetchGradUnique::FlushAccum(GM_ADDR gradUniqueOutGM
     AscendC::LocalTensor<float> accumBase = accumBuf_->Get<float>();
     AscendC::LocalTensor<float> accum = accumBase[bufIdx * accumFloats_];
     uint32_t outDtypeSize = GetDtypeSize(outputDtype_);
-    uint64_t gmByteOffset = static_cast<uint64_t>(accumCompactIdx_) * static_cast<uint64_t>(hiddenDim_) * outDtypeSize;
-    if (accumCompactIdx_ < 0 || accumCompactIdx_ >= numEntriesPerRank_) {
+    if (accumOutIdx_ < 0 || accumOutIdx_ >= numEntriesPerRank_) {
         return;
     }
+    uint64_t gmByteOffset = static_cast<uint64_t>(accumOutIdx_) * static_cast<uint64_t>(hiddenDim_) * outDtypeSize;
 
     if (outputDtype_ == Mc2Kernel::ENGRAM_DT_FLOAT) {
         FlushAccumFp32(accum, bufIdx, gmByteOffset, gradUniqueOutGM);
+    } else if (UseStageAccumTable()) {
+        StoreStageAccumFp32(accum, bufIdx, accumOutIdx_); // 多阶段非 fp32：fp32 部分和进表，末块后统一量化
     } else {
         AscendC::LocalTensor<uint8_t> flushCastBuf = CastAccumToStaging(accum, bufIdx);
         CopyStagedAccumOut(flushCastBuf, bufIdx, gmByteOffset, gradUniqueOutGM);
@@ -1472,7 +1585,10 @@ __aicore__ inline void EngramFetchGradUnique::AccumulateSubBatch(AscendC::LocalT
 {
     AscendC::LocalTensor<float> accumBase = accumBuf_->Get<float>();
 
-    bool canDirectCopy = (inputDtype_ == outputDtype_);
+    // 多阶段(落地缓冲有限)必须走累加路径：直拷会覆盖已有部分和，且环外行需按 0 跳过
+    bool canDirectCopy = (inputDtype_ == outputDtype_) && (stageRows_ == STAGE_ROWS_UNBOUNDED);
+    // 多阶段：companion 为整段 dense 行号，减 stageBase_ 得本块环内相对行号，[0, stageRows_) 之外的行不在落地缓冲内
+    bool multiStage = (stageRows_ != STAGE_ROWS_UNBOUNDED);
 
     for (uint32_t j = 0; j < subLen; j++) {
         if (canDirectCopy && DirectFlagUb().GetValue(subStart + j) != 0) {
@@ -1482,6 +1598,12 @@ __aicore__ inline void EngramFetchGradUnique::AccumulateSubBatch(AscendC::LocalT
         if (compactIdx < 0 || compactIdx >= numEntriesPerRank_) {
             continue;
         }
+        bool outOfStage = false;
+        int64_t denseIdx = -1;
+        if (multiStage) {
+            denseIdx = static_cast<int64_t>(CompUb().GetValue(subStart + j)) - stageBase_;
+            outOfStage = (denseIdx < 0) || (static_cast<uint64_t>(denseIdx) >= stageRows_);
+        }
         if (compactIdx != accumCompactIdx_) {
             if (accumDirty_) {
                 FlushAccum(gradUniqueOutGM);
@@ -1490,17 +1612,217 @@ __aicore__ inline void EngramFetchGradUnique::AccumulateSubBatch(AscendC::LocalT
                     AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[accumIdx_]);
                     flushPending_[accumIdx_] = false;
                 }
+                // stageAccumMode_ 下该缓冲上一次落盘(MTE3)须先于后续 MTE2 载入：由 LoadStageAccum 内的 MTE3_MTE2
+                // 同步保证
             }
-            AscendC::LocalTensor<float> accum = accumBase[accumIdx_ * accumFloats_];
-            AscendC::Duplicate<float>(accum, 0.0f, static_cast<uint32_t>(hiddenDim_));
-            AscendC::PipeBarrier<PIPE_V>();
+            accumOutIdx_ = compactIdx; // 整段分核在各块间一致，compactIdx 即 gradUnique 行号
             accumCompactIdx_ = compactIdx;
+            accumLoaded_ = false;
+            accumDirty_ = false;
+        }
+        if (outOfStage) {
+            if (!stageAccumMode_ && !accumLoaded_) {
+                // 整段散射(round0)：首行即在环外的 unique 本轮无环内行，累加器置 0 并置脏，落盘完成 0 初始化
+                AscendC::LocalTensor<float> accum = accumBase[accumIdx_ * accumFloats_];
+                AscendC::Duplicate<float>(accum, 0.0f, static_cast<uint32_t>(hiddenDim_));
+                AscendC::PipeBarrier<PIPE_V>();
+                accumLoaded_ = true;
+                accumDirty_ = true;
+            }
+            continue; // 环外行按 0 累加，跳过
         }
         AscendC::LocalTensor<float> accum = accumBase[accumIdx_ * accumFloats_];
+        if (!accumLoaded_) {
+            if (stageAccumMode_) {
+                LoadStageAccum(accum, accumOutIdx_, UseStageAccumTable() ? stageAccumGM_ : gradUniqueOutGM);
+            } else {
+                AscendC::Duplicate<float>(accum, 0.0f, static_cast<uint32_t>(hiddenDim_));
+            }
+            AscendC::PipeBarrier<PIPE_V>();
+            accumLoaded_ = true;
+        }
         AscendC::Add<float>(accum, accum, gradFp32[j * rowStrideFloats], static_cast<uint32_t>(hiddenDim_));
         AscendC::PipeBarrier<PIPE_V>();
         accumDirty_ = true;
     }
+}
+
+// 溢出块累加器初值：srcGM(fp32 行布局，gradUnique 或 stageAccum 表)第 compactIdx 行的 fp32 部分和(MTE2 载入后同步到 V)
+__aicore__ inline void EngramFetchGradUnique::LoadStageAccum(AscendC::LocalTensor<float>& accum, int32_t compactIdx,
+                                                             GM_ADDR srcGM)
+{
+    // accum 缓冲上一次落盘(MTE3 读)须先于本次 MTE2 写入：MTE3_V 等待只约束 V 流水，不约束 MTE2
+    SyncFunc<AscendC::HardEvent::MTE3_MTE2>(*pipe_);
+    AscendC::GlobalTensor<float> srcGMT;
+    srcGMT.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(srcGM + StageAccumRowBytes(compactIdx, srcGM)));
+    AscendC::DataCopyExtParams params{1U, static_cast<uint32_t>(static_cast<uint64_t>(hiddenDim_) * sizeof(float)), 0U,
+                                      0U, 0U};
+    AscendC::DataCopyPadExtParams<float> pad{false, 0, 0, 0};
+    DataCopyPad(accum, srcGMT, params, pad);
+    SyncFunc<AscendC::HardEvent::MTE2_V>(*pipe_);
+}
+
+__aicore__ inline uint64_t EngramFetchGradUnique::StageAccumRowBytes(int32_t compactIdx, GM_ADDR srcGM) const
+{
+    const bool isTable = (srcGM == stageAccumGM_);
+    const int64_t rowLimit = isTable ? stageAccumRows_ : static_cast<int64_t>(numEntriesPerRank_);
+    ascendc_assert(compactIdx >= 0 && static_cast<int64_t>(compactIdx) < rowLimit,
+                   "stageAccum row out of range: idx=%d limit=%lld isTable=%d", compactIdx,
+                   static_cast<long long>(rowLimit), isTable ? 1 : 0);
+    return static_cast<uint64_t>(compactIdx) * static_cast<uint64_t>(hiddenDim_) * sizeof(float);
+}
+
+// 分块(大 hidden)模式：srcGM[outIdx][chunkIdx] 的 fp32 部分和
+__aicore__ inline void EngramFetchGradUnique::LoadStageAccumChunk(AscendC::LocalTensor<float>& accum, int32_t outIdx,
+                                                                  uint32_t chunkIdx, uint32_t chunkSrcElems,
+                                                                  GM_ADDR srcGM)
+{
+    // accum 缓冲上一次落盘(MTE3 读)须先于本次 MTE2 写入：MTE3_V 等待只约束 V 流水，不约束 MTE2
+    SyncFunc<AscendC::HardEvent::MTE3_MTE2>(*pipe_);
+    AscendC::GlobalTensor<float> srcGMT;
+    srcGMT.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(
+        srcGM + StageAccumRowBytes(outIdx, srcGM) + static_cast<uint64_t>(chunkIdx) * chunkElems_ * sizeof(float)));
+    AscendC::DataCopyExtParams params{1U, static_cast<uint32_t>(chunkSrcElems * sizeof(float)), 0U, 0U, 0U};
+    AscendC::DataCopyPadExtParams<float> pad{false, 0, 0, 0};
+    DataCopyPad(accum, srcGMT, params, pad);
+    SyncFunc<AscendC::HardEvent::MTE2_V>(*pipe_);
+}
+
+__aicore__ inline void EngramFetchGradUnique::StoreStageAccumFp32(AscendC::LocalTensor<float>& accum, uint32_t bufIdx,
+                                                                  int32_t compactIdx)
+{
+    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[bufIdx]);
+    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[bufIdx]);
+    AscendC::GlobalTensor<float> dstGM;
+    dstGM.SetGlobalBuffer(
+        reinterpret_cast<__gm__ float*>(stageAccumGM_ + StageAccumRowBytes(compactIdx, stageAccumGM_)));
+    uint32_t totalBytes = static_cast<uint32_t>(hiddenDim_) * sizeof(float);
+    uint32_t numBlocks = (totalBytes + Mc2Kernel::MAX_BLOCK_BYTES - 1U) / Mc2Kernel::MAX_BLOCK_BYTES;
+    for (uint32_t b = 0U; b < numBlocks; b++) {
+        uint32_t byteOffset = b * Mc2Kernel::MAX_BLOCK_BYTES;
+        uint32_t elemOffset = byteOffset / sizeof(float);
+        uint32_t remaining = totalBytes - byteOffset;
+        uint16_t blkBytes =
+            static_cast<uint16_t>(remaining > Mc2Kernel::MAX_BLOCK_BYTES ? Mc2Kernel::MAX_BLOCK_BYTES : remaining);
+        AscendC::DataCopyParams params{1U, blkBytes, 0U, 0U};
+        AscendC::DataCopyPad(dstGM[elemOffset], accum[elemOffset], params);
+    }
+    AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[bufIdx]);
+}
+
+// 分块模式：accum 写入 stageAccum[compactIdx][chunkIdx](fp32)，MTE3 完成后返回(与 fp32 分块落盘同口径)
+__aicore__ inline void EngramFetchGradUnique::StoreStageAccumFp32Chunk(AscendC::LocalTensor<float>& accum,
+                                                                       uint32_t chunkIdx, int32_t compactIdx,
+                                                                       uint32_t chunkSrcElems)
+{
+    uint32_t bufIdx = accumIdx_;
+    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[bufIdx]);
+    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[bufIdx]);
+    AscendC::GlobalTensor<float> dstGM;
+    dstGM.SetGlobalBuffer(
+        reinterpret_cast<__gm__ float*>(stageAccumGM_ + StageAccumRowBytes(compactIdx, stageAccumGM_) +
+                                        static_cast<uint64_t>(chunkIdx) * chunkElems_ * sizeof(float)));
+    AscendC::DataCopyParams params{1U, static_cast<uint16_t>(chunkSrcElems * sizeof(float)), 0U, 0U};
+    AscendC::DataCopyPad(dstGM, accum, params);
+    AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[bufIdx]);
+    AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[bufIdx]);
+}
+
+__aicore__ inline void EngramFetchGradUnique::QuantizeAccumChunkOut(AscendC::LocalTensor<float>& accum,
+                                                                    uint32_t chunkIdx, uint32_t bufIdx,
+                                                                    uint32_t chunkSrcElems, uint64_t gmByteOffset,
+                                                                    GM_ADDR dstGMAddr)
+{
+    AscendC::LocalTensor<uint8_t> entryRaw = entryBuf_->Get<uint8_t>();
+    uint32_t flushCastOffset = Mc2Kernel::FLUSH_CAST_HEAD_BYTES;
+    uint32_t castTailBytes = flushCastOffset + 2U * chunkOutStride_;
+    ascendc_assert(castTailBytes <= entryBufBytes_,
+                   "FlushAccumChunk staging overflow: need %u bytes, entryBuf=%u bytes", castTailBytes, entryBufBytes_);
+    AscendC::LocalTensor<uint8_t> flushCastBuf = entryRaw[flushCastOffset + bufIdx * chunkOutStride_];
+    if (outputDtype_ == Mc2Kernel::ENGRAM_DT_BFLOAT16) {
+        AscendC::LocalTensor<bfloat16_t> outT = flushCastBuf.ReinterpretCast<bfloat16_t>();
+        AscendC::Cast(outT, accum, AscendC::RoundMode::CAST_RINT, chunkSrcElems);
+    } else {
+        AscendC::LocalTensor<half> outT = flushCastBuf.ReinterpretCast<half>();
+        AscendC::Cast(outT, accum, AscendC::RoundMode::CAST_RINT, chunkSrcElems);
+    }
+    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[bufIdx]);
+    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[bufIdx]);
+    AscendC::GlobalTensor<uint8_t> dstGMT;
+    dstGMT.SetGlobalBuffer((__gm__ uint8_t*)(dstGMAddr + gmByteOffset));
+    AscendC::DataCopyParams params{1U, static_cast<uint16_t>(chunkSrcElems * GetDtypeSize(outputDtype_)), 0U, 0U};
+    AscendC::DataCopyPad(dstGMT, flushCastBuf, params);
+}
+
+// 整行/分块落盘共用的 V_MTE3、MTE3_V 事件申请与归还
+__aicore__ inline void EngramFetchGradUnique::AcquireFlushEvents()
+{
+    flushEvtVMte3Arr_[0] = static_cast<int32_t>(pipe_->AllocEventID<AscendC::HardEvent::V_MTE3>());
+    flushEvtVMte3Arr_[1] = static_cast<int32_t>(pipe_->AllocEventID<AscendC::HardEvent::V_MTE3>());
+    flushEvtMte3VArr_[0] = static_cast<int32_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE3_V>());
+    flushEvtMte3VArr_[1] = static_cast<int32_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE3_V>());
+    flushPending_[0] = false;
+    flushPending_[1] = false;
+}
+
+__aicore__ inline void EngramFetchGradUnique::ReleaseFlushEvents()
+{
+    for (uint32_t i = 0; i < 2U; i++) {
+        if (flushPending_[i]) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[i]);
+            flushPending_[i] = false;
+        }
+    }
+    pipe_->ReleaseEventID<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[0]);
+    pipe_->ReleaseEventID<AscendC::HardEvent::V_MTE3>(flushEvtVMte3Arr_[1]);
+    pipe_->ReleaseEventID<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[0]);
+    pipe_->ReleaseEventID<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[1]);
+}
+
+// 末块后：按 coreIdx 分片把 stageAccum 表 [0, numUnique) 量化写回 gradUnique(整行模式 ping/pong 累加器 +
+// entryBuf 尾部量化暂存区交替；分块模式逐列块同步量化，与 FlushAccumChunk 的非 fp32 单阶段落盘同口径)
+__aicore__ inline void EngramFetchGradUnique::QuantizeStageAccumTable(GM_ADDR gradUniqueOutGM, GM_ADDR numUniqueGM,
+                                                                      uint32_t coreIdx, uint32_t numCores)
+{
+    int32_t numUnique = AscendC::ReadGmBypassDCache(reinterpret_cast<__gm__ int32_t*>(numUniqueGM));
+    if (numUnique <= 0) {
+        return;
+    }
+    AcquireFlushEvents();
+    AscendC::LocalTensor<float> accumBase = accumBuf_->Get<float>();
+    uint32_t outDtypeSize = GetDtypeSize(outputDtype_);
+    if (chunkElems_ == 0U) {
+        // 逐行同步：MTE3 写回完成后才复用累加器/量化暂存区(行数 = unique 数，远小于接收行数，不值得做流水)
+        for (int32_t row = static_cast<int32_t>(coreIdx); row < numUnique; row += static_cast<int32_t>(numCores)) {
+            AscendC::LocalTensor<float> accum = accumBase[0];
+            // 上一行 Cast(V 读 accum)必须先于本行 MTE2 覆写同一 accum 缓冲：MTE3_V 只约束 V，不约束 MTE2
+            SyncFunc<AscendC::HardEvent::V_MTE2>(*pipe_);
+            LoadStageAccum(accum, row, stageAccumGM_);
+            AscendC::LocalTensor<uint8_t> flushCastBuf = CastAccumToStaging(accum, 0U);
+            CopyStagedAccumOut(flushCastBuf, 0U,
+                               static_cast<uint64_t>(row) * static_cast<uint64_t>(hiddenDim_) * outDtypeSize,
+                               gradUniqueOutGM);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[0]);
+        }
+    } else {
+        for (int32_t row = static_cast<int32_t>(coreIdx); row < numUnique; row += static_cast<int32_t>(numCores)) {
+            AscendC::LocalTensor<float> accum = accumBase[0];
+            uint64_t rowByteOffset = static_cast<uint64_t>(row) * static_cast<uint64_t>(hiddenDim_) * outDtypeSize;
+            for (uint32_t chunkIdx = 0U; chunkIdx < numChunks_; chunkIdx++) {
+                uint32_t chunkSrcElems = (chunkIdx + 1U == numChunks_) ?
+                                             (static_cast<uint32_t>(hiddenDim_) - chunkIdx * chunkElems_) :
+                                             chunkElems_;
+                SyncFunc<AscendC::HardEvent::V_MTE2>(*pipe_); // 上一列块 Cast(V 读 accum)先于本列块 MTE2 覆写
+                LoadStageAccumChunk(accum, row, chunkIdx, chunkSrcElems, stageAccumGM_);
+                QuantizeAccumChunkOut(accum, chunkIdx, 0U, chunkSrcElems,
+                                      rowByteOffset + static_cast<uint64_t>(chunkIdx) * chunkElems_ * outDtypeSize,
+                                      gradUniqueOutGM);
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[0]);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(flushEvtMte3VArr_[0]);
+            }
+        }
+    }
+    ReleaseFlushEvents();
 }
 
 __aicore__ inline void EngramFetchGradUnique::AccumulateDirectSubBatch(AscendC::LocalTensor<uint8_t>& gradRaw,
@@ -1532,6 +1854,7 @@ __aicore__ inline void EngramFetchGradUnique::AccumulateDirectSubBatch(AscendC::
             AscendC::Duplicate<float>(accum, 0.0f, hiddenDim);
             AscendC::PipeBarrier<PIPE_V>();
             accumCompactIdx_ = compactIdx;
+            accumOutIdx_ = compactIdx;
         }
         AscendC::LocalTensor<float> accum = accumBase[accumIdx_ * accumFloats_];
         CastToFP32(castRow, gradRaw[j * inRowStride_], hiddenDim);
@@ -1825,6 +2148,7 @@ __aicore__ inline void EngramFetchGradUnique::ProcessNonDirectRow(int32_t pos, u
             }
         }
         accumCompactIdx_ = compactIdx;
+        accumOutIdx_ = compactIdx;
         accumRowCnt_ = 0;
     }
     AscendC::LocalTensor<float> accum = accumBase[accumIdx_ * accumFloats_];
@@ -1933,8 +2257,15 @@ __aicore__ inline void EngramFetchGradUnique::LoadGradientRows(uint32_t subStart
     auto comp = CompUb();
     if (gradWindowGM_ == nullptr) {
         for (uint32_t j = 0; j < subLen; ++j) {
-            int32_t index = comp.GetValue(subStart + j);
-            if (index < 0 || static_cast<uint32_t>(index) >= numRecv_) {
+            int64_t index = static_cast<int64_t>(comp.GetValue(subStart + j)) - stageBase_;
+            // 多阶段(stageRows_ 有限)：companion 为整段 dense 行号，减去本块 dense 起点(stageBase_)得环内相对行号，
+            // 落在 [0, stageRows_) 之外的行不在本块落地缓冲内，不搬运数据，AccumulateSubBatch 跳过该行；
+            // 单阶段 stageBase_=0 且 stageRows_ 无界，仍按 numRecv_ 兜底到第 0 行
+            if (stageRows_ != STAGE_ROWS_UNBOUNDED &&
+                (index < 0 || static_cast<uint64_t>(index) >= static_cast<uint64_t>(stageRows_))) {
+                continue;
+            }
+            if (stageRows_ == STAGE_ROWS_UNBOUNDED && (index < 0 || static_cast<uint64_t>(index) >= numRecv_)) {
                 index = 0;
             }
             AscendC::DataCopyPad(gradRaw[static_cast<uint64_t>(j) * inRowStride_],
@@ -2117,18 +2448,23 @@ __aicore__ inline void EngramFetchGradUnique::RunScatterTilesV1(uint32_t batchLe
     event_t evtMte3Mte2_0 = static_cast<event_t>(0);
     event_t evtMte3Mte2_1 = static_cast<event_t>(0);
 
-    evtMte2V_0 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE2_V));
-    evtMte2V_1 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE2_V));
-    evtVMte2_0 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::V_MTE2));
-    evtVMte2_1 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::V_MTE2));
+    evtMte2V_0 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE2_V>());
+    evtMte2V_1 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE2_V>());
+    evtVMte2_0 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::V_MTE2>());
+    evtVMte2_1 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::V_MTE2>());
     if (canDirectCopy) {
-        evtMte2Mte3_0 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
-        evtMte2Mte3_1 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
-        evtMte3Mte2_0 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
-        evtMte3Mte2_1 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
+        evtMte2Mte3_0 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
+        evtMte2Mte3_1 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
+        evtMte3Mte2_0 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
+        evtMte3Mte2_1 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
     }
 
     uint32_t tileIdx = 0;
+    bool vMte2Pending[2] = {false, false}; // 非直拷路径：各半区是否有未消费的 V_MTE2 标志
+    AscendC::LocalTensor<int32_t> entryUb = indicesBuf_->Get<int32_t>();
+    AscendC::LocalTensor<int32_t> compUb = CompUb();
+    uint32_t probeStart =
+        STAGE_JUMP_PROBE_MAX; // 探测起点自适应：同一段连续区的后续探测从上次成功长度起(失败再按 /4 收缩)
     for (uint32_t subStart = 0; subStart < batchLen; subStart += maxGradPerBatch) {
         uint32_t subLen = batchLen - subStart;
         if (subLen > maxGradPerBatch) {
@@ -2137,24 +2473,87 @@ __aicore__ inline void EngramFetchGradUnique::RunScatterTilesV1(uint32_t batchLe
         uint32_t bufIdx = tileIdx % 2U;
         AscendC::LocalTensor<uint8_t> gradRaw = (bufIdx == 0U || singleRowMode) ? gradPing : gradPong;
         bool useEvt0 = singleRowMode || bufIdx == 0U;
+        uint32_t evtSlot = useEvt0 ? 0U : 1U;
 
-        if (tileIdx >= (singleRowMode ? 1U : 2U)) {
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(useEvt0 ? evtVMte2_0 : evtVMte2_1);
-            if (canDirectCopy) {
-                AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(useEvt0 ? evtMte3Mte2_0 : evtMte3Mte2_1);
+        bool skipLoad = false;
+        uint32_t jump = 0;
+        if (!canDirectCopy && stageRows_ != STAGE_ROWS_UNBOUNDED) {
+            int64_t stageRows = static_cast<int64_t>(stageRows_);
+            int64_t first = static_cast<int64_t>(compUb.GetValue(subStart)) - stageBase_;
+            if (first < 0 || first >= stageRows) {
+                int32_t firstEntry = entryUb.GetValue(subStart);
+                for (uint32_t probe = probeStart; probe >= maxGradPerBatch; probe /= STAGE_JUMP_PROBE_SHRINK) {
+                    if (probe > batchLen - subStart) {
+                        continue;
+                    }
+                    uint32_t lastPos = subStart + probe - 1U;
+                    if (entryUb.GetValue(lastPos) != firstEntry) {
+                        continue; // 跨 entry 边界：companion 仅在 entry 内递增，不能由两端推断中间
+                    }
+                    int64_t last = static_cast<int64_t>(compUb.GetValue(lastPos)) - stageBase_;
+                    if (last != first + static_cast<int64_t>(probe) - 1) {
+                        continue;
+                    }
+                    if (!(last < 0 || last >= stageRows)) {
+                        continue;
+                    }
+                    if ((first < 0) != (last < 0)) {
+                        continue;
+                    }
+                    jump = probe;
+                    probeStart = probe;
+                    break;
+                }
+            }
+            if (jump == 0U) {
+                skipLoad = true;
+                for (uint32_t j = 0; j < subLen; ++j) {
+                    int64_t denseIdx = static_cast<int64_t>(compUb.GetValue(subStart + j)) - stageBase_;
+                    if (denseIdx >= 0 && denseIdx < stageRows) {
+                        skipLoad = false;
+                        break;
+                    }
+                }
             }
         }
 
-        LoadGradientRows(subStart, subLen, recvGradGM, gradRaw);
-
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(useEvt0 ? evtMte2V_0 : evtMte2V_1);
+        const uint32_t dummyFp32Stride = static_cast<uint32_t>(hiddenDim_);
+        AscendC::LocalTensor<float> dummyFp32 = gradRaw.ReinterpretCast<float>();
+        if (jump > 0U) {
+            if (!stageAccumMode_) {
+                AccumulateSubBatch(dummyFp32, dummyFp32Stride, subStart, 1U, gradUniqueOutGM);
+            }
+            subStart += jump - maxGradPerBatch; // for 循环再加 maxGradPerBatch => 下一 sub-batch 起点为 subStart+jump
+            continue;
+        }
+        if (skipLoad && stageAccumMode_) {
+            continue; // 溢出块：环外行既不读 gradRaw 也无 0 初始化语义，整段跳过
+        }
         if (canDirectCopy) {
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(useEvt0 ? evtMte2Mte3_0 : evtMte2Mte3_1);
+            if (tileIdx >= (singleRowMode ? 1U : 2U)) {
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(useEvt0 ? evtVMte2_0 : evtVMte2_1);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(useEvt0 ? evtMte3Mte2_0 : evtMte3Mte2_1);
+            }
+        } else if (vMte2Pending[evtSlot]) {
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(useEvt0 ? evtVMte2_0 : evtVMte2_1);
+            vMte2Pending[evtSlot] = false;
         }
 
-        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(useEvt0 ? evtMte2V_0 : evtMte2V_1);
+        if (!skipLoad) {
+            LoadGradientRows(subStart, subLen, recvGradGM, gradRaw);
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(useEvt0 ? evtMte2V_0 : evtMte2V_1);
+            if (canDirectCopy) {
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(useEvt0 ? evtMte2Mte3_0 : evtMte2Mte3_1);
+            }
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(useEvt0 ? evtMte2V_0 : evtMte2V_1);
+        }
 
-        AccumulateScatterSubBatch(gradRaw, bufIdx, subStart, subLen, canDirectCopy, maxGradPerBatch, gradUniqueOutGM);
+        if (skipLoad) {
+            AccumulateSubBatch(dummyFp32, dummyFp32Stride, subStart, subLen, gradUniqueOutGM);
+        } else {
+            AccumulateScatterSubBatch(gradRaw, bufIdx, subStart, subLen, canDirectCopy, maxGradPerBatch,
+                                      gradUniqueOutGM);
+        }
 
         if (canDirectCopy) {
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(useEvt0 ? evtMte2Mte3_0 : evtMte2Mte3_1);
@@ -2162,34 +2561,39 @@ __aicore__ inline void EngramFetchGradUnique::RunScatterTilesV1(uint32_t batchLe
             AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(useEvt0 ? evtMte3Mte2_0 : evtMte3Mte2_1);
         }
 
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(useEvt0 ? evtVMte2_0 : evtVMte2_1);
+        if (!skipLoad) {
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(useEvt0 ? evtVMte2_0 : evtVMte2_1);
+            vMte2Pending[evtSlot] = true;
+        }
         tileIdx++;
     }
 
     DrainScatterEvtV1(tileIdx, singleRowMode, canDirectCopy, evtMte2V_0, evtMte2V_1, evtVMte2_0, evtVMte2_1,
-                      evtMte2Mte3_0, evtMte2Mte3_1, evtMte3Mte2_0, evtMte3Mte2_1);
+                      evtMte2Mte3_0, evtMte2Mte3_1, evtMte3Mte2_0, evtMte3Mte2_1, vMte2Pending[0], vMte2Pending[1]);
 }
 
 // 非 list 路径：排空尾批事件并归还全部事件 ID
-__aicore__ inline void EngramFetchGradUnique::DrainScatterEvtV1(uint32_t tileIdx, bool singleRowMode,
-                                                                bool canDirectCopy, event_t evtMte2V_0,
-                                                                event_t evtMte2V_1, event_t evtVMte2_0,
-                                                                event_t evtVMte2_1, event_t evtMte2Mte3_0,
-                                                                event_t evtMte2Mte3_1, event_t evtMte3Mte2_0,
-                                                                event_t evtMte3Mte2_1)
+__aicore__ inline void EngramFetchGradUnique::DrainScatterEvtV1(
+    uint32_t tileIdx, bool singleRowMode, bool canDirectCopy, event_t evtMte2V_0, event_t evtMte2V_1,
+    event_t evtVMte2_0, event_t evtVMte2_1, event_t evtMte2Mte3_0, event_t evtMte2Mte3_1, event_t evtMte3Mte2_0,
+    event_t evtMte3Mte2_1, bool vMte2Pending0, bool vMte2Pending1)
 {
-    if (tileIdx >= 1U) {
+    if (!canDirectCopy) {
+        // 非直拷路径按实际发出的标志排空(全环外 sub-batch 不发标志)
+        if (vMte2Pending0) {
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(evtVMte2_0);
+        }
+        if (vMte2Pending1) {
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(evtVMte2_1);
+        }
+    } else if (tileIdx >= 1U) {
         uint32_t lastEvt = singleRowMode ? 0U : ((tileIdx - 1U) % 2U);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(lastEvt == 0U ? evtVMte2_0 : evtVMte2_1);
-        if (canDirectCopy) {
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(lastEvt == 0U ? evtMte3Mte2_0 : evtMte3Mte2_1);
-        }
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(lastEvt == 0U ? evtMte3Mte2_0 : evtMte3Mte2_1);
     }
-    if (!singleRowMode && tileIdx >= 2U) {
+    if (canDirectCopy && !singleRowMode && tileIdx >= 2U) {
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(tileIdx % 2U == 0U ? evtVMte2_0 : evtVMte2_1);
-        if (canDirectCopy) {
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(tileIdx % 2U == 0U ? evtMte3Mte2_0 : evtMte3Mte2_1);
-        }
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(tileIdx % 2U == 0U ? evtMte3Mte2_0 : evtMte3Mte2_1);
     }
     pipe_->ReleaseEventID<AscendC::HardEvent::MTE2_V>(evtMte2V_0);
     pipe_->ReleaseEventID<AscendC::HardEvent::MTE2_V>(evtMte2V_1);
@@ -2215,7 +2619,7 @@ __aicore__ inline uint32_t EngramFetchGradUnique::ProcessScatterBatch(
 
     int32_t inclusiveSum = 0;
     bool singleRowMode = inRowStride_ > Mc2Kernel::GRAD_PING_BYTES;
-    bool canDirectCopy = (inputDtype_ == outputDtype_);
+    bool canDirectCopy = (inputDtype_ == outputDtype_) && (stageRows_ == STAGE_ROWS_UNBOUNDED);
     bool useListPath = canDirectCopy && !singleRowMode && inRowStride_ <= Mc2Kernel::GRAD_PING_BYTES / 2U;
     uint32_t tileUniqueCnt = ProcessBatchUnique(cur, batchLen, runningOffset, prevEntry, isFirstElement, inclusiveSum,
                                                 recvLocalEntryOutGM, sortCompanionGM, useListPath, useListPath);
@@ -2224,8 +2628,6 @@ __aicore__ inline uint32_t EngramFetchGradUnique::ProcessScatterBatch(
     if (maxGradPerBatch < 1U) {
         maxGradPerBatch = 1U;
     }
-    // 行宽超过 32KB 半缓冲时禁用 ping/pong 拆分：整缓冲单行、跨 tile 用 evt_0 串行，
-    // 否则 tileIdx=1 写 gradPing[32K] 处的单行会越过 gradBuf_ 污染池内相邻缓冲
     bool canDirectCopyEarly = canDirectCopy;
     if (!canDirectCopyEarly && maxGradPerBatch > gradSubBatch_) {
         maxGradPerBatch = gradSubBatch_;
@@ -2239,7 +2641,7 @@ __aicore__ inline uint32_t EngramFetchGradUnique::ProcessScatterBatch(
                           gradUniqueOutGM);
     }
 
-    if (tileUniqueCnt > 0) {
+    if (tileUniqueCnt > 0 && writeOutputs_) {
         WriteBatchUnique(tileUniqueCnt, runningUniqueOffset, uniqueLocalEntryOutGM);
     }
     runningOffset += inclusiveSum;
@@ -2261,6 +2663,7 @@ __aicore__ inline void EngramFetchGradUnique::ScatterAccumulateParallel(uint32_t
     }
     accumCompactIdx_ = -1;
     accumDirty_ = false;
+    accumLoaded_ = false;
     if (chunkElems_ > 0U) {
         ChunkedScatterRange(start, end, preCoreOffset, recvLocalEntryOutGM, uniqueLocalEntryOutGM, gradUniqueOutGM,
                             recvGradGM, sortCompanionGM);
@@ -2283,20 +2686,23 @@ __aicore__ inline void EngramFetchGradUnique::ScatterAccumulateParallel(uint32_t
     }
 
     uint32_t cur = start;
+    int32_t guard = 0;
     while (cur < end) {
-        cur = ProcessScatterBatch(cur, end, runningOffset, runningUniqueOffset, prevEntry, isFirstElement,
-                                  recvLocalEntryOutGM, uniqueLocalEntryOutGM, gradUniqueOutGM, recvGradGM,
-                                  sortCompanionGM);
+        uint32_t next = ProcessScatterBatch(cur, end, runningOffset, runningUniqueOffset, prevEntry, isFirstElement,
+                                            recvLocalEntryOutGM, uniqueLocalEntryOutGM, gradUniqueOutGM, recvGradGM,
+                                            sortCompanionGM);
+        if (next <= cur || ++guard > SCATTER_BATCH_GUARD_LIMIT) {
+            ascendc_assert(false, "scatter no progress: cur=%u end=%u start=%u next=%u guard=%d n=%u", cur, end, start,
+                           next, guard, numRecv);
+            AscendC::Trap(); // release 下断言为空宏，仍须终止，避免 cur = next 死循环
+        }
+        cur = next;
     }
 }
 
 __aicore__ inline void EngramFetchGradUnique::WriteNumUnique(GM_ADDR segCountGM, GM_ADDR numUniqueOutGM)
 {
-    // 仅core0汇总各核segCount并普通回写numUnique(numUniqueOutGM未初始化, 不能原子加)。
-    // 其余核直接返回, 省掉全核的GM加载+标量求和+尾部SyncAll(稳态约2K cyc/核);
-    // 各核segCount早已由CountUniquesParallel后的SyncAll保证可见, numUnique由kernel
-    // 结束顺序(host在kernel完成后读取)保证可见, 无需额外同步。
-    if (aivId_ != 0) {
+    if ((workerOverride_ >= 0 ? workerOverride_ : static_cast<int32_t>(aivId_)) != 0) {
         return;
     }
     AscendC::GlobalTensor<int32_t> segCountGMT;

@@ -55,7 +55,6 @@ __aicore__ inline void EngramFetchTrainSyncFunc()
 constexpr uint32_t ENGRAM_TIMEOUT_US = 60U * 1000U * 1000U;
 constexpr uint32_t ENGRAM_CYCLES_PER_US = 1000U;
 constexpr uint32_t ENGRAM_LOCAL_PIPE_DEPTH = 16U;
-constexpr uint32_t ENGRAM_SEND_CHUNK_ROWS = 128U;
 constexpr int STATUS_FLAGS_TIME_CHECK = 1;
 constexpr int SEND_INDICES_REMOTE_TIME_CHECK = 2;
 constexpr int RECV_INDICES_FROM_PEER_TIME_CHECK = 3;
@@ -160,18 +159,19 @@ private:
                                                GlobalTensor<uint32_t> tokenIdxBatchGM);
     template <bool HasSf>
     __aicore__ inline void LocalReadTableAndSendRemote(uint32_t subIdx, uint32_t dstRank, int32_t sendCount,
-                                                       int64_t rdispl, uint32_t indicesBufCap);
+                                                       int64_t rdispl, uint32_t indicesBufCap, uint32_t dstIdx);
     __aicore__ inline void WaitRemoteCreditSlot(uint32_t dstRank, uint32_t subIdx, uint32_t totalSent,
                                                 uint32_t indicesBufCap, int32_t& remoteReadCnt);
     template <bool HasSf>
     __aicore__ inline void SendRemoteChunk(uint64_t handle, GM_ADDR remoteCounterAddr, GM_ADDR remoteSubIdxBase,
                                            uint32_t dstRank, uint32_t totalSent, uint32_t chunkLen, int64_t cur,
-                                           LocalTensor<int32_t> indicesUb, GlobalTensor<int32_t> recvGM);
+                                           LocalTensor<int32_t> indicesUb, GlobalTensor<int32_t> recvGM,
+                                           uint32_t slotIdx);
     __aicore__ inline GM_ADDR GetTableRowSrc(int32_t globalIdx, uint32_t numEntriesU32);
     __aicore__ inline GM_ADDR GetSfRowSrc(int32_t globalIdx, uint32_t numEntriesU32);
     template <bool HasSf>
-    __aicore__ inline void GatherRowsToStaging(const LocalTensor<int32_t>& indicesUb, int64_t stagingRowBase,
-                                               uint32_t chunkLen);
+    __aicore__ inline void GatherRowsToStaging(const LocalTensor<int32_t>& indicesUb, uint32_t chunkLen,
+                                               uint32_t slotIdx);
     template <bool HasSf>
     __aicore__ inline void GatherSlowRows(const LocalTensor<int32_t>& indicesUb, GM_ADDR stagingBase, uint32_t chunkLen,
                                           uint32_t numEntriesU32, uint64_t hiddenBytesU64);
@@ -264,6 +264,8 @@ private:
     uint64_t tokenSlotSize_{0};
     uint32_t maxIndicesPerSlot_{0};
     uint32_t maxTokensPerSlot_{0};
+    uint32_t stagingRingSlots_{0}; // 本核中转环槽数（workspace 按每槽 ENGRAM_SEND_CHUNK_ROWS 行申请），与 tiling 同源
+    uint32_t sendChunkRows_{ENGRAM_SEND_CHUNK_ROWS};
 
     uint32_t numSendCores_{0};
     uint32_t numRecvCores_{0};
@@ -283,6 +285,8 @@ private:
     GM_ADDR indicesReadyFlagGM_{0};
     GM_ADDR tokenStagingGM_{0};
     int64_t stagingRows_{0};
+    GM_ADDR stagingBase_{0};  // 本核私有中转区基址（aivId × stagingRows_ 行，环内按 slotIdx 索引）
+    int64_t recvCapacity_{0}; // recv_local_entry 容量（tiling totalRecv），实际接收行数不得超过
     GM_ADDR fetchedSfGM_{nullptr};
     __gm__ uint8_t* sfTableGM_{nullptr};
     int64_t numSfPacks_{0};
@@ -315,6 +319,7 @@ private:
     AscendC::Hcomm<COMM_PROTOCOL_UBC_CTP> hcomm_;
     bool creditReadInFlight_{false};
     uint32_t indicesBatchSize_{0};
+    uint32_t sendChunkCap_{0}; // 发送 chunk 行数上限，与 staging 窗口槽粒度同源
     uint32_t compareCntMax_{0};
     uint32_t tileBytes_{TILE_BYTES};
 };
@@ -506,9 +511,23 @@ __aicore__ inline void EngramFetchTrainArch35::InitWorkspaceLayout(const EngramF
     indicesReadyFlagGM_ = workspaceGM_ + wsOffset;
     wsOffset += Ceil(static_cast<uint64_t>(numRanks_) * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
 
-    stagingRows_ = tilingData->totalRecv;
+    stagingRingSlots_ = tilingData->stagingRingSlots;
+    ascendc_assert(stagingRingSlots_ > 0U, "staging ring slots is 0, rankId=%u, aivId=%u", rankId_, aivId_);
+    uint32_t ringRows = stagingRingSlots_ * ENGRAM_SEND_CHUNK_ROWS;
+    if (maxTokensPerSlot_ > ringRows) {
+        maxTokensPerSlot_ = ringRows;
+        CheckEngramFetchSlots(maxIndicesPerSlot_, maxTokensPerSlot_);
+    }
+    uint32_t destPerCore = 1U;
+    if (numRanks_ > numSendCores_) {
+        destPerCore = (numRanks_ + numSendCores_ - 1U) / numSendCores_;
+    }
+    stagingRows_ = static_cast<int64_t>(destPerCore) * static_cast<int64_t>(stagingRingSlots_) *
+                   static_cast<int64_t>(ENGRAM_SEND_CHUNK_ROWS);
+    recvCapacity_ = tilingData->totalRecv;
     tokenStagingGM_ = workspaceGM_ + wsOffset;
-    wsOffset += static_cast<uint64_t>(stagingRows_) * rowStride_;
+    wsOffset += static_cast<uint64_t>(numSendCores_) * static_cast<uint64_t>(stagingRows_) * rowStride_;
+    stagingBase_ = tokenStagingGM_ + static_cast<uint64_t>(aivId_) * static_cast<uint64_t>(stagingRows_) * rowStride_;
 
     // SortLib 排序区（六段 workspace），与 host 侧 SetWorkSpace 逐段一致；
     wsOffset = Ceil(wsOffset, UB_ALIGN) * UB_ALIGN;
@@ -548,10 +567,21 @@ __aicore__ inline void EngramFetchTrainArch35::InitUbBuffers()
     if (indicesBatchSize_ == 0U) {
         indicesBatchSize_ = 1U;
     }
+    sendChunkCap_ = (ENGRAM_SEND_CHUNK_ROWS <= maxBatchSize) ? ENGRAM_SEND_CHUNK_ROWS : maxBatchSize;
+    if (sendChunkCap_ == 0U) {
+        sendChunkCap_ = 1U;
+    }
+    sendChunkRows_ = (sendChunkCap_ >= ENGRAM_SEND_CHUNK_ROWS) ? ENGRAM_SEND_CHUNK_ROWS : sendChunkCap_;
+    uint32_t sendRingRows = stagingRingSlots_ * sendChunkRows_;
+    if (maxTokensPerSlot_ > sendRingRows) {
+        maxTokensPerSlot_ = sendRingRows;
+        CheckEngramFetchSlots(maxIndicesPerSlot_, maxTokensPerSlot_);
+    }
 
-    uint32_t indicesBufSize = Ceil(indicesBatchSize_ * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
+    uint32_t idxBufCap = (indicesBatchSize_ >= sendChunkCap_) ? indicesBatchSize_ : sendChunkCap_;
+    uint32_t indicesBufSize = Ceil(idxBufCap * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(indicesBuf_, indicesBufSize);
-    uint32_t tokenIdxInRankBufSize = Ceil(indicesBatchSize_ * sizeof(uint32_t), UB_ALIGN) * UB_ALIGN;
+    uint32_t tokenIdxInRankBufSize = Ceil(idxBufCap * sizeof(uint32_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(tokenIdxInRankBuf_, tokenIdxInRankBufSize);
 
     InitIndexAndCompareUbBuffers();
@@ -708,7 +738,7 @@ __aicore__ inline void EngramFetchTrainArch35::GatherRecvCounts()
     int64_t rSum = 0;
     for (uint32_t r = 0; r < numRanks_; r++) {
         int32_t recvCount = countAllLocal.GetValue(r * STATE_OFFSET / sizeof(int32_t));
-        CheckEngramCountPrefix(recvCount, rSum + recvCount, stagingRows_);
+        CheckEngramCountPrefix(recvCount, rSum + recvCount, recvCapacity_);
         recvCountsUb.SetValue(r, recvCount);
         rdisplsUb.SetValue(r, rSum);
         rSum += static_cast<int64_t>(recvCount);
@@ -1527,13 +1557,13 @@ __aicore__ inline GM_ADDR EngramFetchTrainArch35::GetSfRowSrc(int32_t globalIdx,
 
 template <bool HasSf>
 __aicore__ inline void EngramFetchTrainArch35::GatherRowsToStaging(const LocalTensor<int32_t>& indicesUb,
-                                                                   int64_t stagingRowBase, uint32_t chunkLen)
+                                                                   uint32_t chunkLen, uint32_t slotIdx)
 {
     uint32_t hiddenBytesU32 = static_cast<uint32_t>(hiddenBytes_);
     uint32_t numEntriesU32 = static_cast<uint32_t>(numEntriesPerRank_);
     uint64_t hiddenBytesU64 = static_cast<uint64_t>(hiddenBytes_);
     uint32_t sfBytesU32 = static_cast<uint32_t>(sfBytes_);
-    GM_ADDR stagingBase = tokenStagingGM_ + stagingRowBase * rowStride_;
+    GM_ADDR stagingBase = stagingBase_ + static_cast<uint64_t>(slotIdx) * sendChunkRows_ * rowStride_;
 
     uint32_t dataTileStride = Ceil(hiddenBytesU32, UB_ALIGN) * UB_ALIGN;
     uint32_t sfTileStride = Ceil(sfBytesU32, UB_ALIGN) * UB_ALIGN;
@@ -1633,7 +1663,7 @@ __aicore__ inline void EngramFetchTrainArch35::StoreGatherTile(LocalTensor<uint8
 template <bool HasSf>
 __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSendRemote(uint32_t subIdx, uint32_t dstRank,
                                                                            int32_t sendCount, int64_t rdispl,
-                                                                           uint32_t indicesBufCap)
+                                                                           uint32_t indicesBufCap, uint32_t dstIdx)
 {
     if (sendCount <= 0) {
         return;
@@ -1660,17 +1690,23 @@ __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSendRemote(uint3
 
         uint32_t remaining = myCount - totalSent;
         uint32_t chunkLen = (remaining > indicesBufCap) ? indicesBufCap : remaining;
-        uint32_t spaceToEnd = maxTokensPerSlot_ - (totalSent % maxTokensPerSlot_);
+        uint32_t winPos = totalSent % maxTokensPerSlot_;
+        uint32_t spaceToEnd = maxTokensPerSlot_ - winPos;
         if (chunkLen > spaceToEnd) {
             chunkLen = spaceToEnd;
         }
-        if (chunkLen > ENGRAM_SEND_CHUNK_ROWS) {
-            chunkLen = ENGRAM_SEND_CHUNK_ROWS;
+        if (chunkLen > sendChunkRows_) {
+            chunkLen = sendChunkRows_;
+        }
+        uint32_t slotTail = sendChunkRows_ - (winPos % sendChunkRows_);
+        if (chunkLen > slotTail) {
+            chunkLen = slotTail;
         }
         ascendc_assert(chunkLen != 0U, "LocalReadTableAndSend chunkLen is 0");
         int64_t cur = static_cast<int64_t>(rdispl + myStart + totalSent);
+        uint32_t slotIdx = dstIdx * stagingRingSlots_ + winPos / sendChunkRows_;
         SendRemoteChunk<HasSf>(handle, remoteCounterAddr, remoteSubIdxBase, dstRank, totalSent, chunkLen, cur,
-                               indicesUb, recvGM);
+                               indicesUb, recvGM, slotIdx);
         totalSent += chunkLen;
     }
     RetireCreditCounter();
@@ -1699,16 +1735,16 @@ __aicore__ inline void EngramFetchTrainArch35::SendRemoteChunk(uint64_t handle, 
                                                                GM_ADDR remoteSubIdxBase, uint32_t dstRank,
                                                                uint32_t totalSent, uint32_t chunkLen, int64_t cur,
                                                                LocalTensor<int32_t> indicesUb,
-                                                               GlobalTensor<int32_t> recvGM)
+                                                               GlobalTensor<int32_t> recvGM, uint32_t slotIdx)
 {
     DataCopyExtParams idxParams{1U, chunkLen * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> idxPad{false, 0, 0, 0};
     DataCopyPad(indicesUb, recvGM[static_cast<uint32_t>(cur)], idxParams, idxPad);
     EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
 
-    GatherRowsToStaging<HasSf>(indicesUb, cur, chunkLen);
+    GatherRowsToStaging<HasSf>(indicesUb, chunkLen, slotIdx);
 
-    GM_ADDR stagingSrc = tokenStagingGM_ + static_cast<uint64_t>(cur) * rowStride_;
+    GM_ADDR stagingSrc = stagingBase_ + static_cast<uint64_t>(slotIdx) * sendChunkRows_ * rowStride_;
     GM_ADDR rowDst = remoteSubIdxBase + static_cast<uint64_t>(totalSent % maxTokensPerSlot_) * rowStride_;
     uint64_t sendBytes = static_cast<uint64_t>(chunkLen) * rowStride_;
     int32_t ret = hcomm_.WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, URMA_NO_CQE_FENCE_CFG>(
@@ -1733,15 +1769,18 @@ __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSend()
     if (subIdx >= groupSize_) {
         return;
     }
-    uint32_t indicesBufCap = indicesBatchSize_;
+    uint32_t indicesBufCap = sendChunkCap_;
+    uint32_t dstIdx = 0U;
     for (uint32_t dstRank = aivId_ % numRanks_; dstRank < numRanks_; dstRank += numSendCores_) {
         int32_t sendCount = recvCountsUb.GetValue(dstRank);
         int64_t rdispl = rdisplsUb.GetValue(dstRank);
         if (dstRank == rankId_) {
-            LocalReadTableAndSendLocal<HasSf>(subIdx, sendCount, indicesBufCap);
+            // 本地路径不经过中转环，chunk 仍按 indicesBatchSize_（UB 索引区容量），不受远端 chunk 粒度约束。
+            LocalReadTableAndSendLocal<HasSf>(subIdx, sendCount, indicesBatchSize_);
         } else {
-            LocalReadTableAndSendRemote<HasSf>(subIdx, dstRank, sendCount, rdispl, indicesBufCap);
+            LocalReadTableAndSendRemote<HasSf>(subIdx, dstRank, sendCount, rdispl, indicesBufCap, dstIdx);
         }
+        dstIdx++;
     }
 }
 

@@ -293,6 +293,17 @@ ge::graphStatus EngramFetchTiling::SetTrainingTilingData(const gert::TilingConte
                     .c_str()),
             return ge::GRAPH_FAILED);
     }
+    const auto stagingLayout =
+        Mc2Kernel::EngramWindow::FetchLayout(tilingData.commBufferSize, tilingData.rankSize, maxGroups, rowBytes);
+    int64_t rowsPerSlotCap = tilingData.numMaxTokensPerRank;
+    if (rowsPerSlotCap <= 0 || rowsPerSlotCap > static_cast<int64_t>(stagingLayout.rowsPerSlot)) {
+        rowsPerSlotCap = static_cast<int64_t>(stagingLayout.rowsPerSlot);
+    }
+    tilingData.stagingRingSlots =
+        static_cast<uint32_t>((rowsPerSlotCap + ENGRAM_SEND_CHUNK_ROWS - 1) / ENGRAM_SEND_CHUNK_ROWS);
+    if (tilingData.stagingRingSlots == 0U) {
+        tilingData.stagingRingSlots = 1U;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -413,17 +424,33 @@ ge::graphStatus EngramFetchTiling::CalcTrainingStagingWorkSpace(const gert::Tili
         return ge::GRAPH_FAILED);
     int64_t sfBytes = static_cast<int64_t>(tilingData.numSfPacks) * static_cast<int64_t>(tilingData.sfElemSize);
     int64_t rowStride = tilingData.hiddenBytes + sfBytes;
-    OP_TILING_CHECK(tilingData.totalRecv < 0 || rowStride <= 0 || tilingData.totalRecv > INT64_MAX / rowStride,
-                    REPORT_PREDEFINED_ERR_MSG(
-                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                        (std::vector<const char*>{
-                            nodeName, CreateErrorMsg("token staging size overflow: totalRecv=%ld, rowStride=%ld",
-                                                     tilingData.totalRecv, rowStride)
-                                          .data()})),
-                    return ge::GRAPH_FAILED);
-    int64_t wsTokenStaging = tilingData.totalRecv * rowStride;
-    OP_LOGD(nodeName, "token staging bytes = %ld, totalRecv=%ld, rowStride=%ld", wsTokenStaging, tilingData.totalRecv,
-            rowStride);
+    int64_t sendCores = static_cast<int64_t>(Mc2Kernel::EngramWindow::FetchSendCores(tilingData.aivNum));
+    if (sendCores >= numRanks) {
+        sendCores = (sendCores / numRanks) * numRanks;
+    }
+    int64_t destPerCore = 1;
+    if (numRanks > sendCores) {
+        destPerCore = (numRanks + sendCores - 1) / sendCores;
+    }
+    int64_t ringSlots = static_cast<int64_t>(tilingData.stagingRingSlots);
+    OP_TILING_CHECK(
+        tilingData.totalRecv < 0 || rowStride <= 0 || ringSlots <= 0 ||
+            sendCores >
+                INT64_MAX / (destPerCore * ringSlots * static_cast<int64_t>(ENGRAM_SEND_CHUNK_ROWS) * rowStride),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("token staging size overflow: sendCores=%ld, destPerCore=%ld, ringSlots=%ld, "
+                                         "chunkRows=%u, rowStride=%ld",
+                                         sendCores, destPerCore, ringSlots, ENGRAM_SEND_CHUNK_ROWS, rowStride)
+                              .data()})),
+        return ge::GRAPH_FAILED);
+    int64_t wsTokenStaging =
+        sendCores * destPerCore * ringSlots * static_cast<int64_t>(ENGRAM_SEND_CHUNK_ROWS) * rowStride;
+    OP_LOGD(nodeName,
+            "token staging bytes = %ld, sendCores=%ld, destPerCore=%ld, ringSlots=%ld, chunkRows=%u, totalRecv=%ld, "
+            "rowStride=%ld",
+            wsTokenStaging, sendCores, destPerCore, ringSlots, ENGRAM_SEND_CHUNK_ROWS, tilingData.totalRecv, rowStride);
 
     wsBeforeSort = wsSdispls + wsRdispls + wsSortedIndices + wsCounterScratch + wsPartialCounts + wsIndicesReadyFlag +
                    wsTokenStaging;
