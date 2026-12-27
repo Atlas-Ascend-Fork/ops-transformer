@@ -186,7 +186,7 @@ TND排布说明：
 - 关于数据shape的约束：
     - B：BSND/BNSD排布下支持0 < B < 65536；TND排布下B由cu_seqlens_q（或cu_seqlens_kv）长度减1推导，要求B ≥ 1且B ≤ T1、B ≤ T2。
     - S1、S2：泛化支持，支持S1、S2不等长；TND排布下各batch序列长度可不等长（由cu_seqlens逐batch划分）。
-    - N1：支持1~128。BSND/BNSD排布下需满足GQA约束（N1 = N2 × G，num_heads_q必须能被num_heads_k整除）；TND排布下不支持GQA，要求N1 = N2。
+    - N1：支持1~128。BSND、BNSD和TND排布均要求N1 = N2。
     - N2：支持1~128。
     - D：量化场景下固定为128。
 - 量化场景下，q、k、v、dout、attn_out的维度必须一致，k和v的shape必须一致。

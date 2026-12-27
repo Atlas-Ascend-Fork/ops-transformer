@@ -39,38 +39,12 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> quant_flash_attn_grad
     int64_t win_left, int64_t win_right, int64_t max_seqlen_q, int64_t max_seqlen_kv, std::string layout_q,
     std::string layout_k)
 {
-    int64_t tSize = 0, nSize = 0, dSize = 0, sSize = 0, bSize = 0, skSize = 0;
-    at::SmallVector<int64_t, 4> dqSize;
-    at::SmallVector<int64_t, 4> dkSize;
-    if (layout_q == "TND") {
-        tSize = query.size(0);
-        nSize = query.size(1);
-        dSize = query.size(2);
-        dqSize = {tSize, nSize, dSize};
-        dkSize = {key.size(0), key.size(1), key.size(2)};
-    } else if (layout_q == "BSND") {
-        bSize = query.size(0);
-        sSize = query.size(1);
-        skSize = key.size(1);
-        nSize = query.size(2);
-        dSize = query.size(3);
-        dqSize = {bSize, sSize, nSize, dSize};
-        dkSize = {bSize, skSize, nSize, dSize};
-    } else {
-        bSize = query.size(0);
-        nSize = query.size(1);
-        sSize = query.size(2);
-        skSize = key.size(2);
-        dSize = query.size(3);
-        dqSize = {bSize, nSize, sSize, dSize};
-        dkSize = {bSize, nSize, skSize, dSize};
-    }
-    at::SmallVector<int64_t, 1> dsinkSize = {nSize};
-
-    at::Tensor dq = at::empty(dqSize, query.options().dtype(at::kBFloat16));
-    at::Tensor dk = at::empty(dkSize, query.options().dtype(at::kBFloat16));
-    at::Tensor dv = at::empty(dkSize, query.options().dtype(at::kBFloat16));
-    at::Tensor dsink = at::empty(dsinkSize, query.options().dtype(at::kFloat));
+    const int64_t numQueryHeads = query.size(layout_q == "BSND" ? DIM_2 : DIM_1);
+    const auto gradOptions = query.options().dtype(at::kBFloat16);
+    at::Tensor dq = at::empty(query.sizes(), gradOptions);
+    at::Tensor dk = at::empty(key.sizes(), gradOptions);
+    at::Tensor dv = at::empty(value.sizes(), gradOptions);
+    at::Tensor dsink = at::empty({numQueryHeads}, query.options().dtype(at::kFloat));
     TORCH_CHECK(quant_mode == 0, "quant mode must be 0 now is: ", quant_mode);
     TensorWrapper q_wrapper = make_wrapper(query, ACL_HIFLOAT8);
     TensorWrapper k_wrapper = make_wrapper(key, ACL_HIFLOAT8);

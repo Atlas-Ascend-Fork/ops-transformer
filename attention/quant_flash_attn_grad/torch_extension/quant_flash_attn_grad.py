@@ -56,12 +56,8 @@ class QuantFlashAttnGradOpBuilder(OpBuilder):
     def schema(self) -> str:
         """PyTorch operator signature.
 
-        Note: 17 inputs (11 required + 6 optional) + 9 attrs + 4 outputs (dq, dk, dv, dsink).
-        Output dtype is always BF16 per excel1 spec.
-        Attr order MUST match C++ quant_flash_attn_grad.cpp signature:
-            quant_mode, softmax_scale, mask_mode, win_left, win_right,
-            max_seqlen_q, max_seqlen_kv, layout_q, layout_k
-        (C++ param named max_mode at position 3 is treated as mask_mode here; will be fixed in C++ side.)
+        dq, dk and dv match q, k and v respectively and use BF16.
+        dsink has one FP32 element per query head.
         """
 
         return (
@@ -80,15 +76,7 @@ class QuantFlashAttnGradOpBuilder(OpBuilder):
         )
 
     def register_meta(self):
-        """
-        Registers the Meta implementation (Shape/Dtype inference).
-        Essential for Autograd and FakeTensor support.
-
-        Output shapes per excel1 (user decision: dk/dv same as dq, not mathematically strict):
-          dq/dk/dv: same shape as q (layout-dependent)
-          dsink: (nheads_q,)
-        All outputs are BF16.
-        """
+        """Register the output shapes and dtypes for FakeTensor and Meta."""
 
         @impl(get_as_library(), self.name, "Meta")
         def quant_flash_attn_grad_meta(
@@ -121,48 +109,16 @@ class QuantFlashAttnGradOpBuilder(OpBuilder):
             layout_q: Optional[str] = "BSND",
             layout_kv: Optional[str] = "BSND",
         ):
-            if layout_q == "TND":
-                t_q, n_q, d = q.size(0), q.size(1), q.size(2)
-                dq_size = (t_q, n_q, d)
-                dk_size = tuple(k.shape)
-                dv_size = tuple(v.shape)
-            elif layout_q == "BSND":
-                b, s_q, s_k, n_q, d = (
-                    q.size(0),
-                    q.size(1),
-                    k.size(2),
-                    q.size(2),
-                    q.size(3),
-                )
-                dq_size = (b, s_q, n_q, d)
-                dk_size = (b, s_k, n_q, d)
-                dv_size = (b, s_k, n_q, d)
-            elif layout_q == "BNSD":
-                b, n_q, s_q, s_k, d = (
-                    q.size(0),
-                    q.size(1),
-                    q.size(2),
-                    k.size(2),
-                    q.size(3),
-                )
-                dq_size = (b, n_q, s_q, d)
-                dk_size = (b, s_k, s_q, d)
-                dv_size = (b, s_k, s_q, d)
-            else:
-                torch._check(
-                    False,
-                    lambda: "Unsupported layout_q: "
-                    + str(layout_q)
-                    + ", supported: BSND / BNSD / TND",
-                )
-
-            dsink_size = (n_q,)
-
+            torch._check(
+                layout_q in ("BSND", "BNSD", "TND"),
+                lambda: f"Unsupported layout_q: {layout_q}, supported: BSND / BNSD / TND",
+            )
+            n_q = q.size(2 if layout_q == "BSND" else 1)
             return (
-                torch.empty(dq_size, dtype=torch.bfloat16, device="meta"),
-                torch.empty(dk_size, dtype=torch.bfloat16, device="meta"),
-                torch.empty(dv_size, dtype=torch.bfloat16, device="meta"),
-                torch.empty(dsink_size, dtype=torch.bfloat16, device="meta"),
+                torch.empty(q.shape, dtype=torch.bfloat16, device="meta"),
+                torch.empty(k.shape, dtype=torch.bfloat16, device="meta"),
+                torch.empty(v.shape, dtype=torch.bfloat16, device="meta"),
+                torch.empty((n_q,), dtype=torch.float32, device="meta"),
             )
 
 
@@ -209,7 +165,7 @@ def quant_flash_attn_grad(
     QuantFlashAttnGrad反向梯度算子:
         输入: q/k/v/dout (UINT8, 量化), attn_out (BF16), 6个 descale/scale (FP32),
               softmax_lse (FP32), cu_seqlens/seqused/sinks/attn_mask/metadata (可选)
-        输出: dq/dk/dv/dsink (BF16)
+        输出: dq/dk/dv (BF16), dsink (FP32)
     """
     quant_mode = quant_mode.value if isinstance(quant_mode, IntEnum) else quant_mode
     mask_mode = mask_mode.value if isinstance(mask_mode, IntEnum) else mask_mode

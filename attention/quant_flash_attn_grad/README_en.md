@@ -188,7 +188,7 @@ The overall computation flow of the operator corresponds to the four stages abov
 - Data shape constraints:
     - B: Under the BSND/BNSD layouts, 0 < B < 65536 is supported; under the TND layout, B is derived as the length of cu_seqlens_q (or cu_seqlens_kv) minus 1, requiring B ≥ 1, B ≤ T1, and B ≤ T2.
     - S1 and S2: generally supported, and S1 and S2 may differ in length; under the TND layout, the sequence lengths of batches may differ (divided per batch by cu_seqlens).
-    - N1: 1 to 128 is supported. Under the BSND/BNSD layouts, the GQA constraint must be satisfied (N1 = N2 × G, and num_heads_q must be divisible by num_heads_k); the TND layout does not support GQA and requires N1 = N2.
+    - N1: The supported range is 1 to 128. BSND, BNSD and TND all require N1 = N2.
     - N2: 1 to 128 is supported.
     - D: fixed to 128 in quantization scenarios.
 - In quantization scenarios, the dimensions of q, k, v, dout, and attn_out must be consistent, and the shapes of k and v must be consistent.

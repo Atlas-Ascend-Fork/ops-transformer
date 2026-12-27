@@ -528,7 +528,7 @@ cann_ops_transformer.quant_flash_attn_grad(
                     <li>65536 > B > 0</li>
                     <li>Q_S ≥ 0;KV_S ≥ 0</li>
                     <li>D仅支持128</li>
-                    <li>Q_N % KV_N == 0且Q_N / KV_N > 0（GQA约束）</li>
+                    <li>Q_N == KV_N（Q和KV的头数必须相同）</li>
                     <li>Q_N ≤ 128; KV_N ≤ 128</li>
                 </ul>
                 TND轴校验：

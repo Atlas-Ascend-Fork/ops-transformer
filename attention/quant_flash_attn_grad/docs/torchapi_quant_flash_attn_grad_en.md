@@ -526,7 +526,7 @@ Common fields in the documentation constraints are defined as follows:
                     <li>65536 > B > 0.</li>
                     <li>Q_S ≥ 0; KV_S ≥ 0.</li>
                     <li>D supports only 128.</li>
-                    <li>Q_N % KV_N == 0 and Q_N / KV_N > 0 (GQA constraint).</li>
+                    <li>Q_N == KV_N (the query and KV head counts must match).</li>
                     <li>Q_N ≤ 128; KV_N ≤ 128.</li>
                 </ul>
                 TND axis checks:
