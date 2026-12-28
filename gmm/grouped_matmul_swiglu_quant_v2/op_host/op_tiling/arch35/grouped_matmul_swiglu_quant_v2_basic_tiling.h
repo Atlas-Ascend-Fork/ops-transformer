@@ -28,8 +28,6 @@
 
 namespace optiling {
 using namespace Ops::Transformer::OpTiling;
-// UINT declaration [0, 1, 2, 3], args (transB, transA, kernelType) = (1, 0, 3).
-constexpr uint64_t GMMSQ_V3_A8W4_TILING_KEY = 49;
 class GroupedMatmulSwigluQuantV2Tiling950 : public GroupedQmmTiling {
 public:
     explicit GroupedMatmulSwigluQuantV2Tiling950(gert::TilingContext* context, bool activation = false)
@@ -87,6 +85,7 @@ private:
     bool AnalyzeV3Attrs();
     bool AnalyzeV3Dtype();
     bool AnalyzeV3Inputs();
+    bool SetV3MatrixDimensions(const gert::Shape& xShape, const gert::Shape& weightShape);
     bool IsV3A8W4() const
     {
         return IsSplitSwigluMode() && !activation_ && inputParams_.aDtype == ge::DT_FLOAT8_E4M3FN &&

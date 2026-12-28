@@ -29,7 +29,6 @@
 #define GMM_SWIGLU_HIF4_QUANT_KERNEL_TYPE 2
 #define GMM_SWIGLU_QUANT_V3_A8W4_KERNEL_TYPE 3
 #define GMM_SWIGLU_QUANT_V3_A8W4_NPU_ARCH 3510
-#define GMM_SWIGLU_QUANT_V3_A8W4_TILING_KEY_MATCH "TILING_KEY_VAR == 49"
 
 // UINT encodes list indices. Match the general declaration, including reserved value 2.
 

@@ -16,6 +16,10 @@
 #ifndef OP_KERNEL_GROUPED_MATMUL_DEQUANT_SWIGLU_QUANT_V2_UTILS_H
 #define OP_KERNEL_GROUPED_MATMUL_DEQUANT_SWIGLU_QUANT_V2_UTILS_H
 
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#include "adv_api/utils/init_global_memory.h"
+#endif
+
 // A8W4 MSD场景
 #if defined(ORIG_DTYPE_X) && defined(DT_INT8) && ORIG_DTYPE_X == DT_INT8 && defined(ORIG_DTYPE_WEIGHT) && \
     defined(DT_INT4) && ORIG_DTYPE_WEIGHT == DT_INT4
@@ -60,11 +64,12 @@ constexpr int64_t SIZE_OF_HALF_2 = 2;
 constexpr uint8_t NUM_8 = 8;
 constexpr float QUANT_SCALE_INT8 = 127.0f;
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-// Dedicated UB layout and sync constants for Ascend 950 (dav3510) tail y_scale zeroing.
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201)
+// Dedicated UB layout and sync constants for Ascend 950 / DAV9201 tail y_scale zeroing.
 // The static-UB TensorAPI path does not construct TPipe; place the zero buffer after the
 // epilogue Fixpipe input region ([0, 2 * 64 * 256 * sizeof(float)) = 128 KiB) within the
-// 248 KiB A5 UB capacity, and use a dedicated V->MTE3 event ID disjoint from epilogue 0/1.
+// 248 KiB A5 UB capacity (also valid on DAV9201), and use a dedicated V->MTE3 event ID
+// disjoint from epilogue 0/1.
 constexpr uint32_t A5_UB_CAPACITY_BYTES = 248U * 1024U;
 constexpr uint32_t A5_EPILOGUE_FIXPIPE_HALVES = 2U;
 constexpr uint32_t A5_EPILOGUE_MAX_SINGLE_MN = 64U * 256U;
@@ -80,17 +85,20 @@ static_assert(CLEAR_TAIL_SCALE_UB_OFFSET + CLEAR_TAIL_SCALE_UB_BYTES <= A5_UB_CA
               "ClearUnprocessedMxScaleRows UB buffer exceeds Ascend 950 UB capacity");
 
 // V3 permits group_list to cover fewer than M rows. Those rows have no
-// epilogue invocation, so zero their E8M0 scale codes after the main compute
+// epilogue invocation, so zero their scale codes after the main compute
 // kernel finishes and drains MTE3, avoiding any UB0 race with AIC's first-tile
-// Fixpipe write.
+// Fixpipe write and avoiding any TPipe dependency on static-UB TensorAPI paths.
+// scaleUnitBytes: 2 for MX E8M0 pairs (two 1B scales per 64 elements), 4 for HIFLOAT4_SCALE (one int32 per 64
+// elements).
 __aicore__ inline void ClearUnprocessedMxScaleRows(GM_ADDR groupList, GM_ADDR yScale, int64_t m, int64_t outputN,
-                                                   uint32_t groupNum, uint8_t groupListType, uint32_t swigluMode)
+                                                   uint32_t groupNum, uint8_t groupListType, uint32_t swigluMode,
+                                                   uint64_t scaleUnitBytes = 2UL)
 {
     if ASCEND_IS_AIC {
         return;
     }
     constexpr uint32_t splitClampSwigluMode = 2;
-    if (swigluMode != splitClampSwigluMode || groupNum == 0 || m <= 0 || outputN <= 0) {
+    if (swigluMode != splitClampSwigluMode || groupNum == 0 || m <= 0 || outputN <= 0 || scaleUnitBytes == 0UL) {
         return;
     }
     GlobalTensor<int64_t> groups;
@@ -119,7 +127,7 @@ __aicore__ inline void ClearUnprocessedMxScaleRows(GM_ADDR groupList, GM_ADDR yS
     if (blockNum <= 0 || subBlockNum <= 0 || aivIdxSigned < 0) {
         return;
     }
-    // On Ascend 950 MIX mode, GetBlockIdx() on AIV already returns
+    // On Ascend 950 / DAV9201 MIX mode, GetBlockIdx() on AIV already returns
     // get_block_idx() * get_subblockdim() + get_subblockid() in [0, totalAiv).
     const uint64_t totalAiv = static_cast<uint64_t>(blockNum) * static_cast<uint64_t>(subBlockNum);
     const uint64_t aivIdx = static_cast<uint64_t>(aivIdxSigned);
@@ -136,10 +144,9 @@ __aicore__ inline void ClearUnprocessedMxScaleRows(GM_ADDR groupList, GM_ADDR yS
     }
     const uint64_t startTailRow = aivIdx * baseRowsPerAiv + (aivIdx < remRows ? aivIdx : remRows);
 
-    // Each public row contains ceil(outputN / 64) pairs of one-byte E8M0 codes.
+    // Each public row contains ceil(outputN / 64) scale units (2B for MX E8M0 pairs, 4B for HIFLOAT4_SCALE).
     constexpr uint64_t mxGroupSize = 64UL;
-    constexpr uint64_t scalePairBytes = 2UL;
-    const uint64_t rowBytes = ((static_cast<uint64_t>(outputN) + mxGroupSize - 1UL) / mxGroupSize) * scalePairBytes;
+    const uint64_t rowBytes = ((static_cast<uint64_t>(outputN) + mxGroupSize - 1UL) / mxGroupSize) * scaleUnitBytes;
     const uint64_t startByteOffset = (static_cast<uint64_t>(processedRows) + startTailRow) * rowBytes;
     const uint64_t totalBytes = myRows * rowBytes;
 

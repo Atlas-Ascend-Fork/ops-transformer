@@ -17,6 +17,7 @@
 #define GROUPED_MATMUL_SWIGLU_QUANT_V2_HIF4QUANT_H
 
 #include "grouped_matmul_swiglu_quant_v2_tiling_data.h"
+#include "../grouped_matmul_swiglu_quant_v2_utils_kernel.h"
 #include "cgmct/kernel/kernel_gmm_swiglu_hif4quant.h"
 #include "cgmct/block/block_mmad_mx.h"
 #include "cgmct/block/block_scheduler_gmm_aswt_with_tail_split.h"
@@ -31,6 +32,7 @@ __aicore__ inline void GmmSwigluHiF4(GM_ADDR x, GM_ADDR weight, GM_ADDR weightSc
 
     GET_TILING_DATA_MEMBER(GMMSwigluQuantBasicApiTilingDataParams, gmmSwigluQuantParams, gmmSwigluQuantParams_, tiling);
     GET_TILING_DATA_MEMBER(GMMSwigluQuantBasicApiTilingDataParams, basicTilingData, basicTilingData_, tiling);
+    GET_TILING_DATA_MEMBER(GMMSwigluQuantBasicApiTilingDataParams, swigluParams, swigluParams_, tiling);
     // 定义L1和L0的TileShape
     using L1TileShape = AscendC::Shape<_0, _0, _0>;
     using L0TileShape = AscendC::Shape<_0, _0, _0>;
@@ -80,8 +82,20 @@ __aicore__ inline void GmmSwigluHiF4(GM_ADDR x, GM_ADDR weight, GM_ADDR weightSc
                       static_cast<uint32_t>(basicTilingData_.baseN)},
                      // gmm tiling data
                      gmmParams};
-    QGmmKernel op;
-    op(params);
+    params.epilogueParams.swigluMode = swigluParams_.swigluMode;
+    params.epilogueParams.clampLimit = swigluParams_.clampLimit;
+    params.epilogueParams.gluAlpha = swigluParams_.gluAlpha;
+    params.epilogueParams.gluBias = swigluParams_.gluBias;
+    {
+        QGmmKernel op;
+        op(params);
+    }
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+    GroupedMatmulDequantSwigluQuant::ClearUnprocessedMxScaleRows(
+        groupList, yScale, basicTilingData_.m,
+        basicTilingData_.n / GroupedMatmulDequantSwigluQuant::SWIGLU_REDUCE_FACTOR, gmmSwigluQuantParams_.groupNum,
+        gmmSwigluQuantParams_.groupListType, static_cast<uint32_t>(swigluParams_.swigluMode), sizeof(int32_t));
+#endif
 }
 
 #endif

@@ -77,6 +77,52 @@ class TestMxa4w4TtkGolden(unittest.TestCase):
                                 scale.astype(np.float32)[2], expected_scale
                             )
 
+    def test_partial_group_coverage_with_smooth(self):
+        from types import SimpleNamespace
+
+        x = np.ones((4, 64), np.float32)
+        w = np.ones((2, 64, 128), np.float32)
+        xs = np.ones((4, 1, 2), np.float32)
+        ws = np.ones((2, 1, 128, 2), np.float32)
+        smooth = np.array([[0.5] * 64, [2.0] * 64], np.float32)
+        for group_type, groups in ((0, [1, 2]), (1, [1, 1])):
+            with self.subTest(group_type=group_type):
+                y, scale = _REF["compute"](
+                    x,
+                    w,
+                    xs,
+                    ws,
+                    groups,
+                    smooth,
+                    "a8w4",
+                    group_type,
+                    3.0,
+                    0.0,
+                    1.0,
+                    0,
+                )
+                self.assertEqual(y.shape, (4, 64))
+                context = SimpleNamespace(
+                    attributes={"ttk_kind": "a8w4", "ttk_group_list": [1, 1]},
+                    csv_fields={},
+                )
+                actual = y.astype(np.float32)
+                actual[2:] = np.nan
+                actual_scale = scale.astype(np.float32)
+                actual_scale[2:] = np.nan
+                base = type("Base", (), {})
+                spec = _REF["make_dispatch"](base, "e2e")
+                self.assertTrue(
+                    spec.compare(
+                        actual, actual_scale, y, scale, compare_context=context
+                    )["pass"]
+                )
+                actual[0, 0] = np.nan
+                with self.assertRaises(ValueError):
+                    spec.compare(
+                        actual, actual_scale, y, scale, compare_context=context
+                    )
+
     def test_e1m2_cublas_maximum_boundary(self):
         quantize = _REF["_SHARED"]["quantize"]
         for maximum, expected_scale in ((1.75, 1), (1.765625, 2), (3.5, 2)):

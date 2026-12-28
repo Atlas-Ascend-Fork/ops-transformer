@@ -79,6 +79,11 @@ class BlockEpilogueSwigluHif4Quant {
 public:
     __aicore__ inline BlockEpilogueSwigluHif4Quant() {}
 
+    static constexpr int64_t SPLIT_SWIGLU_MODE = 2;
+    static constexpr float DEFAULT_CLAMP_LIMIT = 7.0F;
+    static constexpr float DEFAULT_GLU_ALPHA = 1.702F;
+    static constexpr float DEFAULT_GLU_BIAS = 1.0F;
+
     struct Arguments {
         GM_ADDR yGmAddr{nullptr};
         GM_ADDR yScaleGmAddr{nullptr};
@@ -87,6 +92,10 @@ public:
         GM_ADDR biasGmAddr{nullptr};
         uint32_t baseM;
         uint32_t baseN;
+        int64_t swigluMode{0};
+        float clampLimit{DEFAULT_CLAMP_LIMIT};
+        float gluAlpha{DEFAULT_GLU_ALPHA};
+        float gluBias{DEFAULT_GLU_BIAS};
         Arguments() = default;
     };
 
@@ -116,6 +125,7 @@ private:
     __aicore__ inline void VFDoSwigluForHif4(uint16_t mSize);
     __aicore__ inline void TransHif4ScaleLayout(uint16_t mSize, uint16_t scaleBlockN);
 
+    template <bool ApplyClamp>
     __aicore__ inline void VFDoSwigluAndQuantForHIF4(__ubuf__ int32_t* outputDst, __ubuf__ uint16_t* scaleDst,
                                                      __ubuf__ DataTypeIn* firstSrc, __ubuf__ DataTypeIn* secondSrc,
                                                      uint16_t mSize, uint16_t nSize);
@@ -526,6 +536,7 @@ __aicore__ inline void BlockEpilogueSwigluHif4Quant<QMM_BLOCK_EPILOGUE_DEQUANT_F
 }
 
 QMM_BLOCK_EPILOGUE_SWIGLU_HIF4_QUANT_CLASS_LOCAL_PARAMS
+template <bool ApplyClamp>
 __aicore__ inline void
 BlockEpilogueSwigluHif4Quant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::VFDoSwigluAndQuantForHIF4(
     __ubuf__ int32_t* outputDst, __ubuf__ uint16_t* scaleDst, __ubuf__ DataTypeIn* firstSrc,
@@ -537,6 +548,9 @@ BlockEpilogueSwigluHif4Quant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::VFDo
     uint32_t nSrcUbAligned = CeilAlign(nSize, AscendC::ONE_BLK_SIZE / sizeof(DataTypeIn));
     uint32_t nDstUbAligned = CeilAlign(nSize, AscendC::ONE_BLK_SIZE); // out 1B
     const float swigluIdentity = 1.0;
+    const float clampLimit = params_->clampLimit;
+    const float gluAlpha = params_->gluAlpha;
+    const float gluBias = params_->gluBias;
     __ubuf__ bfloat16_t* gluResAddr = (__ubuf__ bfloat16_t*)gluRes_.GetPhyAddr();
     // swiglu
     __VEC_SCOPE__
@@ -550,14 +564,24 @@ BlockEpilogueSwigluHif4Quant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::VFDo
 
                 uint32_t l0cOutOffset = mIdx * nSrcUbAligned + vfBlockIdx * sizePerRepeat;
                 AscendC::MicroAPI::DataCopy(swishInput, firstSrc + l0cOutOffset);
-                // // swish
-                AscendC::MicroAPI::Muls(verg2, swishInput, -(swigluIdentity), mask);
+                // Mode0 retains the V2 activation; mode2 clamps only the upper Swish bound.
+                if constexpr (ApplyClamp) {
+                    AscendC::MicroAPI::Mins(swishInput, swishInput, clampLimit, mask);
+                    AscendC::MicroAPI::Muls(verg2, swishInput, -gluAlpha, mask);
+                } else {
+                    AscendC::MicroAPI::Muls(verg2, swishInput, -(swigluIdentity), mask);
+                }
                 AscendC::MicroAPI::Exp(verg3, verg2, mask);
                 AscendC::MicroAPI::Adds(verg4, verg3, swigluIdentity, mask);
                 AscendC::MicroAPI::Div<float, &DIV_MODE>(swishOutput, swishInput, verg4, mask);
 
                 // load gate data to regbase
                 AscendC::MicroAPI::DataCopy(gateInput, secondSrc + l0cOutOffset);
+                if constexpr (ApplyClamp) {
+                    AscendC::MicroAPI::Mins(gateInput, gateInput, clampLimit, mask);
+                    AscendC::MicroAPI::Maxs(gateInput, gateInput, -clampLimit, mask);
+                    AscendC::MicroAPI::Adds(gateInput, gateInput, gluBias, mask);
+                }
 
                 // swish * gate
                 AscendC::MicroAPI::Mul(verg6, swishOutput, gateInput, mask);
@@ -611,8 +635,13 @@ __aicore__ inline void BlockEpilogueSwigluHif4Quant<QMM_BLOCK_EPILOGUE_DEQUANT_F
     __ubuf__ uint16_t* quantScaleOutputInUbAddr = (__ubuf__ uint16_t*)quantScaleOutput_.GetPhyAddr();
     __ubuf__ DataTypeIn* l0cOutUbFirstAddr = (__ubuf__ DataTypeIn*)l0cOutUbFirst_.GetPhyAddr();
     __ubuf__ DataTypeIn* l0cOutUbSecondAddr = (__ubuf__ DataTypeIn*)l0cOutUbSecond_.GetPhyAddr();
-    VFDoSwigluAndQuantForHIF4(quantOutputInUbAddr, quantScaleOutputInUbAddr, l0cOutUbFirstAddr, l0cOutUbSecondAddr,
-                              mSize, singleN_);
+    if (params_->swigluMode == SPLIT_SWIGLU_MODE) {
+        VFDoSwigluAndQuantForHIF4<true>(quantOutputInUbAddr, quantScaleOutputInUbAddr, l0cOutUbFirstAddr,
+                                        l0cOutUbSecondAddr, mSize, singleN_);
+    } else {
+        VFDoSwigluAndQuantForHIF4<false>(quantOutputInUbAddr, quantScaleOutputInUbAddr, l0cOutUbFirstAddr,
+                                         l0cOutUbSecondAddr, mSize, singleN_);
+    }
 }
 
 QMM_BLOCK_EPILOGUE_SWIGLU_HIF4_QUANT_CLASS_LOCAL_PARAMS

@@ -20,17 +20,22 @@ from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 GE_DTYPE_FLOAT = 0
 TORCH_DTYPE_FLOAT = 6
 GE_DTYPE_INT8 = 1
+GE_DTYPE_BF16 = 27
 GE_DTYPE_FLOAT8_E5M2 = 35
 GE_DTYPE_FLOAT8_E4M3FN = 36
 GE_DTYPE_FLOAT8_E8M0 = 37
 GE_DTYPE_FLOAT4_E2M1 = 40
+GE_DTYPE_FLOAT4_E1M2 = 41
+# Matches the common ACL descriptor definitions.
+GE_DTYPE_HIFLOAT4 = 42
+GE_DTYPE_HIFLOAT4_SCALE = 43
 ACL_DTYPE_OFFSET = 256
 MX_GROUP_SIZE = 64
 WEIGHT_SCALE_RANK = 4
 WEIGHT_SCALE_N_AXIS = 2
 X_RANK = 2
-SMOOTH_SCALE_RANK = 2
 SWIGLU_SPLIT_FACTOR = 2
+FP4_PACK_FACTOR = 2
 MX_SCALE_PAIR_SIZE = 2
 CEIL_DIV_ADJUSTMENT = 1
 MX_QUANT_MODE = 2
@@ -41,13 +46,21 @@ FLOAT8_E8M0_DTYPE = getattr(
 
 _TORCH_DTYPE_TO_GE_DTYPE = {
     torch.float32: GE_DTYPE_FLOAT,
+    torch.bfloat16: GE_DTYPE_BF16,
     torch.int8: GE_DTYPE_INT8,
-    torch.float8_e5m2: GE_DTYPE_FLOAT8_E5M2,
-    torch.float8_e4m3fn: GE_DTYPE_FLOAT8_E4M3FN,
     FLOAT8_E8M0_DTYPE: GE_DTYPE_FLOAT8_E8M0,
 }
-if hasattr(torch, "float4_e2m1fn_x2"):
-    _TORCH_DTYPE_TO_GE_DTYPE[torch.float4_e2m1fn_x2] = GE_DTYPE_FLOAT4_E2M1
+for _module in (torch, torch_npu):
+    for _name, _ge in (
+        ("float8_e8m0fnu", GE_DTYPE_FLOAT8_E8M0),
+        ("float8_e5m2", GE_DTYPE_FLOAT8_E5M2),
+        ("float8_e4m3fn", GE_DTYPE_FLOAT8_E4M3FN),
+        ("float4_e2m1fn_x2", GE_DTYPE_FLOAT4_E2M1),
+        ("float4_e1m2fn_x2", GE_DTYPE_FLOAT4_E1M2),
+    ):
+        _attr = getattr(_module, _name, None)
+        if isinstance(_attr, torch.dtype):
+            _TORCH_DTYPE_TO_GE_DTYPE[_attr] = _ge
 
 
 def _normalize_tensor_list(value, name):
@@ -92,11 +105,24 @@ def _normalize_wrapper_dtype(dtype):
     return None if dtype is None else dtype + ACL_DTYPE_OFFSET
 
 
-def _normalize_v3_quant_dtype(dtype):
+def _normalize_v3_quant_dtype(dtype, is_a4w4=False):
     dtype = _normalize_dtype(dtype)
-    if dtype is not None and dtype != GE_DTYPE_FLOAT8_E4M3FN:
-        raise TypeError("swiglu_mode=2 only supports torch.float8_e4m3fn output.")
+    supported = (
+        (GE_DTYPE_FLOAT4_E2M1, GE_DTYPE_FLOAT4_E1M2, GE_DTYPE_FLOAT8_E4M3FN)
+        if is_a4w4
+        else (GE_DTYPE_FLOAT8_E4M3FN,)
+    )
+    if dtype is not None and dtype not in supported:
+        raise TypeError("Unsupported MX output dtype for the input combination.")
     return dtype
+
+
+def _is_fp4(tensor, dtype):
+    return (
+        _normalize_dtype(dtype) in (GE_DTYPE_FLOAT4_E2M1, GE_DTYPE_FLOAT4_E1M2)
+        if dtype is not None
+        else tensor.dtype == getattr(torch, "float4_e2m1fn_x2", None)
+    )
 
 
 def _is_a8w4(x, weight, weight_dtype):
@@ -108,8 +134,10 @@ def _is_a8w4(x, weight, weight_dtype):
 
 
 def _infer_v3_n(weight_scale, x=None, is_a8w4=False):
+    if not is_a8w4 and weight_scale.dim() == WEIGHT_SCALE_RANK - 1:
+        return weight_scale.shape[1]
     if weight_scale.dim() != WEIGHT_SCALE_RANK:
-        raise ValueError("weight_scale[0] must be 4D in the V3 MXFP8 scenario.")
+        raise ValueError("weight_scale[0] must be 4D in the V3 MX scenario.")
     if is_a8w4:
         if x.dim() != X_RANK:
             raise ValueError("MX A8W4 requires 2D x.")
@@ -125,21 +153,75 @@ def _infer_v3_n(weight_scale, x=None, is_a8w4=False):
     return weight_scale.shape[WEIGHT_SCALE_N_AXIS]
 
 
-def _check_a8w4_smooth(smooth_scale, weight_scale, n, x):
-    if smooth_scale is None:
-        return
-    torch._check(
-        smooth_scale.dtype == torch.float32 and smooth_scale.dim() == SMOOTH_SCALE_RANK,
-        lambda: "MX A8W4 smooth_scale must be FP32 (E,N/2).",
+def _hif4_meta(
+    x,
+    weight,
+    weight_scale,
+    x_scale,
+    quant_dtype,
+    x_dtype,
+    weight_dtype,
+    weight_scale_dtype,
+    x_scale_dtype,
+):
+    hx = _normalize_dtype(x_dtype) == GE_DTYPE_HIFLOAT4
+    hw = _normalize_dtype(weight_dtype) == GE_DTYPE_HIFLOAT4
+    if not (hx or hw):
+        return None
+    if not hw:
+        raise ValueError("HIF4 weight_dtype is required when using HIFLOAT4.")
+    w, ws = weight[0], weight_scale[0]
+    if ws.dim() != WEIGHT_SCALE_RANK:
+        raise ValueError("weight_scale[0] must be 4D in the V3 HIF4 scenario.")
+    if w.dtype != torch.uint8 or (hx and x.dtype != torch.uint8):
+        raise TypeError("HIF4 requires packed torch.uint8 storage.")
+    e4 = getattr(torch, "float8_e4m3fn", None)
+    if not hx:
+        if e4 is None:
+            raise RuntimeError("This PyTorch SDK does not provide float8_e4m3fn.")
+        if x.dtype != e4:
+            raise TypeError("Mixed HIF4 requires torch.float8_e4m3fn x.")
+    out = GE_DTYPE_HIFLOAT4 if hx else GE_DTYPE_FLOAT8_E4M3FN
+    if _normalize_dtype(quant_dtype) not in (None, out):
+        raise TypeError("HIF4 output dtype must match the input combination.")
+    if ws.dtype != torch.int32 or _normalize_dtype(weight_scale_dtype) not in (
+        None,
+        GE_DTYPE_HIFLOAT4_SCALE,
+    ):
+        raise TypeError("HIF4 weight_scale requires int32 HIFLOAT4_SCALE storage.")
+    if hx:
+        if x_scale.dtype != torch.int32 or _normalize_dtype(x_scale_dtype) not in (
+            None,
+            GE_DTYPE_HIFLOAT4_SCALE,
+        ):
+            raise TypeError("Dual HIF4 x_scale requires int32 HIFLOAT4_SCALE storage.")
+    elif x_scale.dtype not in (
+        torch.int8,
+        torch.uint8,
+        getattr(torch, "float8_e8m0fnu", None),
+        FLOAT8_E8M0_DTYPE if isinstance(FLOAT8_E8M0_DTYPE, torch.dtype) else None,
+    ) or _normalize_dtype(x_scale_dtype) not in (None, GE_DTYPE_FLOAT8_E8M0):
+        raise TypeError("Mixed HIF4 x_scale requires E8M0 storage.")
+    m, n = x.shape[0], ws.shape[WEIGHT_SCALE_N_AXIS]
+    out_col_divisor = (
+        SWIGLU_SPLIT_FACTOR * FP4_PACK_FACTOR if hx else SWIGLU_SPLIT_FACTOR
     )
-    torch._check(
-        smooth_scale.device == x.device,
-        lambda: "MX A8W4 smooth_scale must be on the same device as x.",
-    )
-    torch._check(
-        (smooth_scale.shape[0] == weight_scale.shape[0])
-        & (smooth_scale.shape[1] == n // SWIGLU_SPLIT_FACTOR),
-        lambda: "MX A8W4 smooth_scale must be FP32 (E,N/2).",
+    if n < 0 or n % out_col_divisor != 0:
+        raise ValueError("The logical N dimension is invalid.")
+    return (
+        torch.empty(
+            (m, n // out_col_divisor), dtype=torch.uint8 if hx else e4, device="meta"
+        ),
+        torch.empty(
+            (
+                m,
+                ((n // SWIGLU_SPLIT_FACTOR) + MX_GROUP_SIZE - CEIL_DIV_ADJUSTMENT)
+                // MX_GROUP_SIZE,
+                1 if hx else MX_SCALE_PAIR_SIZE,
+            ),
+            dtype=torch.int32 if hx else getattr(torch, "float8_e8m0fnu", torch.uint8),
+            device="meta",
+        ),
     )
 
 
@@ -156,11 +238,11 @@ class GroupedMatmulSwigluQuantOpBuilder(OpBuilder):
             "Tensor x, Tensor[] weight, Tensor[] weight_scale, Tensor x_scale, Tensor group_list, "
             "*, Tensor? smooth_scale=None, Tensor[]? weight_assist_matrix=None, Tensor[]? bias=None, "
             f"int? dequant_mode={MX_QUANT_MODE}, int? dequant_dtype={TORCH_DTYPE_FLOAT}, "
-            f"int? quant_mode={MX_QUANT_MODE}, int? quant_dtype={GE_DTYPE_FLOAT8_E4M3FN}, "
+            f"int? quant_mode={MX_QUANT_MODE}, int? quant_dtype=None, "
             "int? group_list_type=0, int[]? tuning_config=None, int? x_dtype=None, int? weight_dtype=None, "
             "int? weight_scale_dtype=None, int? x_scale_dtype=None, int? swiglu_mode=None, "
             "float? clamp_limit=None, float? glu_alpha=None, float? glu_bias=None, "
-            'str round_mode="rint", int scale_alg=0, float dst_type_max=0.0) -> (Tensor, Tensor)'
+            'str round_mode="rint", int scale_alg=0, float dst_type_max=0.0) -> (Tensor, Tensor?)'
         )
 
     def register_meta(self):
@@ -177,7 +259,7 @@ class GroupedMatmulSwigluQuantOpBuilder(OpBuilder):
             dequant_mode=MX_QUANT_MODE,
             dequant_dtype=TORCH_DTYPE_FLOAT,
             quant_mode=MX_QUANT_MODE,
-            quant_dtype=GE_DTYPE_FLOAT8_E4M3FN,
+            quant_dtype=None,
             group_list_type=0,
             tuning_config=None,
             x_dtype=None,
@@ -205,7 +287,32 @@ class GroupedMatmulSwigluQuantOpBuilder(OpBuilder):
                 )
             if x.dim() == 0:
                 raise ValueError("x must have a dimension for output shape inference.")
-            _normalize_v3_quant_dtype(quant_dtype)
+            hif4 = _hif4_meta(
+                x,
+                weight,
+                weight_scale,
+                x_scale,
+                quant_dtype,
+                x_dtype,
+                weight_dtype,
+                weight_scale_dtype,
+                x_scale_dtype,
+            )
+            if hif4 is not None:
+                torch._check(
+                    swiglu_mode == 2,
+                    lambda: "The V3 Torch wrapper only supports swiglu_mode=2.",
+                )
+                return hif4
+            is_a4w4 = _is_fp4(x, x_dtype)
+            output_dtype = _normalize_v3_quant_dtype(quant_dtype, is_a4w4)
+            output_dtype = (
+                output_dtype if output_dtype is not None else GE_DTYPE_FLOAT8_E4M3FN
+            )
+            torch._check(
+                swiglu_mode == 2,
+                lambda: "The V3 Torch wrapper only supports swiglu_mode=2.",
+            )
             is_a8w4 = _is_a8w4(x, weight[0], weight_dtype)
             if is_a8w4:
                 torch._check(
@@ -218,25 +325,18 @@ class GroupedMatmulSwigluQuantOpBuilder(OpBuilder):
                     lambda: "MX A8W4 weight must use native packed FP4 or int8/uint8 packed storage.",
                 )
             n = _infer_v3_n(weight_scale[0], x, is_a8w4)
-            if is_a8w4:
-                torch._check(
-                    weight[0].dim() == WEIGHT_SCALE_RANK - 1
-                    and weight[0].stride(-2) == 1
-                    and weight[0].stride(-1) == weight[0].shape[-2]
-                    and weight_scale[0].stride(1) == MX_SCALE_PAIR_SIZE
-                    and weight_scale[0].stride(2)
-                    == weight_scale[0].shape[1] * MX_SCALE_PAIR_SIZE
-                    and weight_scale[0].stride(-1) == 1,
-                    lambda: "MX A8W4 only supports transposed WeightNZ and weight_scale views.",
-                )
-                _check_a8w4_smooth(smooth_scale, weight_scale[0], n, x)
-            if n <= 0 or n % SWIGLU_SPLIT_FACTOR != 0:
-                raise ValueError("The logical N dimension must be positive and even.")
+            packed_fp4_out = output_dtype in (
+                GE_DTYPE_FLOAT4_E2M1,
+                GE_DTYPE_FLOAT4_E1M2,
+            )
+            out_col_divisor = SWIGLU_SPLIT_FACTOR * (2 if packed_fp4_out else 1)
+            if n < 0 or n % out_col_divisor != 0:
+                raise ValueError("The logical N dimension is invalid.")
             m = x.shape[0]
             return (
                 torch.empty(
-                    (m, n // SWIGLU_SPLIT_FACTOR),
-                    dtype=torch.float8_e4m3fn,
+                    (m, n // out_col_divisor),
+                    dtype=torch.uint8 if packed_fp4_out else torch.float8_e4m3fn,
                     device="meta",
                 ),
                 torch.empty(
@@ -273,7 +373,7 @@ def _grouped_matmul_swiglu_quant(
     dequant_mode=MX_QUANT_MODE,
     dequant_dtype=TORCH_DTYPE_FLOAT,
     quant_mode=MX_QUANT_MODE,
-    quant_dtype=GE_DTYPE_FLOAT8_E4M3FN,
+    quant_dtype=None,
     group_list_type=0,
     tuning_config=None,
     x_dtype=None,
@@ -331,13 +431,13 @@ def grouped_matmul_swiglu_quant(
     dequant_mode: Optional[int] = MX_QUANT_MODE,
     dequant_dtype: Optional[Union[int, torch.dtype]] = TORCH_DTYPE_FLOAT,
     quant_mode: Optional[int] = MX_QUANT_MODE,
-    quant_dtype: Optional[Union[int, torch.dtype]] = torch.float8_e4m3fn,
+    quant_dtype: Optional[Union[int, torch.dtype]] = None,
     group_list_type: Optional[int] = 0,
     tuning_config: Optional[List[int]] = None,
     x_dtype: Optional[Union[int, torch.dtype]] = None,
     weight_dtype: Optional[Union[int, torch.dtype]] = None,
-    weight_scale_dtype: Optional[Union[int, torch.dtype]] = FLOAT8_E8M0_DTYPE,
-    x_scale_dtype: Optional[Union[int, torch.dtype]] = FLOAT8_E8M0_DTYPE,
+    weight_scale_dtype: Optional[Union[int, torch.dtype]] = None,
+    x_scale_dtype: Optional[Union[int, torch.dtype]] = None,
     swiglu_mode: Optional[int] = None,
     clamp_limit: Optional[float] = None,
     glu_alpha: Optional[float] = None,
@@ -345,11 +445,19 @@ def grouped_matmul_swiglu_quant(
     round_mode: str = "rint",
     scale_alg: int = 0,
     dst_type_max: float = 0.0,
-) -> Tuple[torch.Tensor, torch.Tensor]:
+) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
     """调用 GroupedMatmulSwigluQuantWeightNzV3。
 
-    当前扩展仅支持 ``swiglu_mode=2`` 的 Ascend 950 单 Tensor MXFP8/MX A8W4
-    FRACTAL_NZ weight 场景；未传 ``swiglu_mode`` 的旧 V2 场景仍使用
+    DAV9201 HIF4 uses packed uint8 data and int32 HIF4_SCALE storage, with a
+    single transposed batched weight. Scale words are opaque prepacked payloads;
+    callers supply the backend HIF4 scale layout without numerical conversion.
+    Both HIF4 paths currently require scale_alg=0.
+    Dual HIF4 requires dequant_mode=3 and quant_mode=3 and
+    defaults to packed HIF4 output; mixed E4M3FN/HIF4 uses dequant_mode=2 and quant_mode=2.
+
+    当前扩展仅支持 ``swiglu_mode=2`` 的 Ascend 950/DAV9201 MX A8W8/MX A4W4（单批量或逐 expert
+    TensorList）、MX A8W4 及 DAV9201 A8HIF4/HIF4HIF4（单批量转置）FRACTAL_NZ weight 场景；
+    未传 ``swiglu_mode`` 的旧 V2 场景仍使用
     ``torch_npu.npu_grouped_matmul_swiglu_quant_v2``。
     """
     weight = _normalize_tensor_list(weight, "weight")
@@ -362,6 +470,18 @@ def grouped_matmul_swiglu_quant(
         raise ValueError(
             "cann_ops_transformer.grouped_matmul_swiglu_quant currently requires swiglu_mode=2; "
             "use torch_npu.npu_grouped_matmul_swiglu_quant_v2 for legacy V2 scenarios."
+        )
+    if weight_scale_dtype is None:
+        weight_scale_dtype = (
+            GE_DTYPE_HIFLOAT4_SCALE
+            if _normalize_dtype(weight_dtype) == GE_DTYPE_HIFLOAT4
+            else FLOAT8_E8M0_DTYPE
+        )
+    if x_scale_dtype is None:
+        x_scale_dtype = (
+            GE_DTYPE_HIFLOAT4_SCALE
+            if _normalize_dtype(x_dtype) == GE_DTYPE_HIFLOAT4
+            else FLOAT8_E8M0_DTYPE
         )
     # Normalize Python/dispatcher representations here. The C++ bridge guards
     # descriptor construction/output allocation; ACLNN owns scenario checks.

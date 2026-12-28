@@ -40,6 +40,7 @@ struct GMMSwigluQuantV2TilingDataParams {
 struct GMMSwigluQuantBasicApiTilingDataParams {
     GMMSwigluQuantV2Params gmmSwigluQuantParams;
     GroupedMatmulSwigluQuantV2TensorApi::GMMTensorApiMMTiling basicTilingData;
+    GMMSwigluQuantSwigluParams swigluParams;
 };
 #pragma pack(pop)
 

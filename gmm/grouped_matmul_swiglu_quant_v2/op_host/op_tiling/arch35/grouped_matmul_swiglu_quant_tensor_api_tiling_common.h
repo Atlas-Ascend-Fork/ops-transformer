@@ -28,6 +28,11 @@ constexpr uint64_t NOT_TRANS_B_M_PER_GROUP_LOWER_LIMIT = 512UL;
 constexpr uint64_t NOT_TRANS_B_M_LOWER_LIMIT = 512UL;
 constexpr uint64_t AIC_AIV_CORE_RATIO = 2UL;
 constexpr uint64_t BASE_M = 256UL;
+// The A8W4 prologue shares UB with the epilogue; keep one-AIV tiles within that reservation.
+constexpr uint64_t DAV9201_BASE_M = 64UL;
+// The non-A8W4 epilogue owns a whole tile on DAV9201 (AIC:AIV = 1:1).
+constexpr uint64_t DAV9201_UB_TILE_ELEMENTS = 64UL * 256UL;
+constexpr uint64_t DAV9201_UB_BASE_M = 128UL;
 constexpr uint64_t BASE_N = 128UL;
 constexpr uint64_t SWIGLU_SPLIT = 2UL;
 
@@ -40,12 +45,13 @@ struct CapabilityParams {
     uint64_t aivNum;
     bool transB;
     bool platformMemoryReady;
+    uint64_t coreRatio{AIC_AIV_CORE_RATIO};
 };
 
 inline bool IsShapeAndPlatformCapable(const CapabilityParams& params)
 {
-    if (!params.platformMemoryReady || params.groupNum == 0UL || params.aicNum == 0UL ||
-        params.aivNum != AIC_AIV_CORE_RATIO * params.aicNum) {
+    if (!params.platformMemoryReady || params.groupNum == 0UL || params.aicNum == 0UL || params.coreRatio == 0UL ||
+        params.aivNum != params.coreRatio * params.aicNum) {
         return false;
     }
     const uint64_t averageM = params.m / params.groupNum;

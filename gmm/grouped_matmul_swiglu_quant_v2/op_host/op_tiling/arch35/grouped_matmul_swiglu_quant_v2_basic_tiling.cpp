@@ -29,6 +29,10 @@ using namespace optiling::GmmConstant;
 namespace optiling {
 namespace {
 constexpr int64_t INVALID_MXFP4_WEIGHT_DIM = 1;
+constexpr uint64_t V3_FP4_SHORT_K_MAX = 2048UL;
+constexpr uint64_t V3_FP4_WIDE_N_MIN = 4096UL;
+constexpr uint64_t V3_FP4_WIDE_BASE_M = 128UL;
+constexpr uint64_t V3_FP4_WIDE_BASE_N = 256UL;
 constexpr size_t MIN_X_ORIGIN_SHAPE_DIM = 2;
 constexpr size_t MIN_WEIGHT_ORIGIN_SHAPE_DIM = 2;
 constexpr size_t MX_MULTI_WEIGHT_SCALE_DIM = 3;
@@ -125,7 +129,9 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::GetShapeAttrsInfo()
     const auto* attrs = context_->GetAttrs();
     const auto* compileInfo = context_->GetCompileInfo<GMMSwigluV2CompileInfo>();
     const auto* mode =
-        attrs == nullptr || compileInfo == nullptr || compileInfo->npuArch_ != static_cast<int32_t>(NpuArch::DAV_3510) ?
+        attrs == nullptr || compileInfo == nullptr ||
+                (compileInfo->npuArch_ != static_cast<int32_t>(NpuArch::DAV_3510) &&
+                 compileInfo->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9201)) ?
             nullptr :
             attrs->GetAttrPointer<int64_t>(activation_ ? GroupedMatmulActivationParams::ATTR_INDEX_SWIGLU_MODE :
                                                          GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_SWIGLU_MODE);
@@ -552,14 +558,16 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckDims(const gert::Shape& xShape, c
     const auto* compileInfo = context_->GetCompileInfo<GMMSwigluV2CompileInfo>();
     const bool isV2Mx950 = compileInfo != nullptr && compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_3510) &&
                            !IsSplitSwigluMode() && inputParams_.bQuantMode == optiling::QuantMode::MX_PERGROUP_MODE;
-    OP_CHECK_IF(isV2Mx950 && inputParams_.kSize == 0 && inputParams_.mSize != 0 && inputParams_.nSize != 0,
+    OP_CHECK_IF((isV2Mx950 || IsSplitSwigluMode()) && inputParams_.kSize == 0 && inputParams_.mSize != 0 &&
+                    inputParams_.nSize != 0,
                 OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(inputParams_.opType, "x, weight",
                                                        ShapesToString({ShapeToString(xShape), ShapeToString(wShape)}),
                                                        "K must be positive when M and N are both nonzero"),
                 return false);
     // The 9201/9202 MX path requires N to be 128-aligned for both ND and NZ weights.
-    if (compileInfo != nullptr && (compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9201) ||
-                                   compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202))) {
+    if (!IsSplitSwigluMode() && compileInfo != nullptr &&
+        (compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9201) ||
+         compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202))) {
         OP_CHECK_IF(inputParams_.nSize % GmmConstant::BASIC_BLOCK_SIZE_128 != 0,
                     OP_LOGE(inputParams_.opName, "On 9201/9202, MX N must be a multiple of 128."), return false);
     }
@@ -579,7 +587,8 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckDims(const gert::Shape& xShape, c
                 return false);
     // MXFP4场景下，当输出类型为FP4时，N需要满足为大于等于4的偶数
     if (IsFp4Input() && IsFp4(inputParams_.outDataDtype)) {
-        OP_CHECK_IF((inputParams_.nSize < MXFP4_N_MIN_VALUE && !(isV2Mx950 && inputParams_.nSize == 0)) ||
+        OP_CHECK_IF((inputParams_.nSize < MXFP4_N_MIN_VALUE &&
+                     !((isV2Mx950 || IsSplitSwigluMode()) && inputParams_.nSize == 0)) ||
                         inputParams_.nSize % EVEN_FACTOR != 0,
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                         inputParams_.opType, "weight", ShapeToString(wShape),
@@ -750,10 +759,10 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputs()
                                                         shape->GetStorageShape().GetShapeSize() != 0),
             OP_LOGE(context_->GetNodeName(), "nonempty smooth_scale is not supported for MX A8W8"), return false);
     }
+    OP_CHECK_IF(!CheckCoreNum(), OP_LOGE(inputParams_.opName, "CheckCoreNum failed."), return false);
     if (IsSplitSwigluMode()) {
         return AnalyzeV3Inputs();
     }
-    OP_CHECK_IF(!CheckCoreNum(), OP_LOGE(inputParams_.opName, "CheckCoreNum failed."), return false);
     const auto* compileInfo = context_->GetCompileInfo<GMMSwigluV2CompileInfo>();
     const bool is9201 = compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9201) ||
                         compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202);
@@ -811,12 +820,13 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputs()
 
 bool GroupedMatmulSwigluQuantV2Tiling950::CheckCoreNum() const
 {
-    // V3's Tensor API gate checks 1:2 cores and otherwise keeps the existing CGMCT fallback.
-    if (IsSplitSwigluMode()) {
-        return true;
-    }
     auto compileInfo = context_->GetCompileInfo<GMMSwigluV2CompileInfo>();
     OP_CHECK_IF(compileInfo == nullptr, OP_LOGE(inputParams_.opName, "compileInfo is nullptr."), return false);
+    // Keep 950's existing Tensor API gate/fallback contract. Both native 9201
+    // backends use MIX_AIC_1_1 and require the same core ratio as GMM.
+    if (IsSplitSwigluMode() && compileInfo->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9201)) {
+        return true;
+    }
     auto aicNum = compileInfo->aicNum_;
     auto aivNum = compileInfo->aivNum_;
     OP_CHECK_IF(aicNum == 0, OP_LOGE(inputParams_.opName, "aicNum should be positive integer, actual is %u.", aicNum),
@@ -834,14 +844,16 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckCoreNum() const
 ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::DoOpTiling()
 {
     // These V3 variants require their TensorAPI implementation.
-    if (IsV3A8W4() || (IsSplitSwigluMode() && IsMxFp4WeightNz())) {
+    if (IsV3A8W4() || activation_) {
         OP_CHECK_IF(
             !IsTensorApiCapable(),
             OP_LOGE(context_->GetNodeName(), "A8W4/A4W4 V3 requires the TensorAPI MX shape and platform constraints"),
             return ge::GRAPH_FAILED);
         useTensorApi_ = true;
     } else {
-        useTensorApi_ = IsSplitSwigluMode() && IsTensorApiCapable();
+        const bool tensorApiListSupported = IsMxFp4WeightNz() || !isMxWeightNzMultiTensor_;
+        useTensorApi_ = inputParams_.mSize != 0 && inputParams_.nSize != 0 && IsSplitSwigluMode() &&
+                        tensorApiListSupported && IsTensorApiCapable();
     }
     if (useTensorApi_) {
         GroupedMatmulSwigluQuantTensorApiTiling::FillQuantParams(tensorApiTilingData_.gmmQuantParams, inputParams_);
@@ -899,8 +911,9 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::DoLibApiTiling()
         return ge::GRAPH_SUCCESS;
     }
     const auto* compileInfo = context_->GetCompileInfo<GMMSwigluV2CompileInfo>();
-    if (compileInfo != nullptr && compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_3510) &&
-        !IsSplitSwigluMode() && inputParams_.bQuantMode == optiling::QuantMode::MX_PERGROUP_MODE &&
+    if ((IsSplitSwigluMode() ||
+         (compileInfo != nullptr && compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_3510))) &&
+        inputParams_.bQuantMode == optiling::QuantMode::MX_PERGROUP_MODE &&
         (inputParams_.mSize == 0 || inputParams_.nSize == 0)) {
         // Both MX outputs are empty. Serialize their logical dimensions without tiling a zero-sized block.
         FillLegacyMatmulTiling();
@@ -909,6 +922,24 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::DoLibApiTiling()
     CalBasicBlock();
     if (useTensorApi_) {
         GroupedMatmulSwigluQuantTensorApiTiling::PrepareBasicBlockForL1(basicTiling_);
+        if (npuArch_ == NpuArch::DAV_3510 && !activation_ && IsMxFp4WeightNz() &&
+            inputParams_.kSize <= V3_FP4_SHORT_K_MAX && inputParams_.nSize >= V3_FP4_WIDE_N_MIN) {
+            basicTiling_.baseM = std::min(basicTiling_.baseM, V3_FP4_WIDE_BASE_M);
+            basicTiling_.baseN = V3_FP4_WIDE_BASE_N * GroupedMatmulSwigluQuantTensorApiTiling::SWIGLU_SPLIT;
+            // Keep the FP4 B operand within one L0B half and reserve L0C for both N branches.
+            basicTiling_.baseK = GroupedMatmulSwigluQuantTensorApiTiling::K_ALIGN;
+            basicTiling_.dbL0c = 1;
+        }
+        if (npuArch_ == NpuArch::DAV_9201) {
+            // baseN includes both SwiGLU halves; one AIV holds a single-side tile on DAV9201.
+            const uint64_t singleSideBaseN =
+                std::max(basicTiling_.baseN / GroupedMatmulSwigluQuantTensorApiTiling::SWIGLU_SPLIT, 1UL);
+            const uint64_t ubBoundBaseM =
+                GroupedMatmulSwigluQuantTensorApiTiling::DAV9201_UB_TILE_ELEMENTS / singleSideBaseN;
+            const uint64_t alignedBaseM = ubBoundBaseM / GmmConstant::CUBE_BLOCK * GmmConstant::CUBE_BLOCK;
+            basicTiling_.baseM = std::min(
+                basicTiling_.baseM, std::min(GroupedMatmulSwigluQuantTensorApiTiling::DAV9201_UB_BASE_M, alignedBaseM));
+        }
     } else {
         const auto cappedBaseM = std::min(basicTiling_.baseM, CGMCT_MAX_BASE_M);
         basicTiling_.baseM = GroupedMatmul::CeilAlign(cappedBaseM, GmmConstant::CUBE_BLOCK);
@@ -935,6 +966,43 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::DoLibApiTiling()
         GroupedMatmulSwigluQuantTensorApiTiling::FillMatmulTiling(
             tensorApiTilingData_.mmTilingData, inputParams_, basicTiling_, mxTypePara & SCALE_FACTOR_MASK,
             (mxTypePara >> SCALER_FACTOR_B_BIT) & SCALE_FACTOR_MASK);
+        if (npuArch_ == NpuArch::DAV_9201) {
+            // Concat-N keeps A, doubled-N B, and both scale windows in one L1 half.
+            // Clamp scaleKAL1/scaleKBL1 in O(1) on the host instead of shrinking per-core on device.
+            auto& mmTiling = tensorApiTilingData_.mmTilingData;
+            const uint64_t halfL1Bytes = aicoreParams_.l1Size / DB_SIZE;
+            const uint64_t aL1Bytes =
+                GetSizeWithDataType(static_cast<uint64_t>(mmTiling.baseM) *
+                                        GroupedMatmul::CeilAlign(static_cast<uint64_t>(mmTiling.kAL1), MX_GROUP_SIZE),
+                                    inputParams_.aDtype);
+            const uint64_t concatN =
+                static_cast<uint64_t>(mmTiling.baseN) * GroupedMatmulSwigluQuantTensorApiTiling::SWIGLU_SPLIT;
+            const uint64_t concatBL1Bytes = GetSizeWithDataType(
+                concatN * GroupedMatmul::CeilAlign(static_cast<uint64_t>(mmTiling.kBL1), MX_GROUP_SIZE),
+                inputParams_.bDtype);
+            const uint64_t outerK =
+                std::max(static_cast<uint64_t>(mmTiling.kAL1), static_cast<uint64_t>(mmTiling.kBL1));
+            const uint64_t scaleGroupsPerOuterK = GroupedMatmul::CeilDiv(outerK, MX_GROUP_SIZE);
+            constexpr uint64_t E8M0_PAIR_BYTES = 2UL;
+            const uint64_t scaleBytesPerOuterK =
+                scaleGroupsPerOuterK * (static_cast<uint64_t>(mmTiling.baseM) + concatN) * E8M0_PAIR_BYTES;
+            if (halfL1Bytes > aL1Bytes + concatBL1Bytes && scaleBytesPerOuterK > 0UL) {
+                const uint64_t maxOuterKCount =
+                    std::max((halfL1Bytes - aL1Bytes - concatBL1Bytes) / scaleBytesPerOuterK, 1UL);
+                const uint64_t maxScaleK = maxOuterKCount * outerK;
+                if (static_cast<uint64_t>(mmTiling.scaleKAL1) > maxScaleK) {
+                    mmTiling.scaleKAL1 = static_cast<uint32_t>(maxScaleK);
+                    mmTiling.scaleKBL1 = static_cast<uint32_t>(maxScaleK);
+                }
+            }
+            OP_LOGD(inputParams_.opName,
+                    "TensorAPI matmul tiling: baseM=%lu, baseN=%lu, baseK=%lu, kAL1=%lu, kBL1=%lu, "
+                    "scaleKAL1=%lu, scaleKBL1=%lu, dbL0C=%lu",
+                    static_cast<uint64_t>(mmTiling.baseM), static_cast<uint64_t>(mmTiling.baseN),
+                    static_cast<uint64_t>(mmTiling.baseK), static_cast<uint64_t>(mmTiling.kAL1),
+                    static_cast<uint64_t>(mmTiling.kBL1), static_cast<uint64_t>(mmTiling.scaleKAL1),
+                    static_cast<uint64_t>(mmTiling.scaleKBL1), static_cast<uint64_t>(mmTiling.dbL0C));
+        }
         return ge::GRAPH_SUCCESS;
     }
     FillLegacyMatmulTiling();
@@ -1148,7 +1216,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::PostTiling()
 uint64_t GroupedMatmulSwigluQuantV2Tiling950::GetTilingKey() const
 {
     if (IsV3A8W4()) {
-        return GMMSQ_V3_A8W4_TILING_KEY;
+        return GMMSQ_V3_A8W4_KEY_ID;
     }
     const uint64_t kernelType =
         useTensorApi_ ? GMM_SWIGLU_QUANT_TENSOR_LEVEL_KERNEL_TYPE : GMM_SWIGLU_QUANT_ORIGINAL_KERNEL_TYPE;
@@ -1420,7 +1488,7 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeActivationAttrs()
                     !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_GLU_BIAS, swigluParams_.gluBias) ||
                     !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_TRANSPOSE_WEIGHT, transposeWeight),
                 OP_LOGE(context_->GetNodeName(), "failed to read activation attributes"), return false);
-    // Mode 0 is retained for the legacy WeightNzV3 A4W4 BF16 caller.
+    // Mode 0 is retained for the legacy activation kernel contract.
     // The public activation ACLNN/Torch interfaces only accept mode 2.
     OP_CHECK_IF(dequantMode != static_cast<int64_t>(MXQuantMode) || dequantDtype != 0 || actType == nullptr ||
                     std::string(actType) != "swiglu" || (swigluMode != 0 && swigluMode != V3_SWIGLU_MODE) ||
@@ -1519,7 +1587,8 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Dtype()
     inputParams_.biasDtype = ge::DT_FLOAT;
     inputParams_.hasBias = false;
     inputParams_.isSingleX = true;
-    inputParams_.isSingleW = true;
+    const auto* firstWeight = context_->GetDynamicInputShape(WEIGHT_INDEX, 0);
+    inputParams_.isSingleW = firstWeight == nullptr || firstWeight->GetOriginShape().GetDimNum() != 2;
     inputParams_.isSingleY = true;
     inputParams_.aFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(xDesc->GetFormat().GetStorageFormat()));
     inputParams_.bFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(weightDesc->GetFormat().GetStorageFormat()));
@@ -1553,22 +1622,28 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3ShapeAndScale(const gert::Shape
     const int64_t weightK = inputParams_.transB ? weightShape.GetDim(BATCHED_MATRIX_COLUMN_DIM) :
                                                   weightShape.GetDim(BATCHED_MATRIX_ROW_DIM);
     const int64_t kScale = GroupedMatmul::CeilDiv(k, V3_MX_GROUP_SIZE);
-    OP_CHECK_IF(m <= 0 || k <= 0, OP_LOGE(context_->GetNodeName(), "x must be non-empty"), return false);
+    const bool emptyOutput = m == 0 || n == 0;
+    OP_CHECK_IF(m < 0 || k < 0 || (k == 0 && !emptyOutput),
+                OP_LOGE(context_->GetNodeName(), "M must be non-negative; K must be positive unless M or N is zero"),
+                return false);
     OP_CHECK_IF(e <= 0 || e > V3_MAX_GROUP_NUM,
                 OP_LOGE(context_->GetNodeName(), "group_list length must be in [1, 1024], but got %ld", e),
                 return false);
     OP_CHECK_IF(
-        weightShape.GetDim(0) != e || weightK != k || n <= 0,
-        OP_LOGE(context_->GetNodeName(), "weight view must be (E, K, N) or transposed (E, N, K), with positive N"),
+        weightShape.GetDim(0) != e || weightK != k || n < 0,
+        OP_LOGE(context_->GetNodeName(), "weight view must be (E, K, N) or transposed (E, N, K), with non-negative N"),
         return false);
     const bool isMxfp4A4W4 = IsFp4(inputParams_.aDtype);
     const int64_t nAlignment = (isMxfp4A4W4 || IsV3A8W4()) ? V3_MXFP8_N_ALIGN * V3_SWIGLU_SPLIT : V3_MXFP8_N_ALIGN;
     OP_CHECK_IF(n % nAlignment != 0, OP_LOGE(context_->GetNodeName(), "N must be divisible by %ld", nAlignment),
                 return false);
-    OP_CHECK_IF((isMxfp4A4W4 || IsV3A8W4()) && k % GroupedMatmulSwigluQuantTensorApiTiling::K_ALIGN != 0,
-                OP_LOGE(context_->GetNodeName(), "FLOAT4_E2M1 V3 requires K divisible by %lu",
-                        GroupedMatmulSwigluQuantTensorApiTiling::K_ALIGN),
-                return false);
+    OP_CHECK_IF(
+        (IsV3A8W4() || (activation_ && isMxfp4A4W4)) && k % GroupedMatmulSwigluQuantTensorApiTiling::K_ALIGN != 0,
+        OP_LOGE(context_->GetNodeName(), "FLOAT4_E2M1 V3 requires K divisible by %lu",
+                GroupedMatmulSwigluQuantTensorApiTiling::K_ALIGN),
+        return false);
+    OP_CHECK_IF(isMxfp4A4W4 && !(emptyOutput && k == 0) && (k <= 2 || k % 2 != 0),
+                OP_LOGE(context_->GetNodeName(), "MXFP4 requires even K greater than 2"), return false);
     return CheckV3WeightStorageShape(weightStorageShape, e, k, n) &&
            CheckV3WeightScaleShape(weightScaleShape, e, kScale, n);
 }
@@ -1598,12 +1673,12 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3OutputShape() const
     const auto& weightShape = weightStorage->GetOriginShape();
     const auto& yShape = outputStorage->GetOriginShape();
     const auto& yScaleShape = outputScaleStorage->GetOriginShape();
-    OP_CHECK_IF(xShape.GetDimNum() != V3_X_DIM_NUM || weightShape.GetDimNum() != V3_WEIGHT_VIEW_DIM_NUM ||
+    OP_CHECK_IF(xShape.GetDimNum() != V3_X_DIM_NUM ||
+                    (weightShape.GetDimNum() != 2 && weightShape.GetDimNum() != V3_WEIGHT_VIEW_DIM_NUM) ||
                     yShape.GetDimNum() != V3_OUTPUT_DIM_NUM || yScaleShape.GetDimNum() != V3_OUTPUT_SCALE_DIM_NUM,
                 OP_LOGE(context_->GetNodeName(), "output shape rank is invalid"), return false);
     const int64_t m = xShape.GetDim(0);
-    const int64_t n = inputParams_.transB ? weightShape.GetDim(BATCHED_MATRIX_ROW_DIM) :
-                                            weightShape.GetDim(BATCHED_MATRIX_COLUMN_DIM);
+    const int64_t n = inputParams_.nSize;
     const int64_t outputN = n / V3_SWIGLU_SPLIT;
     const int64_t outputScaleN = GroupedMatmul::CeilDiv(outputN, V3_MX_GROUP_SIZE);
     OP_CHECK_IF(
@@ -1616,6 +1691,22 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3OutputShape() const
     return true;
 }
 
+bool GroupedMatmulSwigluQuantV2Tiling950::SetV3MatrixDimensions(const gert::Shape& xShape,
+                                                                const gert::Shape& weightShape)
+{
+    if (xShape.GetDimNum() < V3_X_DIM_NUM || weightShape.GetDimNum() < V3_X_DIM_NUM ||
+        (xShape.GetShapeSize() != 0 && weightShape.GetShapeSize() != 0)) {
+        return SetMKN(xShape, weightShape);
+    }
+    // The public V3 API handles empty output before kernel submission. Keep its
+    // tiling metadata valid without changing the shared GMM empty-input policy.
+    inputParams_.mSize = xShape.GetDim(0);
+    inputParams_.kSize = xShape.GetDim(1);
+    const size_t rank = weightShape.GetDimNum();
+    inputParams_.nSize = weightShape.GetDim(rank - (inputParams_.transB ? 2 : 1));
+    return inputParams_.mSize == 0 || inputParams_.nSize == 0;
+}
+
 bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Inputs()
 {
     const auto* xStorage = context_->GetInputShape(X_INDEX);
@@ -1625,6 +1716,44 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Inputs()
     OP_CHECK_IF(
         xStorage == nullptr || groupListStorage == nullptr || weightStorage == nullptr || weightScaleStorage == nullptr,
         OP_LOGE(context_->GetNodeName(), "required input shape is nullptr"), return false);
+    const bool multi = weightStorage->GetOriginShape().GetDimNum() == 2;
+    if (multi) {
+        const size_t count = GetDynamicInputCount(context_, WEIGHT_INDEX);
+        const gert::Shape* xScale = nullptr;
+        OP_CHECK_IF(!GetAndCheckXScaleShape(xScale) || !SetGroupNum(GROUPLIST_INDEX),
+                    OP_LOGE(context_->GetNodeName(), "invalid grouped MX metadata"), return false);
+        OP_CHECK_IF(count != inputParams_.groupNum || GetDynamicInputCount(context_, SCALE_INDEX) != count,
+                    OP_LOGE(context_->GetNodeName(), "per-expert weight and weight_scale counts must equal E"),
+                    return false);
+        inputParams_.isSingleW = false;
+        isMxWeightNzMultiTensor_ = true;
+        OP_CHECK_IF(!SetV3MatrixDimensions(xStorage->GetOriginShape(), weightStorage->GetOriginShape()) ||
+                        !CheckDims(xStorage->GetOriginShape(), weightStorage->GetOriginShape()) ||
+                        !CheckMxPerGroupShape(*xScale, weightScaleStorage->GetOriginShape(), count, true),
+                    OP_LOGE(context_->GetNodeName(), "invalid per-expert matrix or scale shape"), return false);
+        const int64_t nAlignment = IsFp4(inputParams_.aDtype) ? V3_MXFP8_N_ALIGN * V3_SWIGLU_SPLIT : V3_MXFP8_N_ALIGN;
+        OP_CHECK_IF(inputParams_.nSize % nAlignment != 0,
+                    OP_LOGE(context_->GetNodeName(), "N must be divisible by %ld", nAlignment), return false);
+        for (size_t i = 0; i < count; ++i) {
+            const auto* wd = context_->GetDynamicInputDesc(WEIGHT_INDEX, i);
+            const auto* sd = context_->GetDynamicInputDesc(SCALE_INDEX, i);
+            const auto* ws = context_->GetDynamicInputShape(WEIGHT_INDEX, i);
+            OP_CHECK_IF(wd == nullptr || sd == nullptr || ws == nullptr || wd->GetDataType() != inputParams_.bDtype ||
+                            sd->GetDataType() != ge::DT_FLOAT8_E8M0 ||
+                            ge::GetPrimaryFormat(wd->GetFormat().GetStorageFormat()) != ge::FORMAT_FRACTAL_NZ ||
+                            ge::GetPrimaryFormat(sd->GetFormat().GetStorageFormat()) != ge::FORMAT_ND,
+                        OP_LOGE(context_->GetNodeName(), "invalid per-expert weight or weight_scale dtype/format"),
+                        return false);
+            gert::Shape batchedStorage;
+            batchedStorage.AppendDim(1);
+            for (size_t axis = 0; axis < ws->GetStorageShape().GetDimNum(); ++axis) {
+                batchedStorage.AppendDim(ws->GetStorageShape().GetDim(axis));
+            }
+            OP_CHECK_IF(!CheckV3WeightStorageShape(batchedStorage, 1, inputParams_.kSize, inputParams_.nSize),
+                        OP_LOGE(context_->GetNodeName(), "invalid per-expert weight storage"), return false);
+        }
+        return CheckV3OutputShape() && CheckV3SmoothScale();
+    }
     OP_CHECK_IF(GetDynamicInputCount(context_, WEIGHT_INDEX) != V3_SINGLE_TENSOR_COUNT ||
                     GetDynamicInputCount(context_, SCALE_INDEX) != V3_SINGLE_TENSOR_COUNT,
                 OP_LOGE(context_->GetNodeName(), "V3 only supports a single weight and weight_scale tensor"),
@@ -1639,7 +1768,8 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Inputs()
     const auto& weightNzShape = weightStorage->GetStorageShape();
     const auto& weightScaleShape = weightScaleStorage->GetOriginShape();
     OP_CHECK_IF(!SetGroupNum(GROUPLIST_INDEX), OP_LOGE(context_->GetNodeName(), "SetGroupNum failed"), return false);
-    OP_CHECK_IF(!SetMKN(xShape, weightShape), OP_LOGE(context_->GetNodeName(), "SetMKN failed"), return false);
+    OP_CHECK_IF(!SetV3MatrixDimensions(xShape, weightShape), OP_LOGE(context_->GetNodeName(), "SetMKN failed"),
+                return false);
     OP_CHECK_IF(!CheckV3ShapeAndScale(xShape, weightShape, weightNzShape, weightScaleShape, groupListShape),
                 OP_LOGE(context_->GetNodeName(), "shape and scale validation failed"), return false);
     OP_CHECK_IF(!CheckDims(xShape, weightShape), OP_LOGE(context_->GetNodeName(), "CheckDims failed"), return false);
@@ -1679,22 +1809,37 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3SmoothScale() const
 bool GroupedMatmulSwigluQuantV2Tiling950::IsTensorApiCapable() const
 {
     const bool isV3A8W4 = IsV3A8W4();
+    const auto* info = context_->GetCompileInfo<GMMSwigluV2CompileInfo>();
+    const uint64_t coreRatio = info != nullptr && info->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9201) ?
+                                   1UL :
+                                   GroupedMatmulSwigluQuantTensorApiTiling::AIC_AIV_CORE_RATIO;
     if (isV3A8W4 || (IsSplitSwigluMode() && IsMxFp4WeightNz())) {
         namespace TensorApiTiling = GroupedMatmulSwigluQuantTensorApiTiling;
         return aicoreParams_.l1Size != 0 && aicoreParams_.l0cSize != 0 && aicoreParams_.aicNum != 0 &&
-               (isV3A8W4 || aivNum_ != 0) && aivNum_ == TensorApiTiling::AIC_AIV_CORE_RATIO * aicoreParams_.aicNum &&
+               (isV3A8W4 || aivNum_ != 0) && aivNum_ == coreRatio * aicoreParams_.aicNum &&
                inputParams_.nSize % TensorApiTiling::FP8_N_ALIGN == 0 &&
                inputParams_.kSize % TensorApiTiling::K_ALIGN == 0;
     }
     // Match V2 BasicApiTiling950::IsCapable after the V3-specific FP8/NZ,
     // single-tensor and MX scale shape checks above.
-    if (aicoreParams_.l1Size == 0 || aicoreParams_.l0cSize == 0 || aivNum_ == 0) {
+    if (aicoreParams_.l1Size == 0 || aicoreParams_.l0cSize == 0 || aivNum_ == 0 || inputParams_.groupNum == 0UL) {
         return false;
     }
     const uint64_t averageM = inputParams_.mSize / inputParams_.groupNum;
-    const bool capable = GroupedMatmulSwigluQuantTensorApiTiling::IsShapeAndPlatformCapable(
-        {inputParams_.mSize, inputParams_.nSize, inputParams_.kSize, inputParams_.groupNum, aicoreParams_.aicNum,
-         aivNum_, inputParams_.transB, true});
+    bool capable = false;
+    if (npuArch_ == NpuArch::DAV_9201 && IsSplitSwigluMode() && !inputParams_.transB) {
+        namespace TensorApiTiling = GroupedMatmulSwigluQuantTensorApiTiling;
+        capable = aicoreParams_.aicNum != 0UL && aivNum_ == coreRatio * aicoreParams_.aicNum &&
+                  averageM > TensorApiTiling::TRANS_B_M_PER_GROUP_LOWER_LIMIT &&
+                  static_cast<uint64_t>(inputParams_.mSize) > TensorApiTiling::NOT_TRANS_B_M_LOWER_LIMIT &&
+                  static_cast<uint64_t>(inputParams_.nSize) % TensorApiTiling::FP8_N_ALIGN == 0UL &&
+                  static_cast<uint64_t>(inputParams_.kSize) > TensorApiTiling::K_LOWER_LIMIT &&
+                  static_cast<uint64_t>(inputParams_.kSize) % TensorApiTiling::K_ALIGN == 0UL;
+    } else {
+        capable = GroupedMatmulSwigluQuantTensorApiTiling::IsShapeAndPlatformCapable(
+            {inputParams_.mSize, inputParams_.nSize, inputParams_.kSize, inputParams_.groupNum, aicoreParams_.aicNum,
+             aivNum_, inputParams_.transB, true, coreRatio});
+    }
     OP_LOGD(context_->GetNodeName(),
             "Split SwiGLU tiling conditions: M=%lu, N=%lu, K=%lu, groups=%lu, averageM=%lu, "
             "transB=%d, cores=%lu:%u, capable=%d",
@@ -1705,15 +1850,38 @@ bool GroupedMatmulSwigluQuantV2Tiling950::IsTensorApiCapable() const
 
 void GroupedMatmulSwigluQuantV2Tiling950::FillA8W4MatmulTiling()
 {
-    // The A8W4 wrapper schedules small-M tails and consumes the full logical N.
-    basicTiling_.baseM = GroupedMatmulSwigluQuantTensorApiTiling::BASE_M;
-    basicTiling_.baseN = GroupedMatmulSwigluQuantTensorApiTiling::BASE_N;
+    // The full 256-row epilogue requires the DAV9201 UB capacity.
+    if (npuArch_ != NpuArch::DAV_9201) {
+        basicTiling_.baseM = GroupedMatmulSwigluQuantTensorApiTiling::BASE_M;
+        basicTiling_.baseN = GroupedMatmulSwigluQuantTensorApiTiling::BASE_N;
+        basicTiling_.baseK = GroupedMatmulSwigluQuantTensorApiTiling::K_ALIGN;
+        basicTiling_.stepKa = 1;
+        basicTiling_.stepKb = 1;
+        basicTiling_.dbL0c = 1;
+        GroupedMatmulSwigluQuantTensorApiTiling::FillMatmulTiling(tensorApiTilingData_.mmTilingData, inputParams_,
+                                                                  basicTiling_, 1, 1);
+        return;
+    }
+    // Native TensorAPI A8W4 V3: AIC decodes packed FP4 weights through the MX cube path.
+    // On DAV9201 (AIC:AIV = 1:1) the fast epilogue holds one AIV tile in UB, so
+    // baseM * baseN (single-side output tile) must not exceed MAX_SINGLE_MN = 32768.
+    constexpr uint64_t baseM = 256UL;
+    constexpr uint64_t baseN = 128UL;
+    basicTiling_.baseM = baseM;
+    basicTiling_.baseN = baseN;
     basicTiling_.baseK = GroupedMatmulSwigluQuantTensorApiTiling::K_ALIGN;
-    basicTiling_.stepKa = 1;
-    basicTiling_.stepKb = 1;
-    basicTiling_.dbL0c = 1;
+    constexpr uint64_t kL1Steps = 4UL;
+    basicTiling_.stepKa = kL1Steps;
+    basicTiling_.stepKb = kL1Steps;
+    // Double-buffer L0C when one concat-N tile fits in half of L0C (128 KiB).
+    constexpr uint64_t halfL0cBytes = 128UL * 1024UL;
+    basicTiling_.dbL0c = (baseM * 2UL * baseN * sizeof(float) <= halfL0cBytes) ? 2UL : 1UL;
+    constexpr uint64_t scaleL1Factor = 8UL;
+    // Match the V2 ASW MX scale window (4096 K) so scale tiles are not reloaded every
+    // 512-K L1 strip: 8 * stepKa(4) * baseK(128) = 4096. The concat L1 layout still fits
+    // (192 KiB A+B data + 64 KiB scales = 256 KiB per L1 half).
     GroupedMatmulSwigluQuantTensorApiTiling::FillMatmulTiling(tensorApiTilingData_.mmTilingData, inputParams_,
-                                                              basicTiling_, 1, 1);
+                                                              basicTiling_, scaleL1Factor, scaleL1Factor);
 }
 
 void GroupedMatmulSwigluQuantV2Tiling950::FillLegacyMatmulTiling()
@@ -1783,12 +1951,13 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3Attrs(int64_t quantDtype, bool 
     }
     OP_CHECK_IF(std::string(roundMode) != V3_DEFAULT_ROUND_MODE,
                 OP_LOGE(context_->GetNodeName(), "round_mode must be rint, but got %s", roundMode), return false);
-    OP_CHECK_IF(
-        scaleAlg != V3_SCALE_ALG_OCP && scaleAlg != V3_SCALE_ALG_CUBLAS,
-        OP_LOGE(context_->GetNodeName(), "scale_alg must be 0 or 1 for the MXFP8 output path, but got %ld", scaleAlg),
-        return false);
+    OP_CHECK_IF(scaleAlg != V3_SCALE_ALG_OCP && scaleAlg != V3_SCALE_ALG_CUBLAS,
+                OP_LOGE(context_->GetNodeName(),
+                        "scale_alg must be 0 or 1 for the MX quantized output path, but got %ld", scaleAlg),
+                return false);
     OP_CHECK_IF(!std::isfinite(dstTypeMax) || dstTypeMax != V3_DEFAULT_DST_TYPE_MAX,
-                OP_LOGE(context_->GetNodeName(), "dst_type_max must be 0.0 for the MXFP8 output path"), return false);
+                OP_LOGE(context_->GetNodeName(), "dst_type_max must be 0.0 for the MX quantized output path"),
+                return false);
 
     return true;
 }
@@ -1799,10 +1968,11 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3DtypeAndFormat() const
     const auto* xScaleDesc = context_->GetInputDesc(PER_TOKEN_SCALE_INDEX);
     const auto* yScaleDesc = context_->GetOutputDesc(Y_SCALE_INDEX);
     const bool isMxfp8 = inputParams_.aDtype == ge::DT_FLOAT8_E4M3FN && inputParams_.bDtype == ge::DT_FLOAT8_E4M3FN;
-    const bool isMxfp4A4W4 = inputParams_.aDtype == ge::DT_FLOAT4_E2M1 && inputParams_.bDtype == ge::DT_FLOAT4_E2M1;
+    const bool isMxfp4A4W4 = IsFp4Input();
     const bool isMxfp8A8W4 = IsV3A8W4();
     OP_CHECK_IF(!isMxfp8 && !isMxfp4A4W4 && !isMxfp8A8W4,
-                OP_LOGE(context_->GetNodeName(), "V3 requires E4M3/E4M3, E4M3/E2M1 or E2M1/E2M1 inputs"), return false);
+                OP_LOGE(context_->GetNodeName(), "V3 requires E4M3/E4M3, E4M3/E2M1, or FP4/FP4 inputs (E2M1 or E1M2)"),
+                return false);
     OP_CHECK_IF(inputParams_.scaleDtype != ge::DT_FLOAT8_E8M0 || inputParams_.perTokenScaleDtype != ge::DT_FLOAT8_E8M0,
                 OP_LOGE(context_->GetNodeName(), "x_scale and weight_scale must be FLOAT8_E8M0"), return false);
     OP_CHECK_IF(groupListDesc->GetDataType() != ge::DT_INT64,
@@ -1811,8 +1981,11 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3DtypeAndFormat() const
                 OP_LOGE(context_->GetNodeName(), "V3 internal output scale must be FLOAT8_E8M0"), return false);
     OP_CHECK_IF(
         ((isMxfp8 || isMxfp8A8W4) && inputParams_.outDataDtype != ge::DT_FLOAT8_E4M3FN) ||
-            (isMxfp4A4W4 && inputParams_.outDataDtype != ge::DT_BF16),
-        OP_LOGE(context_->GetNodeName(), "V3 output must be FLOAT8_E4M3FN for MXFP8 or BF16 for FLOAT4_E2M1 A4W4"),
+            (isMxfp4A4W4 && !(activation_ && inputParams_.outDataDtype == ge::DT_BF16) &&
+             inputParams_.outDataDtype != ge::DT_FLOAT8_E4M3FN && !IsFp4(inputParams_.outDataDtype)),
+        OP_LOGE(context_->GetNodeName(),
+                "V3 requires FLOAT8_E4M3FN output for MXFP8, or FLOAT4_E2M1/FLOAT4_E1M2/FLOAT8_E4M3FN output for "
+                "MXFP4"),
         return false);
     OP_CHECK_IF(
         inputParams_.aFormat != ge::FORMAT_ND || inputParams_.bFormat != ge::FORMAT_FRACTAL_NZ ||

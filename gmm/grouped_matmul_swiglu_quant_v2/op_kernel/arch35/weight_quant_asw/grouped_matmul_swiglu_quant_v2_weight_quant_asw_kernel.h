@@ -46,7 +46,8 @@ public:
 
     __aicore__ inline void Init(GM_ADDR x, GM_ADDR weight, GM_ADDR xScale, GM_ADDR weightScale, GM_ADDR groupList,
                                 GM_ADDR y, GM_ADDR yScale, const AswParams* __restrict params,
-                                const TCubeTiling* __restrict tilingData);
+                                const TCubeTiling* __restrict tilingData,
+                                const GMMSwigluQuantSwigluParams* swigluParams);
     __aicore__ inline void Process();
 
 protected:
@@ -90,7 +91,8 @@ protected:
 GMMSQ_WQ_ASW_TEMPLATE_CLASS_PARAMS
 __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARAMS>::Init(
     GM_ADDR x, GM_ADDR weight, GM_ADDR xScale, GM_ADDR weightScale, GM_ADDR groupList, GM_ADDR y, GM_ADDR yScale,
-    const AswParams* __restrict params, const TCubeTiling* __restrict tilingData)
+    const AswParams* __restrict params, const TCubeTiling* __restrict tilingData,
+    const GMMSwigluQuantSwigluParams* swigluParams)
 {
     blockIdx_ = AscendC::GetBlockIdx();
     mmTilingData_ = tilingData;
@@ -120,7 +122,7 @@ __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARA
     }
 
     if ASCEND_IS_AIV {
-        vecCompute_.Init(yF32Buffer_);
+        vecCompute_.Init(yF32Buffer_, *swigluParams);
         NotifyCube();
     }
 }
@@ -228,8 +230,14 @@ __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARA
 
     if ASCEND_IS_AIV {
         WaitForCube();
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+        vecCompute_.SwiGLUStage(block_.params_);
+        NotifyCube();
+        vecCompute_.QuantStoreStage(block_.params_, block_.offset_);
+#else
         vecCompute_.IterateNzNkWithAiv(block_.params_, block_.offset_);
         NotifyCube();
+#endif
     }
 }
 
@@ -279,6 +287,11 @@ __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARA
         WaitForVector();
         cubeCompute_.EndSync();
     }
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+    if ASCEND_IS_AIV {
+        vecCompute_.WaitOutputCopyDone();
+    }
+#endif
 }
 
 } // namespace GMMSQWeightQuantAsw

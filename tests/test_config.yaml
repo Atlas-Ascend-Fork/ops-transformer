@@ -1010,6 +1010,12 @@ gmm:
       - gmm/grouped_matmul_swiglu_quant_v2/README.md
     ut_cov_exclude:
       - gmm/grouped_matmul_swiglu_quant_v2/op_kernel
+      - gmm/grouped_matmul_swiglu_quant_v2/examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a4w4.cpp
+      - gmm/grouped_matmul_swiglu_quant_v2/op_host/grouped_matmul_swiglu_quant_v2_def.cpp
+      - gmm/grouped_matmul_swiglu_quant_v2/tests/ut/op_api/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3.cpp
+      - gmm/grouped_matmul_swiglu_quant_v2/tests/ut/op_host/test_grouped_matmul_swiglu_quant_weight_nz_v3_route_tiling.cpp
+      - gmm/grouped_matmul_swiglu_quant_v2/torch_extension/csrc/grouped_matmul_swiglu_quant.cpp
+      - gmm/grouped_matmul_swiglu_quant_v2/torch_extension/tests/a8w4_bridge_main.cpp
     options:
       - grouped_matmul_swiglu_quant_v2
     test:

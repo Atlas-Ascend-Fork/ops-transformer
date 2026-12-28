@@ -134,6 +134,11 @@ static constexpr AscendC::Reg::DivSpecificMode DIV_MODE = {
     AscendC::Reg::MaskMergeMode::ZEROING,
     true,
 };
+static constexpr AscendC::Reg::DivSpecificMode MODE2_DIV_MODE = {
+    AscendC::Reg::MaskMergeMode::ZEROING,
+    false,
+    AscendC::DivAlgo::PRECISION_1ULP_FTZ_TRUE,
+};
 static constexpr AscendC::Reg::CastTrait CAST_BF16_FP16_TO_FP32 = {
     AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::UNKNOWN, AscendC::Reg::MaskMergeMode::ZEROING,
     AscendC::RoundMode::UNKNOWN};
@@ -199,6 +204,12 @@ private:
     __aicore__ inline void VFDoSwigluForMX(uint16_t mSize);
     __aicore__ inline void TransMxScaleLayout(uint16_t mSize, uint16_t scaleBlockN);
 
+    template <bool IsMode2>
+    __aicore__ inline void ComputeSwigluLoop(__ubuf__ bfloat16_t* gluResAddr, __ubuf__ DataTypeIn* firstSrc,
+                                             __ubuf__ DataTypeIn* secondSrc, uint16_t mSize, uint16_t nSize,
+                                             uint16_t oneRowRepeatTimes, uint32_t nSrcUbAligned,
+                                             uint32_t nDstUbAligned64);
+
     template <Gmmsg::QuantMode quantMode>
     __aicore__ inline void VFDoSwigluAndQuantForMX(__ubuf__ int8_t* outputDst, __ubuf__ uint16_t* scaleDst,
                                                    __ubuf__ DataTypeIn* firstSrc, __ubuf__ DataTypeIn* secondSrc,
@@ -211,12 +222,12 @@ private:
     __aicore__ inline void ComputeMaxExp(__ubuf__ bfloat16_t* srcAddr, __ubuf__ uint16_t* maxExpAddr,
                                          uint32_t totalCountInUB, uint16_t loopNum);
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ != 9201 && __NPU_ARCH__ != 9202)
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ != 9202
     __aicore__ inline void ComputeMaxExpCublas(__ubuf__ bfloat16_t* srcAddr, __ubuf__ uint16_t* maxExpAddr,
                                                uint32_t totalCountInUB, uint16_t loopNum);
 #endif
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ != 9201 && __NPU_ARCH__ != 9202)
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ != 9202
     __aicore__ inline void ComputeScaleCublasFromBf16(__ubuf__ uint16_t* maxValueAddr,
                                                       __ubuf__ uint16_t* mxScaleLocalAddr,
                                                       __ubuf__ uint16_t* halfScaleLocalAddr, uint32_t totalScaleInUB,
@@ -470,7 +481,7 @@ __aicore__ inline void BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_
     return;
 }
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ != 9201 && __NPU_ARCH__ != 9202)
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ != 9202
 QMM_BLOCK_EPILOGUE_SWIGLU_QUANT_CLASS_LOCAL_PARAMS
 __aicore__ inline void BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::ComputeMaxExpCublas(
     __ubuf__ bfloat16_t* srcAddr, __ubuf__ uint16_t* maxExpAddr, uint32_t totalCountInUB, uint16_t loopNum)
@@ -516,6 +527,52 @@ BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::ComputeD
     uint32_t totalCountInUB, uint16_t loopNum)
 {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+    constexpr int64_t SPLIT_SWIGLU_MODE = 2;
+    constexpr uint32_t INTERLEAVED_LANE_DIVISOR = 2U;
+    if (swigluMode_ == SPLIT_SWIGLU_MODE) {
+        uint32_t remainingEven = totalCountInUB / INTERLEAVED_LANE_DIVISOR + totalCountInUB % INTERLEAVED_LANE_DIVISOR;
+        uint32_t remainingOdd = totalCountInUB / INTERLEAVED_LANE_DIVISOR;
+        uint32_t remainingOutput = totalCountInUB;
+        using T = bfloat16_t;
+        __VEC_SCOPE__
+        {
+            AscendC::Reg::MaskReg fullB8 = AscendC::Reg::CreateMask<uint8_t, AscendC::Reg::MaskPattern::ALL>();
+            AscendC::Reg::RegTensor<uint16_t> halfScaleForMul;
+            AscendC::Reg::RegTensor<T> vdExp0, vdExp1;
+            AscendC::Reg::RegTensor<DataTypeOut> vdExp0FP8, vdExp1FP8;
+            AscendC::Reg::RegTensor<uint8_t> merged;
+            static constexpr AscendC::Reg::CastTrait castTraitEven = {
+                AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::SAT, AscendC::Reg::MaskMergeMode::ZEROING,
+                AscendC::RoundMode::CAST_RINT};
+            static constexpr AscendC::Reg::CastTrait castTraitOdd = {
+                AscendC::Reg::RegLayout::ONE, AscendC::Reg::SatMode::SAT, AscendC::Reg::MaskMergeMode::ZEROING,
+                AscendC::RoundMode::CAST_RINT};
+            for (uint16_t i = 0; i < loopNum; i++) {
+                AscendC::Reg::MaskReg maskEven = AscendC::Reg::UpdateMask<T>(remainingEven);
+                AscendC::Reg::MaskReg maskOdd = AscendC::Reg::UpdateMask<T>(remainingOdd);
+                AscendC::Reg::MaskReg outMask = AscendC::Reg::UpdateMask<int8_t>(remainingOutput);
+                AscendC::Reg::DataCopy<T, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                                       AscendC::Reg::LoadDist::DIST_DINTLV_B16>(
+                    vdExp0, vdExp1, srcAddr, vlForHalfNumber_ * CGMCT_INTERLEAVED_REG_FACTOR);
+                AscendC::Reg::DataCopy<uint16_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                                       AscendC::Reg::LoadDist::DIST_E2B_B16>(halfScaleForMul, halfScaleLocalAddr,
+                                                                             elementAfterReduce_);
+                AscendC::Reg::Mul(vdExp0, vdExp0, (AscendC::Reg::RegTensor<T>&)halfScaleForMul, maskEven);
+                AscendC::Reg::Mul(vdExp1, vdExp1, (AscendC::Reg::RegTensor<T>&)halfScaleForMul, maskOdd);
+                AscendC::Reg::Cast<DataTypeOut, T, castTraitEven>(vdExp0FP8, vdExp0, maskEven);
+                AscendC::Reg::Cast<DataTypeOut, T, castTraitOdd>(vdExp1FP8, vdExp1, maskOdd);
+                AscendC::Reg::Or(merged, (AscendC::Reg::RegTensor<uint8_t>&)vdExp0FP8,
+                                 (AscendC::Reg::RegTensor<uint8_t>&)vdExp1FP8, fullB8);
+                AscendC::Reg::StoreAlign<int8_t, AscendC::Reg::PostLiteral::POST_MODE_UPDATE,
+                                         AscendC::Reg::StoreDist::DIST_NORM_B8>(
+                    outLocalAddr, (AscendC::Reg::RegTensor<int8_t>&)merged,
+                    vlForHalfNumber_ * CGMCT_INTERLEAVED_REG_FACTOR, outMask);
+            }
+        }
+        return;
+    }
+#endif
     // 2：为拆分转换和打包存储建立双倍计数的 mask。
     uint32_t totalCountInUB2 = totalCountInUB * 2;
     using T = bfloat16_t;
@@ -700,30 +757,19 @@ BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::ComputeD
 }
 
 QMM_BLOCK_EPILOGUE_SWIGLU_QUANT_CLASS_LOCAL_PARAMS
-template <Gmmsg::QuantMode quantMode>
-__aicore__ inline void BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::VFDoSwigluAndQuantForMX(
-    __ubuf__ int8_t* outputDst, __ubuf__ uint16_t* scaleDst, __ubuf__ DataTypeIn* firstSrc,
-    __ubuf__ DataTypeIn* secondSrc, uint16_t mSize, uint16_t nSize)
+template <bool IsMode2>
+__aicore__ inline void BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::ComputeSwigluLoop(
+    __ubuf__ bfloat16_t* gluResAddr, __ubuf__ DataTypeIn* firstSrc, __ubuf__ DataTypeIn* secondSrc, uint16_t mSize,
+    uint16_t nSize, uint16_t oneRowRepeatTimes, uint32_t nSrcUbAligned, uint32_t nDstUbAligned64)
 {
     constexpr uint16_t sizePerRepeat = AscendC::VECTOR_REG_WIDTH / sizeof(DataTypeIn);
-    uint16_t OneRowRepeatTimes = CeilDiv(static_cast<uint64_t>(nSize), static_cast<uint64_t>(sizePerRepeat));
-    uint32_t nSrcUbAligned = CeilAlign(nSize, AscendC::ONE_BLK_SIZE / sizeof(DataTypeIn));
-    uint32_t nDstUbAligned64 = Align64(nSize); // 64 对齐
-
-    const float scalarOne = 1.0;
-    __ubuf__ bfloat16_t* gluResAddr = (__ubuf__ bfloat16_t*)gluRes_.GetPhyAddr();
-
-    if (unlikely(nSize % MX_QUANT_COMPUTE_ALIGN != 0)) {
-        AscendC::Duplicate<bfloat16_t>(gluRes_, 0, mSize * nDstUbAligned64);
-    }
-
-    // swiglu
+    const float scalarOne = 1.0F;
     __VEC_SCOPE__
     {
         for (uint16_t mIdx = 0; mIdx < mSize; mIdx++) { // 需要计算m次
             uint32_t elementNum = nSize;
             AscendC::Reg::MaskReg mask;
-            for (uint16_t vfBlockIdx = 0; vfBlockIdx < OneRowRepeatTimes; vfBlockIdx++) { // 每次计算m=1, n=64的数据大小
+            for (uint16_t vfBlockIdx = 0; vfBlockIdx < oneRowRepeatTimes; vfBlockIdx++) { // 每次计算m=1, n=64的数据大小
                 uint32_t outputOffset = static_cast<uint32_t>(vfBlockIdx) * sizePerRepeat;
                 // UpdateMask consumes elementNum, preserving partial lanes on the last repeat.
                 // The vector computation is performed in the MMAD accumulator
@@ -733,23 +779,24 @@ __aicore__ inline void BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_
                 mask = AscendC::Reg::UpdateMask<DataTypeIn>(elementNum);
                 AscendC::Reg::RegTensor<bfloat16_t> verg7;
                 AscendC::Reg::RegTensor<float> swishInput, gateInput;
-                AscendC::Reg::RegTensor<float> verg1, verg2, verg3, verg4, verg6, swishOutput;
+                AscendC::Reg::RegTensor<float> verg2, verg3, verg4, verg6, swishOutput;
 
                 uint32_t l0cOutOffset = mIdx * nSrcUbAligned + outputOffset;
                 AscendC::Reg::DataCopy(swishInput, firstSrc + l0cOutOffset);
                 AscendC::Reg::DataCopy(gateInput, secondSrc + l0cOutOffset);
 
-                if (swigluMode_ == 0) {
+                if constexpr (!IsMode2) {
                     AscendC::Reg::Muls(verg2, swishInput, -(scalarOne), mask);
                     AscendC::Reg::Exp(verg3, verg2, mask);
                     AscendC::Reg::Adds(verg4, verg3, scalarOne, mask);
                     AscendC::Reg::Div<float, &DIV_MODE>(swishOutput, swishInput, verg4, mask);
                 } else {
+                    AscendC::Reg::RegTensor<float> verg1;
                     AscendC::Reg::Mins(verg1, swishInput, clampLimit_, mask);
                     AscendC::Reg::Muls(verg2, verg1, -gluAlpha_, mask);
                     AscendC::Reg::Exp(verg3, verg2, mask);
                     AscendC::Reg::Adds(verg4, verg3, scalarOne, mask);
-                    AscendC::Reg::Div<float, &DIV_MODE>(swishOutput, verg1, verg4, mask);
+                    AscendC::Reg::Div<float, &MODE2_DIV_MODE>(swishOutput, verg1, verg4, mask);
                     AscendC::Reg::Mins(gateInput, gateInput, clampLimit_, mask);
                     AscendC::Reg::Maxs(gateInput, gateInput, -clampLimit_, mask);
                     AscendC::Reg::Adds(gateInput, gateInput, gluBias_, mask);
@@ -764,6 +811,108 @@ __aicore__ inline void BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_
             }
         }
     }
+}
+
+QMM_BLOCK_EPILOGUE_SWIGLU_QUANT_CLASS_LOCAL_PARAMS
+template <Gmmsg::QuantMode quantMode>
+__aicore__ inline void BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::VFDoSwigluAndQuantForMX(
+    __ubuf__ int8_t* outputDst, __ubuf__ uint16_t* scaleDst, __ubuf__ DataTypeIn* firstSrc,
+    __ubuf__ DataTypeIn* secondSrc, uint16_t mSize, uint16_t nSize)
+{
+    constexpr uint16_t sizePerRepeat = AscendC::VECTOR_REG_WIDTH / sizeof(DataTypeIn);
+    uint16_t OneRowRepeatTimes = CeilDiv(static_cast<uint64_t>(nSize), static_cast<uint64_t>(sizePerRepeat));
+    uint32_t nSrcUbAligned = CeilAlign(nSize, AscendC::ONE_BLK_SIZE / sizeof(DataTypeIn));
+    uint32_t nDstUbAligned64 = Align64(nSize); // 64 对齐
+
+    __ubuf__ bfloat16_t* gluResAddr = (__ubuf__ bfloat16_t*)gluRes_.GetPhyAddr();
+
+#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 9201 && __NPU_ARCH__ != 9202)
+    if (unlikely(nSize % MX_QUANT_COMPUTE_ALIGN != 0)) {
+        AscendC::Duplicate<bfloat16_t>(gluRes_, 0, mSize * nDstUbAligned64);
+    }
+#endif
+
+    // Keep swigluMode_ dispatch outside __VEC_SCOPE__ so the vector compiler can pipeline
+    // the V2 (mode 0) and V3 (mode 2) loops without an inner-loop scalar branch.
+    if (swigluMode_ == 0) {
+        ComputeSwigluLoop<false>(gluResAddr, firstSrc, secondSrc, mSize, nSize, OneRowRepeatTimes, nSrcUbAligned,
+                                 nDstUbAligned64);
+    } else
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
+    {
+        // Interleave two independent mode-2 vectors to hide Exp/Div latency on Ascend 950.
+        // Aligned rows have two full FP32 vectors; all tails retain the single-vector masked loop.
+        constexpr int64_t SPLIT_SWIGLU_MODE = 2;
+        constexpr uint16_t INTERLEAVED_VECTOR_PAIR = 2U;
+        const float scalarOne = 1.0F;
+        const uint16_t pairWidth = INTERLEAVED_VECTOR_PAIR * sizePerRepeat;
+        if (swigluMode_ == SPLIT_SWIGLU_MODE && nSize > 0 && nSize % pairWidth == 0) {
+            __VEC_SCOPE__
+            {
+                auto mask = AscendC::Reg::CreateMask<float, AscendC::Reg::MaskPattern::ALL>();
+                for (uint16_t row = 0; row < mSize; ++row) {
+                    const uint16_t pairRepeatTimes = nSize / pairWidth;
+                    for (uint16_t pairIndex = 0; pairIndex < pairRepeatTimes; ++pairIndex) {
+                        const uint32_t column = static_cast<uint32_t>(pairIndex) * pairWidth;
+                        AscendC::Reg::RegTensor<float> a0, a1, b0, b1, exp0, exp1, out0, out1;
+                        AscendC::Reg::RegTensor<bfloat16_t> bf0, bf1;
+                        const uint32_t srcOffset = row * nSrcUbAligned + column;
+                        AscendC::Reg::DataCopy(a0, firstSrc + srcOffset);
+                        AscendC::Reg::DataCopy(a1, firstSrc + srcOffset + sizePerRepeat);
+                        AscendC::Reg::DataCopy(b0, secondSrc + srcOffset);
+                        AscendC::Reg::DataCopy(b1, secondSrc + srcOffset + sizePerRepeat);
+                        AscendC::Reg::Mins(a0, a0, clampLimit_, mask);
+                        AscendC::Reg::Mins(a1, a1, clampLimit_, mask);
+                        AscendC::Reg::Muls(exp0, a0, -gluAlpha_, mask);
+                        AscendC::Reg::Muls(exp1, a1, -gluAlpha_, mask);
+                        AscendC::Reg::Exp(exp0, exp0, mask);
+                        AscendC::Reg::Exp(exp1, exp1, mask);
+                        AscendC::Reg::Adds(exp0, exp0, scalarOne, mask);
+                        AscendC::Reg::Adds(exp1, exp1, scalarOne, mask);
+                        AscendC::Reg::Div<float, &MODE2_DIV_MODE>(out0, a0, exp0, mask);
+                        AscendC::Reg::Div<float, &MODE2_DIV_MODE>(out1, a1, exp1, mask);
+                        AscendC::Reg::Mins(b0, b0, clampLimit_, mask);
+                        AscendC::Reg::Mins(b1, b1, clampLimit_, mask);
+                        AscendC::Reg::Maxs(b0, b0, -clampLimit_, mask);
+                        AscendC::Reg::Maxs(b1, b1, -clampLimit_, mask);
+                        AscendC::Reg::Adds(b0, b0, gluBias_, mask);
+                        AscendC::Reg::Adds(b1, b1, gluBias_, mask);
+                        AscendC::Reg::Mul(out0, out0, b0, mask);
+                        AscendC::Reg::Mul(out1, out1, b1, mask);
+                        AscendC::Reg::Cast<bfloat16_t, float, CAST_FP32_TO_BF16>(bf0, out0, mask);
+                        AscendC::Reg::Cast<bfloat16_t, float, CAST_FP32_TO_BF16>(bf1, out1, mask);
+                        const uint32_t dstOffset = row * nDstUbAligned64 + column;
+                        AscendC::Reg::DataCopy<bfloat16_t, AscendC::Reg::StoreDist::DIST_PACK_B32>(
+                            gluResAddr + dstOffset, bf0, mask);
+                        AscendC::Reg::DataCopy<bfloat16_t, AscendC::Reg::StoreDist::DIST_PACK_B32>(
+                            gluResAddr + dstOffset + sizePerRepeat, bf1, mask);
+                    }
+                }
+            }
+        } else {
+            ComputeSwigluLoop<true>(gluResAddr, firstSrc, secondSrc, mSize, nSize, OneRowRepeatTimes, nSrcUbAligned,
+                                    nDstUbAligned64);
+        }
+    }
+#else
+    {
+        ComputeSwigluLoop<true>(gluResAddr, firstSrc, secondSrc, mSize, nSize, OneRowRepeatTimes, nSrcUbAligned,
+                                nDstUbAligned64);
+    }
+#endif
+
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+    if (unlikely(nSize % MX_QUANT_COMPUTE_ALIGN != 0)) {
+        // gluRes_ aliases firstSrc on these architectures. Read all FP32
+        // accumulator rows before clearing only the BF16 output padding.
+        AscendC::PipeBarrier<PIPE_V>();
+        const uint32_t paddingSize = nDstUbAligned64 - nSize;
+        for (uint16_t row = 0; row < mSize; ++row) {
+            AscendC::Duplicate<bfloat16_t>(gluRes_[row * nDstUbAligned64 + nSize], 0, paddingSize);
+        }
+        AscendC::PipeBarrier<PIPE_V>();
+    }
+#endif
 
     // quant
     uint32_t totalDataInUb = mSize * nDstUbAligned64; // nDstUbAligned64 aligned by 64
@@ -772,7 +921,7 @@ __aicore__ inline void BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_
     uint16_t loopScaleNum = (totalScaleInUb + vlForHalfNumber_ - VECTOR_CEIL_ADJUSTMENT) / vlForHalfNumber_;
     __ubuf__ uint16_t* maxExpAddr = (__ubuf__ uint16_t*)maxExp_.GetPhyAddr();
     __ubuf__ uint16_t* halfScaleLocalAddr = (__ubuf__ uint16_t*)halfScale_.GetPhyAddr();
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9202
     ComputeMaxExp(gluResAddr, maxExpAddr, totalDataInUb, loopDataNum);
     ComputeScale(maxExpAddr, scaleDst, halfScaleLocalAddr, totalScaleInUb, loopScaleNum);
 #else
@@ -796,7 +945,7 @@ __aicore__ inline void BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_
     return;
 }
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ != 9201 && __NPU_ARCH__ != 9202)
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ != 9202
 QMM_BLOCK_EPILOGUE_SWIGLU_QUANT_CLASS_LOCAL_PARAMS
 __aicore__ inline void
 BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::ComputeScaleCublasFromBf16(
@@ -811,8 +960,20 @@ BlockEpilogueSwigluQuant<QMM_BLOCK_EPILOGUE_DEQUANT_FUNC_LOCAL_PARAMS>::ComputeS
         AscendC::Reg::RegTensor<uint16_t> reciprocalBias, zero, fp8Nan, nan;
         AscendC::Reg::MaskReg nonzeroMask, roundMask, normalScaleMask, infNanMask, mask;
         AscendC::Reg::Duplicate(mantissaMask, BF16_MANTISSA_MASK);
-        AscendC::Reg::Duplicate(roundThreshold, E4M3FN_MAX_MANTISSA_THRESHOLD);
-        AscendC::Reg::Duplicate(exponentOffset, E4M3FN_MAX_EXPONENT);
+        // BF16 encodes 6.0 (E2M1 max) as exponent 2 and mantissa 0x40.
+        // E1M2 max 1.75 has exponent 0 and the same mantissa 0x60 as E4M3FN max 448.0.
+        constexpr uint16_t E2M1_MAX_MANTISSA_THRESHOLD = 0x0040U;
+        constexpr uint16_t E2M1_MAX_EXPONENT = 2U;
+        constexpr uint16_t E1M2_MAX_EXPONENT = 0U;
+        constexpr uint16_t maxMantissa = AscendC::IsSameType<DataTypeOut, fp4x2_e2m1_t>::value ?
+                                             E2M1_MAX_MANTISSA_THRESHOLD :
+                                             E4M3FN_MAX_MANTISSA_THRESHOLD;
+        constexpr uint16_t maxExponent =
+            IS_FP4_OUT ?
+                (AscendC::IsSameType<DataTypeOut, fp4x2_e2m1_t>::value ? E2M1_MAX_EXPONENT : E1M2_MAX_EXPONENT) :
+                E4M3FN_MAX_EXPONENT;
+        AscendC::Reg::Duplicate(roundThreshold, maxMantissa);
+        AscendC::Reg::Duplicate(exponentOffset, maxExponent);
         AscendC::Reg::Duplicate(reciprocalBias, BF16_EXP_BIAS);
         AscendC::Reg::Duplicate(zero, static_cast<uint16_t>(0));
         AscendC::Reg::Duplicate(fp8Nan, MAX_EXP_FOR_FP8);

@@ -65,6 +65,7 @@ protected:
 private:
     bool AnalyzeAttrs() override;
     bool AnalyzeDtype() override;
+    bool AnalyzeHif4SwigluAttrs();
     bool AnalyzeInputs() override;
     bool CheckInputShapes() const;
     bool CheckScaleShapes() const;
@@ -72,11 +73,13 @@ private:
     bool IsHif4Input() const;
     bool CheckHif4Dtype() const;
     bool CheckHif4Dims() const;
+    bool CheckHif4V3Inputs() const;
     bool IsSupportedFormat(ge::Format format) const;
     size_t GetDynamicInputCount(uint32_t inputIndex) const;
 
     GroupedMatmulSwigluQuantV2TensorApi::GMMSwigluQuantV2TensorApiTilingData tilingData_;
     GMMSwigluQuantBasicApiTilingDataParams hif4TilingData_;
+    ::GMMSwigluQuantSwigluParams swigluParams_;
     ge::DataType xScaleDtype_ = ge::DT_UNDEFINED;
     ge::DataType quantDtype_ = ge::DT_UNDEFINED;
     ge::Format xScaleFormat_ = static_cast<ge::Format>(-1);

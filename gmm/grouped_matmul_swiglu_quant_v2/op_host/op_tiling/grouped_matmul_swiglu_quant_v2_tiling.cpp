@@ -127,8 +127,7 @@ static ge::graphStatus CheckRequiredTilingContext(gert::TilingContext* context)
     // Legacy V2 tiling does not consume output metadata. Both outputs are mandatory for the V3 interface.
     const auto* compileInfo = context->GetCompileInfo<GMMSwigluV2CompileInfo>();
     const auto* swigluMode =
-        compileInfo != nullptr && (compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9201) ||
-                                   compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202)) ?
+        compileInfo != nullptr && compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202) ?
             nullptr :
             attrs->GetAttrPointer<int64_t>(ATTR_INDEX_SWIGLU_MODE);
     if (swigluMode != nullptr && *swigluMode == SWIGLU_MODE_V3) {
@@ -154,6 +153,22 @@ static ge::graphStatus CheckRequiredTilingContext(gert::TilingContext* context)
     return ge::GRAPH_SUCCESS;
 }
 
+constexpr int32_t INVALID_TILING_TEMPLATE = -1;
+
+static int32_t SelectHif4TilingTemplate(ge::DataType xDtype, ge::DataType wDtype)
+{
+    if (wDtype != Ops::Transformer::DT_HIFLOAT4) {
+        return INVALID_TILING_TEMPLATE;
+    }
+    if (xDtype == ge::DT_FLOAT8_E4M3FN) {
+        return GMMSQ_WEIGHT_QUANT_ASW_TILING_TEMPLATE;
+    }
+    if (xDtype == Ops::Transformer::DT_HIFLOAT4) {
+        return GMMSQ_TENSOR_API_TILING_TEMPLATE;
+    }
+    return INVALID_TILING_TEMPLATE;
+}
+
 static ge::graphStatus GroupedMatmulSwigluQuantV2TilingFunc(gert::TilingContext* context)
 {
     if (CheckRequiredTilingContext(context) != ge::GRAPH_SUCCESS) {
@@ -172,18 +187,35 @@ static ge::graphStatus GroupedMatmulSwigluQuantV2TilingFunc(gert::TilingContext*
         ge::GetPrimaryFormat(weightDesc->GetFormat().GetStorageFormat()) == ge::FORMAT_FRACTAL_NZ) {
         return TilingRegistry::GetInstance().DoTilingImpl(context, {GMMSQ_KGROUP_TILING_TEMPLATE});
     }
-    if (compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9201) &&
-        compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9202)) {
+    if (compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9202)) {
         const auto* attrs = context->GetAttrs();
         const auto* swigluMode = attrs == nullptr ? nullptr : attrs->GetAttrPointer<int64_t>(ATTR_INDEX_SWIGLU_MODE);
         if (swigluMode != nullptr && *swigluMode != 0) {
             OP_CHECK_IF(*swigluMode != SWIGLU_MODE_V3,
                         OP_LOGE(context->GetNodeName(), "swiglu_mode only supports 0 or 2, but got %ld", *swigluMode),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_3510),
-                        OP_LOGE(context->GetNodeName(), "swiglu_mode=2 only supports Ascend 950, but got npuArch %d",
+            OP_CHECK_IF(compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_3510) &&
+                            compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9201),
+                        OP_LOGE(context->GetNodeName(),
+                                "swiglu_mode=2 only supports Ascend 950 or DAV_9201, but got npuArch %d",
                                 compileInfoPtr->npuArch_),
                         return ge::GRAPH_FAILED);
+            const auto* xDesc = context->GetInputDesc(X_INDEX);
+            const auto* wDesc = context->GetDynamicInputDesc(WEIGHT_INDEX, 0);
+            if (wDesc->GetDataType() == Ops::Transformer::DT_HIFLOAT4) {
+                OP_CHECK_IF(compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9201),
+                            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
+                                                                     "HIFLOAT4 V3 requires DAV_9201"),
+                            return ge::GRAPH_FAILED);
+                const int32_t hif4Template = SelectHif4TilingTemplate(xDesc->GetDataType(), wDesc->GetDataType());
+                if (hif4Template != INVALID_TILING_TEMPLATE) {
+                    return TilingRegistry::GetInstance().DoTilingImpl(context, {hif4Template});
+                }
+                OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "x",
+                                          ge::TypeUtils::DataTypeToSerialString(xDesc->GetDataType()),
+                                          "{FLOAT8_E4M3FN, HIFLOAT4}");
+                return ge::GRAPH_FAILED;
+            }
             OP_LOGD("GroupedMatmulSwigluQuantV2TilingFunc",
                     "Using the shared MXFP8 weight-NZ tiling with V3 attributes");
             return TilingRegistry::GetInstance().DoTilingImpl(context, {GMMSQ_950_TILING_TEMPLATE});
@@ -202,15 +234,13 @@ static ge::graphStatus GroupedMatmulSwigluQuantV2TilingFunc(gert::TilingContext*
         ge::DataType wDtype = wDesc->GetDataType();
         ge::DataType xScaleDtype = xScaleDesc->GetDataType();
         ge::Format weightFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(wDesc->GetFormat().GetStorageFormat()));
-        if ((compileInfoPtr->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9201) ||
-             compileInfoPtr->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202)) &&
-            xDtype == ge::DT_FLOAT8_E4M3FN &&
-            (wDtype == ge::DT_FLOAT4_E2M1 || wDtype == Ops::Transformer::DT_HIFLOAT4)) {
+        const bool isDav920x = compileInfoPtr->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9201) ||
+                               compileInfoPtr->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202);
+        const int32_t hif4Template = isDav920x ? SelectHif4TilingTemplate(xDtype, wDtype) : INVALID_TILING_TEMPLATE;
+        if (hif4Template != INVALID_TILING_TEMPLATE) {
+            registerList[0] = hif4Template;
+        } else if (isDav920x && xDtype == ge::DT_FLOAT8_E4M3FN && wDtype == ge::DT_FLOAT4_E2M1) {
             registerList[0] = GMMSQ_WEIGHT_QUANT_ASW_TILING_TEMPLATE;
-        } else if ((compileInfoPtr->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9201) ||
-                    compileInfoPtr->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202)) &&
-                   xDtype == Ops::Transformer::DT_HIFLOAT4 && wDtype == Ops::Transformer::DT_HIFLOAT4) {
-            registerList[0] = GMMSQ_TENSOR_API_TILING_TEMPLATE;
         } else if (xDtype == ge::DT_FLOAT8_E4M3FN && wDtype == ge::DT_FLOAT4_E2M1) {
             // 伪量化场景 MxA8W4: x=FP8_E4M3FN, w=FP4_E2M1
             OP_LOGD("GroupedMatmulSwigluQuantV2TilingFunc", "Using the weight quant tiling for MxA8W4");

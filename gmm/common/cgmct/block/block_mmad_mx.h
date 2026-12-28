@@ -345,7 +345,11 @@ public:
             dataCopyParams.dstStride = tileL1L0Param.curPadBKL1 - curGmBKL1NZ;
         }
         AscendC::DataCopyPad(bl1Local.template ReinterpretCast<uint8_t>(), bGlobal.template ReinterpretCast<uint8_t>(),
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+                             dataCopyParams, padParams, enablePreAllocate_);
+#else
                              dataCopyParams, padParams);
+#endif
     }
 
     __aicore__ inline void InitA1(const AscendC::LocalTensor<AType>& al1Local, const TileL1L0Param& tileL1L0Param)

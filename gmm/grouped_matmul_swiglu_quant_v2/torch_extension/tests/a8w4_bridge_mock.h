@@ -20,16 +20,24 @@ constexpr int64_t FP4_IN_INT8 = 2;
 constexpr int64_t PENULTIMATE_DIM = 2;
 enum aclDataType {
     ACL_FLOAT = 0,
+    ACL_BF16 = 27,
     ACL_FLOAT8_E4M3FN = 36,
     ACL_FLOAT8_E8M0 = 37,
-    ACL_FLOAT4_E2M1 = 40
+    ACL_FLOAT4_E2M1 = 40,
+    ACL_FLOAT4_E1M2 = 41
 };
+namespace cann_ops_transformer {
+constexpr aclDataType ACL_HIFLOAT4 = static_cast<aclDataType>(42);
+constexpr aclDataType ACL_HIFLOAT4_SCALE = static_cast<aclDataType>(43);
+} // namespace cann_ops_transformer
 namespace at {
 enum class ScalarType {
     Byte,
     Char,
+    Int = 3,
     Long = 4,
     Float = 6,
+    BFloat16 = 15,
     Float8_e4m3fn = 24,
     Float4_e2m1fn_x2 = 42,
     Float8_e8m0fnu = 43
@@ -145,6 +153,10 @@ inline Tensor zeros(std::initializer_list<int64_t> shape, Options options)
 }
 } // namespace at
 namespace c10 {
+inline const char* toString(at::ScalarType type)
+{
+    return type == at::ScalarType::Float4_e2m1fn_x2 ? "Float4_e2m1fn_x2" : "Other";
+}
 template <class T>
 using optional = std::optional<T>;
 template <class T, int64_t N>
@@ -159,6 +171,8 @@ struct OptionalDeviceGuard {
 } // namespace c10
 inline aclDataType ConvertToAclDataType(at::ScalarType type)
 {
+    if (type == at::ScalarType::BFloat16)
+        return ACL_BF16;
     if (type == at::ScalarType::Float8_e4m3fn)
         return ACL_FLOAT8_E4M3FN;
     if (type == at::ScalarType::Float4_e2m1fn_x2)
@@ -189,27 +203,41 @@ struct Record {
     int64_t dequant_dtype = -1;
     int64_t dequant_mode = -1;
     int64_t quant_mode = -1;
+    int64_t swiglu_mode = -1;
+    int64_t scale_alg = -1;
+    aclDataType x_scale_type = ACL_FLOAT;
+    aclDataType weight_scale_type = ACL_FLOAT;
+    aclDataType output_scale_type = ACL_FLOAT;
     double clamp = 0;
     double alpha = 0;
     double bias = 0;
     aclDataType weight_type = ACL_FLOAT;
+    aclDataType output_type = ACL_FLOAT;
+    bool output_scale_defined = false;
     std::vector<int64_t> weight_shape;
 } record;
 template <class... Args>
 void record_call(Args&... args)
 {
     constexpr size_t WEIGHT = 1, X_SCALE = 5, SMOOTH = 6, GROUPS = 7, DEQUANT = 8, DEQUANT_TYPE = 9;
-    constexpr size_t QUANT = 10, CLAMP = 14, ALPHA = 15, BIAS = 16;
+    constexpr size_t QUANT = 10, CLAMP = 14, ALPHA = 15, BIAS = 16, OUTPUT = 20, OUTPUT_SCALE = 21;
     auto tuple = std::tie(args...);
     ++record.calls;
     record.x_scale_materialized = std::get<X_SCALE>(tuple).tensor_.materialized;
     record.weight_type = std::get<WEIGHT>(tuple).dtype;
+    record.output_type = std::get<OUTPUT>(tuple).dtype;
+    record.output_scale_defined = std::get<OUTPUT_SCALE>(tuple).tensor_.defined();
     record.weight_shape = std::get<WEIGHT>(tuple).tensor_list_[0].shape;
     record.smooth = std::get<SMOOTH>(tuple).identity;
     record.groups = std::get<GROUPS>(tuple).identity;
     record.dequant_mode = std::get<DEQUANT>(tuple);
     record.dequant_dtype = std::get<DEQUANT_TYPE>(tuple);
     record.quant_mode = std::get<QUANT>(tuple);
+    record.swiglu_mode = std::get<13>(tuple);
+    record.scale_alg = std::get<18>(tuple);
+    record.x_scale_type = std::get<X_SCALE>(tuple).dtype;
+    record.weight_scale_type = std::get<2>(tuple).dtype;
+    record.output_scale_type = std::get<OUTPUT_SCALE>(tuple).dtype;
     record.clamp = std::get<CLAMP>(tuple);
     record.alpha = std::get<ALPHA>(tuple);
     record.bias = std::get<BIAS>(tuple);

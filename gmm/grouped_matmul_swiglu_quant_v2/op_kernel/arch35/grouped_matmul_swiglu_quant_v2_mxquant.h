@@ -100,8 +100,8 @@ __aicore__ inline void GmmSwigluAswt(GM_ADDR x, GM_ADDR weight, GM_ADDR weightSc
         QGmmKernel op;
         op(params);
     }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-    if constexpr (EnableSwigluAttrs && AscendC::IsSameType<CType, fp8_e4m3fn_t>::value) {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201)
+    if constexpr (EnableSwigluAttrs && !AscendC::IsSameType<CType, bfloat16_t>::value) {
         GroupedMatmulDequantSwigluQuant::ClearUnprocessedMxScaleRows(
             groupList, yScale, mmTilingData_.M, mmTilingData_.N / GroupedMatmulDequantSwigluQuant::SWIGLU_REDUCE_FACTOR,
             gmmSwigluQuantParams_.groupNum, gmmSwigluQuantParams_.groupListType,

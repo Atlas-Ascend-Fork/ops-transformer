@@ -63,7 +63,7 @@ constexpr uint64_t NONEMPTY_WORKSPACE_BYTES = 1;
 constexpr double DEFAULT_CLAMP_LIMIT = 7.0;
 constexpr double DEFAULT_GLU_ALPHA = 1.702;
 constexpr double DEFAULT_GLU_BIAS = 1.0;
-constexpr size_t kSwigluV3CsvColumnCount = 31;
+constexpr size_t kSwigluV3CsvColumnCount = 32;
 
 struct CsvExpectation {
     string caseName;
@@ -175,7 +175,11 @@ struct SwigluApiTensors {
             }
         } result;
         // The executor must be destroyed before the input tensor resources.
-        return query(&result.workspaceSize, &result.executor);
+        const aclnnStatus status = query(&result.workspaceSize, &result.executor);
+        if (status == ACLNN_SUCCESS && output != nullptr && output->IsEmpty()) {
+            EXPECT_EQ(result.workspaceSize, 0UL);
+        }
+        return status;
     }
 };
 
@@ -372,6 +376,7 @@ aclOpExecutor* CreateTestExecutor()
 }
 
 struct V3Case : CsvExpectation {
+    string socVersion{"Ascend950"};
     string xSpec;
     string xDtype;
     string xFormat;
@@ -406,7 +411,12 @@ struct V3Case : CsvExpectation {
 
     aclnnStatus Run() const
     {
-        SetupPlatformForCase();
+        if (socVersion == "Ascend960DT") {
+            op::SetPlatformSocVersion(op::SocVersion::ASCEND960DT);
+        } else {
+            EXPECT_EQ(socVersion, "Ascend950");
+            SetupPlatformForCase();
+        }
         SwigluApiTensors tensors;
         if (nullArg != "x") {
             tensors.x = BuildAclTensorDescFromSpec(xSpec, xDtype, xFormat).ToAclType();
@@ -427,12 +437,12 @@ struct V3Case : CsvExpectation {
         if (nullArg != "output") {
             tensors.output = BuildAclTensorDescFromSpec(outputSpec, outputDtype, "ND").ToAclType();
         }
-        if (nullArg != "output_scale") {
+        if (nullArg != "output_scale" && outputScaleSpec != "NONE") {
             tensors.outputScale = BuildAclTensorDescFromSpec(outputScaleSpec, outputScaleDtype, "ND").ToAclType();
         }
         // NULL cases take precedence over the optional-input rejection cases, as in the original UT.
         if (tensors.x && tensors.weight && tensors.weightScale && tensors.xScale && tensors.groupList &&
-            tensors.output && tensors.outputScale) {
+            tensors.output && (tensors.outputScale || outputScaleSpec == "NONE")) {
             if (optionalInput == "assist") {
                 tensors.weightAssist = TensorListDesc(vector<TensorDesc>{MakeAclTensorDesc({OPTIONAL_TENSOR_ELEMENTS},
                                                                                            ACL_FLOAT, ACL_FORMAT_ND)})
@@ -491,6 +501,17 @@ bool ParseV3Case(const vector<string>& cols, V3Case& item)
     item.groupListDtype = Trim(cols[i++]);
     item.outputSpec = Trim(cols[i++]);
     item.outputScaleSpec = Trim(cols[i++]);
+    const auto dtypeSeparator = item.outputSpec.find('|');
+    if (dtypeSeparator != string::npos) {
+        item.outputDtype = item.outputSpec.substr(0, dtypeSeparator);
+        item.outputSpec.erase(0, dtypeSeparator + 1);
+    }
+    // Match the existing output dtype|shape convention for the scale descriptor.
+    const auto scaleDtypeSeparator = item.outputScaleSpec.find('|');
+    if (scaleDtypeSeparator != string::npos) {
+        item.outputScaleDtype = item.outputScaleSpec.substr(0, scaleDtypeSeparator);
+        item.outputScaleSpec.erase(0, scaleDtypeSeparator + 1);
+    }
     item.dequantMode = stoll(Trim(cols[i++]));
     item.dequantDtype = stoll(Trim(cols[i++]));
     item.quantMode = stoll(Trim(cols[i++]));
@@ -505,6 +526,10 @@ bool ParseV3Case(const vector<string>& cols, V3Case& item)
     item.optionalInput = Trim(cols[i++]);
     item.tuningConfig = Trim(cols[i++]);
     item.nullArg = Trim(cols[i++]);
+    // Preserve the existing direct C++ builder, which supplies the original 31 fields.
+    if (i < cols.size()) {
+        item.socVersion = Trim(cols[i++]);
+    }
     return true;
 }
 
@@ -591,7 +616,7 @@ TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, host_group_list_contiguous_
               ACLNN_SUCCESS);
 }
 
-TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, a4w4_bf16_output_does_not_require_output_scale)
+TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, legacy_a4w4_bf16_accepts_null_scale_and_rejects_smooth)
 {
     SetupPlatformForCase();
     auto x = BuildAclTensorDescFromSpec("32:128", "FLOAT4_E2M1", "ND").ToAclType();
@@ -628,6 +653,41 @@ TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, a4w4_bf16_output_does_not_r
     EXPECT_EQ(
         aclnnGroupedMatmulSwigluQuantWeightNzV3GetWorkspaceSize(
             x.get(), weight.get(), weightScale.get(), nullptr, nullptr, xScale.get(), smooth.get(), groupList.get(),
+            MX_QUANT_MODE, 0, MX_QUANT_MODE, 0, nullptr, SPLIT_SWIGLU_MODE, DEFAULT_CLAMP_LIMIT, DEFAULT_GLU_ALPHA,
+            DEFAULT_GLU_BIAS, "rint", 0, 0.0, output.get(), nullptr, &workspaceSize, &executor),
+        ACLNN_ERR_PARAM_INVALID);
+    if (executor != nullptr) {
+        (void)aclDestroyAclOpExecutor(executor);
+    }
+}
+
+TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, legacy_a4w4_bf16_rejects_unaligned_k)
+{
+    SetupPlatformForCase();
+    auto x = BuildAclTensorDescFromSpec("32:6", "FLOAT4_E2M1", "ND").ToAclType();
+    auto weightTensor =
+        BuildAclTensorDescFromSpec("1:6:128#768:128:1#1:2:1:16:64", "FLOAT4_E2M1", "FRACTAL_NZ").ToAclType();
+    auto weightScaleTensor = BuildAclTensorDescFromSpec("1:1:128:2", "FLOAT8_E8M0", "ND").ToAclType();
+    auto xScale = BuildAclTensorDescFromSpec("32:1:2", "FLOAT8_E8M0", "ND").ToAclType();
+    auto groupList = BuildAclTensorDescFromSpec("1", "INT64", "ND").ToAclType();
+    auto output = BuildAclTensorDescFromSpec("32:64", "BF16", "ND").ToAclType();
+
+    const aclTensor* weightElements[] = {weightTensor.get()};
+    unique_ptr<aclTensorList, decltype(&aclDestroyTensorList)> weight(
+        aclCreateTensorList(weightElements, SINGLE_TENSOR_COUNT), aclDestroyTensorList);
+    ASSERT_NE(weight.get(), nullptr);
+    (void)weightTensor.release();
+    const aclTensor* weightScaleElements[] = {weightScaleTensor.get()};
+    unique_ptr<aclTensorList, decltype(&aclDestroyTensorList)> weightScale(
+        aclCreateTensorList(weightScaleElements, SINGLE_TENSOR_COUNT), aclDestroyTensorList);
+    ASSERT_NE(weightScale.get(), nullptr);
+    (void)weightScaleTensor.release();
+
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(
+        aclnnGroupedMatmulSwigluQuantWeightNzV3GetWorkspaceSize(
+            x.get(), weight.get(), weightScale.get(), nullptr, nullptr, xScale.get(), nullptr, groupList.get(),
             MX_QUANT_MODE, 0, MX_QUANT_MODE, 0, nullptr, SPLIT_SWIGLU_MODE, DEFAULT_CLAMP_LIMIT, DEFAULT_GLU_ALPHA,
             DEFAULT_GLU_BIAS, "rint", 0, 0.0, output.get(), nullptr, &workspaceSize, &executor),
         ACLNN_ERR_PARAM_INVALID);

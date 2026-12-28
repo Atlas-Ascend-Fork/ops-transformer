@@ -27,7 +27,11 @@
     (ORIG_DTYPE_WEIGHT == DT_FLOAT4_E2M1 || ORIG_DTYPE_WEIGHT == DT_HIFLOAT4)
 #define GMM_SWIGLU_QUANT_WEIGHT_QUANT_ASW
 #include "arch35/weight_quant_asw/grouped_matmul_swiglu_quant_v2_weight_quant_asw_tiling_data.h"
+#include "arch35/grouped_matmul_swiglu_quant_v2_tensor_api_tiling_data.h"
 #include "arch35/weight_quant_asw/grouped_matmul_swiglu_quant_v2_weight_quant_asw_tiling_key.h"
+#if GMM_SWIGLU_QUANT_V3_A8W4_ENABLED
+#include "arch35/grouped_matmul_tensor_api_swiglu_quant_v3_a8w4_kernel.h"
+#endif
 #include "arch35/weight_quant_asw/grouped_matmul_swiglu_quant_v2_weight_quant_asw_kernel.h"
 using GMMSQWeightQuantAswTilingData = GMMSQArch35Tiling::GMMSQWeightQuantAswTilingData;
 #elif ORIG_DTYPE_X == DT_FLOAT8_E4M3FN && ORIG_DTYPE_WEIGHT == DT_FLOAT4_E2M1
@@ -43,7 +47,12 @@ using GMMSQWeightQuantAswTilingData = GMMSQArch35Tiling::GMMSQWeightQuantAswTili
 // 全量化Mx量化
 #include "arch35/grouped_matmul_swiglu_quant_v2_tiling_data.h"
 #include "arch35/grouped_matmul_swiglu_quant_v2_mxquant.h"
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 9201 && __NPU_ARCH__ != 9202)
+#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 9201 && __NPU_ARCH__ != 9202) || \
+    (__NPU_ARCH__ == 9201 && ORIG_DTYPE_X == DT_FLOAT8_E4M3FN && ORIG_DTYPE_WEIGHT == DT_FLOAT8_E4M3FN && \
+     ORIG_DTYPE_Y == DT_FLOAT8_E4M3FN && defined(FORMAT_WEIGHT) && FORMAT_WEIGHT == FORMAT_FRACTAL_NZ) || \
+    (__NPU_ARCH__ == 9201 && (ORIG_DTYPE_X == DT_FLOAT4_E2M1 || ORIG_DTYPE_X == DT_FLOAT4_E1M2) && \
+     (ORIG_DTYPE_WEIGHT == DT_FLOAT4_E2M1 || ORIG_DTYPE_WEIGHT == DT_FLOAT4_E1M2) && defined(FORMAT_WEIGHT) && \
+     FORMAT_WEIGHT == FORMAT_FRACTAL_NZ)
 #define GMM_SWIGLU_QUANT_TENSOR_API_ENABLED 1
 #include "arch35/grouped_matmul_tensor_api_swiglu_quant_v2_mxfp8_kernel.h"
 #else
@@ -103,7 +112,7 @@ struct SocStateOnlyGuard {
 } // namespace
 
 #if defined(GMM_SWIGLU_QUANT_WEIGHT_QUANT_ASW)
-template <int8_t QUANT_B_TRANS, int8_t QUANT_A_TRANS>
+template <int8_t QUANT_B_TRANS, int8_t QUANT_A_TRANS, int8_t KERNEL_TYPE>
 #elif defined(GMM_SWIGLU_QUANT_WEIGHT_QUANT)
 template <int8_t QUANT_B_TRANS, int8_t QUANT_A_TRANS, int8_t KERNEL_TYPE>
 #else
@@ -115,21 +124,39 @@ __global__ __aicore__ void grouped_matmul_swiglu_quant_v2(GM_ADDR x, GM_ADDR xSc
                                                           GM_ADDR workspace, GM_ADDR tiling)
 {
 #if defined(GMM_SWIGLU_QUANT_WEIGHT_QUANT_ASW)
-    AscendC::InitSocState();
-    int64_t oriOverflowMode = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
-    AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(0);
-    if (QUANT_B_TRANS == GMM_SWIGLU_QUANT_TRANS && QUANT_A_TRANS == GMM_SWIGLU_QUANT_NO_TRANS) {
+#if GMM_SWIGLU_QUANT_V3_A8W4_ENABLED
+    REGISTER_TILING_FOR_TILINGKEY(GMM_SWIGLU_QUANT_V3_A8W4_TILING_KEY_MATCH,
+                                  GroupedMatmulSwigluQuantV2TensorApi::GMMSwigluQuantV2TensorApiTilingData);
+    if constexpr (KERNEL_TYPE == GMM_SWIGLU_QUANT_V3_A8W4_KERNEL_TYPE) {
         KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
-        REGISTER_TILING_DEFAULT(GMMSQWeightQuantAswTilingData);
-        GET_TILING_DATA_MEMBER(GMMSQWeightQuantAswTilingData, gmmWeightQuantAswParam, gmmWeightQuantAswParam_, tiling);
-        GET_TILING_DATA_MEMBER(GMMSQWeightQuantAswTilingData, mmTilingData, mmTilingData_, tiling);
-        GMMSQWeightQuantAsw::GMMSQWeightQuantASWKernel<DTYPE_X, DTYPE_WEIGHT, DTYPE_X_SCALE, DTYPE_WEIGHT_SCALE,
-                                                       DTYPE_Y, DTYPE_Y_SCALE>
-            op;
-        op.Init(x, weight, xScale, weightScale, groupList, y, yScale, &gmmWeightQuantAswParam_, &mmTilingData_);
-        op.Process();
+        AscendC::InitSocState();
+        const int64_t saved = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
+        AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(0);
+        GmmTensorApiSwigluQuantV3A8W4Kernel<true>(x, weight, weightScale, xScale, smoothScale, groupList, y, yScale,
+                                                  tiling);
+        AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(saved);
+    } else
+#endif
+    {
+        AscendC::InitSocState();
+        int64_t oriOverflowMode = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
+        AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(0);
+        if (QUANT_B_TRANS == GMM_SWIGLU_QUANT_TRANS && QUANT_A_TRANS == GMM_SWIGLU_QUANT_NO_TRANS) {
+            KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+            REGISTER_TILING_DEFAULT(GMMSQWeightQuantAswTilingData);
+            GET_TILING_DATA_MEMBER(GMMSQWeightQuantAswTilingData, gmmWeightQuantAswParam, gmmWeightQuantAswParam_,
+                                   tiling);
+            GET_TILING_DATA_MEMBER(GMMSQWeightQuantAswTilingData, mmTilingData, mmTilingData_, tiling);
+            GMMSQWeightQuantAsw::GMMSQWeightQuantASWKernel<DTYPE_X, DTYPE_WEIGHT, DTYPE_X_SCALE, DTYPE_WEIGHT_SCALE,
+                                                           DTYPE_Y, DTYPE_Y_SCALE>
+                op;
+            GET_TILING_DATA_MEMBER(GMMSQWeightQuantAswTilingData, swigluParams, swigluParams_, tiling);
+            op.Init(x, weight, xScale, weightScale, groupList, y, yScale, &gmmWeightQuantAswParam_, &mmTilingData_,
+                    &swigluParams_);
+            op.Process();
+        }
+        AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(oriOverflowMode);
     }
-    AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(oriOverflowMode);
 #elif defined(GMM_SWIGLU_QUANT_WEIGHT_QUANT)
 #if GMM_SWIGLU_QUANT_V3_A8W4_ENABLED
     REGISTER_TILING_FOR_TILINGKEY(GMM_SWIGLU_QUANT_V3_A8W4_TILING_KEY_MATCH,
@@ -199,6 +226,9 @@ __global__ __aicore__ void grouped_matmul_swiglu_quant_v2(GM_ADDR x, GM_ADDR xSc
     // enable overflow mode to avoid nan/inf value
     AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(0);
 #if ORIG_DTYPE_X_SCALE == DT_FLOAT8_E8M0
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+#endif
 #if GMM_SWIGLU_QUANT_V3_WEIGHT_NZ_ENABLED && GMM_SWIGLU_QUANT_TENSOR_API_ENABLED
     // The backend remains a compile-time choice; V2/V3 epilogue attributes share its tiling payload.
     if constexpr (KERNEL_TYPE == GMM_SWIGLU_QUANT_TENSOR_LEVEL_KERNEL_TYPE) {
@@ -296,9 +326,15 @@ __global__ __aicore__ void grouped_matmul_swiglu_quant_v2(GM_ADDR x, GM_ADDR xSc
 #elif defined(DT_HIFLOAT4_SCALE) && ORIG_DTYPE_X_SCALE == DT_HIFLOAT4_SCALE
     if (QUANT_B_TRANS == GMM_SWIGLU_QUANT_TRANS && QUANT_A_TRANS == GMM_SWIGLU_QUANT_NO_TRANS &&
         KERNEL_TYPE == GMM_SWIGLU_HIF4_QUANT_KERNEL_TYPE) {
-        GmmSwigluHiF4<Cgmct::Gemm::layout::RowMajor, Cgmct::Gemm::layout::ColumnMajor>(
-            x, weight, weightScale, xScale, weightAssistanceMatrix, smoothScale, groupList, y, yScale, workspace,
-            tiling);
+        if constexpr (weightFormat == CubeFormat::NZ) {
+            GmmSwigluHiF4<Cgmct::Gemm::layout::RowMajor, Cgmct::Gemm::layout::Zn>(
+                x, weight, weightScale, xScale, weightAssistanceMatrix, smoothScale, groupList, y, yScale, workspace,
+                tiling);
+        } else {
+            GmmSwigluHiF4<Cgmct::Gemm::layout::RowMajor, Cgmct::Gemm::layout::ColumnMajor>(
+                x, weight, weightScale, xScale, weightAssistanceMatrix, smoothScale, groupList, y, yScale, workspace,
+                tiling);
+        }
     }
 #endif
     AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(oriOverflowMode);

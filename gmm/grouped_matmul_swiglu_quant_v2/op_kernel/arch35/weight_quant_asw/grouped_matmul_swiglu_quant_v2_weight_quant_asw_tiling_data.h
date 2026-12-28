@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include "kernel_tiling/kernel_tiling.h"
+#include "../grouped_matmul_swiglu_quant_swiglu_params.h"
 
 namespace GMMSQArch35Tiling {
 #pragma pack(push, 8)
@@ -35,6 +36,7 @@ struct GMMSQWeightQuantAswParams {
 struct GMMSQWeightQuantAswTilingData {
     GMMSQWeightQuantAswParams gmmWeightQuantAswParam;
     TCubeTiling mmTilingData;
+    GMMSwigluQuantSwigluParams swigluParams;
 };
 #pragma pack(pop)
 } // namespace GMMSQArch35Tiling

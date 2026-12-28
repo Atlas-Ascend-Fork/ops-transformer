@@ -16,6 +16,8 @@
 #include "grouped_matmul_swiglu_quant_v2_basic_api_tiling.h"
 
 #include <algorithm>
+#include <cmath>
+#include <string>
 #include "log/log.h"
 #include "platform/platform_infos_def.h"
 #include "common/include/op_host/op_const_def_transformer.h"
@@ -39,6 +41,7 @@ constexpr int64_t MX_QUANT_MODE = 2L;
 void GroupedMatmulSwigluQuantV2BasicApiTiling::Reset()
 {
     tilingData_ = {};
+    swigluParams_ = {};
     auto* rawTiling = context_ == nullptr ? nullptr : context_->GetRawTilingData();
     hif4TilingData_.SetDataPtr(rawTiling == nullptr ? nullptr : rawTiling->GetData());
     basicTiling_ = GQmmBasicTiling();
@@ -182,6 +185,48 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeAttrs()
     inputParams_.groupType = static_cast<int8_t>(GroupedMatmul::SPLIT_M);
     inputParams_.aQuantMode = IsHif4Input() ? QuantMode::HIF4_PERGROUP_MODE : QuantMode::MX_PERGROUP_MODE;
     inputParams_.bQuantMode = inputParams_.aQuantMode;
+    return !IsHif4Input() || AnalyzeHif4SwigluAttrs();
+}
+
+bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeHif4SwigluAttrs()
+{
+    // DAV_9202 keeps its legacy V2 attribute handling.
+    const auto* info = context_->GetCompileInfo<GMMSwigluV2CompileInfo>();
+    if (info != nullptr && info->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202)) {
+        return true;
+    }
+    const auto* attrs = context_->GetAttrs();
+    const auto* mode = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_SWIGLU_MODE);
+    if (mode == nullptr || *mode == 0) {
+        return true;
+    }
+    OP_CHECK_IF(*mode != 2 || info == nullptr || info->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9201),
+                OP_LOGE(context_->GetNodeName(), "HIF4 SwiGLU mode2 requires DAV_9201."), return false);
+    const auto* clamp = attrs->GetAttrPointer<float>(ATTR_INDEX_CLAMP_LIMIT);
+    const auto* alpha = attrs->GetAttrPointer<float>(ATTR_INDEX_GLU_ALPHA);
+    const auto* bias = attrs->GetAttrPointer<float>(ATTR_INDEX_GLU_BIAS);
+    const auto* scaleAlg = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_SCALE_ALG);
+    const auto* dstMax = attrs->GetAttrPointer<float>(ATTR_INDEX_DST_TYPE_MAX);
+    const auto* round = attrs->GetAttrPointer<char>(ATTR_INDEX_ROUND_MODE);
+    OP_CHECK_IF(clamp == nullptr || alpha == nullptr || bias == nullptr || scaleAlg == nullptr || dstMax == nullptr ||
+                    round == nullptr,
+                OP_LOGE(context_->GetNodeName(), "Missing HIF4 mode2 attributes."), return false);
+    OP_CHECK_IF(!std::isfinite(*clamp) || *clamp <= 0.0F || !std::isfinite(*alpha) || !std::isfinite(*bias),
+                OP_LOGE(context_->GetNodeName(), "Invalid HIF4 mode2 clamp/alpha/bias."), return false);
+    OP_CHECK_IF(*scaleAlg != 0 || !std::isfinite(*dstMax) || *dstMax != 0.0F || std::string(round) != "rint",
+                OP_LOGE(context_->GetNodeName(), "HIF4 mode2 requires scale_alg=0, dst_type_max=0 and rint."),
+                return false);
+    OP_CHECK_IF(
+        !CheckHif4Dtype() || inputParams_.hasBias || context_->GetOptionalInputDesc(SMOOTH_SCALE_INDEX) != nullptr,
+        OP_LOGE(context_->GetNodeName(), "HIF4 mode2 requires HIF4 output/scales and no bias or smoothScale."),
+        return false);
+    swigluParams_.swigluMode = *mode;
+    swigluParams_.clampLimit = *clamp;
+    swigluParams_.gluAlpha = *alpha;
+    swigluParams_.gluBias = *bias;
+    swigluParams_.scaleAlg = static_cast<uint8_t>(*scaleAlg);
+    swigluParams_.dstTypeMax = *dstMax;
+    swigluParams_.roundMode = 0; // rint
     return true;
 }
 
@@ -235,7 +280,7 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeInputs()
                             "weight rank %zu, and weight expert count equal to groupNum=%lu.",
                             SHAPE_DIM_TWO, SHAPE_DIM_THREE, inputParams_.groupNum),
                     return false);
-        return CheckScaleShapes() && CheckHif4Dims();
+        return CheckScaleShapes() && CheckHif4Dims() && (swigluParams_.swigluMode == 0 || CheckHif4V3Inputs());
     }
     inputParams_.isSingleX = true;
     inputParams_.isSingleW = GetDynamicInputCount(WEIGHT_INDEX) == 1U;
@@ -375,6 +420,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2BasicApiTiling::DoOpTiling()
         hif4TilingData_.gmmSwigluQuantParams.set_groupNum(inputParams_.groupNum);
         hif4TilingData_.gmmSwigluQuantParams.set_groupListType(static_cast<uint8_t>(inputParams_.groupListType));
         hif4TilingData_.gmmSwigluQuantParams.set_quantDtype(static_cast<uint8_t>(quantDtype_));
+        SetGMMSwigluQuantSwigluParams(hif4TilingData_.swigluParams, swigluParams_);
     } else {
         GroupedMatmulSwigluQuantTensorApiTiling::FillQuantParams(tilingData_.gmmQuantParams, inputParams_);
     }
@@ -406,8 +452,31 @@ ge::graphStatus GroupedMatmulSwigluQuantV2BasicApiTiling::DoLibApiTiling()
         hif4TilingData_.basicTilingData.set_baseM(mm.baseM);
         hif4TilingData_.basicTilingData.set_baseN(mm.baseN);
         hif4TilingData_.basicTilingData.set_baseK(mm.baseK);
-        hif4TilingData_.basicTilingData.set_kAL1(mm.kAL1);
-        hif4TilingData_.basicTilingData.set_kBL1(mm.kBL1);
+        uint64_t hif4KAL1 = mm.kAL1;
+        uint64_t hif4KBL1 = mm.kBL1;
+        if (inputParams_.bFormat == ge::FORMAT_FRACTAL_NZ) {
+            // HIF4 V3 uses NZ weight: a 512x512 K chunk improves L1 double-buffer overlap and
+            // keeps A+B within the 128 KiB pre-alloc threshold used by the arch35 kernel.
+            constexpr uint64_t candKL1 = 512UL;
+            const uint64_t baseM = static_cast<uint64_t>(mm.baseM);
+            const uint64_t baseN = static_cast<uint64_t>(mm.baseN);
+            const uint64_t baseK = static_cast<uint64_t>(mm.baseK);
+            const uint64_t scaleKA = static_cast<uint64_t>(mm.scaleKAL1);
+            const uint64_t scaleKB = static_cast<uint64_t>(mm.scaleKBL1);
+            const uint64_t abL1Bytes = (baseM * candKL1 + baseN * candKL1) / 2UL;
+            const uint64_t scaleBytes = (baseM * GroupedMatmul::CeilDiv(scaleKA, MX_SCALE_K_ALIGN) +
+                                         baseN * GroupedMatmul::CeilDiv(scaleKB, MX_SCALE_K_ALIGN)) *
+                                        sizeof(uint32_t);
+            const uint64_t l1HalfBytes = aicoreParams_.l1Size / 2UL;
+            if (baseK != 0 && inputParams_.kSize % candKL1 == 0 && candKL1 % baseK == 0 && scaleKA == scaleKB &&
+                scaleKA % candKL1 == 0 && scaleKB % candKL1 == 0 && abL1Bytes <= 131072UL &&
+                abL1Bytes + scaleBytes <= l1HalfBytes) {
+                hif4KAL1 = candKL1;
+                hif4KBL1 = candKL1;
+            }
+        }
+        hif4TilingData_.basicTilingData.set_kAL1(hif4KAL1);
+        hif4TilingData_.basicTilingData.set_kBL1(hif4KBL1);
         hif4TilingData_.basicTilingData.set_dbL0C(mm.dbL0C);
         hif4TilingData_.basicTilingData.set_isBias(0);
         hif4TilingData_.basicTilingData.set_scaleKAL1(mm.scaleKAL1);
@@ -472,6 +541,52 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::CheckHif4Dtype() const
                         ge::TypeUtils::DataTypeToSerialString(inputParams_.outDataDtype).c_str(),
                         ge::TypeUtils::DataTypeToSerialString(inputParams_.outScaleDtype).c_str()),
                 return false);
+    return true;
+}
+
+bool GroupedMatmulSwigluQuantV2BasicApiTiling::CheckHif4V3Inputs() const
+{
+    const auto* groupList = context_->GetInputDesc(GROUPLIST_INDEX);
+    OP_CHECK_IF(groupList == nullptr || groupList->GetDataType() != ge::DT_INT64,
+                OP_LOGE(inputParams_.opName, "HIF4 mode2 groupList must have INT64 dtype."), return false);
+    OP_CHECK_IF(inputParams_.bFormat != ge::FORMAT_FRACTAL_NZ,
+                OP_LOGE(inputParams_.opName, "HIF4 mode2 weight format must be FRACTAL_NZ, got %d.",
+                        static_cast<int>(inputParams_.bFormat)),
+                return false);
+    const struct {
+        const char* name;
+        ge::Format format;
+    } denseFormats[] = {{"x", inputParams_.aFormat},
+                        {"xScale", xScaleFormat_},
+                        {"weightScale", weightScaleFormat_},
+                        {"y", inputParams_.cFormat},
+                        {"yScale", yScaleFormat_}};
+    for (const auto& item : denseFormats) {
+        OP_CHECK_IF(!IsSupportedFormat(item.format),
+                    OP_LOGE(inputParams_.opName, "HIF4 mode2 %s format must be ND, NCL or NCHW, got %d.", item.name,
+                            static_cast<int>(item.format)),
+                    return false);
+    }
+    const auto* y = context_->GetOutputShape(Y_INDEX);
+    const auto* yScale = context_->GetOutputShape(Y_SCALE_INDEX);
+    OP_CHECK_IF(y == nullptr || yScale == nullptr,
+                OP_LOGE(inputParams_.opName, "HIF4 mode2 output shapes are missing."), return false);
+    const auto& ys = y->GetOriginShape();
+    const auto& ss = yScale->GetOriginShape();
+    const int64_t m = static_cast<int64_t>(inputParams_.mSize);
+    const int64_t outputN = static_cast<int64_t>(inputParams_.nSize / 2);
+    const int64_t outputScaleN = static_cast<int64_t>(GroupedMatmul::CeilDiv(inputParams_.nSize / 2, MX_SCALE_K_ALIGN));
+    OP_CHECK_IF(ys.GetDimNum() != 2 || ys.GetDim(0) != m || ys.GetDim(1) != outputN || ss.GetDimNum() != 3 ||
+                    ss.GetDim(0) != m || ss.GetDim(1) != outputScaleN || ss.GetDim(2) != 1,
+                OP_LOGE(inputParams_.opName, "HIF4 mode2 requires y=(M,N/2), yScale=(M,ceil(N/128),1)."), return false);
+    const auto& ws = context_->GetDynamicInputShape(WEIGHT_INDEX, 0)->GetStorageShape();
+    const int64_t kTiles = static_cast<int64_t>(GroupedMatmul::CeilDiv(inputParams_.kSize, uint64_t{64}));
+    const int64_t nTiles = static_cast<int64_t>(GroupedMatmul::CeilDiv(inputParams_.nSize, uint64_t{16}));
+    OP_CHECK_IF(
+        ws.GetDimNum() != 5 || ws.GetDim(0) != static_cast<int64_t>(inputParams_.groupNum) || ws.GetDim(1) != kTiles ||
+            ws.GetDim(2) != nTiles || ws.GetDim(3) != 16 || ws.GetDim(4) != 64,
+        OP_LOGE(inputParams_.opName, "HIF4 mode2 requires transposed WeightNZ storage (E,ceil(K/64),N/16,16,64)."),
+        return false);
     return true;
 }
 

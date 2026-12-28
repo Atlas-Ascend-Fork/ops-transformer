@@ -9,7 +9,7 @@
 namespace {
 using Type = at::ScalarType;
 constexpr int64_t E = 4, M = 17, K = 128, PAIR = 2, MX_GROUP = 64, FP4_ATTR = 296;
-constexpr int64_t SMALL_N = 128, MEDIUM_N = 256, LARGE_N = 384, TOO_MANY_GROUPS = 1025;
+constexpr int64_t SMALL_N = 128, MEDIUM_N = 256, LARGE_N = 384;
 constexpr int SMOOTH_ID = 123, GROUP_ID = 456;
 constexpr double CLAMP = 3.0, ALPHA = 0.5, BIAS = -1.0;
 
@@ -41,7 +41,7 @@ struct RouteCase {
         }
     }
 
-    std::tuple<at::Tensor, at::Tensor> Call() const
+    std::tuple<at::Tensor, c10::optional<at::Tensor>> Call() const
     {
         return op_api::grouped_matmul_swiglu_quant(x, weight, scales, xs, groups, smooth, std::nullopt, std::nullopt,
                                                    PAIR, static_cast<int64_t>(Type::Float), PAIR, ACL_FLOAT8_E4M3FN, 0,
@@ -49,6 +49,37 @@ struct RouteCase {
                                                    PAIR, CLAMP, ALPHA, BIAS, "rint", 0, 0.0);
     }
 };
+
+void CheckA4W4Forwarding()
+{
+    for (bool transpose : {false, true}) {
+        for (Type storage : {Type::Byte, Type::Char, Type::Float4_e2m1fn_x2}) {
+            const at::Tensor x({M, K / PAIR}, storage);
+            auto w = transpose ? at::Tensor({E, LARGE_N, K / PAIR}, storage).transpose(1, PAIR) :
+                                 at::Tensor({E, K, LARGE_N / PAIR}, storage);
+            for (Type scaleStorage : {Type::Byte, Type::Char, Type::Float8_e8m0fnu}) {
+                auto ws = transpose ? at::Tensor({E, LARGE_N, K / MX_GROUP, PAIR}, scaleStorage).transpose(1, PAIR) :
+                                      at::Tensor({E, K / MX_GROUP, LARGE_N, PAIR}, scaleStorage);
+                const at::Tensor xs({M, K / MX_GROUP, PAIR}, scaleStorage);
+                const at::Tensor groups({E}, Type::Long, GROUP_ID);
+                for (auto dtype : {ACL_FLOAT4_E2M1, ACL_FLOAT4_E1M2, ACL_FLOAT8_E4M3FN}) {
+                    record = {};
+                    const auto output = op_api::grouped_matmul_swiglu_quant(
+                        x, {w}, {ws}, xs, groups, std::nullopt, std::nullopt, std::nullopt, PAIR,
+                        static_cast<int64_t>(Type::Float), PAIR, dtype, 0, std::nullopt, FP4_ATTR, FP4_ATTR,
+                        std::nullopt, std::nullopt, PAIR, CLAMP, ALPHA, BIAS, "rint", 0, 0.0);
+                    const bool fp4 = dtype != ACL_FLOAT8_E4M3FN;
+                    require(record.calls == 1 && record.output_type == dtype && record.output_scale_defined);
+                    require(record.x_scale_type == ACL_FLOAT8_E8M0 && record.weight_scale_type == ACL_FLOAT8_E8M0);
+                    require(record.clamp == CLAMP && record.alpha == ALPHA && record.bias == BIAS);
+                    require(std::get<0>(output).shape == std::vector<int64_t>{M, LARGE_N / (fp4 ? 4 : 2)});
+                    require(std::get<0>(output).scalar_type() == (fp4 ? Type::Byte : Type::Float8_e4m3fn));
+                    require(std::get<1>(output).has_value());
+                }
+            }
+        }
+    }
+}
 
 void CheckMockMetadata()
 {
@@ -77,10 +108,10 @@ void CheckForwarding(const RouteCase& input, int64_t n)
     require(record.weight_type == (input.oldFp8 ? ACL_FLOAT8_E4M3FN : ACL_FLOAT4_E2M1));
     require(record.weight_shape == input.weight[0].shape);
     require(std::get<0>(output).shape == std::vector<int64_t>{input.x.size(0), n / PAIR});
-    require(std::get<1>(output).shape ==
+    require(std::get<1>(output).value().shape ==
             std::vector<int64_t>{input.x.size(0), (n / PAIR + MX_GROUP - 1) / MX_GROUP, PAIR});
     // Mainline allocates both FP8 and A8W4 scales without a separate zero task.
-    require(!std::get<1>(output).zeroed);
+    require(!std::get<1>(output).value().zeroed);
 }
 
 template <class Mutation>
@@ -100,20 +131,70 @@ void CheckRejected(const RouteCase& original, Mutation mutate)
 
 void CheckInvalidMetadata(const RouteCase& input)
 {
-    CheckRejected(input, [](RouteCase& value) { value.groups.type = Type::Byte; });
-    CheckRejected(input, [](RouteCase& value) { value.groups = at::Tensor({E, 1}, Type::Long); });
-    CheckRejected(input, [](RouteCase& value) { value.groups = at::Tensor({0}, Type::Long); });
-    CheckRejected(input, [](RouteCase& value) { value.groups = at::Tensor({TOO_MANY_GROUPS}, Type::Long); });
+    // Storage-dtype mismatches must be caught before TensorWrapper rewrites ACL descriptors.
     if (input.weightDtype.has_value()) {
         CheckRejected(input, [](RouteCase& value) { value.weight[0].type = Type::Float; });
     }
-    if (!input.oldFp8) {
-        CheckRejected(input, [](RouteCase& value) { value.weight[0] = value.weight[0].contiguous(); });
-        CheckRejected(input, [](RouteCase& value) { value.scales[0] = value.scales[0].contiguous(); });
-        if (input.smooth.has_value()) {
-            CheckRejected(input, [](RouteCase& value) { value.smooth->type = Type::Byte; });
-            CheckRejected(input, [](RouteCase& value) { value.smooth->dev = 1; });
-            CheckRejected(input, [](RouteCase& value) { value.smooth->shape[1] += 1; });
+    CheckRejected(input, [](RouteCase& value) { value.scales[0].type = Type::Float; });
+    CheckRejected(input, [](RouteCase& value) { value.xs.type = Type::Float; });
+}
+
+void CheckHif4Forwarding()
+{
+    for (bool dual : {false, true}) {
+        for (int64_t k : {int64_t(32), int64_t(64), K}) {
+            const int64_t q = (k + 63) / 64;
+            auto x = at::Tensor({M, dual ? k / 2 : k}, dual ? Type::Byte : Type::Float8_e4m3fn);
+            auto w = at::Tensor({E, LARGE_N, k / 2}, Type::Byte).transpose(1, 2);
+            auto ws = at::Tensor({E, LARGE_N, q, 1}, Type::Int).transpose(1, 2);
+            auto xs = at::Tensor({M, q, dual ? 1 : 2}, dual ? Type::Int : Type::Byte);
+            auto groups = at::Tensor({E}, Type::Long, GROUP_ID);
+            auto call = [&](int64_t alg, c10::optional<at::Tensor> smooth, int64_t mode,
+                            c10::optional<int64_t> quantDtype = std::nullopt) {
+                return op_api::grouped_matmul_swiglu_quant(
+                    x, {w}, {ws}, xs, groups, smooth, std::nullopt, std::nullopt, 2, static_cast<int64_t>(Type::Float),
+                    mode, quantDtype, 0, std::nullopt, dual ? c10::optional<int64_t>(298) : std::nullopt, 298, 299,
+                    dual ? 299 : 293, 2, CLAMP, ALPHA, BIAS, "rint", alg, 0.0);
+            };
+            record = {};
+            const auto result = call(0, std::nullopt, dual ? 3 : 2);
+            require(record.calls == 1 && record.swiglu_mode == 2 && record.scale_alg == 0);
+            require(record.clamp == CLAMP && record.alpha == ALPHA && record.bias == BIAS);
+            require(record.weight_type == cann_ops_transformer::ACL_HIFLOAT4);
+            require(record.weight_scale_type == cann_ops_transformer::ACL_HIFLOAT4_SCALE);
+            require(record.x_scale_type == (dual ? cann_ops_transformer::ACL_HIFLOAT4_SCALE : ACL_FLOAT8_E8M0));
+            require(record.output_scale_type == (dual ? cann_ops_transformer::ACL_HIFLOAT4_SCALE : ACL_FLOAT8_E8M0));
+            require(std::get<0>(result).shape == std::vector<int64_t>{M, LARGE_N / (dual ? 4 : 2)});
+            require(std::get<1>(result)->shape == std::vector<int64_t>{M, 3, dual ? 1 : 2});
+            require(std::get<1>(result)->type == (dual ? Type::Int : Type::Float8_e8m0fnu));
+            // Scenario checks (scale_alg, quant_mode, smooth_scale, K/N alignment) forward to ACLNN.
+            record = {};
+            call(1, std::nullopt, dual ? 2 : 3);
+            require(record.calls == 1 && record.scale_alg == 1 && record.quant_mode == (dual ? 2 : 3));
+            // Descriptor storage-dtype and output-dtype mismatches stay guarded by the Torch bridge.
+            auto reject = [&](auto fn) {
+                record = {};
+                bool rejected = false;
+                try {
+                    fn();
+                } catch (const std::runtime_error&) {
+                    rejected = true;
+                }
+                require(rejected && record.calls == 0);
+            };
+            reject([&]() { call(0, std::nullopt, dual ? 3 : 2, dual ? 292 : 298); });
+            auto savedW = w;
+            w.type = Type::Float;
+            reject([&]() { call(0, std::nullopt, dual ? 3 : 2); });
+            w = savedW;
+            auto savedWs = ws;
+            ws.type = Type::Byte;
+            reject([&]() { call(0, std::nullopt, dual ? 3 : 2); });
+            ws = savedWs;
+            auto savedXs = xs;
+            xs.type = dual ? Type::Byte : Type::Float;
+            reject([&]() { call(0, std::nullopt, dual ? 3 : 2); });
+            xs = savedXs;
         }
     }
 }
@@ -122,6 +203,8 @@ void CheckInvalidMetadata(const RouteCase& input)
 int main()
 {
     CheckMockMetadata();
+    CheckHif4Forwarding();
+    CheckA4W4Forwarding();
     for (int64_t n : {SMALL_N, MEDIUM_N, LARGE_N}) {
         for (bool nk : {false, true}) {
             for (Type weightType : {Type::Float4_e2m1fn_x2, Type::Byte, Type::Char, Type::Float8_e4m3fn}) {

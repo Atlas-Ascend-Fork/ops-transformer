@@ -54,17 +54,20 @@ namespace ge {
  * The operator tiling performs optimal tiling based on the first element in the array. Default: {0}.
  * @li swiglu_mode: Optional. An int. Default: 0, preserving the original SwiGLU computation.
  * Mode 2 splits the matmul result into two halves along the last dimension, with the left half as the activation branch.
- * Mode 2 is supported only on Ascend 950 for MXFP8 with a single weight tensor in FRACTAL_NZ format.
- * In mode 2, x, weight and y must be float8_e4m3fn; x_scale, weight_scale and y_scale must be float8_e8m0.
- * The aclnnGroupedMatmulSwigluQuantWeightNzV3 interface only accepts swiglu_mode 2.
+ * Mode 2 quantized output is supported on Ascend 950 and Ascend 960DT with FRACTAL_NZ weight.
+ * A8W8 uses float8_e4m3fn x/weight/y; A8W4 uses float8_e4m3fn x/y and transposed float4_e2m1 weight.
+ * A4W4 independently supports float4_e2m1 or float4_e1m2 x/weight, with float4_e2m1, float4_e1m2 or float8_e4m3fn y.
+ * A8W8/A4W4 support one batched weight Tensor or one Tensor per expert, with matching weight_scale lists.
+ * A8W4 requires one batched weight Tensor. x_scale, weight_scale and y_scale must be float8_e8m0.
+ * BF16 output is not supported; the y_scale output is required.
  * @li clamp_limit: Optional. A float. Default: 7.0. Used in mode 2; must be finite, positive and representable by float32.
  * The activation branch is clamped to an upper bound of clamp_limit; the linear branch is clamped to [-clamp_limit, clamp_limit].
  * @li glu_alpha: Optional. A float. Default: 1.702. Scales the sigmoid input in mode 2; must be finite and representable by float32.
  * @li glu_bias: Optional. A float. Default: 1.0. Added to the linear branch in mode 2; must be finite and representable by float32.
  * Mode 2 computes act * sigmoid(glu_alpha * act) * (linear + glu_bias) after clamping.
- * @li round_mode: Optional. A string. Default: "rint". Only "rint" is supported in the mode 2 MXFP8 weight NZ scenario.
- * @li scale_alg: Optional. An int. Default: 0. In the mode 2 MXFP8 weight NZ scenario, supports 0 (OCP) and 1 (cuBLAS).
- * @li dst_type_max: Optional. A float. Default: 0.0. Only 0.0 is supported in the mode 2 MXFP8 weight NZ scenario.
+ * @li round_mode: Optional. A string. Default: "rint". Only "rint" is supported in the mode 2 MX weight NZ scenario.
+ * @li scale_alg: Optional. An int. Default: 0. In the mode 2 MX weight NZ scenario, supports 0 (OCP) and 1 (cuBLAS).
+ * @li dst_type_max: Optional. A float. Default: 0.0. Only 0.0 is supported in the mode 2 MX weight NZ scenario.
  *
  * @par Output:
  * @li y: A tensor. The type supports int8, float8_e5m2, float8_e4m3fn, float4_e2m1, float4_e1m2, hifloat8. The format supports ND.
@@ -102,7 +105,9 @@ namespace ge {
 *\n
 * @attention Constraints:
  * @li On Ascend 950, N must be 128 aligned for the original SwiGLU computation (swiglu_mode 0).
- * For the mode 2 MXFP8 weight NZ scenario, N must be positive and 64 aligned; weight supports both transpose and non-transpose.
+ * For mode 2 MX A8W8 weight NZ, N must be positive and 64 aligned; weight supports both transpose and non-transpose.
+ * For mode 2 MX A8W4, K/N must be positive multiples of 128; only transposed weight and its matching scale are supported.
+ * Only MX A8W4 supports optional float32 smooth_scale with shape (E, N/2), applied before output quantization.
 * @li When group_list_type is 0, group_list must be a non-negative monotone non-decreasing array. The last value in group_list must be no greater than the first dimension of tensor x;
 * When group_list_type is 1, it must be a non-negative array. Sum of values in group_list must be no greater than the first dimension of tensor x. \n
 */

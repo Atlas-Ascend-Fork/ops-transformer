@@ -22,6 +22,7 @@
 #include "weight_quant_grouped_matmul_asw_block.h"
 #include "gmmsq_quant_mx_asw_vf.h"
 #include "grouped_matmul_swiglu_quant_v2_weight_quant_asw_cube_compute.h"
+#include "../grouped_matmul_swiglu_quant_swiglu_params.h"
 
 namespace GMMSQWeightQuantAsw {
 using AscendC::BLOCK_CUBE;
@@ -63,15 +64,21 @@ GMMSQ_WQ_ASW_VEC_COMPUTE_TEMPLATE_PARAM
 class GMMSQWeightQuantASWVecCompute {
 public:
     __aicore__ inline GMMSQWeightQuantASWVecCompute(){};
-    __aicore__ inline void Init(LocalTensor<float>& yF32Buffer);
+    __aicore__ inline void Init(LocalTensor<float>& yF32Buffer, const GMMSwigluQuantSwigluParams& swigluParams);
     __aicore__ inline void UpdateGlobalAddr(__gm__ yType* yAddr, __gm__ yScaleType* yScaleAddr);
     __aicore__ inline void SwiGLU(const ASWTilingParam& params);
     __aicore__ inline void MxQuant(const ASWTilingParam& params);
     __aicore__ inline void TransMxScaleLayout(const ASWTilingParam& params);
     __aicore__ inline void CopyOutputFromUb2Gm(const ASWTilingParam& params, const ASWOffsetParam& offset);
     __aicore__ inline void IterateNzNkWithAiv(const ASWTilingParam& params, const ASWOffsetParam& offset);
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+    __aicore__ inline void SwiGLUStage(const ASWTilingParam& params);
+    __aicore__ inline void QuantStoreStage(const ASWTilingParam& params, const ASWOffsetParam& offset);
+    __aicore__ inline void WaitOutputCopyDone();
+#endif
 
 private:
+    GMMSwigluQuantSwigluParams swigluParams_;
     GlobalTensor<yType> yGlobal_;
     GlobalTensor<yScaleType> yScaleGlobal_;
 
@@ -85,14 +92,19 @@ private:
 
     uint64_t nHalfSize_ = 0;
     uint32_t nDstUbAligned_ = 0;
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+    bool hasPendingOutputCopy_ = false;
+#endif
     static constexpr uint32_t VL_FOR_HALF_NUMBER = VECTOR_REG_WIDTH / sizeof(bfloat16_t);
     static constexpr uint32_t EVENT_ID_V_TO_MTE3 = 6;
     static constexpr uint32_t EVENT_ID_MTE3_TO_V = 7;
 };
 
 GMMSQ_WQ_ASW_VEC_COMPUTE_TEMPLATE_PARAM
-__aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::Init(LocalTensor<float>& yF32Buffer)
+__aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::Init(LocalTensor<float>& yF32Buffer,
+                                                            const GMMSwigluQuantSwigluParams& swigluParams)
 {
+    swigluParams_ = swigluParams;
     yFp32Buffer_ = yF32Buffer;
 
     uint64_t offset = ASW_UB_BUFFER_INFO.yfp32TotalSize;
@@ -133,9 +145,30 @@ __aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::SwiGLU(const ASWTilingPar
     constexpr uint16_t sizePerRepeat = VECTOR_REG_WIDTH / sizeof(float);
     uint16_t oneRowRepeatTimes = Ops::Base::CeilDiv(nHalfSize_, static_cast<uint64_t>(sizePerRepeat));
 
-    GmmSwigluVf<float, false>(yAddr, gateAddr, gluResAddr, static_cast<uint16_t>(params.singleCoreM),
-                              static_cast<uint16_t>(nHalfSize_), nSrcUbAligned, nDstUbAligned_, oneRowRepeatTimes,
-                              sizePerRepeat);
+    if (swigluParams_.swigluMode == 2) {
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+        if ((nHalfSize_ % (2U * sizePerRepeat)) == 0) {
+            uint16_t pairRepeatTimes = nHalfSize_ / (2U * sizePerRepeat);
+            GmmSwigluMode2DualVf<float, false>(yAddr, gateAddr, gluResAddr, static_cast<uint16_t>(params.singleCoreM),
+                                               pairRepeatTimes, nSrcUbAligned, nDstUbAligned_, sizePerRepeat,
+                                               swigluParams_.clampLimit, swigluParams_.gluAlpha, swigluParams_.gluBias);
+        } else {
+            GmmSwigluVf<float, false, true, true>(
+                yAddr, gateAddr, gluResAddr, static_cast<uint16_t>(params.singleCoreM),
+                static_cast<uint16_t>(nHalfSize_), nSrcUbAligned, nDstUbAligned_, oneRowRepeatTimes, sizePerRepeat,
+                swigluParams_.clampLimit, swigluParams_.gluAlpha, swigluParams_.gluBias);
+        }
+#else
+        GmmSwigluVf<float, false, true>(yAddr, gateAddr, gluResAddr, static_cast<uint16_t>(params.singleCoreM),
+                                        static_cast<uint16_t>(nHalfSize_), nSrcUbAligned, nDstUbAligned_,
+                                        oneRowRepeatTimes, sizePerRepeat, swigluParams_.clampLimit,
+                                        swigluParams_.gluAlpha, swigluParams_.gluBias);
+#endif
+    } else {
+        GmmSwigluVf<float, false>(yAddr, gateAddr, gluResAddr, static_cast<uint16_t>(params.singleCoreM),
+                                  static_cast<uint16_t>(nHalfSize_), nSrcUbAligned, nDstUbAligned_, oneRowRepeatTimes,
+                                  sizePerRepeat);
+    }
 }
 
 GMMSQ_WQ_ASW_VEC_COMPUTE_TEMPLATE_PARAM
@@ -162,8 +195,18 @@ __aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::MxQuant(const ASWTilingPa
     ComputeMaxExpVf(gluResAddr, maxExpAddr, totalDataInUb, loopDataNum, VL_FOR_HALF_NUMBER, elementAfterReduce);
     ComputeScaleVf(maxExpAddr, mxScaleLocalAddr, halfScaleLocalAddr, totalScaleInUb, loopScaleNum, VL_FOR_HALF_NUMBER,
                    fpEmax);
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+    if (swigluParams_.swigluMode == 2) {
+        ComputeDataForQuantTargetFp8FastVf<yType>(gluResAddr, halfScaleLocalAddr, outLocalAddr, totalDataInUb,
+                                                  loopDataNum, VL_FOR_HALF_NUMBER, elementAfterReduce);
+    } else {
+        ComputeDataForQuantTargetFp8Vf<yType>(gluResAddr, halfScaleLocalAddr, outLocalAddr, totalDataInUb, loopDataNum,
+                                              VL_FOR_HALF_NUMBER, elementAfterReduce);
+    }
+#else
     ComputeDataForQuantTargetFp8Vf<yType>(gluResAddr, halfScaleLocalAddr, outLocalAddr, totalDataInUb, loopDataNum,
                                           VL_FOR_HALF_NUMBER, elementAfterReduce);
+#endif
 }
 
 GMMSQ_WQ_ASW_VEC_COMPUTE_TEMPLATE_PARAM
@@ -185,7 +228,11 @@ __aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::CopyOutputFromUb2Gm(const
                   nTotalGroupCount);
 
     SetFlag<HardEvent::MTE3_V>(EVENT_ID_MTE3_TO_V);
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+    hasPendingOutputCopy_ = true;
+#else
     WaitFlag<HardEvent::MTE3_V>(EVENT_ID_MTE3_TO_V);
+#endif
 }
 
 GMMSQ_WQ_ASW_VEC_COMPUTE_TEMPLATE_PARAM
@@ -201,6 +248,41 @@ __aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::TransMxScaleLayout(const 
 }
 
 GMMSQ_WQ_ASW_VEC_COMPUTE_TEMPLATE_PARAM
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+__aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::SwiGLUStage(const ASWTilingParam& params)
+{
+    nHalfSize_ = params.singleCoreN / SWIGLU_N_HALF_FACTOR;
+    nDstUbAligned_ = Cgmct::Gemm::CeilAlign(nHalfSize_, static_cast<uint64_t>(ONE_BLK_SIZE));
+    SwiGLU(params);
+}
+
+GMMSQ_WQ_ASW_VEC_COMPUTE_TEMPLATE_PARAM
+__aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::WaitOutputCopyDone()
+{
+    if (hasPendingOutputCopy_) {
+        WaitFlag<HardEvent::MTE3_V>(EVENT_ID_MTE3_TO_V);
+        hasPendingOutputCopy_ = false;
+    }
+}
+
+GMMSQ_WQ_ASW_VEC_COMPUTE_TEMPLATE_PARAM
+__aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::QuantStoreStage(const ASWTilingParam& params,
+                                                                       const ASWOffsetParam& offset)
+{
+    WaitOutputCopyDone();
+    MxQuant(params);
+    CopyOutputFromUb2Gm(params, offset);
+}
+
+GMMSQ_WQ_ASW_VEC_COMPUTE_TEMPLATE_PARAM
+__aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::IterateNzNkWithAiv(const ASWTilingParam& params,
+                                                                          const ASWOffsetParam& offset)
+{
+    SwiGLUStage(params);
+    QuantStoreStage(params, offset);
+}
+
+#else
 __aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::IterateNzNkWithAiv(const ASWTilingParam& params,
                                                                           const ASWOffsetParam& offset)
 {
@@ -211,4 +293,5 @@ __aicore__ inline void GMMSQ_WQ_ASW_VEC_COMPUTE_CLASS::IterateNzNkWithAiv(const 
     CopyOutputFromUb2Gm(params, offset);
 }
 
+#endif
 } // namespace GMMSQWeightQuantAsw

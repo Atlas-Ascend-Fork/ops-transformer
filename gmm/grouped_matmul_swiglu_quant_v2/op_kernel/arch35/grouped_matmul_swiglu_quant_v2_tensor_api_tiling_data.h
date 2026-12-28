@@ -22,6 +22,12 @@
 
 #include "grouped_matmul_swiglu_quant_swiglu_params.h"
 
+// Template indices (transB, transA, kernelType) are (1, 0, 3), with two bits each.
+#define GMMSQ_V3_A8W4_KEY_ID 49
+#define GMMSQ_STRINGIFY_KEY_IMPL(key) #key
+#define GMMSQ_STRINGIFY_KEY(key) GMMSQ_STRINGIFY_KEY_IMPL(key)
+#define GMM_SWIGLU_QUANT_V3_A8W4_TILING_KEY_MATCH "TILING_KEY_VAR == " GMMSQ_STRINGIFY_KEY(GMMSQ_V3_A8W4_KEY_ID)
+
 namespace GroupedMatmulSwigluQuantV2TensorApi {
 #pragma pack(push, 8)
 struct GMMTensorApiQuantParams {

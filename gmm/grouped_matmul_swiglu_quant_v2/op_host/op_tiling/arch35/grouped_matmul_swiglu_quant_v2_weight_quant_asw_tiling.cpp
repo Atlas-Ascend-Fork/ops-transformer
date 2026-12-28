@@ -9,6 +9,10 @@
  */
 
 #include "platform/platform_infos_def.h"
+#include <cmath>
+#include <cstring>
+#include "common/include/op_host/op_const_def_transformer.h"
+#include "common/include/err/ops_err.h"
 #include "op_host/tiling_templates_registry.h"
 #include "grouped_matmul_swiglu_quant_v2_weight_quant_asw_tiling.h"
 #include "../grouped_matmul_swiglu_quant_v2_tiling.h"
@@ -24,6 +28,8 @@ constexpr uint64_t KB_UNIT = 1024;
 constexpr uint64_t BASIC_BLOCK_SIZE_256 = 256;
 constexpr uint64_t BASIC_BLOCK_SIZE_128 = 128;
 constexpr uint64_t STEP_K_4 = 4;
+constexpr int64_t MX_GROUP_SIZE = 64;
+constexpr int64_t SWIGLU_SPLIT_FACTOR = 2;
 } // namespace
 
 ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantASWTiling::GetShapeAttrsInfo()
@@ -34,8 +40,80 @@ ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantASWTiling::GetShapeAttrsInf
     OP_LOGI(context_, "Compile info: npuArch(%u) aicNum(%u) aivNum(%u) ubSize(%lu) l0cSize(%lu).",
             static_cast<uint32_t>(compileInfoPtr_->npuArch_), compileInfoPtr_->aicNum_, compileInfoPtr_->aivNum_,
             compileInfoPtr_->ubSize_, compileInfoPtr_->l0CSize_);
-    return ValidateWeightQuantAsw(*context_, inputParams_, static_cast<NpuArch>(compileInfoPtr_->npuArch_),
-                                  sizeof(tilingData_));
+    const auto status = ValidateWeightQuantAsw(*context_, inputParams_, static_cast<NpuArch>(compileInfoPtr_->npuArch_),
+                                               sizeof(tilingData_));
+    if (status != ge::GRAPH_SUCCESS) {
+        return status;
+    }
+    const auto* attrs = context_->GetAttrs();
+    const auto* mode = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_SWIGLU_MODE);
+    tilingData_.swigluParams = {};
+    if (mode == nullptr || *mode == 0) {
+        return ge::GRAPH_SUCCESS;
+    }
+    OP_CHECK_IF(*mode != 2,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "swigluMode", std::to_string(*mode),
+                                                      "HIFLOAT4 V3 supports mode 2"),
+                return ge::GRAPH_FAILED);
+    const auto* weight = context_->GetDynamicInputDesc(WEIGHT_INDEX, 0);
+    OP_CHECK_IF(compileInfoPtr_->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9201) ||
+                    weight->GetDataType() != Ops::Transformer::DT_HIFLOAT4,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "weight",
+                                                         "ASW mode 2 requires HIFLOAT4 on DAV_9201"),
+                return ge::GRAPH_FAILED);
+    auto& params = tilingData_.swigluParams;
+    const auto* clamp = attrs->GetAttrPointer<float>(ATTR_INDEX_CLAMP_LIMIT);
+    const auto* alpha = attrs->GetAttrPointer<float>(ATTR_INDEX_GLU_ALPHA);
+    const auto* bias = attrs->GetAttrPointer<float>(ATTR_INDEX_GLU_BIAS);
+    const auto* round = attrs->GetAttrPointer<char>(ATTR_INDEX_ROUND_MODE);
+    const auto* alg = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_SCALE_ALG);
+    const auto* dst = attrs->GetAttrPointer<float>(ATTR_INDEX_DST_TYPE_MAX);
+    OP_CHECK_IF(clamp == nullptr || !std::isfinite(*clamp) || *clamp <= 0.0F,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "clampLimit",
+                                                         "must be a finite positive float"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(alpha == nullptr || !std::isfinite(*alpha),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "gluAlpha", "must be a finite float"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(bias == nullptr || !std::isfinite(*bias),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "gluBias", "must be a finite float"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(round == nullptr || std::strcmp(round, "rint") != 0,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "roundMode", "must be rint"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(alg == nullptr || *alg != 0,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "scaleAlg", "HIFLOAT4 supports 0"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(dst == nullptr || !std::isfinite(*dst) || *dst != 0.0F,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "dstTypeMax", "must be 0.0"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(context_->GetOutputDesc(Y_INDEX)->GetFormat().GetStorageFormat() != ge::FORMAT_ND,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "y", "must use ND format"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(context_->GetOutputDesc(Y_SCALE_INDEX)->GetFormat().GetStorageFormat() != ge::FORMAT_ND,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "yScale", "must use ND format"),
+                return ge::GRAPH_FAILED);
+    const auto* y = context_->GetOutputShape(Y_INDEX);
+    const auto* ys = context_->GetOutputShape(Y_SCALE_INDEX);
+    OP_CHECK_IF(context_->GetOutputDesc(Y_INDEX)->GetDataType() != ge::DT_FLOAT8_E4M3FN,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "y", "must be FLOAT8_E4M3FN"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(context_->GetOutputDesc(Y_SCALE_INDEX)->GetDataType() != ge::DT_FLOAT8_E8M0,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "yScale", "must be FLOAT8_E8M0"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(y == nullptr || y->GetOriginShape() != gert::Shape({inputParams_.mSize, inputParams_.nSize / 2}),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "y", "must have shape (M,N/2)"),
+                return ge::GRAPH_FAILED);
+    const int64_t scaleN = GroupedMatmul::CeilDiv(inputParams_.nSize / SWIGLU_SPLIT_FACTOR, MX_GROUP_SIZE);
+    OP_CHECK_IF(ys == nullptr || ys->GetOriginShape() != gert::Shape({inputParams_.mSize, scaleN, 2}),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "yScale",
+                                                         "must have shape (M,ceil(N/128),2)"),
+                return ge::GRAPH_FAILED);
+    params.swigluMode = *mode;
+    params.clampLimit = *clamp;
+    params.gluAlpha = *alpha;
+    params.gluBias = *bias;
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantASWTiling::GetPlatformInfo()

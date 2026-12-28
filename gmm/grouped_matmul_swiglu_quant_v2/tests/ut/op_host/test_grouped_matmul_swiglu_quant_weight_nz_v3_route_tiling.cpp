@@ -13,14 +13,16 @@
 #include <cstddef>
 #include <cstring>
 #include <fstream>
-#include <memory>
+#include <limits>
 #include <map>
+#include <memory>
 #include <gtest/gtest.h>
 #include <string>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
+#include "common/include/op_host/op_const_def_transformer.h"
 #include "tiling_case_executor.h"
 #include "platform/platform_infos_def.h"
 #include "base/registry/op_impl_space_registry_v2.h"
@@ -29,6 +31,7 @@
 #include "../../../op_host/op_tiling/arch35/grouped_matmul_swiglu_quant_v2_basic_tiling.h"
 #include "../../../op_host/op_tiling/arch35/grouped_matmul_swiglu_quant_tensor_api_tiling_common.h"
 #include "../../../op_kernel/arch35/grouped_matmul_swiglu_quant_v2_tiling_data.h"
+#include "../../../op_kernel/arch35/weight_quant_asw/grouped_matmul_swiglu_quant_v2_weight_quant_asw_tiling_data.h"
 #include "../../../op_kernel/arch35/grouped_matmul_swiglu_quant_v2_tensor_api_tiling_data.h"
 
 namespace {
@@ -117,7 +120,8 @@ using CgmctTilingData = ::GMMSwigluQuantV2TilingDataParams;
 using TensorApiTilingData = GroupedMatmulSwigluQuantV2TensorApi::GMMSwigluQuantV2TensorApiTilingData;
 
 gert::TilingContextPara MakeContext(const RouteCase& c, optiling::GMMSwigluV2CompileInfo* info, int scaleAlg,
-                                    int aiv = AIV_CORE_COUNT, int64_t swigluMode = SPLIT_SWIGLU_MODE)
+                                    int aiv = AIV_CORE_COUNT, int64_t swigluMode = SPLIT_SWIGLU_MODE,
+                                    bool perExpert = false)
 {
     using Desc = gert::TilingContextPara::TensorDescription;
     using Value = Ops::Transformer::AnyValue;
@@ -126,14 +130,19 @@ gert::TilingContextPara MakeContext(const RouteCase& c, optiling::GMMSwigluV2Com
     const auto tensor = [](std::vector<int64_t> dims, ge::DataType dtype) {
         return Desc(ops::ut::MakeGertStorageShape(dims, dims), dtype, ge::FORMAT_ND);
     };
-    const std::vector<int64_t> w = c.trans ? std::vector<int64_t>{c.e, c.n, c.k} : std::vector<int64_t>{c.e, c.k, c.n};
-    const std::vector<int64_t> ws = c.trans ? std::vector<int64_t>{c.e, c.n, s, SCALE_PAIR_SIZE} :
-                                              std::vector<int64_t>{c.e, s, c.n, SCALE_PAIR_SIZE};
-    const std::vector<int64_t> storage =
-        c.trans ? std::vector<int64_t>{c.e, (c.k + NZ_C0 - CEIL_DIV_ADJUSTMENT) / NZ_C0,
-                                       (c.n + NZ_K0 - CEIL_DIV_ADJUSTMENT) / NZ_K0, NZ_K0, NZ_C0} :
-                  std::vector<int64_t>{c.e, (c.n + NZ_C0 - CEIL_DIV_ADJUSTMENT) / NZ_C0,
-                                       (c.k + NZ_K0 - CEIL_DIV_ADJUSTMENT) / NZ_K0, NZ_K0, NZ_C0};
+    std::vector<int64_t> w = c.trans ? std::vector<int64_t>{c.e, c.n, c.k} : std::vector<int64_t>{c.e, c.k, c.n};
+    std::vector<int64_t> ws = c.trans ? std::vector<int64_t>{c.e, c.n, s, SCALE_PAIR_SIZE} :
+                                        std::vector<int64_t>{c.e, s, c.n, SCALE_PAIR_SIZE};
+    std::vector<int64_t> storage = c.trans ?
+                                       std::vector<int64_t>{c.e, (c.k + NZ_C0 - CEIL_DIV_ADJUSTMENT) / NZ_C0,
+                                                            (c.n + NZ_K0 - CEIL_DIV_ADJUSTMENT) / NZ_K0, NZ_K0, NZ_C0} :
+                                       std::vector<int64_t>{c.e, (c.n + NZ_C0 - CEIL_DIV_ADJUSTMENT) / NZ_C0,
+                                                            (c.k + NZ_K0 - CEIL_DIV_ADJUSTMENT) / NZ_K0, NZ_K0, NZ_C0};
+    if (perExpert) {
+        w.erase(w.begin());
+        ws.erase(ws.begin());
+        storage.erase(storage.begin());
+    }
     info->aicNum_ = AIC_CORE_COUNT;
     info->aivNum_ = static_cast<uint32_t>(aiv);
     info->ubSize_ = UB_BYTES;
@@ -168,6 +177,16 @@ gert::TilingContextPara MakeContext(const RouteCase& c, optiling::GMMSwigluV2Com
     context.socInfoString_ =
         R"({"hardware_info":{"CORE_NUM":32,"cube_core_cnt":32,"vector_core_cnt":)" + std::to_string(aiv) +
         R"(,"UB_SIZE":262144,"L1_SIZE":524288,"L0A_SIZE":65536,"L0B_SIZE":65536,"L0C_SIZE":262144}})";
+    if (perExpert) {
+        const auto weight = context.inputTensorDesc_[WEIGHT_INPUT_INDEX];
+        const auto weightScale = context.inputTensorDesc_[WEIGHT_INPUT_INDEX + 1];
+        context.inputTensorDesc_.erase(context.inputTensorDesc_.begin() + WEIGHT_INPUT_INDEX,
+                                       context.inputTensorDesc_.end());
+        context.inputTensorDesc_.insert(context.inputTensorDesc_.end(), c.e, weight);
+        context.inputTensorDesc_.insert(context.inputTensorDesc_.end(), c.e, weightScale);
+        context.inputInstanceNum_[WEIGHT_INPUT_INDEX] = c.e;
+        context.inputInstanceNum_[WEIGHT_INPUT_INDEX + 1] = c.e;
+    }
     return context;
 }
 
@@ -225,9 +244,10 @@ std::vector<RouteCsvCase> LoadRouteCases()
 }
 
 gert::TilingContextPara MakeA8W4Context(const RouteCase& route, optiling::GMMSwigluV2CompileInfo* info,
-                                        bool smooth = false, int groupListType = 0, int scaleAlg = 0)
+                                        bool smooth = false, int groupListType = 0, int scaleAlg = 0,
+                                        int aiv = AIV_CORE_COUNT)
 {
-    auto context = MakeContext(route, info, scaleAlg);
+    auto context = MakeContext(route, info, scaleAlg, aiv);
     const int64_t c0 = NZ_FP4_C0;
     const std::vector<int64_t> view =
         route.trans ? std::vector<int64_t>{route.e, route.n, route.k} : std::vector<int64_t>{route.e, route.k, route.n};
@@ -676,6 +696,138 @@ TEST(GroupedMatmulSwigluQuantV3Route, HostTailResetOverwritesPreviousModeAndRese
     ExpectHostTailReset<TensorApiTilingData>(tensorApiHost);
 }
 
+// V3 HIF4 contexts retain the explicit expert axis and physical NZ C0=64.
+// Use the shared dtype constants so the UT also builds with headers lacking enum names 42/43.
+gert::TilingContextPara MakeV3Hif4Context(const RouteCsvCase& item, const RouteCase& route,
+                                          optiling::GMMSwigluV2CompileInfo* info, int scaleAlg)
+{
+    using Desc = gert::TilingContextPara::TensorDescription;
+    using Value = Ops::Transformer::AnyValue;
+    const bool dual = item.scenario == "dav9201_hif4hif4";
+    const auto& mutation = item.mutation;
+    auto context = MakeA8W4Context(route, info, false, 0, scaleAlg, item.aiv);
+    const int64_t s = (route.k + MX_GROUP_SIZE - 1) / MX_GROUP_SIZE;
+    const int64_t h = route.n / SWIGLU_SPLIT_FACTOR;
+    const auto tensor = [](const std::vector<int64_t>& dims, ge::DataType dtype) {
+        return Desc(ops::ut::MakeGertStorageShape(dims, dims), dtype, ge::FORMAT_ND);
+    };
+    const auto attr = [&](const std::string& name, const auto& value) {
+        for (auto& entry : context.attrs_) {
+            if (entry.attrName_ == name) {
+                entry.attr_ = Value::CreateFrom(value);
+                return;
+            }
+        }
+        ADD_FAILURE() << "Unknown HIF4 test attribute: " << name;
+    };
+    context.inputTensorDesc_[0] = tensor({route.m, route.k}, mutation == "e5m2" ? ge::DT_FLOAT8_E5M2 :
+                                                             dual               ? Ops::Transformer::DT_HIFLOAT4 :
+                                                                                  ge::DT_FLOAT8_E4M3FN);
+    context.inputTensorDesc_[1] =
+        tensor({route.m, s, mutation == "x_scale_pair" ? (dual ? 2 : 1) : (dual ? 1 : 2)},
+               mutation == "x_scale_dtype" ? (dual ? ge::DT_FLOAT8_E8M0 : Ops::Transformer::DT_HIFLOAT4_SCALE) :
+                                             (dual ? Ops::Transformer::DT_HIFLOAT4_SCALE : ge::DT_FLOAT8_E8M0));
+    const std::vector<int64_t> w =
+        route.trans ? std::vector<int64_t>{route.e, route.n, route.k} : std::vector<int64_t>{route.e, route.k, route.n};
+    const std::vector<int64_t> storage = route.trans ?
+                                             std::vector<int64_t>{route.e, (route.k + NZ_FP4_C0 - 1) / NZ_FP4_C0,
+                                                                  (route.n + NZ_K0 - 1) / NZ_K0, NZ_K0, NZ_FP4_C0} :
+                                             std::vector<int64_t>{route.e, (route.n + NZ_FP4_C0 - 1) / NZ_FP4_C0,
+                                                                  (route.k + NZ_K0 - 1) / NZ_K0, NZ_K0, NZ_FP4_C0};
+    context.inputTensorDesc_[3] =
+        Desc(ops::ut::MakeGertStorageShape(w, mutation == "nd_weight" ? w : storage), Ops::Transformer::DT_HIFLOAT4,
+             mutation == "nd_weight" ? ge::FORMAT_ND : ge::FORMAT_FRACTAL_NZ);
+    const int64_t wsLast = mutation == "weight_scale_pair" ? 2 : 1;
+    context.inputTensorDesc_[4] =
+        tensor(route.trans ? std::vector<int64_t>{route.e, route.n, s, wsLast} :
+                             std::vector<int64_t>{route.e, s, route.n, wsLast},
+               mutation == "weight_scale_dtype" ? ge::DT_FLOAT8_E8M0 : Ops::Transformer::DT_HIFLOAT4_SCALE);
+    const ge::DataType outputType = mutation == "output_dtype" ?
+                                        (dual ? ge::DT_FLOAT8_E4M3FN : Ops::Transformer::DT_HIFLOAT4) :
+                                        (dual ? Ops::Transformer::DT_HIFLOAT4 : ge::DT_FLOAT8_E4M3FN);
+    context.outputTensorDesc_[0] = tensor({route.m, h}, outputType);
+    context.outputTensorDesc_[1] =
+        tensor({route.m, (h + MX_GROUP_SIZE - 1) / MX_GROUP_SIZE,
+                mutation == "output_scale_pair" ? (dual ? 2 : 1) : (dual ? 1 : 2)},
+               mutation == "output_scale_dtype" ? (dual ? ge::DT_FLOAT8_E8M0 : Ops::Transformer::DT_HIFLOAT4_SCALE) :
+                                                  (dual ? Ops::Transformer::DT_HIFLOAT4_SCALE : ge::DT_FLOAT8_E8M0));
+    // Torch labels dense 3D/4D descriptors NCL/NCHW. Keep their storage
+    // shapes unchanged so these cases exercise format compatibility only.
+    const auto setFormat = [](Desc& desc, ge::Format format) { desc.format_ = format; };
+    if (mutation == "dense_torch_formats") {
+        setFormat(context.inputTensorDesc_[1], ge::FORMAT_NCL);
+        setFormat(context.inputTensorDesc_[4], ge::FORMAT_NCHW);
+        setFormat(context.outputTensorDesc_[1], ge::FORMAT_NCL);
+    }
+    if (mutation == "x_nchw") {
+        setFormat(context.inputTensorDesc_[0], ge::FORMAT_NCHW);
+    }
+    if (mutation == "y_nchw") {
+        setFormat(context.outputTensorDesc_[0], ge::FORMAT_NCHW);
+    }
+    if (mutation == "x_scale_nz") {
+        setFormat(context.inputTensorDesc_[1], ge::FORMAT_FRACTAL_NZ);
+    }
+    if (mutation == "y_scale_nz") {
+        setFormat(context.outputTensorDesc_[1], ge::FORMAT_FRACTAL_NZ);
+    }
+    if (mutation == "weight_scale_nz") {
+        setFormat(context.inputTensorDesc_[4], ge::FORMAT_FRACTAL_NZ);
+    }
+    const int64_t mode = dual ? 3 : 2;
+    attr("dequant_mode",
+         mutation == "dequant_mode" || mutation == "both_modes" ? (dual ? int64_t{2} : int64_t{3}) : mode);
+    attr("quant_mode", mutation == "quant_mode" || mutation == "both_modes" ? (dual ? int64_t{2} : int64_t{3}) : mode);
+    attr("quant_dtype", static_cast<int64_t>(mutation == "quant_dtype" ? ge::DT_BF16 : outputType));
+    attr("swiglu_mode", item.swigluMode);
+    if (mutation == "dequant_dtype") {
+        attr("dequant_dtype", int64_t{1});
+    }
+    if (mutation == "group_list_type") {
+        attr("group_list_type", int64_t{2});
+    }
+    if (mutation == "counts") {
+        attr("group_list_type", int64_t{1});
+    }
+    if (mutation == "round_mode") {
+        attr("round_mode", std::string("floor"));
+    }
+    if (mutation == "scale_alg") {
+        attr("scale_alg", int64_t{2});
+    }
+    if (mutation == "clamp_zero") {
+        attr("clamp_limit", 0.0F);
+    }
+    if (mutation == "alpha_nan") {
+        attr("glu_alpha", std::numeric_limits<float>::quiet_NaN());
+    }
+    if (mutation == "bias_inf") {
+        attr("glu_bias", std::numeric_limits<float>::infinity());
+    }
+    if (mutation == "dst_type_max") {
+        attr("dst_type_max", FP8_MAX_FINITE);
+    }
+    if (mutation == "custom_params") {
+        attr("clamp_limit", CUSTOM_CLAMP_LIMIT);
+        attr("glu_alpha", CUSTOM_GLU_ALPHA);
+        attr("glu_bias", CUSTOM_GLU_BIAS);
+    }
+    if (mutation == "smooth") {
+        context.inputInstanceNum_[optiling::GroupedMatmulSwigluQuantV2Tiling::SMOOTH_SCALE_INDEX] = 1;
+        context.inputTensorDesc_.push_back(tensor({route.e, h}, ge::DT_FLOAT));
+    }
+    if (mutation == "multi") {
+        const auto weight = context.inputTensorDesc_[3];
+        const auto weightScale = context.inputTensorDesc_[4];
+        context.inputTensorDesc_.erase(context.inputTensorDesc_.begin() + 3, context.inputTensorDesc_.end());
+        context.inputTensorDesc_.insert(context.inputTensorDesc_.end(),
+                                        {weight, weight, weight, weightScale, weightScale, weightScale});
+        context.inputInstanceNum_[3] = 3;
+        context.inputInstanceNum_[4] = 3;
+    }
+    return context;
+}
+
 void CheckCsvRouteCase(const RouteCsvCase& item, bool trans, int scaleAlg)
 {
     RouteCase route = item.route;
@@ -685,7 +837,41 @@ void CheckCsvRouteCase(const RouteCsvCase& item, bool trans, int scaleAlg)
     SCOPED_TRACE(::testing::Message() << item.caseName << ", trans=" << trans << ", scaleAlg=" << scaleAlg);
 
     optiling::GMMSwigluV2CompileInfo info{};
-    auto context = MakeContext(route, &info, scaleAlg, item.aiv, item.swigluMode);
+    auto context = (item.scenario == "dav9201_a8w4" || item.scenario == "empty_a8w4") ?
+                       MakeA8W4Context(route, &info, item.mutation == "smooth", 0, scaleAlg) :
+                       MakeContext(route, &info, scaleAlg, item.aiv, item.swigluMode, item.scenario == "per_expert");
+    if (item.scenario == "per_expert" && item.mutation == "weight_count") {
+        context.inputTensorDesc_.erase(context.inputTensorDesc_.begin() + WEIGHT_INPUT_INDEX + 1);
+        --context.inputInstanceNum_[WEIGHT_INPUT_INDEX];
+    }
+    if (item.scenario == "empty_a4w4" || item.scenario == "a4w4_route" || item.scenario == "dav9201_a4w4" ||
+        item.scenario == "a4w4_wide") {
+        context = MakeA8W4Context(route, &info, false, 0, scaleAlg, item.aiv);
+        const std::vector<int64_t> xShape{route.m, route.k};
+        context.inputTensorDesc_[0] = gert::TilingContextPara::TensorDescription(
+            ops::ut::MakeGertStorageShape(xShape, xShape), ge::DT_FLOAT4_E2M1, ge::FORMAT_ND);
+    }
+    if (item.scenario.rfind("dav9201", 0) == 0) {
+        info.npuArch_ = static_cast<int32_t>(NpuArch::DAV_9201);
+        info.aivNum_ = item.aiv;
+        context.socVersion_ = "Ascend960DT";
+        const std::string oldCores = "\"vector_core_cnt\":64";
+        const auto pos = context.socInfoString_.find(oldCores);
+        if (pos != std::string::npos) {
+            context.socInfoString_.replace(pos, oldCores.size(), "\"vector_core_cnt\":" + std::to_string(item.aiv));
+        }
+    }
+    const bool hif4Case = item.scenario == "dav9201_e4hif4" || item.scenario == "dav9201_hif4hif4";
+    if (hif4Case) {
+        context = MakeV3Hif4Context(item, route, &info, scaleAlg);
+        info.npuArch_ = static_cast<int32_t>(item.mutation == "a5" ? NpuArch::DAV_3510 : NpuArch::DAV_9201);
+        context.socVersion_ = item.mutation == "a5" ? "Ascend950" : "Ascend960DT";
+        const std::string oldCores = "\"vector_core_cnt\":64";
+        const auto pos = context.socInfoString_.find(oldCores);
+        if (pos != std::string::npos) {
+            context.socInfoString_.replace(pos, oldCores.size(), "\"vector_core_cnt\":" + std::to_string(item.aiv));
+        }
+    }
     const bool legacyTensor = item.scenario == "legacy_tensor_explicit" || item.scenario == "legacy_tensor_omitted";
     if (legacyTensor) {
         const std::vector<int64_t> weightShape = {route.e, route.k, route.n};
@@ -740,10 +926,72 @@ void CheckCsvRouteCase(const RouteCsvCase& item, bool trans, int scaleAlg)
     }
     ASSERT_TRUE(ExecuteTiling(context, result));
     ASSERT_EQ(result.tilingKey, route.key);
+    if (hif4Case) {
+        EXPECT_EQ(result.blockNum, AIC_CORE_COUNT);
+        // Both HIF4 payloads append the V3 params after their own compact matrix tiling.
+        // Neither payload is a TensorApiTilingData, even when its key is 33.
+        size_t paramsOffset = 0;
+        if (item.scenario == "dav9201_e4hif4") {
+            using AswData = GMMSQArch35Tiling::GMMSQWeightQuantAswTilingData;
+            paramsOffset = offsetof(AswData, swigluParams);
+            ASSERT_EQ(result.tilingDataSize, paramsOffset + sizeof(GMMSwigluQuantSwigluParams));
+            const auto* data = reinterpret_cast<const AswData*>(result.tilingData.get());
+            ASSERT_NE(data, nullptr);
+            EXPECT_EQ(data->gmmWeightQuantAswParam.groupNum, route.e);
+            EXPECT_EQ(data->mmTilingData.M, route.m);
+            EXPECT_EQ(data->mmTilingData.N, route.n);
+            EXPECT_EQ(data->mmTilingData.Ka, route.k);
+            EXPECT_EQ(data->gmmWeightQuantAswParam.groupListType, item.mutation == "counts" ? 1 : 0);
+        } else {
+            using Hif4Data = ::GMMSwigluQuantBasicApiTilingDataParams;
+            paramsOffset = offsetof(Hif4Data, swigluParams);
+            ASSERT_EQ(result.tilingDataSize, paramsOffset + sizeof(GMMSwigluQuantSwigluParams));
+            const auto* data = reinterpret_cast<const Hif4Data*>(result.tilingData.get());
+            ASSERT_NE(data, nullptr);
+            EXPECT_EQ(data->gmmSwigluQuantParams.groupNum, route.e);
+            EXPECT_EQ(data->gmmSwigluQuantParams.groupListType, item.mutation == "counts" ? 1 : 0);
+            EXPECT_EQ(data->basicTilingData.m, route.m);
+            EXPECT_EQ(data->basicTilingData.n, route.n);
+            EXPECT_EQ(data->basicTilingData.k, route.k);
+        }
+        GMMSwigluQuantSwigluParams params{};
+        std::memcpy(&params, result.tilingData.get() + paramsOffset, sizeof(params));
+        if (item.mutation == "custom_params") {
+            ExpectSwigluParams(params, item.swigluMode, 0, CUSTOM_CLAMP_LIMIT, CUSTOM_GLU_ALPHA, CUSTOM_GLU_BIAS);
+        } else {
+            ExpectSwigluParams(params, item.swigluMode, 0);
+        }
+        return;
+    }
     if (item.scenario == "capability") {
         EXPECT_EQ(result.blockNum, AIC_CORE_COUNT);
     }
-    const auto* params = GetSwigluParams(result);
+    if (item.scenario == "a4w4_wide") {
+        const auto* data = GetTilingData<TensorApiTilingData>(result);
+        ASSERT_NE(data, nullptr);
+        EXPECT_LE(data->mmTilingData.baseM, 128U);
+        EXPECT_EQ(data->mmTilingData.baseN, 256U);
+        EXPECT_EQ(data->mmTilingData.baseK, 128U);
+        EXPECT_EQ(data->mmTilingData.dbL0C, 1U);
+        EXPECT_LE(data->mmTilingData.baseN * 2UL * data->mmTilingData.baseK / 2UL, 32768UL);
+    }
+    if (item.scenario.rfind("dav9201", 0) == 0 && route.key >= V3_TENSOR_API_NZ_KEY) {
+        const auto* tensorData = GetTilingData<TensorApiTilingData>(result);
+        ASSERT_NE(tensorData, nullptr);
+        const auto& mm = tensorData->mmTilingData;
+        EXPECT_GT(mm.baseM, 0U);
+        if (item.scenario == "dav9201_a8w4") {
+            EXPECT_EQ(mm.baseM, 256U);
+            EXPECT_EQ(mm.baseN, 128U);
+            EXPECT_EQ(mm.baseK, 128U);
+        } else {
+            EXPECT_LE(mm.baseM, 128U);
+            EXPECT_LE(static_cast<uint64_t>(mm.baseM) * mm.baseN, 64UL * 256UL);
+        }
+    }
+    const auto* params = (item.scenario == "dav9201_a8w4" || item.scenario == "empty_a8w4") ?
+                             &GetTilingData<TensorApiTilingData>(result)->swigluParams :
+                             GetSwigluParams(result);
     ASSERT_NE(params, nullptr);
     const int expectedAlg = item.swigluMode == SPLIT_SWIGLU_MODE ? scaleAlg : 0;
     if (customParams) {

@@ -169,11 +169,21 @@ __aicore__ inline void GmmSwigluMxFp4WeightNz(GM_ADDR x, GM_ADDR weight, GM_ADDR
                         mmTilingData_.baseK,
                         gmmSwigluQuantParams_.isMxWeightNzMultiTensor};
     gmmParams.matmulTiling = &mmTilingData_;
-    Params params = {{1, 1, 1, 1},
-                     {x, weight, weightScale, xScale, y, groupList},
-                     {y, yScale, nullptr, nullptr, nullptr, static_cast<uint32_t>(mmTilingData_.baseM),
-                      static_cast<uint32_t>(mmTilingData_.baseN)},
-                     gmmParams};
+    GET_TILING_DATA_MEMBER(GMMSwigluQuantV2TilingDataParams, swigluParams, swigluParams_, tiling);
+    typename BlockEpilogue::Params epilogueParams{y,
+                                                  yScale,
+                                                  nullptr,
+                                                  nullptr,
+                                                  nullptr,
+                                                  static_cast<uint32_t>(mmTilingData_.baseM),
+                                                  static_cast<uint32_t>(mmTilingData_.baseN)};
+    epilogueParams.swigluMode = swigluParams_.swigluMode;
+    epilogueParams.clampLimit = swigluParams_.clampLimit;
+    epilogueParams.gluAlpha = swigluParams_.gluAlpha;
+    epilogueParams.gluBias = swigluParams_.gluBias;
+    epilogueParams.scaleAlg = swigluParams_.scaleAlg;
+    epilogueParams.dstTypeMax = swigluParams_.dstTypeMax;
+    Params params = {{1, 1, 1, 1}, {x, weight, weightScale, xScale, y, groupList}, epilogueParams, gmmParams};
     QGmmKernel op;
     op(params);
 }

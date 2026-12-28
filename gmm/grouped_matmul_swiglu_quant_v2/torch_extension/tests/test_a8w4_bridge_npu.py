@@ -18,10 +18,12 @@ class TestA8W4BridgeNpu(unittest.TestCase):
         try:
             import torch_npu
         except ImportError:
-            self.skipTest("Requires torch_npu and Ascend 950")
+            self.skipTest("Requires torch_npu and Ascend 950/960")
         if not torch.npu.is_available():
-            self.skipTest("Requires an available Ascend 950")
-        if "950" not in torch.npu.get_device_name():
+            self.skipTest("Requires an available Ascend 950/960")
+        if not any(
+            chip in torch.npu.get_device_name() for chip in ("950", "960DT", "960dt")
+        ):
             self.skipTest("MX A8W4 V3 requires Ascend 950")
         import cann_ops_transformer
 

@@ -4,6 +4,7 @@
 
 | 产品 | 是否支持 |
 | :---------------------------- | :-----------: |
+| <term>Ascend 960DT系列产品</term> | √ |
 | <term>Ascend 950PR&950DT系列产品</term> | √ |
 | <term>Atlas A3系列产品</term> | √ |
 | <term>Atlas A2系列产品</term> | √ |
@@ -13,7 +14,7 @@
 
 ## 功能说明
 
-- 算子功能：融合分组矩阵乘、反量化、SwiGLU激活和量化。MX A8W4场景支持在激活后、量化前乘以按专家区分的平滑因子，详细解释见计算公式。
+- 算子功能：融合分组矩阵乘、反量化、SwiGLU激活和量化，支持按专家平滑缩放与clamp激活，详细解释见计算公式。
 - 计算公式：
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
     <details>
@@ -56,9 +57,9 @@
           >第3个右矩阵`W[3,:,:]`，对应索引位置[4,6)的token`x[4:6]`（共6-4=2个token），对应`x_scale[4:6]`、`w_scale[3]`、`Q[4:6]`、`Q_scale[4:6]`；
           >
           >注：grouplist中未指定的部分将不会参与更新。
-          >例如当groupList=[12,14,18]、GroupListType=cumsum，X的shape为[30，:]时。
+          >例如当groupList=[12,14,18]、GroupListType=cumsum，X的shape为[30, :]时。
           >
-          >则第一个输出Q的shape为[30，:]，其中Q[18:，：]的部分不会进行更新和初始化，其中数据为显存空间申请时的原数据。
+          >则第一个输出Q的shape为[30, :]，其中Q[18:, :]的部分不会进行更新和初始化，其中数据为显存空间申请时的原数据。
           >
           >同理，第二个输出Q的shape为[30]，其中Q\_scale[18:]的部分不会进行更新或初始化，其中数据为显存空间申请时的原数据。
           >
@@ -243,6 +244,106 @@
              $Q_{i} = \lfloor \frac{S_{i}}{Q\_scale_{i}} \rceil$
     </details>
 
+  - <term>Ascend 960DT系列产品</term>：
+    <details>
+    <summary>MX量化场景（MX A8W8、MX A8W4、MX A4W4）：</summary>
+
+      - **定义**：
+
+        * **⋅** 表示矩阵乘法。
+        * **⊙** 表示逐元素乘法。
+      - **计算过程**
+        - 1.根据groupList[i]确定当前分组的token，$i \in [0,Len(groupList))$。
+
+        - 2.分组矩阵乘与MX反量化（每32个K元素共享1个FLOAT8_E8M0量化因子，缩放在K方向求和之前完成）：
+
+          $C_i[m,n]=\sum_{k=0}^{K-1}\left(X_i[m,k]\cdot s_i^X[m,\lfloor k/32\rfloor]\right)\left(W_i[k,n]\cdot s_i^W[\lfloor k/32\rfloor,n]\right)$
+
+          其中$s_i^X$和$s_i^W$为解码后的MX scale。
+
+        - 3.沿N维前后分半并执行带clamp的SwiGLU激活（swigluMode为2）：
+
+          $C_{i,act}, gate_{i} = split(C_{i})$
+
+          $A_i'=\min(C_{i,act},L),\qquad B_i'=\operatorname{clip}(gate_i,-L,L)$
+
+          $S_i=A_i'\odot\operatorname{sigmoid}(\alpha A_i')\odot(B_i'+\beta)$
+
+          其中$L$、$\alpha$、$\beta$分别为clampLimit、gluAlpha、gluBias。
+
+          MX A8W4场景支持可选FLOAT类型smoothScale，shape为$(E,N/2)$，第$i$行在对应专家的token行上广播（未传入时按全1处理）；在FLOAT精度完成SwiGLU及平滑乘法后再按最近偶数舍入转为BF16。MX A8W8和MX A4W4直接将$S_i$按最近偶数舍入转为BF16：
+
+          $V_i=\operatorname{BF16}_{\mathrm{rint}}(S_i\odot smoothScale_i)$
+
+        - 4.MX动态量化输出结果（沿输出N轴每32个元素为一个量化组，设组内非零有限最大绝对值为$a=\max_j|V_{i,j}|$）：
+
+          scaleAlg为0时使用OCP算法：
+
+          $shared\_exp = \lfloor\log_2 a\rfloor - emax$
+
+          scaleAlg为1时使用cuBLAS算法，按目标类型最大有限值$R$计算：
+
+          $shared\_exp = \lceil\log_2(a/R)\rceil$
+
+          $QScale = 2^{shared\_exp}$
+
+          $Q_{i,j} = quantize\_to\_element\_format(V_{i,j}/QScale), \space j\space from\space 1\space to\space blocksize$
+
+          - 目标输出类型对应的量化参数（$blocksize$固定为32）：
+
+            |   DataType    | 最大有限值R | emax |
+            | :-----------: | :---------: | :--: |
+            | FLOAT8_E4M3FN |     448     |  8   |
+            |  FLOAT4_E2M1  |      6      |  2   |
+            |  FLOAT4_E1M2  |    1.75     |  0   |
+
+    </details>
+
+    <details>
+    <summary>HIFLOAT4量化场景（A8HIF4、HIF4HIF4）：</summary>
+
+      - **定义**：
+
+        * **⋅** 表示矩阵乘法。
+        * **⊙** 表示逐元素乘法。
+      - **计算过程**
+        - 1.根据groupList[i]确定当前分组的token，$i \in [0,Len(groupList))$。
+
+        - 2.分组矩阵乘与反量化（缩放在K方向求和之前完成）：
+
+          - A8HIF4场景（$X$为FLOAT8_E4M3FN、$W$为HIFLOAT4）：$X$每32个K元素共享1个FLOAT8_E8M0量化因子$s_i^X$，$W$每64个K元素对应1个HIFLOAT4_SCALE复合量化因子（解码为逐元素缩放因子$\tilde{s}_i^W[k,n]$）：
+
+            $C_i[m,n]=\sum_{k=0}^{K-1}\left(X_i[m,k]\cdot s_i^X[m,\lfloor k/32\rfloor]\right)\left(W_i[k,n]\cdot \tilde{s}_i^W[k,n]\right)$
+
+          - HIF4HIF4场景（$X$、$W$均为HIFLOAT4）：$X$与$W$均按K方向每64个元素对应1个HIFLOAT4_SCALE复合量化因子（解码为逐元素缩放因子$\tilde{s}_i^X[m,k]$、$\tilde{s}_i^W[k,n]$）：
+
+            $C_i[m,n]=\sum_{k=0}^{K-1}\left(X_i[m,k]\cdot \tilde{s}_i^X[m,k]\right)\left(W_i[k,n]\cdot \tilde{s}_i^W[k,n]\right)$
+
+        - 3.沿N维前后分半并执行带clamp的SwiGLU激活（swigluMode为2，不使用smoothScale），再按最近偶数舍入转为BF16：
+
+          $C_{i,act}, gate_{i} = split(C_{i})$
+
+          $A_i'=\min(C_{i,act},L),\qquad B_i'=\operatorname{clip}(gate_i,-L,L)$
+
+          $S_i=A_i'\odot\operatorname{sigmoid}(\alpha A_i')\odot(B_i'+\beta)$
+
+          $V_i=\operatorname{BF16}_{\mathrm{rint}}(S_i)$
+
+          其中$L$、$\alpha$、$\beta$分别为clampLimit、gluAlpha、gluBias。
+
+        - 4.量化输出结果（scaleAlg固定为0）：
+
+          - A8HIF4场景（quantMode为2）：沿输出N轴每32个元素为一组，按OCP算法（$emax=8$）动态量化输出FLOAT8_E4M3FN及FLOAT8_E8M0量化因子：
+
+            $shared\_exp = \lfloor\log_2(\max_j|V_{i,j}|)\rfloor - 8,\qquad QScale = 2^{shared\_exp}$
+
+            $Q_{i,j} = quantize\_to\_e4m3fn(V_{i,j}/QScale), \space j\space from\space 1\space to\space 32$
+
+          - HIF4HIF4场景（quantMode为3）：沿输出N轴每64个元素为一组，计算该组HIFLOAT4_SCALE复合量化因子并将各元素按最近偶数舍入量化为HIFLOAT4输出：
+
+            $Q_{i,j}, QScale_i = DynamicHifloat4Quant(V_{i,j}), \space j\space from\space 1\space to\space 64$
+    </details>
+
 ## 参数说明
 
 <table style="undefined;table-layout: fixed;width: 1567px"><colgroup>
@@ -269,21 +370,21 @@
     <td>x</td>
     <td rowspan="1">输入</td>
     <td>表示左矩阵，对应公式中的X。</td>
-    <td>FLOAT8_E4M3FN<sup>1</sup>、FLOAT8_E5M2<sup>1</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、INT8、INT4<sup>2</sup>、INT32<sup>2</sup>、HIFLOAT8<sup>1</sup></td>
+    <td>FLOAT8_E4M3FN<sup>1</sup>、FLOAT8_E5M2<sup>1,3</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、HIFLOAT4<sup>1,2</sup>、INT8<sup>3</sup>、INT4<sup>2,3</sup>、INT32<sup>2,3</sup>、HIFLOAT8<sup>1,3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>weight</td>
     <td rowspan="1">输入</td>
     <td>表示权重矩阵，对应公式中的W。</td>
-    <td>FLOAT8_E4M3FN<sup>1</sup>、FLOAT8_E5M2<sup>1</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、INT8、INT4<sup>2</sup>、INT32<sup>2</sup>、HIFLOAT8<sup>1</sup></td>
+    <td>FLOAT8_E4M3FN<sup>1</sup>、FLOAT8_E5M2<sup>1,3</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、HIFLOAT4<sup>1,2</sup>、INT8<sup>3</sup>、INT4<sup>2,3</sup>、INT32<sup>2,3</sup>、HIFLOAT8<sup>1,3</sup></td>
     <td>ND、FRACTAL_NZ</td>
   </tr>
   <tr>
     <td>weightScale</td>
     <td rowspan="1">输入</td>
     <td>表示右矩阵的量化因子，公式中的wScale。</td>
-    <td>FLOAT8_E8M0<sup>1</sup>、UINT64<sup>2</sup>、FLOAT、FLOAT16、BFLOAT16</td>
+    <td>FLOAT8_E8M0<sup>1</sup>、HIFLOAT4_SCALE<sup>1,2</sup>、UINT64<sup>2,3</sup>、FLOAT<sup>3</sup>、FLOAT16<sup>3</sup>、BFLOAT16<sup>3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
@@ -304,7 +405,7 @@
     <td>xScale</td>
     <td rowspan="1">输入</td>
     <td>表示左矩阵的量化因子，公式中的xScale。</td>
-    <td>FLOAT8_E8M0<sup>1</sup>、FLOAT</td>
+    <td>FLOAT8_E8M0<sup>1</sup>、HIFLOAT4_SCALE<sup>1,2</sup>、FLOAT<sup>3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
@@ -359,15 +460,15 @@
   <tr>
     <td>output</td>
     <td rowspan="1">输出</td>
-    <td>表示输出结果，量化输出对应公式中的Q；V3 A4W4直出场景为BF16结果。</td>
-    <td>FLOAT8_E4M3FN<sup>1</sup>、FLOAT8_E5M2<sup>1</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、INT8、BFLOAT16、HIFLOAT8<sup>1</sup></td>
+    <td>表示量化输出结果，对应公式中的Q。</td>
+    <td>FLOAT8_E4M3FN<sup>1</sup>、FLOAT8_E5M2<sup>1,3</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、HIFLOAT4<sup>1,2</sup>、INT8<sup>3</sup>、HIFLOAT8<sup>1,3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>outputScale</td>
     <td rowspan="1">输出</td>
     <td>表示输出的量化因子，公式中的QScale。</td>
-    <td>FLOAT8_E8M0<sup>1</sup>、FLOAT</td>
+    <td>FLOAT8_E8M0<sup>1</sup>、HIFLOAT4_SCALE<sup>1,2</sup>、FLOAT<sup>3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
@@ -402,6 +503,7 @@
     - outputScale仅支持数据类型FLOAT，shape支持1维，形如(M,)。
 - <term>Ascend 950PR&950DT系列产品</term>：
     - 上表数据类型列中的角标 <sup>2</sup> 代表该系列不支持的数据类型。
+    - 不支持A8HIF4和HIF4HIF4这两个场景。
     - x、weight不支持INT4、INT32数据类型，支持weight转置。
     - weightScale不支持UINT64数据类型；MX单Tensor场景下，非转置shape为(E, ceil(K / 64), N, 2)，转置时为(E, N, ceil(K / 64), 2)；per-token及WeightNzV2多Tensor场景的shape见对应接口文档。
     - xScale支持FLOAT8_E8M0、FLOAT数据类型；MX量化场景下shape为(M, ceil(K / 64), 2)，per-token量化场景下为(M,)。
@@ -410,6 +512,12 @@
     - 支持quantMode参数：MX量化场景取值为2，per-token量化场景取值为0。
     - output支持数据类型FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、FLOAT4_E1M2、HIFLOAT8、INT8，shape支持2维，形如(M, N / 2)。
     - outputScale支持FLOAT8_E8M0、FLOAT数据类型；MX量化场景下shape为(M, ceil((N / 2) / 64), 2)，per-token量化场景下为(M,)。
+- <term>Ascend 960DT系列产品</term>：
+    - 上表数据类型列中的角标 <sup>3</sup> 代表该系列不支持的数据类型。
+    - x、weight支持FLOAT8_E4M3FN、FLOAT4_E2M1、FLOAT4_E1M2、HIFLOAT4数据类型，覆盖MX A8W8、MX A8W4、MX A4W4及A8HIF4（E4M3FN×HIFLOAT4）、HIF4HIF4（HIFLOAT4×HIFLOAT4）量化场景，支持weight转置。
+    - weightScale、xScale、outputScale支持FLOAT8_E8M0和HIFLOAT4_SCALE数据类型；普通MX场景使用FLOAT8_E8M0，A8HIF4场景中weightScale使用HIFLOAT4_SCALE、xScale与outputScale使用FLOAT8_E8M0，HIF4HIF4场景均使用HIFLOAT4_SCALE。
+    - dequantMode、quantMode：普通MX及A8HIF4场景取值为2，HIF4HIF4场景取值为3。
+    - output支持FLOAT8_E4M3FN、FLOAT4_E2M1、FLOAT4_E1M2、HIFLOAT4数据类型，shape为(M, N / 2)。
 
 ## 约束说明
 
@@ -504,13 +612,93 @@
       - MXFP4场景不支持K=2。
       - MXFP4场景需满足K为偶数。
 
-    - `aclnnGroupedMatmulSwigluQuantWeightNzV3`量化输出场景支持MX A8W8和MX A8W4，均要求单TensorList和FRACTAL_NZ权重。A8W8的x/weight为FLOAT8_E4M3FN/FLOAT8_E4M3FN；A8W4为FLOAT8_E4M3FN/FLOAT4_E2M1，K/N均须为128的倍数，仅支持转置权重。两者的输出均为FLOAT8_E4M3FN，scale为FLOAT8_E8M0，swigluMode仅支持2，scaleAlg支持0或1。仅A8W4支持可选FLOAT smoothScale，shape为(E,N/2)。原有A4W4 BF16输出不产生outputScale，其接口约束保持不变。完整约束见[ACLNN接口资料](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md)。
+    - MX A8W8、MX A8W4和MX A4W4 FRACTAL_NZ权重场景下，支持clamp激活与动态量化输出；仅MX A8W4支持可选的FLOAT类型`smoothScale`（shape为(E, N / 2)）。各接口层的完整参数与shape约束参见对应接口文档。
+
+  - <term>Ascend 960DT系列产品</term>：
+    - MX及HIFLOAT4量化场景下需满足以下约束条件：
+        - 数据类型需要满足下表：
+        <table style="undefined;table-layout: fixed; width: 1134px"><colgroup>
+        <col style="width: 120px">
+        <col style="width: 170px">
+        <col style="width: 170px">
+        <col style="width: 150px">
+        <col style="width: 150px">
+        <col style="width: 224px">
+        <col style="width: 150px">
+        </colgroup>
+        <thead>
+          <tr>
+            <th>量化场景</th>
+            <th>x</th>
+            <th>weight</th>
+            <th>weightScale</th>
+            <th>xScale</th>
+            <th>output</th>
+            <th>outputScale</th>
+          </tr></thead>
+        <tbody>
+          <tr>
+            <td>MX A8W8</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+          </tr>
+          <tr>
+            <td>MX A8W4</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT4_E2M1</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+          </tr>
+          <tr>
+            <td>MX A4W4</td>
+            <td>FLOAT4_E2M1、FLOAT4_E1M2</td>
+            <td>FLOAT4_E2M1、FLOAT4_E1M2</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT4_E2M1、FLOAT4_E1M2、FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+          </tr>
+          <tr>
+            <td>A8HIF4</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>HIFLOAT4</td>
+            <td>HIFLOAT4_SCALE</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+          </tr>
+          <tr>
+            <td>HIF4HIF4</td>
+            <td>HIFLOAT4</td>
+            <td>HIFLOAT4</td>
+            <td>HIFLOAT4_SCALE</td>
+            <td>HIFLOAT4_SCALE</td>
+            <td>HIFLOAT4</td>
+            <td>HIFLOAT4_SCALE</td>
+          </tr>
+        </tbody>
+        </table>
+
+      - MX A8W8、MX A4W4支持转置和非转置FRACTAL_NZ权重；MX A8W4、A8HIF4及HIF4HIF4仅支持单个批量转置FRACTAL_NZ权重。
+      - 仅MX A8W4支持可选的FLOAT类型`smoothScale`，shape为(E, N / 2)。
+      - 维度对齐约束：MX A8W8需满足N为64对齐；MX A8W4需满足K和N均为128对齐；MX A4W4需满足N为128对齐、K为大于2的偶数；A8HIF4需满足K为32对齐、N为128对齐；HIF4HIF4需满足K为大于2的偶数、N为128对齐。
+      - A8HIF4和HIF4HIF4场景仅支持`scaleAlg=0`；各接口层详细参数与shape约束参见对应ACLNN或PyTorch接口文档。
 
 ## 调用说明
 
-| 调用方式      | 调用样例                 | 说明                                                         |
-|--------------|-------------------------|--------------------------------------------------------------|
-| aclnn API | [test_aclnn_quant_grouped_matmul_swiglu_quant_V2](examples/test_aclnn_grouped_matmul_swiglu_quant_v2_a8w8.cpp) | 通过接口方式调用[GroupedMatmulSwigluQuantV2](docs/aclnnGroupedMatmulSwigluQuantV2.md)算子。 |
-| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3.cpp) | 通过[aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md)调用V3 WeightNZ场景；MX A8W4参数和约束见该接口资料，当前链接样例为原有MX A8W8场景。 |
-| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4.cpp) | V3 MX A8W4、转置 WeightNZ、SwiGLU mode 2 和可选 smoothScale；[编译运行说明](examples/arch35/README_v3_a8w4.md)。 |
-| PyTorch API | [grouped_matmul_swiglu_quant](docs/torchapi_grouped_matmul_swiglu_quant.md#调用说明) | 通过[grouped_matmul_swiglu_quant](docs/torchapi_grouped_matmul_swiglu_quant.md)调用MX A8W8或MX A8W4 WeightNZ场景；Torch资料提供A8W4转置权重及smooth_scale示例。 |
+| 调用方式 | 样例代码 | 说明 |
+| --- | --- | --- |
+| aclnn API | [test_aclnn_quant_grouped_matmul_swiglu_quant_V2](examples/test_aclnn_grouped_matmul_swiglu_quant_v2_a8w8.cpp) | 通过[aclnnGroupedMatmulSwigluQuantV2](docs/aclnnGroupedMatmulSwigluQuantV2.md)接口调用GroupedMatmulSwigluQuantV2算子。 |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3.cpp) | 通过[aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md)接口调用FRACTAL_NZ权重MX A8W8场景。 |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a4w4](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a4w4.cpp) | 通过[aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md)接口调用FRACTAL_NZ权重MX A4W4量化输出场景。 |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4.cpp) | 通过[aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md)接口调用FRACTAL_NZ权重MX A8W4及可选`smoothScale`场景；参见[编译运行说明](examples/arch35/README_v3_a8w4.md)。 |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8hif4](examples/arch92/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8hif4.cpp) | 通过[aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md)接口调用FRACTAL_NZ权重E4M3FN×HIFLOAT4场景。 |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_hif4hif4](examples/arch92/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_hif4hif4.cpp) | 通过[aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md)接口调用FRACTAL_NZ权重HIFLOAT4×HIFLOAT4场景。 |
+| GE图模式 | - | 通过[算子IR](op_graph/grouped_matmul_swiglu_quant_v2_proto.h)构图方式调用GroupedMatmulSwigluQuantV2算子。 |
+| PyTorch API | [grouped_matmul_swiglu_quant](docs/torchapi_grouped_matmul_swiglu_quant.md#调用示例) | 通过[grouped_matmul_swiglu_quant](docs/torchapi_grouped_matmul_swiglu_quant.md)接口调用GroupedMatmulSwigluQuantV2算子。 |

@@ -9,8 +9,9 @@
  */
 
 #include "aclnn_grouped_matmul_swiglu_quant_weight_nz_v3.h"
-#include "grouped_matmul_activation_prepare.h"
 #include "grouped_matmul_activation.h"
+#include "grouped_matmul_activation_prepare.h"
+#include "common/include/op_host/op_const_def_transformer.h"
 
 #include <cmath>
 #include <cstring>
@@ -46,9 +47,31 @@ constexpr size_t BATCHED_MATRIX_ROW_DIM = 1;
 constexpr size_t BATCHED_MATRIX_COLUMN_DIM = 2;
 constexpr size_t SCALE_PAIR_DIM = 3;
 constexpr size_t EMPTY_TENSOR_RANK = 1;
+constexpr size_t MATRIX_2D_RANK = 2;
+constexpr size_t MATRIX_3D_RANK = 3;
+constexpr size_t SCALE_3D_RANK = 3;
+constexpr size_t SCALE_4D_RANK = 4;
+constexpr size_t NZ_STORAGE_EXTRA_DIMS = 2;
+constexpr size_t NZ_STORAGE_4D_RANK = 4;
+constexpr size_t NZ_STORAGE_5D_RANK = 5;
+constexpr size_t NZ_N1_OFFSET_FROM_END = 4;
+constexpr size_t NZ_K1_OFFSET_FROM_END = 3;
+constexpr size_t ROW_DIM_OFFSET_FROM_END = 2;
+constexpr size_t SCALE_ROW_OFFSET_FROM_END = 3;
 constexpr int64_t MIN_GROUP_NUM = 1;
+constexpr int64_t NZ_FP8_C0 = 32;
+constexpr int64_t NZ_FP4_C0 = 64;
+constexpr int64_t NZ_K0 = 16;
+constexpr int64_t MX_SCALE_GROUP_SIZE = 64;
+constexpr int64_t MX_SCALE_PAIR_SIZE = 2;
+constexpr int64_t HIF4_SCALE_PAIR_SIZE = 1;
+constexpr int64_t FP4_MIN_K_EXCLUSIVE = 2;
+constexpr int64_t EVEN_DIVISOR = 2;
+constexpr int64_t HIF4_MIXED_K_ALIGN = 32;
+constexpr int64_t HIF4_N_ALIGN = 128;
 constexpr int64_t NO_CLAMP_SWIGLU_MODE = 0;
 constexpr int64_t SPLIT_SWIGLU_MODE = 2;
+constexpr int64_t HIF4_QUANT_MODE = 3;
 constexpr int64_t GROUP_LIST_COUNTS = 1;
 constexpr size_t OUTPUT_SCALE_RESULT_INDEX = 1;
 
@@ -70,20 +93,13 @@ bool IsMxfp8(DataType dtype)
 
 bool IsMxfp4A4W4(DataType xDtype, DataType weightDtype)
 {
-    return xDtype == DataType::DT_FLOAT4_E2M1 && weightDtype == DataType::DT_FLOAT4_E2M1;
+    return (xDtype == DataType::DT_FLOAT4_E2M1 || xDtype == DataType::DT_FLOAT4_E1M2) &&
+           (weightDtype == DataType::DT_FLOAT4_E2M1 || weightDtype == DataType::DT_FLOAT4_E1M2);
 }
 
 bool IsMxA8W4(DataType xDtype, DataType weightDtype)
 {
     return IsMxfp8(xDtype) && weightDtype == DataType::DT_FLOAT4_E2M1;
-}
-
-bool IsA4W4Bf16Output(const aclTensor* x, const aclTensorList* weight, const aclTensor* output)
-{
-    return x != nullptr && weight != nullptr && weight->Size() == gmm_swiglu_quant_v3::SINGLE_TENSOR_SIZE &&
-           (*weight)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX] != nullptr && output != nullptr &&
-           IsMxfp4A4W4(x->GetDataType(), (*weight)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX]->GetDataType()) &&
-           output->GetDataType() == DataType::DT_BF16;
 }
 
 bool IsNzFormat(const aclTensor* tensor)
@@ -93,62 +109,85 @@ bool IsNzFormat(const aclTensor* tensor)
 
 bool IsTransposedWeight(const aclTensor* tensor)
 {
-    if (tensor == nullptr || tensor->GetViewShape().GetDimNum() != gmm_swiglu_quant_v3::WEIGHT_VIEW_DIM_NUM ||
-        tensor->GetStorageShape().GetDimNum() != gmm_swiglu_quant_v3::WEIGHT_STORAGE_DIM_NUM) {
+    if (tensor == nullptr) {
         return false;
     }
-    const auto& viewShape = tensor->GetViewShape();
+    const auto& shape = tensor->GetViewShape();
+    const size_t rank = shape.GetDimNum();
+    if (rank != MATRIX_2D_RANK && rank != MATRIX_3D_RANK) {
+        return false;
+    }
     const auto strides = tensor->GetViewStrides();
-    const int64_t lastDim = static_cast<int64_t>(viewShape.GetDimNum()) - DIMENSION_STEP;
-    const int64_t penultimateDim = lastDim - DIMENSION_STEP;
-
-    // Match GMMAQ and GMM WeightNZ: the transposed view is identified by
-    // stride (K * N, 1, K), rather than by dimensions whose values can be
-    // equal or whose order is normalized by the Torch/NPU descriptor.
-    if (strides[penultimateDim] != CONTIGUOUS_ELEMENT_STRIDE || strides[lastDim] != viewShape.GetDim(penultimateDim)) {
-        return false;
-    }
-    // Empty Torch views may retain a nonzero batch stride although K*N is
-    // zero. No batch is accessed; the matrix strides still identify transpose.
-    if (tensor->IsEmpty()) {
+    const bool transposedStride =
+        strides[rank - ROW_DIM_OFFSET_FROM_END] == 1 &&
+        strides[rank - 1] == shape.GetDim(rank - ROW_DIM_OFFSET_FROM_END) &&
+        (rank == MATRIX_2D_RANK || tensor->IsEmpty() ||
+         strides[0] == shape.GetDim(BATCHED_MATRIX_ROW_DIM) * shape.GetDim(BATCHED_MATRIX_COLUMN_DIM));
+    if (transposedStride) {
         return true;
     }
-    int64_t expectedStride = viewShape.GetDim(lastDim) * viewShape.GetDim(penultimateDim);
-    for (int64_t batchDim = penultimateDim - DIMENSION_STEP; batchDim >= 0; --batchDim) {
-        if (strides[batchDim] != expectedStride) {
-            return false;
+    if (tensor->IsEmpty()) {
+        const auto& storage = tensor->GetStorageShape();
+        const size_t storageRank = storage.GetDimNum();
+        if (storageRank == rank + NZ_STORAGE_EXTRA_DIMS && IsNzFormat(tensor)) {
+            const int64_t c0 = storage.GetDim(storageRank - 1);
+            if (c0 == NZ_FP8_C0 || c0 == NZ_FP4_C0) {
+                const int64_t k = shape.GetDim(rank - ROW_DIM_OFFSET_FROM_END);
+                const int64_t n = shape.GetDim(rank - 1);
+                const bool nonTransposed =
+                    storage.GetDim(storageRank - NZ_N1_OFFSET_FROM_END) == Ops::Base::CeilDiv(n, c0) &&
+                    storage.GetDim(storageRank - NZ_K1_OFFSET_FROM_END) == Ops::Base::CeilDiv(k, NZ_K0);
+                const bool transposed =
+                    storage.GetDim(storageRank - NZ_N1_OFFSET_FROM_END) == Ops::Base::CeilDiv(k, c0) &&
+                    storage.GetDim(storageRank - NZ_K1_OFFSET_FROM_END) == Ops::Base::CeilDiv(n, NZ_K0);
+                if (nonTransposed != transposed) {
+                    return transposed;
+                }
+            }
         }
-        expectedStride *= viewShape.GetDim(batchDim);
     }
-    return true;
+    return false;
 }
 
 bool IsTransposedWeightScale(const aclTensor* tensor)
 {
-    if (tensor == nullptr || tensor->GetViewShape().GetDimNum() != gmm_swiglu_quant_v3::WEIGHT_SCALE_DIM_NUM) {
+    if (tensor == nullptr) {
         return false;
     }
     const auto& shape = tensor->GetViewShape();
+    const size_t rank = shape.GetDimNum();
+    if (rank != SCALE_3D_RANK && rank != SCALE_4D_RANK) {
+        return false;
+    }
     const auto strides = tensor->GetViewStrides();
-    return strides[SCALE_PAIR_DIM] == CONTIGUOUS_ELEMENT_STRIDE &&
-           strides[BATCHED_MATRIX_ROW_DIM] == gmm_swiglu_quant_v3::MX_SCALE_PAIR &&
-           strides[BATCHED_MATRIX_COLUMN_DIM] ==
-               shape.GetDim(BATCHED_MATRIX_ROW_DIM) * gmm_swiglu_quant_v3::MX_SCALE_PAIR;
+    const int64_t factor =
+        tensor->GetDataType() == Ops::Transformer::DT_HIFLOAT4_SCALE ? HIF4_SCALE_PAIR_SIZE : MX_SCALE_PAIR_SIZE;
+    if (strides[rank - 1] == 1 && strides[rank - SCALE_ROW_OFFSET_FROM_END] == factor &&
+        strides[rank - ROW_DIM_OFFSET_FROM_END] == shape.GetDim(rank - SCALE_ROW_OFFSET_FROM_END) * factor &&
+        (factor == MX_SCALE_PAIR_SIZE || rank == SCALE_3D_RANK || tensor->IsEmpty() ||
+         strides[0] == shape.GetDim(BATCHED_MATRIX_ROW_DIM) * shape.GetDim(BATCHED_MATRIX_COLUMN_DIM))) {
+        return true;
+    }
+    return false;
 }
 
 aclnnStatus CheckShapeAndTranspose(const char* opName, const aclTensor* x, const aclTensorList* weight,
                                    const aclTensorList* weightScale, bool& transposeWeight)
 {
-    const auto* weightTensor = (*weight)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX];
-    CHECK_RET(gmm::CheckMKNRange(opName, x->GetViewShape().GetDim(0), x->GetViewShape().GetDim(X_K_DIM),
-                                 weightTensor->GetViewShape().GetDim(BATCHED_MATRIX_COLUMN_DIM)),
-              ACLNN_ERR_PARAM_INVALID);
-    transposeWeight = IsTransposedWeight(weightTensor);
-    const bool transposeWeightScale = IsTransposedWeightScale((*weightScale)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX]);
-    GMM_SWIGLU_V3_CHECK_WITH_LOG(transposeWeight == transposeWeightScale, ACLNN_ERR_PARAM_INVALID,
-                                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                                     opName, "weightScale", transposeWeightScale ? "transposed" : "non-transposed",
-                                     "the transposition of weightScale must be equal to the transposition of weight"));
+    transposeWeight = IsTransposedWeight((*weight)[0]);
+    for (size_t i = 0; i < weight->Size(); ++i) {
+        const auto& weightShape = (*weight)[i]->GetViewShape();
+        const size_t nAxis = weightShape.GetDimNum() == 2 ? BATCHED_MATRIX_ROW_DIM : BATCHED_MATRIX_COLUMN_DIM;
+        CHECK_RET(gmm::CheckMKNRange(opName, x->GetViewShape().GetDim(0), x->GetViewShape().GetDim(X_K_DIM),
+                                     weightShape.GetDim(nAxis)),
+                  ACLNN_ERR_PARAM_INVALID);
+        GMM_SWIGLU_V3_CHECK_WITH_LOG(
+            IsTransposedWeight((*weight)[i]) == transposeWeight &&
+                ((*weightScale)[i]->IsEmpty() || IsTransposedWeightScale((*weightScale)[i]) == transposeWeight),
+            ACLNN_ERR_PARAM_INVALID,
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                opName, "weightScale", "all weight and weightScale tensors must have the same transpose setting"));
+    }
     return ACLNN_SUCCESS;
 }
 
@@ -160,15 +199,15 @@ aclnnStatus NormalizeTransposedTensorList(const aclTensorList* input, const aclT
     for (size_t index = 0; index < input->Size(); ++index) {
         const aclTensor* tensor = (*input)[index];
         const auto& viewShape = tensor->GetViewShape();
-        op::Shape normalizedShape;
-        normalizedShape.SetScalar();
-        normalizedShape.AppendDim(viewShape.GetDim(0));
-        normalizedShape.AppendDim(viewShape.GetDim(BATCHED_MATRIX_COLUMN_DIM));
-        normalizedShape.AppendDim(viewShape.GetDim(BATCHED_MATRIX_ROW_DIM));
-        if (isWeightScale) {
-            normalizedShape.AppendDim(viewShape.GetDim(SCALE_PAIR_DIM));
+        const size_t rank = viewShape.GetDimNum();
+        const size_t firstAxis = rank - (isWeightScale ? SCALE_ROW_OFFSET_FROM_END : ROW_DIM_OFFSET_FROM_END);
+        op::Shape shape;
+        shape.SetScalar();
+        for (size_t axis = 0; axis < rank; ++axis) {
+            const size_t sourceAxis = axis == firstAxis ? firstAxis + 1 : (axis == firstAxis + 1 ? firstAxis : axis);
+            shape.AppendDim(viewShape.GetDim(sourceAxis));
         }
-        aclTensor* normalized = executor->CreateView(tensor, normalizedShape, tensor->GetViewOffset());
+        aclTensor* normalized = executor->CreateView(tensor, shape, tensor->GetViewOffset());
         CHECK_RET(normalized != nullptr, ACLNN_ERR_INNER_NULLPTR);
         normalized->SetViewFormat(tensor->GetViewFormat());
         normalized->SetOriginalFormat(tensor->GetOriginalFormat());
@@ -240,8 +279,9 @@ aclnnStatus CheckSwigluAttrs(int64_t swigluMode, double clampLimit, double gluAl
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
         swigluMode == SPLIT_SWIGLU_MODE || (allowNoClamp && swigluMode == NO_CLAMP_SWIGLU_MODE),
         ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "swigluMode", std::to_string(swigluMode),
-                                              "swigluMode must be 2, or 0 for FLOAT4_E2M1 A4W4"));
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            API_NAME, "swigluMode", std::to_string(swigluMode),
+            allowNoClamp ? "swigluMode must be 0 or 2 for the activation path" : "swigluMode must be 2"));
     if (swigluMode == SPLIT_SWIGLU_MODE) {
         GMM_SWIGLU_V3_CHECK_WITH_LOG(
             IsRepresentableFloat(clampLimit), ACLNN_ERR_PARAM_INVALID,
@@ -315,55 +355,51 @@ aclnnStatus CheckDimensionNumbers(const aclTensor* x, const aclTensorList* weigh
                                   const aclTensor* xScale, const aclTensor* groupList, const aclTensor* output,
                                   const aclTensor* outputScale)
 {
-    GMM_SWIGLU_V3_CHECK_WITH_LOG(weight->Size() == gmm_swiglu_quant_v3::SINGLE_TENSOR_SIZE &&
-                                     weightScale->Size() == gmm_swiglu_quant_v3::SINGLE_TENSOR_SIZE,
-                                 ACLNN_ERR_PARAM_INVALID,
-                                 OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                                     API_NAME, "weight, weightScale",
-                                     (std::to_string(weight->Size()) + ", " + std::to_string(weightScale->Size())),
-                                     "weight and weightScale must each contain exactly one tensor"));
-    CHECK_RET(CheckTensorDimNum(x, "x", gmm_swiglu_quant_v3::X_DIM_NUM) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckTensorDimNum((*weight)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX], "weight",
-                                gmm_swiglu_quant_v3::WEIGHT_VIEW_DIM_NUM) == ACLNN_SUCCESS,
-              ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckTensorDimNum((*weightScale)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX], "weightScale",
-                                gmm_swiglu_quant_v3::WEIGHT_SCALE_DIM_NUM) == ACLNN_SUCCESS,
-              ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckTensorDimNum(xScale, "xScale", gmm_swiglu_quant_v3::X_SCALE_DIM_NUM) == ACLNN_SUCCESS,
-              ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckTensorDimNum(groupList, "groupList", gmm_swiglu_quant_v3::GROUP_LIST_DIM_NUM) == ACLNN_SUCCESS,
-              ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckTensorDimNum(output, "output", gmm_swiglu_quant_v3::OUTPUT_DIM_NUM) == ACLNN_SUCCESS,
-              ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckTensorDimNum(x, "x", MATRIX_2D_RANK) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckTensorDimNum(groupList, "groupList", EMPTY_TENSOR_RANK) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckTensorDimNum(xScale, "xScale", SCALE_3D_RANK) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckTensorDimNum(output, "output", MATRIX_2D_RANK) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
     if (outputScale != nullptr) {
-        CHECK_RET(
-            CheckTensorDimNum(outputScale, "outputScale", gmm_swiglu_quant_v3::OUTPUT_SCALE_DIM_NUM) == ACLNN_SUCCESS,
-            ACLNN_ERR_PARAM_INVALID);
+        CHECK_RET(CheckTensorDimNum(outputScale, "outputScale", SCALE_3D_RANK) == ACLNN_SUCCESS,
+                  ACLNN_ERR_PARAM_INVALID);
     }
+    const bool multi = (*weight)[0]->GetViewShape().GetDimNum() == MATRIX_2D_RANK;
+    const size_t expectedCount = multi ? static_cast<size_t>(groupList->GetViewShape().GetDim(0)) : 1;
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
-        (*weight)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX]->GetStorageShape().GetDimNum() ==
-            gmm_swiglu_quant_v3::WEIGHT_STORAGE_DIM_NUM,
-        ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(API_NAME, "weight storageShape",
-                                                 std::to_string((*weight)[0]->GetStorageShape().GetDimNum()),
-                                                 "the dim num of weight storageShape must be 5"));
+        weight->Size() == expectedCount && weightScale->Size() == expectedCount, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            API_NAME, "weight", "weight and weightScale must contain one batched tensor or E per-expert tensors"));
+    for (size_t i = 0; i < expectedCount; ++i) {
+        CHECK_RET(CheckTensorDimNum((*weight)[i], "weight", multi ? MATRIX_2D_RANK : MATRIX_3D_RANK) == ACLNN_SUCCESS,
+                  ACLNN_ERR_PARAM_INVALID);
+        CHECK_RET(
+            CheckTensorDimNum((*weightScale)[i], "weightScale", multi ? SCALE_3D_RANK : SCALE_4D_RANK) == ACLNN_SUCCESS,
+            ACLNN_ERR_PARAM_INVALID);
+        GMM_SWIGLU_V3_CHECK_WITH_LOG(
+            (*weight)[i]->GetStorageShape().GetDimNum() == (multi ? NZ_STORAGE_4D_RANK : NZ_STORAGE_5D_RANK),
+            ACLNN_ERR_PARAM_INVALID,
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                API_NAME, "weight storageShape",
+                "FRACTAL_NZ storage rank must be 4 for per-expert tensors and 5 for batched tensors"));
+    }
     return ACLNN_SUCCESS;
 }
 
 aclnnStatus CheckDtype(const aclTensor* x, const aclTensorList* weight, const aclTensorList* weightScale,
                        const aclTensor* xScale, const aclTensor* groupList, const aclTensor* output,
-                       const aclTensor* outputScale)
+                       const aclTensor* outputScale, bool activation = false)
 {
     const aclTensor* weightTensor = (*weight)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX];
     const aclTensor* weightScaleTensor = (*weightScale)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX];
     const bool isMxfp8 = IsMxfp8(x->GetDataType()) && IsMxfp8(weightTensor->GetDataType());
     const bool isMxfp4A4W4 = IsMxfp4A4W4(x->GetDataType(), weightTensor->GetDataType());
     const bool isMxA8W4 = IsMxA8W4(x->GetDataType(), weightTensor->GetDataType());
-    GMM_SWIGLU_V3_CHECK_WITH_LOG(isMxfp8 || isMxfp4A4W4 || isMxA8W4, ACLNN_ERR_PARAM_INVALID,
-                                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "x, weight",
-                                                                          "must be FLOAT8_E4M3FN/FLOAT8_E4M3FN, "
-                                                                          "FLOAT8_E4M3FN/FLOAT4_E2M1 or "
-                                                                          "FLOAT4_E2M1/FLOAT4_E2M1"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        isMxfp8 || isMxfp4A4W4 || isMxA8W4, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "x, weight",
+                                                 "must be FLOAT8_E4M3FN/FLOAT8_E4M3FN, "
+                                                 "FLOAT8_E4M3FN/FLOAT4_E2M1 or "
+                                                 "FLOAT4_E2M1 or FLOAT4_E1M2 for both x and weight"));
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
         xScale->GetDataType() == DataType::DT_FLOAT8_E8M0, ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(API_NAME, "xScale", op::ToString(xScale->GetDataType()).GetString(),
@@ -377,20 +413,35 @@ aclnnStatus CheckDtype(const aclTensor* x, const aclTensorList* weight, const ac
         groupList->GetDataType() == DataType::DT_INT64, ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(API_NAME, "groupList", op::ToString(groupList->GetDataType()).GetString(),
                                               "groupList must be INT64"));
-    if (isMxfp8 || isMxA8W4) {
+    const auto outType = output->GetDataType();
+    const bool quantized =
+        outType == DataType::DT_FLOAT8_E4M3FN ||
+        (isMxfp4A4W4 && (outType == DataType::DT_FLOAT4_E2M1 || outType == DataType::DT_FLOAT4_E1M2));
+    const bool bf16 = activation && isMxfp4A4W4 && outType == DataType::DT_BF16;
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        (bf16 && outputScale == nullptr) ||
+            (quantized && outputScale != nullptr && outputScale->GetDataType() == DataType::DT_FLOAT8_E8M0),
+        ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            API_NAME, "output",
+            "MXFP8 requires FLOAT8_E4M3FN output; MXFP4 supports FLOAT4_E2M1, FLOAT4_E1M2 or FLOAT8_E4M3FN output "
+            "and requires FLOAT8_E8M0 outputScale"));
+    for (size_t i = 0; i < weight->Size(); ++i) {
+        GMM_SWIGLU_V3_CHECK_WITH_LOG((*weight)[i]->GetDataType() == weightTensor->GetDataType(),
+                                     ACLNN_ERR_PARAM_INVALID,
+                                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                                         API_NAME, "weight", "all weight tensors must have the same dtype"));
+        GMM_SWIGLU_V3_CHECK_WITH_LOG((*weightScale)[i]->GetDataType() == DataType::DT_FLOAT8_E8M0,
+                                     ACLNN_ERR_PARAM_INVALID,
+                                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                                         API_NAME, "weightScale", "all weightScale tensors must have E8M0 dtype"));
         GMM_SWIGLU_V3_CHECK_WITH_LOG(
-            output->GetDataType() == DataType::DT_FLOAT8_E4M3FN && outputScale != nullptr &&
-                outputScale->GetDataType() == DataType::DT_FLOAT8_E8M0,
-            ACLNN_ERR_PARAM_INVALID,
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "output, outputScale",
-                                                     "output must be FLOAT8_E4M3FN and outputScale must be a "
-                                                     "non-null FLOAT8_E8M0 tensor for MXFP8"));
-    } else {
-        GMM_SWIGLU_V3_CHECK_WITH_LOG(
-            output->GetDataType() == DataType::DT_BF16 && outputScale == nullptr, ACLNN_ERR_PARAM_INVALID,
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "output, outputScale",
-                                                     "output must be BF16 and outputScale must be nullptr for "
-                                                     "FLOAT4_E2M1 A4W4"));
+            IsNzFormat((*weight)[i]), ACLNN_ERR_PARAM_INVALID,
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "weight", "all weight tensors must use FRACTAL_NZ"));
+        GMM_SWIGLU_V3_CHECK_WITH_LOG(!op::IsPrivateFormat((*weightScale)[i]->GetStorageFormat()),
+                                     ACLNN_ERR_PARAM_INVALID,
+                                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                                         API_NAME, "weightScale", "all weightScale tensors must use ND format"));
     }
     return ACLNN_SUCCESS;
 }
@@ -432,28 +483,34 @@ aclnnStatus CheckFormat(const aclTensor* x, const aclTensorList* weight, const a
     return ACLNN_SUCCESS;
 }
 
-aclnnStatus CheckLogicalDimensions(int64_t m, int64_t k, int64_t e, int64_t weightE, int64_t n, bool isFp4Weight)
+aclnnStatus CheckLogicalDimensions(int64_t m, int64_t k, int64_t e, int64_t weightE, int64_t n, bool isFp4Weight,
+                                   bool activation = false)
 {
     GMM_SWIGLU_V3_CHECK_WITH_LOG(e >= MIN_GROUP_NUM && e <= gmm_swiglu_quant_v3::MAX_GROUP_NUM, ACLNN_ERR_PARAM_INVALID,
                                  OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "groupList dim 0", std::to_string(e),
                                                                        "groupList dim 0 must be in range [1, 1024]"));
-    const bool validM = isFp4Weight ? m > 0 : m >= 0;
-    GMM_SWIGLU_V3_CHECK_WITH_LOG(validM && k > 0, ACLNN_ERR_PARAM_INVALID,
-                                 OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                                     API_NAME, "M, K", ("{" + std::to_string(m) + ", " + std::to_string(k) + "}"),
-                                     isFp4Weight ? "M and K must both be greater than 0" :
-                                                   "M must be non-negative and K must be greater than 0"));
+    const bool emptyOutput = m == 0 || n == 0;
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        m >= 0, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "M", std::to_string(m), "M must be non-negative"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(k >= 0 && (k != 0 || emptyOutput), ACLNN_ERR_PARAM_INVALID,
+                                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "K", std::to_string(k),
+                                                                       "K must be positive unless M or N is zero"));
     const int64_t nAlignment = isFp4Weight ? gmm_swiglu_quant_v3::MXFP4_N_ALIGN : gmm_swiglu_quant_v3::MXFP8_N_ALIGN;
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
-        n > 0 && n % nAlignment == 0 && n % gmm_swiglu_quant_v3::SWIGLU_SPLIT_FACTOR == 0, ACLNN_ERR_PARAM_INVALID,
+        n >= 0 && n % nAlignment == 0 && n % gmm_swiglu_quant_v3::SWIGLU_SPLIT_FACTOR == 0, ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "N", std::to_string(n),
-                                              isFp4Weight ? "N must be greater than 0 and divisible by 128" :
-                                                            "N must be greater than 0 and divisible by 64"));
+                                              isFp4Weight ? "N must be non-negative and divisible by 128" :
+                                                            "N must be non-negative and divisible by 64"));
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
-        !isFp4Weight || k % gmm_swiglu_quant_v3::MXFP4_K_ALIGN == 0, ACLNN_ERR_PARAM_INVALID,
+        !isFp4Weight || !activation || k % gmm_swiglu_quant_v3::MXFP4_K_ALIGN == 0, ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "K", std::to_string(k),
-                                              "K must be divisible by 128 when the weight dtype is FLOAT4_E2M1 "
-                                              "for the GroupedMatmulSwigluQuantWeightNzV3 operator"));
+                                              "K must be divisible by 128 for MXFP4 BF16 output"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        !isFp4Weight || (emptyOutput && k == 0) || (k > FP4_MIN_K_EXCLUSIVE && k % EVEN_DIVISOR == 0),
+        ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "K", std::to_string(k),
+                                              "K must be an even number greater than 2 for MXFP4"));
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
         weightE == e, ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
@@ -475,72 +532,53 @@ aclnnStatus CheckViewShape(const aclTensor* tensor, const char* name, const op::
     return ACLNN_SUCCESS;
 }
 
-aclnnStatus CheckWeightStorageShape(const aclTensor* weightTensor, int64_t e, int64_t n, int64_t k, int64_t weightK,
-                                    bool isFp4Weight, bool transposeWeight)
-{
-    const int64_t nzC0Size = isFp4Weight ? gmm_swiglu_quant_v3::MXFP4_NZ_C0_SIZE : gmm_swiglu_quant_v3::NZ_C0_SIZE;
-    const op::Shape weightStorageExpected =
-        transposeWeight ?
-            op::Shape({e, Ops::Base::CeilDiv(k, nzC0Size), Ops::Base::CeilDiv(n, gmm_swiglu_quant_v3::NZ_INNER_SIZE),
-                       gmm_swiglu_quant_v3::NZ_INNER_SIZE, nzC0Size}) :
-            op::Shape({e, Ops::Base::CeilDiv(n, nzC0Size), Ops::Base::CeilDiv(k, gmm_swiglu_quant_v3::NZ_INNER_SIZE),
-                       gmm_swiglu_quant_v3::NZ_INNER_SIZE, nzC0Size});
-
-    GMM_SWIGLU_V3_CHECK_WITH_LOG(
-        weightTensor->GetStorageShape() == weightStorageExpected, ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-            API_NAME, "weight storageShape", op::ToString(weightTensor->GetStorageShape()).GetString(),
-            (std::string("the storage shape of weight must be ") + op::ToString(weightStorageExpected).GetString())
-                .c_str()));
-    GMM_SWIGLU_V3_CHECK_WITH_LOG(
-        weightK == k, ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-            API_NAME, "weight", std::to_string(weightK),
-            (std::string("the logical K dimension of weight must be ") + std::to_string(k)).c_str()));
-    return ACLNN_SUCCESS;
-}
-
 aclnnStatus CheckShape(const aclTensor* x, const aclTensorList* weight, const aclTensorList* weightScale,
                        const aclTensor* xScale, const aclTensor* groupList, const aclTensor* output,
-                       const aclTensor* outputScale, bool transposeWeight)
+                       const aclTensor* outputScale, bool transposeWeight, bool activation = false)
 {
-    const aclTensor* weightTensor = (*weight)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX];
-    const aclTensor* weightScaleTensor = (*weightScale)[gmm_swiglu_quant_v3::FIRST_TENSOR_INDEX];
     const int64_t m = x->GetViewShape().GetDim(0);
-    const int64_t k = x->GetViewShape().GetDim(X_K_DIM);
+    const int64_t k = x->GetViewShape().GetDim(1);
     const int64_t e = groupList->GetViewShape().GetDim(0);
-    const int64_t weightE = weightTensor->GetViewShape().GetDim(0);
-    const int64_t n = transposeWeight ? weightTensor->GetViewShape().GetDim(BATCHED_MATRIX_ROW_DIM) :
-                                        weightTensor->GetViewShape().GetDim(BATCHED_MATRIX_COLUMN_DIM);
-    const int64_t weightK = transposeWeight ? weightTensor->GetViewShape().GetDim(BATCHED_MATRIX_COLUMN_DIM) :
-                                              weightTensor->GetViewShape().GetDim(BATCHED_MATRIX_ROW_DIM);
-    const bool isFp4Weight = weightTensor->GetDataType() == DataType::DT_FLOAT4_E2M1;
-    CHECK_RET(CheckLogicalDimensions(m, k, e, weightE, n, isFp4Weight) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
-
-    const op::Shape xExpected = {m, k};
-    const op::Shape xScaleExpected = {m, Ops::Base::CeilDiv(k, gmm_swiglu_quant_v3::MX_GROUP_SIZE),
-                                      gmm_swiglu_quant_v3::MX_SCALE_PAIR};
-    const op::Shape weightExpected = transposeWeight ? op::Shape({e, n, k}) : op::Shape({e, k, n});
-    const op::Shape weightScaleExpected =
-        transposeWeight ? op::Shape({e, n, Ops::Base::CeilDiv(k, gmm_swiglu_quant_v3::MX_GROUP_SIZE),
-                                     gmm_swiglu_quant_v3::MX_SCALE_PAIR}) :
-                          op::Shape({e, Ops::Base::CeilDiv(k, gmm_swiglu_quant_v3::MX_GROUP_SIZE), n,
-                                     gmm_swiglu_quant_v3::MX_SCALE_PAIR});
-    const int64_t nAfterSwiGlu = n / gmm_swiglu_quant_v3::SWIGLU_SPLIT_FACTOR;
-    const op::Shape outputExpected = {m, nAfterSwiGlu};
-    const op::Shape outputScaleExpected = {m, Ops::Base::CeilDiv(nAfterSwiGlu, gmm_swiglu_quant_v3::MX_GROUP_SIZE),
-                                           gmm_swiglu_quant_v3::MX_SCALE_PAIR};
-    CHECK_RET(CheckViewShape(x, "x", xExpected) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckViewShape(xScale, "xScale", xScaleExpected) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckViewShape(weightTensor, "weight", weightExpected) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckViewShape(weightScaleTensor, "weightScale", weightScaleExpected) == ACLNN_SUCCESS,
+    const bool multi = (*weight)[0]->GetViewShape().GetDimNum() == MATRIX_2D_RANK;
+    const size_t axis = multi ? 0 : 1;
+    const auto& first = (*weight)[0]->GetViewShape();
+    const int64_t n = first.GetDim(axis + (transposeWeight ? 0 : 1));
+    const bool fp4 = (*weight)[0]->GetDataType() == DataType::DT_FLOAT4_E2M1 ||
+                     (*weight)[0]->GetDataType() == DataType::DT_FLOAT4_E1M2;
+    CHECK_RET(CheckLogicalDimensions(m, k, e, multi ? e : first.GetDim(0), n, fp4, activation) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckViewShape(output, "output", outputExpected) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    const int64_t outN = n / gmm_swiglu_quant_v3::SWIGLU_SPLIT_FACTOR;
+    CHECK_RET(CheckViewShape(xScale, "xScale", {m, Ops::Base::CeilDiv(k, MX_SCALE_GROUP_SIZE), MX_SCALE_PAIR_SIZE}) ==
+                  ACLNN_SUCCESS,
+              ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckViewShape(output, "output", {m, outN}) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
     if (outputScale != nullptr) {
-        CHECK_RET(CheckViewShape(outputScale, "outputScale", outputScaleExpected) == ACLNN_SUCCESS,
-                  ACLNN_ERR_PARAM_INVALID);
+        CHECK_RET(
+            CheckViewShape(outputScale, "outputScale",
+                           {m, Ops::Base::CeilDiv(outN, MX_SCALE_GROUP_SIZE), MX_SCALE_PAIR_SIZE}) == ACLNN_SUCCESS,
+            ACLNN_ERR_PARAM_INVALID);
     }
-    return CheckWeightStorageShape(weightTensor, e, n, k, weightK, isFp4Weight, transposeWeight);
+    for (size_t i = 0; i < weight->Size(); ++i) {
+        const int64_t rows = transposeWeight ? n : k;
+        const int64_t cols = transposeWeight ? k : n;
+        const int64_t ks = Ops::Base::CeilDiv(k, MX_SCALE_GROUP_SIZE);
+        op::Shape ws = multi ? op::Shape({rows, cols}) : op::Shape({e, rows, cols});
+        op::Shape ss = multi ? (transposeWeight ? op::Shape({n, ks, MX_SCALE_PAIR_SIZE}) :
+                                                  op::Shape({ks, n, MX_SCALE_PAIR_SIZE})) :
+                               (transposeWeight ? op::Shape({e, n, ks, MX_SCALE_PAIR_SIZE}) :
+                                                  op::Shape({e, ks, n, MX_SCALE_PAIR_SIZE}));
+        CHECK_RET(CheckViewShape((*weight)[i], "weight", ws) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+        CHECK_RET(CheckViewShape((*weightScale)[i], "weightScale", ss) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+        const int64_t c0 = fp4 ? NZ_FP4_C0 : NZ_FP8_C0;
+        const int64_t n1 = Ops::Base::CeilDiv(cols, c0), k1 = Ops::Base::CeilDiv(rows, NZ_K0);
+        op::Shape storage = multi ? op::Shape({n1, k1, NZ_K0, c0}) : op::Shape({e, n1, k1, NZ_K0, c0});
+        GMM_SWIGLU_V3_CHECK_WITH_LOG(
+            (*weight)[i]->GetStorageShape() == storage, ACLNN_ERR_PARAM_INVALID,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(API_NAME, "weight storageShape",
+                                                  op::ToString((*weight)[i]->GetStorageShape()).GetString(),
+                                                  op::ToString(storage).GetString()));
+    }
+    return ACLNN_SUCCESS;
 }
 
 aclnnStatus CheckA8W4Inputs(const aclTensor* x, const aclTensorList* weight, const aclTensor* smoothScale,
@@ -548,7 +586,18 @@ aclnnStatus CheckA8W4Inputs(const aclTensor* x, const aclTensorList* weight, con
 {
     const bool isMxA8W4 = IsMxA8W4(x->GetDataType(), (*weight)[0]->GetDataType());
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
-        !isMxA8W4 || transposeWeight, ACLNN_ERR_PARAM_INVALID,
+        !isMxA8W4 || (weight->Size() == 1 && (*weight)[0]->GetViewShape().GetDimNum() == MATRIX_3D_RANK),
+        ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "weight", "MX A8W4 requires one batched weight tensor"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        !isMxA8W4 || x->GetViewShape().GetDim(X_K_DIM) % gmm_swiglu_quant_v3::MXFP4_K_ALIGN == 0,
+        ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "x", "MX A8W4 requires K divisible by 128"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        !isMxA8W4 || transposeWeight ||
+            ((*weight)[0]->GetViewShape().GetDim(BATCHED_MATRIX_ROW_DIM) == 0 &&
+             (*weight)[0]->GetViewShape().GetDim(BATCHED_MATRIX_COLUMN_DIM) == 0),
+        ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "weight", "MX A8W4 only supports transposed WeightNZ"));
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
         isMxA8W4 || smoothScale == nullptr, ACLNN_ERR_PARAM_INVALID,
@@ -570,27 +619,30 @@ aclnnStatus CheckParams(const aclTensor* x, const aclTensorList* weight, const a
                         int64_t dequantDtype, int64_t quantMode, int64_t groupListType,
                         const aclIntArray* tuningConfigOptional, int64_t swigluMode, double clampLimit, double gluAlpha,
                         double gluBias, const char* roundMode, int64_t scaleAlg, double dstTypeMax,
-                        const aclTensor* output, const aclTensor* outputScale, bool transposeWeight)
+                        const aclTensor* output, const aclTensor* outputScale, bool transposeWeight,
+                        bool activation = false)
 {
     CHECK_RET(CheckOptionalInputs(weightAssistMatrix, bias, tuningConfigOptional) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckGmmAttrs(dequantMode, dequantDtype, quantMode, groupListType) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckDtype(x, weight, weightScale, xScale, groupList, output, outputScale) == ACLNN_SUCCESS,
+    CHECK_RET(CheckDtype(x, weight, weightScale, xScale, groupList, output, outputScale, activation) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckA8W4Inputs(x, weight, smoothScale, groupList, transposeWeight) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckSwigluAttrs(swigluMode, clampLimit, gluAlpha, gluBias, roundMode, scaleAlg, dstTypeMax,
-                               IsA4W4Bf16Output(x, weight, output)) == ACLNN_SUCCESS,
+                               activation) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
-    GMM_SWIGLU_V3_CHECK_WITH_LOG(op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510,
-                                 ACLNN_ERR_PARAM_INVALID,
-                                 OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Only Ascend 950 is supported by %s.", API_NAME));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 ||
+         op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201),
+        ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Only Ascend 950 and DAV_9201 are supported by %s.", API_NAME));
     CHECK_RET(CheckFormat(x, weight, weightScale, xScale, groupList, output, outputScale) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(
-        CheckShape(x, weight, weightScale, xScale, groupList, output, outputScale, transposeWeight) == ACLNN_SUCCESS,
-        ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckShape(x, weight, weightScale, xScale, groupList, output, outputScale, transposeWeight, activation) ==
+                  ACLNN_SUCCESS,
+              ACLNN_ERR_PARAM_INVALID);
     if (smoothScale != nullptr) {
         const op::Shape smoothExpected = {groupList->GetViewShape().GetDim(0), output->GetViewShape().GetDim(1)};
         GMM_SWIGLU_V3_CHECK_WITH_LOG(
@@ -600,9 +652,10 @@ aclnnStatus CheckParams(const aclTensor* x, const aclTensorList* weight, const a
             ACLNN_ERR_PARAM_INVALID,
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "smoothScale", "must be FLOAT ND with shape (E, N/2)"));
     }
-    GMM_SWIGLU_V3_CHECK_WITH_LOG(
-        !IsA4W4Bf16Output(x, weight, output) || !gert::TensorPlacementUtils::IsOnHost(groupList->GetPlacement()),
-        ACLNN_ERR_PARAM_INVALID, OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A4W4 groupList must be backed by device memory"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(!IsMxfp4A4W4(x->GetDataType(), (*weight)[0]->GetDataType()) ||
+                                     !gert::TensorPlacementUtils::IsOnHost(groupList->GetPlacement()),
+                                 ACLNN_ERR_PARAM_INVALID,
+                                 OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A4W4 groupList must be backed by device memory"));
     return ACLNN_SUCCESS;
 }
 
@@ -734,6 +787,13 @@ aclnnStatus PrepareQuantInputs(const aclTensor* x, const aclTensor* xScale, cons
     return ACLNN_SUCCESS;
 }
 
+bool IsLegacyA4W4Bf16Output(const aclTensor* x, const aclTensorList* weight, const aclTensor* output)
+{
+    return x != nullptr && weight != nullptr && weight->Size() == gmm_swiglu_quant_v3::SINGLE_TENSOR_SIZE &&
+           (*weight)[0] != nullptr && output != nullptr && output->GetDataType() == DataType::DT_BF16 &&
+           x->GetDataType() == DataType::DT_FLOAT4_E2M1 && (*weight)[0]->GetDataType() == DataType::DT_FLOAT4_E2M1;
+}
+
 aclnnStatus CopyQuantOutputs(const std::tuple<const aclTensor*, const aclTensor*>& result, aclTensor* output,
                              aclTensor* outputScale, aclOpExecutor* executor)
 {
@@ -757,26 +817,24 @@ aclnnStatus ExecuteQuant(const aclTensor* x, const aclTensorList* weight, const 
                          const aclTensor* smoothScaleForOp, const aclTensorList* weightScaleForOp,
                          const aclTensorList* weightForOp)
 {
-    std::tuple<const aclTensor*, const aclTensor*> result;
-    if (IsA4W4Bf16Output(x, weight, output)) {
+    if (IsLegacyA4W4Bf16Output(x, weight, output)) {
         const aclTensor* activationOut = l0op::GroupedMatmulActivation(
             xForOp, xScaleForOp, groupListForOp, weightForOp, weightScaleForOp, nullptr, dequantMode, dequantDtype,
             "swiglu", groupListType, nullptr, swigluMode, static_cast<float>(clampLimit), static_cast<float>(gluAlpha),
             static_cast<float>(gluBias), transposeWeight, executor);
-        result = std::make_tuple(activationOut, nullptr);
-    } else {
-        const aclTensorList* weightAssistForOp = weightAssistMatrix;
-        CHECK_RET(CreateEmptyWeightAssistTensorList(weightAssistForOp, executor) == ACLNN_SUCCESS,
-                  ACLNN_ERR_INNER_NULLPTR);
-        const char* effectiveRoundMode =
-            (roundMode == nullptr || roundMode[0] == '\0') ? gmm_swiglu_quant_v3::DEFAULT_ROUND_MODE : roundMode;
-        result = l0op::GroupedMatmulSwigluQuantV2(
-            xForOp, weightForOp, weightScaleForOp, xScaleForOp, weightAssistForOp, bias, smoothScaleForOp,
-            groupListForOp, dequantMode, dequantDtype, quantMode, static_cast<int64_t>(output->GetDataType()),
-            transposeWeight, groupListType, nullptr, swigluMode, static_cast<float>(clampLimit),
-            static_cast<float>(gluAlpha), static_cast<float>(gluBias), effectiveRoundMode, scaleAlg,
-            static_cast<float>(dstTypeMax), executor);
+        CHECK_RET(activationOut != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        return CopyQuantOutputs(std::make_tuple(activationOut, nullptr), output, outputScale, executor);
     }
+
+    const aclTensorList* weightAssistForOp = weightAssistMatrix;
+    CHECK_RET(CreateEmptyWeightAssistTensorList(weightAssistForOp, executor) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR);
+    const char* effectiveRoundMode =
+        (roundMode == nullptr || roundMode[0] == '\0') ? gmm_swiglu_quant_v3::DEFAULT_ROUND_MODE : roundMode;
+    const auto result = l0op::GroupedMatmulSwigluQuantV2(
+        xForOp, weightForOp, weightScaleForOp, xScaleForOp, weightAssistForOp, bias, smoothScaleForOp, groupListForOp,
+        dequantMode, dequantDtype, quantMode, static_cast<int64_t>(output->GetDataType()), transposeWeight,
+        groupListType, nullptr, swigluMode, static_cast<float>(clampLimit), static_cast<float>(gluAlpha),
+        static_cast<float>(gluBias), effectiveRoundMode, scaleAlg, static_cast<float>(dstTypeMax), executor);
     CHECK_RET(result != std::tuple(nullptr, nullptr), ACLNN_ERR_INNER_NULLPTR);
 
     return CopyQuantOutputs(result, output, outputScale, executor);
@@ -802,6 +860,123 @@ aclnnStatus RunQuant(const aclTensor* x, const aclTensorList* weight, const aclT
                         weightScaleForOp, weightForOp);
 }
 
+aclnnStatus CheckHif4Dtypes(const aclTensor* xScale, const aclTensor* weightScale, const aclTensor* output,
+                            const aclTensor* outputScale, const aclTensor* groupList, bool dual)
+{
+    const auto scaleType = dual ? Ops::Transformer::DT_HIFLOAT4_SCALE : DataType::DT_FLOAT8_E8M0;
+    const struct {
+        const aclTensor* tensor;
+        const char* name;
+        DataType dtype;
+    } checks[] = {{xScale, "xScale", scaleType},
+                  {weightScale, "weightScale", Ops::Transformer::DT_HIFLOAT4_SCALE},
+                  {outputScale, "outputScale", scaleType},
+                  {groupList, "groupList", DataType::DT_INT64},
+                  {output, "output", dual ? Ops::Transformer::DT_HIFLOAT4 : DataType::DT_FLOAT8_E4M3FN}};
+    for (const auto& check : checks) {
+        GMM_SWIGLU_V3_CHECK_WITH_LOG(check.tensor->GetDataType() == check.dtype, ACLNN_ERR_PARAM_INVALID,
+                                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                                         API_NAME, check.name, op::ToString(check.tensor->GetDataType()).GetString(),
+                                         op::ToString(check.dtype).GetString()));
+    }
+    return ACLNN_SUCCESS;
+}
+
+aclnnStatus CheckHif4Shapes(const aclTensor* x, const aclTensorList* weight, const aclTensorList* weightScale,
+                            const aclTensor* xScale, const aclTensor* groupList, const aclTensor* output,
+                            const aclTensor* outputScale, bool dual)
+{
+    const int64_t m = x->GetViewShape().GetDim(0), k = x->GetViewShape().GetDim(1);
+    const int64_t e = groupList->GetViewShape().GetDim(0), n = (*weight)[0]->GetViewShape().GetDim(1);
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        m >= 0 && (dual || m > 0), ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "M", "must be nonnegative; mixed HIF4 requires positive M"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        k > FP4_MIN_K_EXCLUSIVE && k % EVEN_DIVISOR == 0 && (dual || k % HIF4_MIXED_K_ALIGN == 0),
+        ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            API_NAME, "K", "must be even and greater than 2; mixed HIF4 requires K aligned to 32"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        n >= HIF4_N_ALIGN && n % HIF4_N_ALIGN == 0, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "N", "must be at least 128 and aligned to 128"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        e >= MIN_GROUP_NUM && e <= gmm_swiglu_quant_v3::MAX_GROUP_NUM, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "groupList", "length must be in [1, 1024]"));
+    const int64_t ks = Ops::Base::CeilDiv(k, MX_SCALE_GROUP_SIZE);
+    const int64_t factor = dual ? HIF4_SCALE_PAIR_SIZE : MX_SCALE_PAIR_SIZE;
+    const int64_t outN = n / gmm_swiglu_quant_v3::SWIGLU_SPLIT_FACTOR;
+    CHECK_RET(CheckViewShape((*weight)[0], "weight", {e, n, k}) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckViewShape((*weightScale)[0], "weightScale", {e, n, ks, HIF4_SCALE_PAIR_SIZE}) == ACLNN_SUCCESS,
+              ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckViewShape(xScale, "xScale", {m, ks, factor}) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckViewShape(output, "output", {m, outN}) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckViewShape(outputScale, "outputScale", {m, Ops::Base::CeilDiv(outN, MX_SCALE_GROUP_SIZE), factor}) ==
+                  ACLNN_SUCCESS,
+              ACLNN_ERR_PARAM_INVALID);
+    const op::Shape nzShape = {e, Ops::Base::CeilDiv(k, NZ_FP4_C0), Ops::Base::CeilDiv(n, NZ_K0), NZ_K0, NZ_FP4_C0};
+    GMM_SWIGLU_V3_CHECK_WITH_LOG((*weight)[0]->GetStorageShape() == nzShape, ACLNN_ERR_PARAM_INVALID,
+                                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "weight storageShape",
+                                                                          "invalid transposed HIF4 NZ storage"));
+    return ACLNN_SUCCESS;
+}
+
+// Called only by WeightNzV3: keep the shared activation and A5 contracts unchanged.
+aclnnStatus CheckHif4Inputs(const aclTensor* x, const aclTensorList* weight, const aclTensorList* weightScale,
+                            const aclTensorList* weightAssistMatrix, const aclTensor* bias, const aclTensor* xScale,
+                            const aclTensor* smoothScale, const aclTensor* groupList, int64_t dequantMode,
+                            int64_t dequantDtype, int64_t quantMode, int64_t groupListType,
+                            const aclIntArray* tuningConfig, int64_t swigluMode, double clampLimit, double gluAlpha,
+                            double gluBias, const char* roundMode, int64_t scaleAlg, double dstTypeMax,
+                            const aclTensor* output, const aclTensor* outputScale, bool transposeWeight)
+{
+    const bool dual = x->GetDataType() == Ops::Transformer::DT_HIFLOAT4;
+    const int64_t mode = dual ? HIF4_QUANT_MODE : gmm_swiglu_quant_v3::QUANT_MODE_MX;
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "platform", "HIFLOAT4 V3 requires DAV_9201"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(dual || IsMxfp8(x->GetDataType()), ACLNN_ERR_PARAM_INVALID,
+                                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                                     API_NAME, "x", "must be FLOAT8_E4M3FN or HIFLOAT4 for HIFLOAT4 weight"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        weight->Size() == 1 && (*weight)[0]->GetViewShape().GetDimNum() == MATRIX_3D_RANK && transposeWeight,
+        ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "weight", "requires one batched transposed weight"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        weightScale->Size() == 1, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "weightScale", "requires one batched scale tensor"));
+    CHECK_RET(CheckOptionalInputs(weightAssistMatrix, bias, tuningConfig) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(dequantMode == mode, ACLNN_ERR_PARAM_INVALID,
+                                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                                     API_NAME, "dequantMode", "mixed HIF4 requires 2; dual HIF4 requires 3"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        quantMode == mode, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "quantMode", "mixed HIF4 requires 2; dual HIF4 requires 3"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        dequantDtype == 0, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "dequantDtype", "must be ACL_FLOAT (0)"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(groupListType == 0 || groupListType == 1, ACLNN_ERR_PARAM_INVALID,
+                                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "groupListType", "must be 0 or 1"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        scaleAlg == 0, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "scaleAlg", "HIF4 weight supports only scaleAlg 0"));
+    CHECK_RET(CheckSwigluAttrs(swigluMode, clampLimit, gluAlpha, gluBias, roundMode, scaleAlg, dstTypeMax, false) ==
+                  ACLNN_SUCCESS,
+              ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckHif4Dtypes(xScale, (*weightScale)[0], output, outputScale, groupList, dual) == ACLNN_SUCCESS,
+              ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckFormat(x, weight, weightScale, xScale, groupList, output, outputScale) == ACLNN_SUCCESS,
+              ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckHif4Shapes(x, weight, weightScale, xScale, groupList, output, outputScale, dual) == ACLNN_SUCCESS,
+              ACLNN_ERR_PARAM_INVALID);
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        groupList->GetPlacement() == op::TensorPlacement::kOnDeviceHbm, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "groupList", "HIF4 requires device HBM memory"));
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        smoothScale == nullptr, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "smoothScale", "HIF4 requires nullptr"));
+    return ACLNN_SUCCESS;
+}
+
 aclnnStatus ValidateQuantInputs(const aclTensor* x, const aclTensorList* weight, const aclTensorList* weightScale,
                                 const aclTensorList* weightAssistMatrix, const aclTensor* bias, const aclTensor* xScale,
                                 const aclTensor* smoothScale, const aclTensor* groupList, int64_t dequantMode,
@@ -820,10 +995,20 @@ aclnnStatus ValidateQuantInputs(const aclTensor* x, const aclTensorList* weight,
     CHECK_RET(NormalizeMXTranspose(weight, weightScale, transposeWeight, normalizedWeight, normalizedWeightScale,
                                    executor) == ACLNN_SUCCESS,
               ACLNN_ERR_INNER_NULLPTR);
+    if ((*weight)[0]->GetDataType() == Ops::Transformer::DT_HIFLOAT4) {
+        return CheckHif4Inputs(x, normalizedWeight, normalizedWeightScale, weightAssistMatrix, bias, xScale,
+                               smoothScale, groupList, dequantMode, dequantDtype, quantMode, groupListType,
+                               tuningConfigOptional, swigluMode, clampLimit, gluAlpha, gluBias, roundMode, scaleAlg,
+                               dstTypeMax, output, outputScale, transposeWeight);
+    }
+    const bool legacyBf16 = IsLegacyA4W4Bf16Output(x, weight, output);
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        !legacyBf16 || op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "output", "MXFP4 BF16 output requires Ascend 950"));
     CHECK_RET(CheckParams(x, normalizedWeight, normalizedWeightScale, weightAssistMatrix, bias, xScale, smoothScale,
                           groupList, dequantMode, dequantDtype, quantMode, groupListType, tuningConfigOptional,
                           swigluMode, clampLimit, gluAlpha, gluBias, roundMode, scaleAlg, dstTypeMax, output,
-                          outputScale, transposeWeight) == ACLNN_SUCCESS,
+                          outputScale, transposeWeight, legacyBf16) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
 
     return ACLNN_SUCCESS;
@@ -855,7 +1040,7 @@ aclnnStatus PrepareInputs(const char* opName, const aclTensor* x, const aclTenso
     CHECK_RET(CheckParams(x, normalizedWeight, normalizedScale, nullptr, nullptr, xScale, nullptr, groupList,
                           gmm_swiglu_quant_v3::QUANT_MODE_MX, gmm_swiglu_quant_v3::DEQUANT_DTYPE_FLOAT,
                           gmm_swiglu_quant_v3::QUANT_MODE_MX, groupListType, tuningConfig, swigluMode, clampLimit,
-                          gluAlpha, gluBias, "rint", 0, 0.0, y, nullptr, inputs.transposeWeight) == ACLNN_SUCCESS,
+                          gluAlpha, gluBias, "rint", 0, 0.0, y, nullptr, inputs.transposeWeight, true) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
     inputs.x = l0op::Contiguous(x, executor);
     inputs.xScale = l0op::Contiguous(xScale, executor);
@@ -885,9 +1070,10 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3GetWorkspaceSize(
     aclTensor* output, aclTensor* outputScale, uint64_t* workspaceSize, aclOpExecutor** executor)
 {
     OP_CHECK_COMM_INPUT(workspaceSize, executor);
+    const bool legacyBf16 = IsLegacyA4W4Bf16Output(x, weight, output);
     aclnnStatus status = gmm_swiglu_quant_api_check::CheckRequiredInputs(
         API_NAME, x, weight, weightScale, xScale, groupList, output, outputScale,
-        gmm_swiglu_quant_v3::SINGLE_TENSOR_SIZE, !IsA4W4Bf16Output(x, weight, output));
+        legacyBf16 ? gmm_swiglu_quant_v3::SINGLE_TENSOR_SIZE : 0, !legacyBf16);
     CHECK_RET(status == ACLNN_SUCCESS, status);
     CHECK_RET(CheckWorkspaceStorage(x, weight, weightScale, weightAssistMatrix, bias, xScale, smoothScale, groupList,
                                     output, outputScale) == ACLNN_SUCCESS,

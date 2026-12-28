@@ -276,13 +276,31 @@ public:
     {
         Get<N_VALUE>(problemShape_) = params.gmmParams.n;
         Get<K_VALUE>(problemShape_) = params.gmmParams.k;
-        perGroupBOffset_ = Get<N_VALUE>(problemShape_) * Get<K_VALUE>(problemShape_);
+        if constexpr (formatB == CubeFormat::NZ) {
+            // NZ experts include padding on both physical matrix axes.
+            if constexpr (transB) {
+                perGroupBOffset_ = Align16(Get<N_VALUE>(problemShape_)) * Align64(Get<K_VALUE>(problemShape_));
+            } else {
+                perGroupBOffset_ = Align64(Get<N_VALUE>(problemShape_)) * Align16(Get<K_VALUE>(problemShape_));
+            }
+        } else {
+            perGroupBOffset_ = Get<N_VALUE>(problemShape_) * Get<K_VALUE>(problemShape_);
+        }
         groupListGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t*>(params.mmadParams.groupListGmAddr));
         int64_t resN = Get<N_VALUE>(problemShape_) / SWIGLU_N_HALF; // SwiGLU: N -> N/2
-        if constexpr (transB) {
-            bRightOffsetStep_ = resN * Get<K_VALUE>(problemShape_);
+        if constexpr (formatB == CubeFormat::NZ) {
+            // The two halves share K stripes; columns advance by one C0.
+            if constexpr (transB) {
+                bRightOffsetStep_ = resN * c0Size;
+            } else {
+                bRightOffsetStep_ = resN * Align16(Get<K_VALUE>(problemShape_));
+            }
         } else {
-            bRightOffsetStep_ = resN;
+            if constexpr (transB) {
+                bRightOffsetStep_ = resN * Get<K_VALUE>(problemShape_);
+            } else {
+                bRightOffsetStep_ = resN;
+            }
         }
 
         if constexpr (transB) {
@@ -414,8 +432,11 @@ public:
             bs.UpdateNextProblem(resProblemShape);
             epilogueOp_.UpdateNextProblem(resProblemShape);
             if ASCEND_IS_AIC {
-                MmShape mmProblemShape{Get<M_VALUE>(problemShape_), Get<N_VALUE>(problemShape_) >> 1,
-                                       Get<K_VALUE>(problemShape_)};
+                // NZ GM stripes retain the full weight N pitch even though
+                // each MMAD computes only one SwiGLU half.
+                const int64_t weightN =
+                    formatB == CubeFormat::NZ ? Get<N_VALUE>(problemShape_) : Get<N_VALUE>(problemShape_) >> 1;
+                MmShape mmProblemShape{Get<M_VALUE>(problemShape_), weightN, Get<K_VALUE>(problemShape_)};
                 mmadOp_.UpdateParamsForNextProblem(mmProblemShape);
             }
             ProcessSingleGroup(params, bs, groupIdx);

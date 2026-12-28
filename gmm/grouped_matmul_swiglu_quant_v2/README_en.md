@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Support |
 | :---------------------------- | :-----------: |
+| <term>Ascend 960DT products</term> | √ |
 | <term>Ascend 950PR&950DT products</term> | √ |
 | <term>Atlas A3 products</term> | √ |
 | <term>Atlas A2 products</term> | √ |
@@ -15,7 +16,7 @@ English | [简体中文](./README.md)
 
 ## Description
 
-- Operator function: fuses grouped matrix multiplication, dequantization, SwiGLU activation, and quantization. In the MX A8W4 scenario, an expert-specific smoothing factor can be applied after activation and before quantization. For details, see the computation formula.
+- Operator function: fuses grouped matrix multiplication, dequantization, SwiGLU activation, and quantization, supporting per-expert smooth scaling and clamp activation. See the computation formula for details.
 - Computation formula:
   - For <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
     <details>
@@ -245,6 +246,106 @@ English | [简体中文](./README.md)
              $Q_{i} = \lfloor \frac{S_{i}}{Q\_scale_{i}} \rceil$
     </details>
 
+  - For <term>Ascend 960DT products</term>:
+    <details>
+    <summary>MX quantization scenario (MX A8W8, MX A8W4, MX A4W4):</summary>
+
+      - **Definitions**:
+
+        * **⋅** denotes matrix multiplication.
+        * **⊙** denotes element-wise multiplication.
+      - **Computation Process**
+        - **Step 1.** Determine the tokens of the current group based on groupList[i], where $i \in [0,Len(groupList))$.
+
+        - **Step 2.** Perform grouped matrix multiplication with MX dequantization (every 32 elements along K share one FLOAT8_E8M0 scale, and scaling is applied before summation along K):
+
+          $C_i[m,n]=\sum_{k=0}^{K-1}\left(X_i[m,k]\cdot s_i^X[m,\lfloor k/32\rfloor]\right)\left(W_i[k,n]\cdot s_i^W[\lfloor k/32\rfloor,n]\right)$
+
+          Here, $s_i^X$ and $s_i^W$ are the decoded MX scales.
+
+        - **Step 3.** Split the result into two halves along N and apply clamped SwiGLU activation (swigluMode is 2):
+
+          $C_{i,act}, gate_{i} = split(C_{i})$
+
+          $A_i'=\min(C_{i,act},L),\qquad B_i'=\operatorname{clip}(gate_i,-L,L)$
+
+          $S_i=A_i'\odot\operatorname{sigmoid}(\alpha A_i')\odot(B_i'+\beta)$
+
+          Here, $L$, $\alpha$, and $\beta$ correspond to clampLimit, gluAlpha, and gluBias, respectively.
+
+          In the MX A8W4 scenario, an optional FLOAT smoothScale of shape $(E,N/2)$ is supported, with its i-th row broadcast over the token rows of the corresponding expert (omitting it is equivalent to all ones); SwiGLU and smoothing use FLOAT arithmetic followed by round-to-nearest-even conversion to BF16. MX A8W8 and MX A4W4 directly convert $S_i$ to BF16 with round-to-nearest-even:
+
+          $V_i=\operatorname{BF16}_{\mathrm{rint}}(S_i\odot smoothScale_i)$
+
+        - **Step 4.** Perform MX dynamic quantization on the output (every 32 elements along the output N dimension form a quantization group, with nonzero finite maximum absolute value $a=\max_j|V_{i,j}|$):
+
+          When scaleAlg is 0, the OCP algorithm is used:
+
+          $shared\_exp = \lfloor\log_2 a\rfloor - emax$
+
+          When scaleAlg is 1, the cuBLAS algorithm is used with the target maximum finite value $R$:
+
+          $shared\_exp = \lceil\log_2(a/R)\rceil$
+
+          $QScale = 2^{shared\_exp}$
+
+          $Q_{i,j} = quantize\_to\_element\_format(V_{i,j}/QScale), \space j\space from\space 1\space to\space blocksize$
+
+          - Quantization parameters for target output types ($blocksize$ is fixed to 32):
+
+            |   DataType    | Max finite value R | emax |
+            | :-----------: | :----------------: | :--: |
+            | FLOAT8_E4M3FN |        448         |  8   |
+            |  FLOAT4_E2M1  |         6          |  2   |
+            |  FLOAT4_E1M2  |        1.75        |  0   |
+
+    </details>
+
+    <details>
+    <summary>HIFLOAT4 quantization scenario (A8HIF4, HIF4HIF4):</summary>
+
+      - **Definitions**:
+
+        * **⋅** denotes matrix multiplication.
+        * **⊙** denotes element-wise multiplication.
+      - **Computation Process**
+        - **Step 1.** Determine the tokens of the current group based on groupList[i], where $i \in [0,Len(groupList))$.
+
+        - **Step 2.** Perform grouped matrix multiplication with dequantization (scaling is applied before summation along K):
+
+          - A8HIF4 scenario ($X$ is FLOAT8_E4M3FN and $W$ is HIFLOAT4): every 32 K elements of $X$ share one FLOAT8_E8M0 scale $s_i^X$, and every 64 K elements of $W$ correspond to one composite HIFLOAT4_SCALE (decoded into element-wise scale $\tilde{s}_i^W[k,n]$):
+
+            $C_i[m,n]=\sum_{k=0}^{K-1}\left(X_i[m,k]\cdot s_i^X[m,\lfloor k/32\rfloor]\right)\left(W_i[k,n]\cdot \tilde{s}_i^W[k,n]\right)$
+
+          - HIF4HIF4 scenario (both $X$ and $W$ are HIFLOAT4): every 64 K elements of both $X$ and $W$ correspond to one composite HIFLOAT4_SCALE (decoded into element-wise scales $\tilde{s}_i^X[m,k]$ and $\tilde{s}_i^W[k,n]$):
+
+            $C_i[m,n]=\sum_{k=0}^{K-1}\left(X_i[m,k]\cdot \tilde{s}_i^X[m,k]\right)\left(W_i[k,n]\cdot \tilde{s}_i^W[k,n]\right)$
+
+        - **Step 3.** Split the result into two halves along N, apply clamped SwiGLU activation (swigluMode is 2, without smoothScale), and convert to BF16 with round-to-nearest-even:
+
+          $C_{i,act}, gate_{i} = split(C_{i})$
+
+          $A_i'=\min(C_{i,act},L),\qquad B_i'=\operatorname{clip}(gate_i,-L,L)$
+
+          $S_i=A_i'\odot\operatorname{sigmoid}(\alpha A_i')\odot(B_i'+\beta)$
+
+          $V_i=\operatorname{BF16}_{\mathrm{rint}}(S_i)$
+
+          Here, $L$, $\alpha$, and $\beta$ correspond to clampLimit, gluAlpha, and gluBias, respectively.
+
+        - **Step 4.** Quantize the output result (scaleAlg is fixed to 0):
+
+          - A8HIF4 scenario (quantMode is 2): every 32 elements along the output N dimension are dynamically quantized into FLOAT8_E4M3FN and FLOAT8_E8M0 scales using the OCP algorithm ($emax=8$):
+
+            $shared\_exp = \lfloor\log_2(\max_j|V_{i,j}|)\rfloor - 8,\qquad QScale = 2^{shared\_exp}$
+
+            $Q_{i,j} = quantize\_to\_e4m3fn(V_{i,j}/QScale), \space j\space from\space 1\space to\space 32$
+
+          - HIF4HIF4 scenario (quantMode is 3): every 64 elements along the output N dimension compute a composite HIFLOAT4_SCALE and are quantized into HIFLOAT4 with round-to-nearest-even:
+
+            $Q_{i,j}, QScale_i = DynamicHifloat4Quant(V_{i,j}), \space j\space from\space 1\space to\space 64$
+    </details>
+
 ## Parameter Description
 
 <table style="undefined;table-layout: fixed;width: 1567px"><colgroup>
@@ -271,21 +372,21 @@ English | [简体中文](./README.md)
     <td>x</td>
     <td rowspan="1">Input</td>
     <td>Represents the left matrix, corresponding to X in the formula.</td>
-    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, INT8, INT4<sup>2</sup>, INT32<sup>2</sup>, HIFLOAT8<sup>1</sup></td>
+    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1,3</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT4<sup>1,2</sup>, INT8<sup>3</sup>, INT4<sup>2,3</sup>, INT32<sup>2,3</sup>, HIFLOAT8<sup>1,3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>weight</td>
     <td rowspan="1">Input</td>
     <td>Represents the weight matrix, corresponding to W in the formula.</td>
-    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, INT8, INT4<sup>2</sup>, INT32<sup>2</sup>, HIFLOAT8<sup>1</sup></td>
+    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1,3</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT4<sup>1,2</sup>, INT8<sup>3</sup>, INT4<sup>2,3</sup>, INT32<sup>2,3</sup>, HIFLOAT8<sup>1,3</sup></td>
     <td>ND, FRACTAL_NZ</td>
   </tr>
   <tr>
     <td>weightScale</td>
     <td rowspan="1">Input</td>
     <td>Represents the quantization factor of the right matrix, corresponding to wScale in the formula.</td>
-    <td>FLOAT8_E8M0<sup>1</sup>, UINT64<sup>2</sup>, FLOAT, FLOAT16, BFLOAT16</td>
+    <td>FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup>, UINT64<sup>2,3</sup>, FLOAT<sup>3</sup>, FLOAT16<sup>3</sup>, BFLOAT16<sup>3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
@@ -306,7 +407,7 @@ English | [简体中文](./README.md)
     <td>xScale</td>
     <td rowspan="1">Input</td>
     <td>Represents the quantization factor of the left matrix, corresponding to xScale in the formula.</td>
-    <td>FLOAT8_E8M0<sup>1</sup>, FLOAT</td>
+    <td>FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup>, FLOAT<sup>3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
@@ -361,15 +462,15 @@ English | [简体中文](./README.md)
   <tr>
     <td>output</td>
     <td rowspan="1">Output</td>
-    <td>Represents the output result. Quantized output corresponds to Q in the formula; the V3 A4W4 direct-output scenario produces BF16 results.</td>
-    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, INT8, BFLOAT16, HIFLOAT8<sup>1</sup></td>
+    <td>Represents the quantized output result, corresponding to Q in the formula.</td>
+    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1,3</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT4<sup>1,2</sup>, INT8<sup>3</sup>, HIFLOAT8<sup>1,3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>outputScale</td>
     <td rowspan="1">Output</td>
     <td>Represents the quantization factor of the output, corresponding to QScale in the formula.</td>
-    <td>FLOAT8_E8M0<sup>1</sup>, FLOAT</td>
+    <td>FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup>, FLOAT<sup>3</sup></td>
     <td>ND</td>
   </tr>
   <tr>
@@ -404,6 +505,7 @@ English | [简体中文](./README.md)
     - outputScale supports only the FLOAT data type, and its shape supports 1 dimension in the form (M,).
 - For <term>Ascend 950PR&950DT products</term>:
     - The superscript <sup>2</sup> in the Data Type column of the preceding table indicates data types not supported by this series.
+    - Does not support the A8HIF4 and HIF4HIF4 scenarios.
     - x and weight do not support the INT4 or INT32 data types. The transposed weight is supported.
     - weightScale does not support the UINT64 data type. In the MX single-tensor scenario, the non-transposed shape is (E, ceil(K / 64), N, 2), and the transposed shape is (E, N, ceil(K / 64), 2). For the shapes in the per-token and WeightNzV2 multi-tensor scenarios, see the corresponding API documents.
     - xScale supports the FLOAT8_E8M0 and FLOAT data types. In the MX quantization scenario, the shape is (M, ceil(K / 64), 2); in the per-token quantization scenario, the shape is (M,).
@@ -412,6 +514,12 @@ English | [简体中文](./README.md)
     - The quantMode parameter is supported: the value is 2 in the MX quantization scenario and 0 in the per-token quantization scenario.
     - output supports the FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, FLOAT4_E1M2, HIFLOAT8, and INT8 data types, and its shape supports 2 dimensions in the form (M, N / 2).
     - outputScale supports the FLOAT8_E8M0 and FLOAT data types. In the MX quantization scenario, the shape is (M, ceil((N / 2) / 64), 2); in the per-token quantization scenario, the shape is (M,).
+- For <term>Ascend 960DT products</term>:
+    - The superscript <sup>3</sup> in the Data Type column of the preceding table indicates data types not supported by this series.
+    - `x` and `weight` support FLOAT8_E4M3FN, FLOAT4_E2M1, FLOAT4_E1M2, and HIFLOAT4, covering MX A8W8, MX A8W4, MX A4W4, A8HIF4 (E4M3FN × HIFLOAT4), and HIF4HIF4 (HIFLOAT4 × HIFLOAT4) quantization scenarios with transposed weights.
+    - `weightScale`, `xScale`, and `outputScale` support FLOAT8_E8M0 and HIFLOAT4_SCALE. Standard MX scenarios use FLOAT8_E8M0; A8HIF4 uses HIFLOAT4_SCALE for `weightScale` and FLOAT8_E8M0 for `xScale`/`outputScale`; HIF4HIF4 uses HIFLOAT4_SCALE for all scales.
+    - `dequantMode` and `quantMode`: 2 for standard MX and A8HIF4 scenarios, and 3 for HIF4HIF4 scenarios.
+    - `output` supports FLOAT8_E4M3FN, FLOAT4_E2M1, FLOAT4_E1M2, and HIFLOAT4, with shape (M, N / 2).
 
 ## Constraints
 
@@ -506,13 +614,93 @@ English | [简体中文](./README.md)
       - K=2 is not supported in the MXFP4 scenario.
       - K must be an even number in the MXFP4 scenario.
 
-    - The quantized-output scenarios of `aclnnGroupedMatmulSwigluQuantWeightNzV3` support MX A8W8 and MX A8W4, both requiring a single TensorList and FRACTAL_NZ weights. The x/weight types are FLOAT8_E4M3FN/FLOAT8_E4M3FN for A8W8 and FLOAT8_E4M3FN/FLOAT4_E2M1 for A8W4. A8W4 requires K and N to be multiples of 128 and supports only transposed weights. Both scenarios produce FLOAT8_E4M3FN output and FLOAT8_E8M0 scales; swigluMode supports only 2, and scaleAlg supports 0 or 1. Only A8W4 supports optional FLOAT smoothScale with shape (E,N/2). The existing A4W4 BF16 direct-output scenario does not produce outputScale, and its API constraints remain unchanged. For complete constraints, see [ACLNN API Documentation](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md).
+    - For FRACTAL_NZ MX A8W8, MX A8W4, and MX A4W4 quantization scenarios, clamp activation and dynamic quantized output are supported; only MX A8W4 supports optional FLOAT `smoothScale` with shape (E, N / 2). For complete API-level parameter and shape constraints, see the corresponding API documentation.
+
+  - For <term>Ascend 960DT products</term>:
+    - The following constraints must be met in the MX and HIFLOAT4 quantization scenarios:
+        - The data types must comply with the following table:
+        <table style="undefined;table-layout: fixed; width: 1134px"><colgroup>
+        <col style="width: 120px">
+        <col style="width: 170px">
+        <col style="width: 170px">
+        <col style="width: 150px">
+        <col style="width: 150px">
+        <col style="width: 224px">
+        <col style="width: 150px">
+        </colgroup>
+        <thead>
+          <tr>
+            <th>Quantization scenario</th>
+            <th>x</th>
+            <th>weight</th>
+            <th>weightScale</th>
+            <th>xScale</th>
+            <th>output</th>
+            <th>outputScale</th>
+          </tr></thead>
+        <tbody>
+          <tr>
+            <td>MX A8W8</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+          </tr>
+          <tr>
+            <td>MX A8W4</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT4_E2M1</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+          </tr>
+          <tr>
+            <td>MX A4W4</td>
+            <td>FLOAT4_E2M1, FLOAT4_E1M2</td>
+            <td>FLOAT4_E2M1, FLOAT4_E1M2</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT4_E2M1, FLOAT4_E1M2, FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+          </tr>
+          <tr>
+            <td>A8HIF4</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>HIFLOAT4</td>
+            <td>HIFLOAT4_SCALE</td>
+            <td>FLOAT8_E8M0</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E8M0</td>
+          </tr>
+          <tr>
+            <td>HIF4HIF4</td>
+            <td>HIFLOAT4</td>
+            <td>HIFLOAT4</td>
+            <td>HIFLOAT4_SCALE</td>
+            <td>HIFLOAT4_SCALE</td>
+            <td>HIFLOAT4</td>
+            <td>HIFLOAT4_SCALE</td>
+          </tr>
+        </tbody>
+        </table>
+
+      - MX A8W8 and MX A4W4 support both transposed and non-transposed FRACTAL_NZ weights; MX A8W4, A8HIF4, and HIF4HIF4 support only a single batched transposed FRACTAL_NZ weight tensor.
+      - Only MX A8W4 supports optional FLOAT `smoothScale` with shape (E, N / 2).
+      - Alignment constraints: MX A8W8 requires N to be aligned to 64; MX A8W4 requires both K and N to be aligned to 128; MX A4W4 requires N to be aligned to 128 and K to be an even number greater than 2; A8HIF4 requires K to be aligned to 32 and N to be aligned to 128; HIF4HIF4 requires K to be an even number greater than 2 and N to be aligned to 128.
+      - A8HIF4 and HIF4HIF4 support only `scaleAlg=0`. For complete API-level parameter and shape constraints, see the corresponding ACLNN or PyTorch API documentation.
 
 ## Invocation
 
-| Invocation Method | Invocation Example | Description |
-|--------------|-------------------------|--------------------------------------------------------------|
-| aclnn API | [test_aclnn_quant_grouped_matmul_swiglu_quant_V2](examples/test_aclnn_grouped_matmul_swiglu_quant_v2_a8w8.cpp) | Invokes the [GroupedMatmulSwigluQuantV2](docs/aclnnGroupedMatmulSwigluQuantV2_en.md) operator through the API. |
-| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3.cpp) | Invokes V3 WeightNZ scenarios through [aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md). See that API reference for MX A8W4 parameters and constraints; this linked example covers the existing MX A8W8 scenario. |
-| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4.cpp) | V3 MX A8W4 with transposed WeightNZ, SwiGLU mode 2, and optional smoothScale; see [Build and Run](examples/arch35/README_v3_a8w4_en.md). |
-| PyTorch API | [grouped_matmul_swiglu_quant](docs/torchapi_grouped_matmul_swiglu_quant.md#调用说明) | Invokes MX A8W8 or MX A8W4 WeightNZ through [grouped_matmul_swiglu_quant](docs/torchapi_grouped_matmul_swiglu_quant.md). The Torch documentation provides an A8W4 example with transposed weights and smooth_scale. |
+| Invocation Method | Sample Code | Description |
+| --- | --- | --- |
+| aclnn API | [test_aclnn_quant_grouped_matmul_swiglu_quant_V2](examples/test_aclnn_grouped_matmul_swiglu_quant_v2_a8w8.cpp) | Invokes the GroupedMatmulSwigluQuantV2 operator through [aclnnGroupedMatmulSwigluQuantV2](docs/aclnnGroupedMatmulSwigluQuantV2_en.md). |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3.cpp) | Invokes the FRACTAL_NZ MX A8W8 scenario through [aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md). |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a4w4](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a4w4.cpp) | Invokes the FRACTAL_NZ MX A4W4 quantized output scenario through [aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md). |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4.cpp) | Invokes the FRACTAL_NZ MX A8W4 scenario with optional `smoothScale` through [aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md); see [Build and Run](examples/arch35/README_v3_a8w4_en.md). |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8hif4](examples/arch92/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8hif4.cpp) | Invokes the FRACTAL_NZ E4M3FN × HIFLOAT4 scenario through [aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md). |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_hif4hif4](examples/arch92/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_hif4hif4.cpp) | Invokes the FRACTAL_NZ HIFLOAT4 × HIFLOAT4 scenario through [aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md). |
+| GE Graph Mode | - | Invokes the GroupedMatmulSwigluQuantV2 operator through [Operator IR](op_graph/grouped_matmul_swiglu_quant_v2_proto.h). |
+| PyTorch API | [grouped_matmul_swiglu_quant](docs/torchapi_grouped_matmul_swiglu_quant.md#调用示例) | Invokes the GroupedMatmulSwigluQuantV2 operator through [grouped_matmul_swiglu_quant](docs/torchapi_grouped_matmul_swiglu_quant.md). |

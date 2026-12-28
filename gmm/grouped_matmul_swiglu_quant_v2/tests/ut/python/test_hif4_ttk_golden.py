@@ -9,6 +9,7 @@
 
 from pathlib import Path
 from runpy import run_path
+import re
 import unittest
 
 import numpy as np
@@ -671,6 +672,11 @@ class TestHif4TtkGolden(unittest.TestCase):
             bad[0, 0, 0] ^= 1
             values = owner.pre_compare(golden[0], bad.view(np.float32), *golden)
             self.assertFalse(owner.compare(*values, compare_context=context)["pass"])
+        context.attributes.update(ttk_kind="hif4hif4", ttk_reference={**ref, "mode": 2})
+        values = dispatch.pre_compare(
+            golden[0].astype(np.float32).ravel(), golden[1], *golden
+        )
+        self.assertTrue(dispatch.compare(*values, compare_context=context)["pass"])
         other = SimpleNamespace(attributes={}, csv_fields={})
         self.assertTrue(spec.compare(*golden, *golden, compare_context=other)["pass"])
 
@@ -781,7 +787,11 @@ class TestHif4AlignedTables(unittest.TestCase):
                     ref = ast.literal_eval(row["attributes"]).get("ttk_reference", {})
                     if "hifloat4" in ref.get("types", ()):
                         k = ref["shape"][1]
-                        if k < 64:
+                        if ref["mode"] == 2:
+                            alignment = 2 if ref["types"][0] == "hifloat4" else 32
+                            self.assertGreater(k, 2, row["testcase_name"])
+                            self.assertEqual(k % alignment, 0, row["testcase_name"])
+                        elif k < 64:
                             # ACLNN fuzz validated K60 HIF4 and K32 A8HIF4 tails.
                             self.assertEqual(table.name.split("_")[1], "aclnn")
                             self.assertEqual(
@@ -813,21 +823,32 @@ class TestA6Hif4FormatContract(unittest.TestCase):
                     if "hifloat4" not in pair:
                         continue
                     self.assertIn(pair, allowed)
-                    expected = allowed[pair]
+                    mode2 = ref["mode"] == 2
+                    expected = "FRACTAL_NZ" if mode2 else allowed[pair]
                     self.assertEqual(ref["format"], expected)
                     formats = ast.literal_eval(
                         row["input_formats"]
                         if route == "kernel"
                         else row["tensor_formats"]
                     )
-                    self.assertEqual(formats[3 if route == "kernel" else 1], expected)
+                    if route == "e2e" and mode2:
+                        # The V3 Eager hook casts the ND carrier to NZ.
+                        self.assertEqual(formats[1], "ND")
+                    else:
+                        slot = formats[3 if route == "kernel" else 1]
+                        self.assertEqual(
+                            slot[0] if isinstance(slot, (list, tuple)) else slot,
+                            expected,
+                        )
                     if route == "kernel" and expected == "ND":
                         physical = ast.literal_eval(row["input_shapes"])[3]
                         logical = ast.literal_eval(row["input_ori_shapes"])[3]
                         self.assertEqual(physical, logical)
                     if route == "aclnn":
                         api = (
-                            "aclnnGroupedMatmulSwigluQuantV2"
+                            "aclnnGroupedMatmulSwigluQuantWeightNzV3"
+                            if mode2
+                            else "aclnnGroupedMatmulSwigluQuantV2"
                             if expected == "ND"
                             else "aclnnGroupedMatmulSwigluQuantWeightNzV2"
                         )
@@ -1068,6 +1089,64 @@ class Hif4NzWeightAddressTest(unittest.TestCase):
                         ],
                     )
                     np.testing.assert_array_equal(got[:, k:], -1)
+
+
+class Hif4OpDefContractTest(unittest.TestCase):
+    def test_dav9201_hif4_rows_register_nz_weight(self):
+        path = (
+            _ROOT
+            / "gmm/grouped_matmul_swiglu_quant_v2/op_host/grouped_matmul_swiglu_quant_v2_def.cpp"
+        )
+        source = path.read_text(encoding="utf-8")
+        source = source[source.index('config91096.Input("x")') :]
+        rows = {}
+        for match in re.finditer(
+            r'config91096\.(?:Input|Output)\("([^"]+)"\)(.*?)(?=config91096\.|this->AICore|\Z)',
+            source,
+            re.S,
+        ):
+            columns = {}
+            for field in ("DataType", "Format"):
+                values = re.search(r"\." + field + r"\(\{(.*?)\}\)", match[2], re.S)
+                self.assertIsNotNone(values, match[1])
+                columns[field] = re.findall(
+                    r"(?:ge|Ops::Transformer)::[A-Z_0-9]+", values[1]
+                )
+            rows[match[1]] = columns
+        count = len(rows["x"]["DataType"])
+        for name, columns in rows.items():
+            for field, values in columns.items():
+                self.assertEqual(len(values), count, (name, field))
+        for dual in (False, True):
+            expected = {
+                "x": "Ops::Transformer::DT_HIFLOAT4"
+                if dual
+                else "ge::DT_FLOAT8_E4M3FN",
+                "x_scale": "Ops::Transformer::DT_HIFLOAT4_SCALE"
+                if dual
+                else "ge::DT_FLOAT8_E8M0",
+                "weight": "Ops::Transformer::DT_HIFLOAT4",
+                "weight_scale": "Ops::Transformer::DT_HIFLOAT4_SCALE",
+                "y": "Ops::Transformer::DT_HIFLOAT4"
+                if dual
+                else "ge::DT_FLOAT8_E4M3FN",
+                "y_scale": "Ops::Transformer::DT_HIFLOAT4_SCALE"
+                if dual
+                else "ge::DT_FLOAT8_E8M0",
+            }
+            matches = [
+                i
+                for i in range(count)
+                if all(rows[n]["DataType"][i] == t for n, t in expected.items())
+            ]
+            self.assertTrue(matches, expected)
+            self.assertTrue(
+                any(
+                    rows["weight"]["Format"][i] == "ge::FORMAT_FRACTAL_NZ"
+                    for i in matches
+                ),
+                expected,
+            )
 
 
 if __name__ == "__main__":

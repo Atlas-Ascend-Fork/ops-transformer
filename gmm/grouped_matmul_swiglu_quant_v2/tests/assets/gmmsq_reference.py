@@ -78,7 +78,10 @@ def compute(
             if group_type
             else np.diff(np.r_[0, groups]).astype(np.int64)
         )
-        value *= np.repeat(np.asarray(smooth, np.float32), counts, axis=0)
+        covered_rows = int(np.sum(counts))
+        value[:covered_rows] *= np.repeat(
+            np.asarray(smooth, np.float32), counts, axis=0
+        )
     output_dtype = output_dtype or "float8_e4m3fn"
     outputs = _SHARED["quantize"](value, output_dtype, alg)
     # E8M0 has no numerical zero. Public padding is code 0 (2**-127),
@@ -98,7 +101,7 @@ def group_indices(value):
     return np.asarray(value, dtype=np.int64)
 
 
-def pre_compare(*values):
+def pre_compare(*values, valid_rows=None):
     count = len(values) // 2
     result = list(values)
     for i in range(count):
@@ -144,6 +147,8 @@ def pre_compare(*values):
         ):
             actual = np.ascontiguousarray(actual).view(np.uint8).view(expected.dtype)
         a, b = np.asarray(actual, np.float32), np.asarray(expected, np.float32)
+        if valid_rows is not None:
+            a, b = a[:valid_rows], b[:valid_rows]
         if not (np.isfinite(a).all() and np.isfinite(b).all()):
             raise ValueError("nonfinite result")
         denominator = np.maximum(np.maximum(np.abs(a), np.abs(b)), 1e-12)
@@ -396,7 +401,6 @@ class AclnnSpec:
         )
         yd = kwargs.get("ttk_output_dtype", "float8_e4m3fn")
         a = numeric(x, xd)
-        n = output.shape[-1]
         # Logical semantic views have N/2 columns even for packed FP4 outputs.
         logical_n = one(weight).shape[-1]
         if multi:
@@ -529,12 +533,13 @@ class KernelSpec:
 
 
 def make_dispatch(base, route):
-    """Select the mode-2 quantized spec only for explicitly marked V3 cases."""
+    """Select the V3 MX spec for MX cases and delegate the other cases."""
     target = {"e2e": E2eSpec, "aclnn": AclnnSpec, "kernel": KernelSpec}[route]
+    mx_kinds = ("a8w8", "a8w4", "a4w4")
 
     def select_hook(name):
         def hook(*args, **kwargs):
-            owner = target if kwargs.get("ttk_kind") else base
+            owner = target if kwargs.get("ttk_kind") in mx_kinds else base
             fn = getattr(owner, name, None)
             return None if fn is None else fn(*args, **kwargs)
 
@@ -548,10 +553,18 @@ def make_dispatch(base, route):
     members["pre_compare"] = staticmethod(compare_hook)
 
     def custom_compare(*values, compare_context):
-        if not dict(compare_context.attributes).get("ttk_kind"):
+        if compare_context.attributes.get("ttk_kind") not in mx_kinds:
             fn = getattr(base, "compare", None)
             return None if fn is None else fn(*values, compare_context=compare_context)
-        return compare_quantized(*pre_compare(*values), compare_context=compare_context)
+        attrs = dict(compare_context.attributes)
+        groups = attrs.get("ttk_group_list")
+        if groups is None:
+            groups = attrs.get("ttk_reference", {}).get("counts")
+        valid_rows = None if groups is None else int(np.sum(groups))
+        return compare_quantized(
+            *pre_compare(*values, valid_rows=valid_rows),
+            compare_context=compare_context,
+        )
 
     members["compare"] = staticmethod(custom_compare)
     if route == "e2e":

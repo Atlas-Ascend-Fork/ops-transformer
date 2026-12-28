@@ -20,6 +20,7 @@
 #include "platform/platform_infos_def.h"
 #include "tiling/tiling_api.h"
 #include "../../op_kernel/arch35/grouped_matmul_swiglu_quant_swiglu_params.h"
+#include "../../op_kernel/arch35/grouped_matmul_swiglu_quant_v2_tensor_api_tiling_data.h"
 
 namespace optiling {
 
@@ -162,13 +163,19 @@ END_TILING_DATA_DEF;
 BEGIN_TILING_DATA_DEF(GMMSwigluQuantBasicApiTilingDataParams)
 TILING_DATA_FIELD_DEF_STRUCT(GMMSwigluQuantParams, gmmSwigluQuantParams);
 TILING_DATA_FIELD_DEF_STRUCT(GMMSwigluQuantV2TensorApiMMTiling, basicTilingData);
+TILING_DATA_FIELD_DEF_STRUCT(GMMSwigluQuantSwigluParamsHost, swigluParams);
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(GroupedMatmulSwigluQuantV2_0, GMMSwigluQuantTilingDataParams)
 REGISTER_TILING_DATA_CLASS(GroupedMatmulSwigluQuantV2_1, GMMSwigluQuantTilingDataParams)
 REGISTER_TILING_DATA_CLASS(GroupedMatmulSwigluQuantV2_16, GMMSwigluQuantV2TensorApiTilingData)
 REGISTER_TILING_DATA_CLASS(GroupedMatmulSwigluQuantV2_17, GMMSwigluQuantV2TensorApiTilingData)
-REGISTER_TILING_DATA_CLASS(GroupedMatmulSwigluQuantV2_49, GMMSwigluQuantV2TensorApiTilingData)
+#define GMMSQ_REGISTER_TENSOR_API_KEY_IMPL(key) \
+    REGISTER_TILING_DATA_CLASS(GroupedMatmulSwigluQuantV2_##key, GMMSwigluQuantV2TensorApiTilingData)
+#define GMMSQ_REGISTER_TENSOR_API_KEY(key) GMMSQ_REGISTER_TENSOR_API_KEY_IMPL(key)
+GMMSQ_REGISTER_TENSOR_API_KEY(GMMSQ_V3_A8W4_KEY_ID)
+#undef GMMSQ_REGISTER_TENSOR_API_KEY
+#undef GMMSQ_REGISTER_TENSOR_API_KEY_IMPL
 REGISTER_TILING_DATA_CLASS(GroupedMatmulSwigluQuantV2_33, GMMSwigluQuantBasicApiTilingDataParams)
 
 REGISTER_TILING_DATA_CLASS(GroupedMatmulSwigluQuantV2, GMMSwigluQuantV2TilingData)

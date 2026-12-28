@@ -35,6 +35,13 @@ static constexpr AscendC::MicroAPI::DivSpecificMode DIV_MODE = {
     AscendC::MicroAPI::MaskMergeMode::ZEROING,
     true,
 };
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+static constexpr AscendC::MicroAPI::DivSpecificMode DIV_MODE_MODE2_FAST = {
+    AscendC::MicroAPI::MaskMergeMode::ZEROING,
+    false,
+    AscendC::DivAlgo::PRECISION_1ULP_FTZ_TRUE,
+};
+#endif
 
 static constexpr AscendC::MicroAPI::CastTrait CAST_FP32_TO_BF16 = {
     AscendC::MicroAPI::RegLayout::ZERO, AscendC::MicroAPI::SatMode::NO_SAT, AscendC::MicroAPI::MaskMergeMode::ZEROING,
@@ -53,11 +60,16 @@ static constexpr AscendC::MicroAPI::CastTrait CAST_FP32_TO_BF16 = {
  * \param[in] oneRowRepeatTimes Number of vector repeats per row.
  * \param[in] sizePerRepeat     Elements processed per vector repeat.
  */
-template <typename DataTypeIn, bool HasMulFactor = true>
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+template <typename DataTypeIn, bool HasMulFactor = true, bool ApplyClamp = false, bool UseFastDiv = false>
+#else
+template <typename DataTypeIn, bool HasMulFactor = true, bool ApplyClamp = false>
+#endif
 __simd_vf__ inline void GmmSwigluVf(__ubuf__ DataTypeIn* firstSrc, __ubuf__ DataTypeIn* secondSrc,
                                     __ubuf__ bfloat16_t* gluResAddr, uint16_t mSize, uint16_t nSize,
                                     uint32_t nSrcUbAligned, uint32_t nDstUbAligned, uint16_t oneRowRepeatTimes,
-                                    uint16_t sizePerRepeat)
+                                    uint16_t sizePerRepeat, float clampLimit = 7.0F, float gluAlpha = 1.702F,
+                                    float gluBias = 1.0F)
 {
     const float scalarOne = 1.0;
     const float mulFactor = 64.0; // 64：GMM缩小64倍在此处补齐
@@ -77,16 +89,37 @@ __simd_vf__ inline void GmmSwigluVf(__ubuf__ DataTypeIn* firstSrc, __ubuf__ Data
                 MicroAPI::Muls(swishInput, swishInput, mulFactor, mask);
             }
 
-            // 2. Swish: x / (1 + exp(-x))
-            AscendC::MicroAPI::Muls(verg0, swishInput, -(scalarOne), mask);
+            if constexpr (ApplyClamp) {
+                MicroAPI::Mins(swishInput, swishInput, clampLimit, mask);
+            }
+            // Select the VF specialization outside SIMD: scalar FP32 select is not supported.
+            if constexpr (ApplyClamp) {
+                AscendC::MicroAPI::Muls(verg0, swishInput, -gluAlpha, mask);
+            } else {
+                AscendC::MicroAPI::Muls(verg0, swishInput, -scalarOne, mask);
+            }
             AscendC::MicroAPI::Exp(verg1, verg0, mask);
             AscendC::MicroAPI::Adds(verg2, verg1, scalarOne, mask);
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+            if constexpr (UseFastDiv) {
+                AscendC::MicroAPI::Div<float, &DIV_MODE_MODE2_FAST>(swishOutput, swishInput, verg2, mask);
+            } else {
+                AscendC::MicroAPI::Div<float, &DIV_MODE>(swishOutput, swishInput, verg2, mask);
+            }
+#else
             AscendC::MicroAPI::Div<float, &DIV_MODE>(swishOutput, swishInput, verg2, mask);
+#endif
 
             // 3. Load Gate branch
             AscendC::MicroAPI::LoadAlign(gateInput, secondSrc + l0cOutOffset);
             if constexpr (HasMulFactor) {
                 MicroAPI::Muls(gateInput, gateInput, mulFactor, mask);
+            }
+
+            if constexpr (ApplyClamp) {
+                MicroAPI::Maxs(gateInput, gateInput, -clampLimit, mask);
+                MicroAPI::Mins(gateInput, gateInput, clampLimit, mask);
+                MicroAPI::Adds(gateInput, gateInput, gluBias, mask);
             }
 
             // 4. SwiGLU: Swish(x) * gate
@@ -97,6 +130,66 @@ __simd_vf__ inline void GmmSwigluVf(__ubuf__ DataTypeIn* firstSrc, __ubuf__ Data
             uint32_t dstUbOffset = mIdx * nDstUbAligned + vfBlockIdx * sizePerRepeat;
             AscendC::MicroAPI::StoreAlign<bfloat16_t, AscendC::MicroAPI::StoreDist::DIST_PACK_B32>(
                 gluResAddr + dstUbOffset, verg4, mask);
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+        }
+    }
+}
+
+/*!
+ * \brief Dual-vector mode-2 SwiGLU VF: interleaves two independent FP32 vectors to hide Exp/Div latency.
+ */
+template <typename DataTypeIn, bool HasMulFactor = false>
+__simd_vf__ inline void GmmSwigluMode2DualVf(__ubuf__ DataTypeIn* firstSrc, __ubuf__ DataTypeIn* secondSrc,
+                                             __ubuf__ bfloat16_t* gluResAddr, uint16_t mSize, uint16_t pairRepeatTimes,
+                                             uint32_t nSrcUbAligned, uint32_t nDstUbAligned, uint16_t sizePerRepeat,
+                                             float clampLimit = 7.0F, float gluAlpha = 1.5F, float gluBias = 1.0F)
+{
+    const float scalarOne = 1.0F;
+    const float mulFactor = 64.0F;
+    AscendC::MicroAPI::MaskReg mask = AscendC::MicroAPI::CreateMask<float, AscendC::MicroAPI::MaskPattern::ALL>();
+    for (uint16_t mIdx = 0; mIdx < mSize; mIdx++) {
+        for (uint16_t pairIdx = 0; pairIdx < pairRepeatTimes; pairIdx++) {
+            uint32_t column = static_cast<uint32_t>(pairIdx) * 2U * sizePerRepeat;
+            uint32_t srcOffset = static_cast<uint32_t>(mIdx) * nSrcUbAligned + column;
+            AscendC::MicroAPI::RegTensor<float> a0, a1, b0, b1, exp0, exp1, out0, out1;
+            AscendC::MicroAPI::RegTensor<bfloat16_t> bf0, bf1;
+
+            AscendC::MicroAPI::LoadAlign(a0, firstSrc + srcOffset);
+            AscendC::MicroAPI::LoadAlign(a1, firstSrc + srcOffset + sizePerRepeat);
+            AscendC::MicroAPI::LoadAlign(b0, secondSrc + srcOffset);
+            AscendC::MicroAPI::LoadAlign(b1, secondSrc + srcOffset + sizePerRepeat);
+            if constexpr (HasMulFactor) {
+                AscendC::MicroAPI::Muls(a0, a0, mulFactor, mask);
+                AscendC::MicroAPI::Muls(a1, a1, mulFactor, mask);
+                AscendC::MicroAPI::Muls(b0, b0, mulFactor, mask);
+                AscendC::MicroAPI::Muls(b1, b1, mulFactor, mask);
+            }
+            AscendC::MicroAPI::Mins(a0, a0, clampLimit, mask);
+            AscendC::MicroAPI::Mins(a1, a1, clampLimit, mask);
+            AscendC::MicroAPI::Muls(exp0, a0, -gluAlpha, mask);
+            AscendC::MicroAPI::Muls(exp1, a1, -gluAlpha, mask);
+            AscendC::MicroAPI::Exp(exp0, exp0, mask);
+            AscendC::MicroAPI::Exp(exp1, exp1, mask);
+            AscendC::MicroAPI::Adds(exp0, exp0, scalarOne, mask);
+            AscendC::MicroAPI::Adds(exp1, exp1, scalarOne, mask);
+            AscendC::MicroAPI::Div<float, &DIV_MODE_MODE2_FAST>(out0, a0, exp0, mask);
+            AscendC::MicroAPI::Div<float, &DIV_MODE_MODE2_FAST>(out1, a1, exp1, mask);
+            AscendC::MicroAPI::Maxs(b0, b0, -clampLimit, mask);
+            AscendC::MicroAPI::Maxs(b1, b1, -clampLimit, mask);
+            AscendC::MicroAPI::Mins(b0, b0, clampLimit, mask);
+            AscendC::MicroAPI::Mins(b1, b1, clampLimit, mask);
+            AscendC::MicroAPI::Adds(b0, b0, gluBias, mask);
+            AscendC::MicroAPI::Adds(b1, b1, gluBias, mask);
+            AscendC::MicroAPI::Mul(out0, out0, b0, mask);
+            AscendC::MicroAPI::Mul(out1, out1, b1, mask);
+            AscendC::MicroAPI::Cast<bfloat16_t, float, CAST_FP32_TO_BF16>(bf0, out0, mask);
+            AscendC::MicroAPI::Cast<bfloat16_t, float, CAST_FP32_TO_BF16>(bf1, out1, mask);
+            uint32_t dstOffset = static_cast<uint32_t>(mIdx) * nDstUbAligned + column;
+            AscendC::MicroAPI::StoreAlign<bfloat16_t, AscendC::MicroAPI::StoreDist::DIST_PACK_B32>(
+                gluResAddr + dstOffset, bf0, mask);
+            AscendC::MicroAPI::StoreAlign<bfloat16_t, AscendC::MicroAPI::StoreDist::DIST_PACK_B32>(
+                gluResAddr + dstOffset + sizePerRepeat, bf1, mask);
+#endif
         }
     }
 }
@@ -165,6 +258,7 @@ __simd_vf__ inline void ComputeScaleVf(__ubuf__ uint16_t* maxExpAddr, __ubuf__ u
     AscendC::MicroAPI::RegTensor<uint16_t> vdMaxExp;
     AscendC::MicroAPI::RegTensor<uint16_t> maxExpValue, zeroRegTensor, nanRegTensor, specialExpRegTensor;
     AscendC::MicroAPI::Duplicate(maxExpValue, fpEmax);
+    AscendC::MicroAPI::Duplicate(expMask, static_cast<uint16_t>(0x7f80));
     // 0x7f00：构造 BF16 逆 scale 时使用的指数偏移位模式。
     AscendC::MicroAPI::Duplicate(scaleOffset, static_cast<uint16_t>(0x7f00));
     // 0x00ff：E8M0 scale 的 NaN 编码。
@@ -327,4 +421,58 @@ __simd_vf__ inline void ComputeDataForQuantTargetFp8Vf(__ubuf__ bfloat16_t* srcA
     }
 }
 
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 9201
+
+/*!
+ * rief Fast FP8 quantization using direct BF16->FP8 conversion (DAV9201).
+ */
+template <typename DataTypeOut>
+__simd_vf__ inline void ComputeDataForQuantTargetFp8FastVf(__ubuf__ bfloat16_t* srcAddr,
+                                                           __ubuf__ uint16_t* halfScaleLocalAddr,
+                                                           __ubuf__ int8_t* outLocalAddr, uint32_t totalCountInUB,
+                                                           uint16_t loopNum, uint32_t vlForHalfNumber,
+                                                           uint16_t elementAfterReduce)
+{
+    uint32_t remainingPairs = (totalCountInUB + 1U) / 2U;
+    uint32_t remainingOut = totalCountInUB;
+    AscendC::MicroAPI::MaskReg dataMask, outMask;
+    AscendC::MicroAPI::MaskReg fullB8 = AscendC::MicroAPI::CreateMask<uint8_t>();
+    AscendC::MicroAPI::RegTensor<uint16_t> halfScaleForMul;
+    AscendC::MicroAPI::RegTensor<bfloat16_t> vdExp0, vdExp1;
+    AscendC::MicroAPI::RegTensor<DataTypeOut> vdExp0FP8, vdExp1FP8;
+    AscendC::MicroAPI::RegTensor<uint8_t> merged;
+
+    static constexpr AscendC::MicroAPI::CastTrait castTraitEven = {
+        AscendC::MicroAPI::RegLayout::ZERO, AscendC::MicroAPI::SatMode::SAT, AscendC::MicroAPI::MaskMergeMode::ZEROING,
+        AscendC::RoundMode::CAST_RINT};
+    static constexpr AscendC::MicroAPI::CastTrait castTraitOdd = {
+        AscendC::MicroAPI::RegLayout::ONE, AscendC::MicroAPI::SatMode::SAT, AscendC::MicroAPI::MaskMergeMode::ZEROING,
+        AscendC::RoundMode::CAST_RINT};
+
+    for (uint16_t i = 0; i < loopNum; i++) {
+        dataMask = AscendC::MicroAPI::UpdateMask<bfloat16_t>(remainingPairs);
+        outMask = AscendC::MicroAPI::UpdateMask<int8_t>(remainingOut);
+
+        AscendC::MicroAPI::LoadAlign<bfloat16_t, AscendC::MicroAPI::PostLiteral::POST_MODE_UPDATE,
+                                     AscendC::MicroAPI::LoadDist::DIST_DINTLV_B16>(vdExp0, vdExp1, srcAddr,
+                                                                                   vlForHalfNumber * 2);
+        AscendC::MicroAPI::LoadAlign<uint16_t, AscendC::MicroAPI::PostLiteral::POST_MODE_UPDATE,
+                                     AscendC::MicroAPI::LoadDist::DIST_E2B_B16>(halfScaleForMul, halfScaleLocalAddr,
+                                                                                elementAfterReduce);
+
+        AscendC::MicroAPI::Mul(vdExp0, vdExp0, (AscendC::MicroAPI::RegTensor<bfloat16_t>&)halfScaleForMul, dataMask);
+        AscendC::MicroAPI::Mul(vdExp1, vdExp1, (AscendC::MicroAPI::RegTensor<bfloat16_t>&)halfScaleForMul, dataMask);
+
+        AscendC::MicroAPI::Cast<DataTypeOut, bfloat16_t, castTraitEven>(vdExp0FP8, vdExp0, dataMask);
+        AscendC::MicroAPI::Cast<DataTypeOut, bfloat16_t, castTraitOdd>(vdExp1FP8, vdExp1, dataMask);
+        AscendC::MicroAPI::Or(merged, (AscendC::MicroAPI::RegTensor<uint8_t>&)vdExp0FP8,
+                              (AscendC::MicroAPI::RegTensor<uint8_t>&)vdExp1FP8, fullB8);
+        AscendC::MicroAPI::StoreAlign<int8_t, AscendC::MicroAPI::PostLiteral::POST_MODE_UPDATE,
+                                      AscendC::MicroAPI::StoreDist::DIST_NORM_B8>(
+            outLocalAddr, (AscendC::MicroAPI::RegTensor<int8_t>&)merged, static_cast<int64_t>(vlForHalfNumber * 2),
+            outMask);
+    }
+}
+
+#endif
 } // namespace WeightQuantGroupedMatmul::Arch35
