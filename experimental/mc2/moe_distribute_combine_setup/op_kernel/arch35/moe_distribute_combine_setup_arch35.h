@@ -24,7 +24,7 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "../moe_distribute_combine_setup_base.h"
 #include "../moe_distribute_combine_setup_tiling_data.h"
-#include "../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../common/op_kernel/mc2_kernel_context.h"
 #include "../../../common/op_kernel/mc2_kernel_utils.h"
 
 namespace MoeDistributeCombineSetupImpl {

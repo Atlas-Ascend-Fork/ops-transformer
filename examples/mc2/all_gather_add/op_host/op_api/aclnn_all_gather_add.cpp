@@ -18,7 +18,7 @@
 #include "opdev/op_log.h"
 #include "opdev/platform.h"
 #include "op_host/util/op_const_def.h" // 提供 Ops::Base::DAV_3510 等 NpuArch 枚举
-#include "common/utils/hccl_util.h"
+#include "common/utils/mc2_hccl_util.h"
 
 using namespace op;
 

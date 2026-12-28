@@ -22,7 +22,7 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "../moe_distribute_combine_teardown_tiling_data.h"
 #include "../../../moe_distribute_combine_setup/op_kernel/moe_distribute_combine_setup_base.h"
-#include "../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../common/op_kernel/mc2_kernel_context.h"
 
 namespace MoeDistributeCombineTeardownImpl {
 

@@ -20,7 +20,7 @@
 #include "tiling/tiling_api.h"
 #include "op_host/tiling_base.h"
 #include "op_host/op_tiling/mc2_tiling_struct.h"
-#include "op_host/op_tiling/matmul_formulaic_tiling.h"
+#include "op_host/op_tiling/mc2_formulaic_tiling.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "../../op_kernel/all_gather_matmul_tiling.h"
 
@@ -53,12 +53,12 @@ constexpr uint32_t COMM_VERSION3 = 3U;
 
 class AllGatherMatmulTilingBase : public TilingBaseClass {
 public:
-    explicit AllGatherMatmulTilingBase(gert::TilingContext *context) : TilingBaseClass(context)
-    {
-    }
+    explicit AllGatherMatmulTilingBase(gert::TilingContext* context)
+        : TilingBaseClass(context)
+    {}
     ~AllGatherMatmulTilingBase() override = default;
 
-    void Reset(gert::TilingContext *context) override
+    void Reset(gert::TilingContext* context) override
     {
         TilingBaseClass::Reset(context);
         Reset();
@@ -77,10 +77,10 @@ protected:
     bool AnalyzeInputs();
     bool SetCommAlgo();
     // tiling
-    void DoAllGatherTiling(Mc2Tiling::RCSTiling &rcsCfg, ::TCubeTiling &mmTiling, ::TCubeTiling &tailTiling,
-                           uint32_t &dataType);
-    void SetRcsTilingData(Mc2Tiling::RCSTiling &rcsCfg);
-    void DoSplitMTiling(Mc2Tiling::RCSTiling &rcfCfg);
+    void DoAllGatherTiling(Mc2Tiling::RCSTiling& rcsCfg, ::TCubeTiling& mmTiling, ::TCubeTiling& tailTiling,
+                           uint32_t& dataType);
+    void SetRcsTilingData(Mc2Tiling::RCSTiling& rcsCfg);
+    void DoSplitMTiling(Mc2Tiling::RCSTiling& rcfCfg);
     CutResult GetTilingResult();
     virtual ge::graphStatus CheckInput()
     {
@@ -90,18 +90,18 @@ protected:
     void Reset();
 
     mc2tiling::HcclDataType GetDataType(ge::DataType type);
-    uint32_t AllGatherSplitM(mc2tiling::TilingArgs &args, uint32_t maxTileCnt);
-    uint64_t GetStorageA(Mc2Tiling::RCSTiling &rcsCfg);
+    uint32_t AllGatherSplitM(mc2tiling::TilingArgs& args, uint32_t maxTileCnt);
+    uint64_t GetStorageA(Mc2Tiling::RCSTiling& rcsCfg);
     void SetTilingArgsDim();
     void SetTilingArgsDataType();
     void SetTilingArgsGatherStatus();
-    void SetMC2AllGatherDataInfo(Mc2Tiling::RCSTiling &rcsCfg, ::TCubeTiling &mmTiling, ::TCubeTiling &tailTiling);
-    ge::graphStatus AdjustHCCLLimit(Mc2Tiling::RCSTiling &rcsCfg, mc2tiling::Mc2QuantMode quantMmMode);
+    void SetMC2AllGatherDataInfo(Mc2Tiling::RCSTiling& rcsCfg, ::TCubeTiling& mmTiling, ::TCubeTiling& tailTiling);
+    ge::graphStatus AdjustHCCLLimit(Mc2Tiling::RCSTiling& rcsCfg, mc2tiling::Mc2QuantMode quantMmMode);
 
     mc2tiling::TilingArgs args_;
     NpuArch npuArch_;
-    const char *opName_{nullptr};
-    const char *group_{nullptr};
+    const char* opName_{nullptr};
+    const char* group_{nullptr};
     uint64_t tileMValue_{0};
     uint64_t tailMValue_{0};
     uint64_t drMValue_{0};
