@@ -84,6 +84,19 @@ static aclnnStatus CheckShape(const aclTensor* q, const aclIntArray* qSeqLens, c
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
+    // cuSeqLensQ is non-decreasing at this point, so the differences below cannot overflow.
+    const int64_t* qSeqLensData = qSeqLens->GetData();
+    for (uint64_t i = 0; i < batchSize; i++) {
+        int64_t seqLen = qSeqLensData[i];
+        int64_t seqDiff = cuData[i + 1] - cuData[i];
+        if (seqLen < 0 || seqLen != seqDiff) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("aclnnStemOamPrepVarlenQ", "qSeqLens",
+                                                   std::to_string(seqLen) + " and " + std::to_string(seqDiff),
+                                                   "qSeqLens[b] must be non-negative and equal to "
+                                                   "cuSeqLensQ[b+1] - cuSeqLensQ[b]");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    }
     if (cuData[batchSize] != qShape.GetDim(0)) {
         OP_LOGE_FOR_INVALID_VALUE("aclnnStemOamPrepVarlenQ", "cuSeqLensQ[batch]", std::to_string(cuData[batchSize]),
                                   std::to_string(qShape.GetDim(0)));

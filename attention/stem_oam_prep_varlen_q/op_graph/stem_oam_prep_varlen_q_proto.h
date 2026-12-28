@@ -23,31 +23,32 @@ namespace ge {
 /**
  * @brief Stem OAM Q-side preprocessing for block-sparse attention. \n
  *
- * Converts a variable-length paged Q tensor into a flattened qFlat output grouped by stem blocks,
- * for downstream OAM score computation. The pipeline is:
- * Scale Fusion -> De-page Varlen -> Weighted Group Sum (natural order, no flip) -> Flatten -> Cast to output dtype.
+ * Converts a variable-length Q tensor (tokens of all batches concatenated) into a flattened qFlat output
+ * grouped by stem blocks, for downstream OAM score computation. The pipeline is:
+ * Scale Fusion -> Varlen Positioning -> Weighted Group Sum (natural order, no flip) -> Flatten -> Cast to output dtype.
  *
- * @par Inputs:
- * @li q: Variable-length Q tensor (all batch tokens concatenated). Shape [total_tokens, H_q, D].
+ * @par Inputs
+ * @li q: Required. Variable-length Q tensor (all batch tokens concatenated), ND format. Shape [total_tokens, H_q, D].
  *        Last dim D must equal 128.
  *        Supported data types: DT_FLOAT8_E4M3FN.
- * @li qSeqLens: Per-batch Q sequence lengths. Shape [batch]. Data type: DT_INT64.
- *               Value depend: tiling reads actual values to compute max_Qb.
- * @li cuSeqLensQ: Cumulative sequence-length offsets for varlen indexing. Shape [batch + 1]. Data type: DT_INT64.
+ * @li qSeqLens: Required. Per-batch Q sequence lengths, ND format. Shape [batch] (batch <= 1024). Data type: DT_INT64.
+ *               Each value must be >= 0. Tiling reads actual values to compute max_Qb.
+ * @li cuSeqLensQ: Required. Cumulative sequence-length offsets for varlen indexing, ND format. Shape [batch + 1].
+ *                 Data type: DT_INT64.
  *                 cuSeqLensQ[0] must be 0; cuSeqLensQ[batch] must equal total_tokens; monotonically increasing.
- * @li qScale: Optional. Per-token scale factor for Q. Shape [total_tokens, H_q]. Data type: DT_FLOAT.
+ * @li qScale: Optional. Per-token scale factor for Q, ND format. Shape [total_tokens, H_q]. Data type: DT_FLOAT.
  *             Required when q is FLOAT8_E4M3FN.
  *
- * @par Attributes:
- * @li stemBlockSize: Optional. Stem block size (B).  Must be 128.
- * @li stemStride: Optional. Stem stride (S). Must be 16.
+ * @par Attributes
+ * @li stemBlockSize: Optional. Stem block size (R x S in the formula). Data type: Int. Default value: 128. Must be 128.
+ * @li stemStride: Optional. Stem stride (S in the formula). Data type: Int. Default value: 16. Must be 16.
  *
- * @par Outputs:
- * @li qFlat: Flattened Q output for OAM score computation. Shape [batch, H_q, max_Qb, kflat_dim].
+ * @par Outputs
+ * @li qFlat: Flattened Q output for OAM score computation, ND format. Shape [batch, H_q, max_Qb, kflat_dim].
  *            Where max_Qb = ceil(max(qSeqLens) / stemBlockSize), kflat_dim = stemStride * D.
  *            Data type: DT_BF16.
  *
- * @attention Constraints:
+ * @attention Constraints
  * @code{.c}
  * - q last dim D must equal 128 (hardcoded DIM_QK).
  * - cuSeqLensQ length must be batch + 1, monotonically increasing, starting at 0.

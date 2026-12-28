@@ -10,7 +10,7 @@
 
 /*!
  * \file test_aclnn_stem_oam_prep_varlen_q.cpp
- * \brief aclnn test demo for StemOamPrepVarlenQ operator
+ * \brief aclnn test demo for StemOamPrepVarlenQ operator, applicable to Ascend 950PR/950DT (SOC_VERSION Ascend950PR)
  */
 
 #include <iostream>
@@ -45,9 +45,18 @@ int Init(int32_t deviceId, aclrtStream* stream)
     auto ret = aclInit(nullptr);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
     ret = aclrtSetDevice(deviceId);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret);
+        aclFinalize();
+        return ret;
+    }
     ret = aclrtCreateStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret);
+        aclrtResetDevice(deviceId);
+        aclFinalize();
+        return ret;
+    }
     return 0;
 }
 
@@ -68,13 +77,14 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
 
     *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
                               shape.data(), shape.size(), *deviceAddr);
+    CHECK_RET(*tensor != nullptr, LOG_PRINT("aclCreateTensor failed\n"); return -1);
     return 0;
 }
 
 int main()
 {
     int32_t deviceId = 0; // 根据实际设备ID填写
-    aclrtStream stream;
+    aclrtStream stream = nullptr;
     auto ret = Init(deviceId, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
@@ -108,87 +118,110 @@ int main()
     aclTensor* qFlat = nullptr;
     aclIntArray* qSeqLens = nullptr;
     aclIntArray* cuSeqLensQ = nullptr;
-
-    // 创建 q tensor (FP8_E4M3FN)
-    std::vector<uint8_t> hostQ(GetShapeSize(qShape), 1);
-    ret = CreateAclTensor(hostQ, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT8_E4M3FN, &q);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-
-    // 创建 qScale tensor (FLOAT)
-    std::vector<float> hostQScale(GetShapeSize(qScaleShape), 1.0f);
-    ret = CreateAclTensor(hostQScale, qScaleShape, &qScaleDeviceAddr, aclDataType::ACL_FLOAT, &qScale);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-
-    // 创建 qFlat output tensor (BFLOAT16)
-    std::vector<uint16_t> hostQFlat(GetShapeSize(qFlatShape), 0);
-    ret = CreateAclTensor(hostQFlat, qFlatShape, &qFlatDeviceAddr, aclDataType::ACL_BF16, &qFlat);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-
-    // 创建 qSeqLens 和 cuSeqLensQ
-    qSeqLens = aclCreateIntArray(qSeqLens_data, batch);
-    CHECK_RET(qSeqLens != nullptr, LOG_PRINT("aclCreateIntArray qSeqLens failed\n"); return -1);
-
-    cuSeqLensQ = aclCreateIntArray(cuSeqLensQ_data, batch + 1);
-    CHECK_RET(cuSeqLensQ != nullptr, LOG_PRINT("aclCreateIntArray cuSeqLensQ failed\n"); return -1);
-
-    // 1. 获取 workspace 大小
+    void* workspaceAddr = nullptr;
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
+    int32_t exitCode = 0;
 
-    ret = aclnnStemOamPrepVarlenQGetWorkspaceSize(q, qSeqLens, cuSeqLensQ, qScale, stemBlockSize, stemStride, qFlat,
-                                                  &workspaceSize, &executor);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnStemOamPrepVarlenQGetWorkspaceSize failed. ERROR: %d\n", ret);
-              return ret);
+    // 任一步失败都break到函数末尾统一释放资源，避免中途return造成泄漏
+    do {
+        // 创建 q tensor (FP8_E4M3FN)
+        std::vector<uint8_t> hostQ(GetShapeSize(qShape), 1);
+        ret = CreateAclTensor(hostQ, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT8_E4M3FN, &q);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("create q tensor failed. ERROR: %d\n", ret); exitCode = ret; break);
 
-    // 2. 申请 workspace
-    void* workspaceAddr = nullptr;
-    if (workspaceSize > 0) {
-        ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
-    }
+        // 创建 qScale tensor (FLOAT)
+        std::vector<float> hostQScale(GetShapeSize(qScaleShape), 1.0f);
+        ret = CreateAclTensor(hostQScale, qScaleShape, &qScaleDeviceAddr, aclDataType::ACL_FLOAT, &qScale);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("create qScale tensor failed. ERROR: %d\n", ret); exitCode = ret;
+                  break);
 
-    // 3. 执行计算
-    ret = aclnnStemOamPrepVarlenQ(workspaceAddr, workspaceSize, executor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnStemOamPrepVarlenQ failed. ERROR: %d\n", ret); return ret);
+        // 创建 qFlat output tensor (BFLOAT16)
+        std::vector<uint16_t> hostQFlat(GetShapeSize(qFlatShape), 0);
+        ret = CreateAclTensor(hostQFlat, qFlatShape, &qFlatDeviceAddr, aclDataType::ACL_BF16, &qFlat);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("create qFlat tensor failed. ERROR: %d\n", ret); exitCode = ret; break);
 
-    // 4. 同步等待任务执行结束
-    ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
+        // 创建 qSeqLens 和 cuSeqLensQ
+        qSeqLens = aclCreateIntArray(qSeqLens_data, batch);
+        CHECK_RET(qSeqLens != nullptr, LOG_PRINT("aclCreateIntArray qSeqLens failed\n"); exitCode = -1; break);
 
-    // 5. 获取输出结果
-    auto qFlatSize = GetShapeSize(qFlatShape);
-    std::vector<uint16_t> qFlatData(qFlatSize, 0);
-    ret = aclrtMemcpy(qFlatData.data(), qFlatData.size() * sizeof(qFlatData[0]), qFlatDeviceAddr,
-                      qFlatSize * sizeof(uint16_t), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
+        cuSeqLensQ = aclCreateIntArray(cuSeqLensQ_data, batch + 1);
+        CHECK_RET(cuSeqLensQ != nullptr, LOG_PRINT("aclCreateIntArray cuSeqLensQ failed\n"); exitCode = -1; break);
 
-    // 打印前10个结果 (BF16 -> float 转换打印)
-    for (int64_t i = 0; i < 10 && i < qFlatSize; i++) {
-        uint16_t bf16Val = qFlatData[i];
-        uint32_t floatBits = static_cast<uint32_t>(bf16Val) << 16;
-        float floatVal;
-        std::memcpy(&floatVal, &floatBits, sizeof(float));
-        LOG_PRINT("qFlat[%ld] is: %f\n", i, floatVal);
-    }
+        // 1. 获取 workspace 大小
+        ret = aclnnStemOamPrepVarlenQGetWorkspaceSize(q, qSeqLens, cuSeqLensQ, qScale, stemBlockSize, stemStride, qFlat,
+                                                      &workspaceSize, &executor);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnStemOamPrepVarlenQGetWorkspaceSize failed. ERROR: %d\n", ret);
+                  exitCode = ret; break);
+
+        // 2. 申请 workspace
+        if (workspaceSize > 0) {
+            ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); exitCode = ret;
+                      break);
+        }
+
+        // 3. 执行计算
+        ret = aclnnStemOamPrepVarlenQ(workspaceAddr, workspaceSize, executor, stream);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnStemOamPrepVarlenQ failed. ERROR: %d\n", ret); exitCode = ret;
+                  break);
+
+        // 4. 同步等待任务执行结束
+        ret = aclrtSynchronizeStream(stream);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); exitCode = ret;
+                  break);
+
+        // 5. 获取输出结果
+        auto qFlatSize = GetShapeSize(qFlatShape);
+        std::vector<uint16_t> qFlatData(qFlatSize, 0);
+        ret = aclrtMemcpy(qFlatData.data(), qFlatData.size() * sizeof(qFlatData[0]), qFlatDeviceAddr,
+                          qFlatSize * sizeof(uint16_t), ACL_MEMCPY_DEVICE_TO_HOST);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
+                  exitCode = ret; break);
+
+        // 打印前10个结果 (BF16 -> float 转换打印)
+        for (int64_t i = 0; i < 10 && i < qFlatSize; i++) {
+            uint16_t bf16Val = qFlatData[i];
+            uint32_t floatBits = static_cast<uint32_t>(bf16Val) << 16;
+            float floatVal;
+            std::memcpy(&floatVal, &floatBits, sizeof(float));
+            LOG_PRINT("qFlat[%ld] is: %f\n", i, floatVal);
+        }
+    } while (0);
 
     // 6. 释放资源
-    aclDestroyTensor(q);
-    aclDestroyTensor(qScale);
-    aclDestroyTensor(qFlat);
-    aclDestroyIntArray(qSeqLens);
-    aclDestroyIntArray(cuSeqLensQ);
-
-    if (workspaceSize > 0) {
-        aclrtFree(workspaceAddr);
+    if (q != nullptr) {
+        aclDestroyTensor(q);
+    }
+    if (qScale != nullptr) {
+        aclDestroyTensor(qScale);
+    }
+    if (qFlat != nullptr) {
+        aclDestroyTensor(qFlat);
+    }
+    if (qSeqLens != nullptr) {
+        aclDestroyIntArray(qSeqLens);
+    }
+    if (cuSeqLensQ != nullptr) {
+        aclDestroyIntArray(cuSeqLensQ);
     }
 
-    aclrtFree(qDeviceAddr);
-    aclrtFree(qScaleDeviceAddr);
-    aclrtFree(qFlatDeviceAddr);
+    if (workspaceAddr != nullptr) {
+        aclrtFree(workspaceAddr);
+    }
+    if (qDeviceAddr != nullptr) {
+        aclrtFree(qDeviceAddr);
+    }
+    if (qScaleDeviceAddr != nullptr) {
+        aclrtFree(qScaleDeviceAddr);
+    }
+    if (qFlatDeviceAddr != nullptr) {
+        aclrtFree(qFlatDeviceAddr);
+    }
 
     aclrtDestroyStream(stream);
     aclrtResetDevice(deviceId);
     aclFinalize();
 
-    return 0;
+    return exitCode;
 }

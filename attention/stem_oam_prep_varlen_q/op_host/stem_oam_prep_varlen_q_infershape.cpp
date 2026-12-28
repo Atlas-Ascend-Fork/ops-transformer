@@ -71,7 +71,7 @@ static ge::graphStatus InferShapeForStemOamPrepVarlenQ(gert::InferShapeContext* 
 
     if (qShape->GetDimNum() != Q_DIM_NUM) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "q", std::to_string(qShape->GetDimNum()),
-                                                 "the dim num of q must be 4");
+                                                 "the dim num of q must be 3");
         return ge::GRAPH_FAILED;
     }
     int64_t dimD = qShape->GetDim(Q_LAST_DIM_INDEX);
@@ -96,7 +96,7 @@ static ge::graphStatus InferShapeForStemOamPrepVarlenQ(gert::InferShapeContext* 
     int64_t stemBlockSize = *stemBlockSizePtr;
     if (stemBlockSize != SUPPORTED_STEM_BLOCK_SIZE) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "stem_block_size", std::to_string(stemBlockSize),
-                                              "stem_block_size only supports 64");
+                                              "stem_block_size only supports 128");
         return ge::GRAPH_FAILED;
     }
 
@@ -132,8 +132,9 @@ static ge::graphStatus InferShapeForStemOamPrepVarlenQ(gert::InferShapeContext* 
             maxQLen = qSeqLensData[i];
         }
     }
-    int64_t maxQPadded = ((maxQLen + stemBlockSize - 1) / stemBlockSize) * stemBlockSize;
-    int64_t maxQb = maxQPadded / stemBlockSize;
+    // ceil division without the pre-addition, so an unvalidated qSeqLens value cannot overflow int64_t here;
+    // out-of-range values are rejected later by tiling.
+    int64_t maxQb = maxQLen / stemBlockSize + (maxQLen % stemBlockSize != 0 ? 1 : 0);
 
     *qFlatShape = gert::Shape({batch, hQ, maxQb, kflat_dim});
 

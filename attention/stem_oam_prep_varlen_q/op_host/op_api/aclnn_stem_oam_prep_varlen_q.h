@@ -21,14 +21,18 @@ extern "C" {
  * @domain aclnn_ops_infer
  *
  * @param q              [IN]  变长Q tensor，所有batch的token拼接存储。
- *                             数据类型FLOAT8_E4M3FN，ND格式，shape=(totalTokens, numHeadQ, dimQk)。
- * @param qSeqLens       [IN]  每个batch的Q序列长度。INT64数组，长度等于batch。
- * @param cuSeqLensQ     [IN]  Q的累积序列长度偏移量。INT64数组，长度等于batch+1，首元素必须为0。
- * @param qScale         [IN]  可选。Q的per-token scale factor。FLOAT，ND格式，shape=(totalTokens, numHeadQ)。
- *                             FP8输入时必填；BF16/FP16输入时传nullptr。
- * @param stemBlockSize  [IN]  stem block大小，默认128。必须是32的倍数，最大256。
- * @param stemStride     [IN]  stem stride大小，默认16。必须是16的倍数，最大64，且<=stemBlockSize。
- * @param qFlat          [OUT] flattened Q输出。BF16，ND格式，shape=(batch, numHeadQ, maxQb, stemStride*dimQk)。
+ *                             数据类型FLOAT8_E4M3FN，ND格式，shape=(totalTokens, numHeadQ,
+ * dimQk)，dimQk=128。支持非连续Tensor。
+ * @param qSeqLens       [IN]  每个batch的Q序列长度。INT64数组，长度等于batch（最大1024）。
+ *                             每个值≥0，且满足cuSeqLensQ[b+1]-cuSeqLensQ[b]=qSeqLens[b]。
+ * @param cuSeqLensQ     [IN]  Q的累积序列长度偏移量。INT64数组，长度等于batch+1，首元素必须为0，单调不减，
+ *                             末元素必须等于totalTokens。
+ * @param qScale         [IN]  必填。Q的per-token scale factor。FLOAT，ND格式，shape=(totalTokens,
+ * numHeadQ)。支持非连续Tensor。
+ * @param stemBlockSize  [IN]  stem block大小，默认128。当前仅支持128。
+ * @param stemStride     [IN]  stem stride大小，默认16。当前仅支持16。
+ * @param qFlat          [OUT] flattened Q输出。BF16，ND格式，shape=(batch, numHeadQ, maxQb, stemStride*dimQk)，
+ *                             其中maxQb=ceil(max(qSeqLens)/stemBlockSize)。支持非连续Tensor。
  * @param workspaceSize  [OUT] workspace大小（字节数）。
  * @param executor       [OUT] op执行器句柄，供第二段接口使用。
  * @return aclnnStatus 执行状态。ACLNN_SUCCESS表示成功。

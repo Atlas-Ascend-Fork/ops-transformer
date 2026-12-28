@@ -30,6 +30,14 @@ shape [batch, H_q, max_Qb, S*D]:
                                Expected FP32 difference vs golden_seq < 1e-6.
 
 Switch between them by uncommenting exactly one SELECTED_GOLDEN line below.
+
+TTK class-form specs (__spec__):
+  StemOamPrepVarlenQAclnnSpec  - aclnn route (aclnnStemOamPrepVarlenQ).
+  StemOamPrepVarlenQKernelSpec - kernel/geir route (stem_oam_prep_varlen_q).
+Both declare cross_check for the BF16 output; the cross_check third party is
+StemOamPrepVarlenQThirdParty, which runs golden_torch_vectorized so that golden
+and third party differ in formulation and code. cross_check needs a reachable
+third-party (XPU) provider; without one those outputs are GOLDEN_FAILURE.
 """
 
 import math
@@ -55,11 +63,17 @@ except ImportError:  # standalone self-check has no package context
 
 
 # DYN_GOLD platform loading contracts (module level, same style as
-# causal_conv1d / mhc_pre_sinkhorn_backward). No aclnn golden is needed for
-# this operator.
+# causal_conv1d / mhc_pre_sinkhorn_backward).
 __golden__ = {"kernel": {"stem_oam_prep_varlen_q": "stem_oam_prep_varlen_q_golden"}}
 
 __input__ = {"kernel": {"stem_oam_prep_varlen_q": "StemOamPrepVarlenQ_input"}}
+
+# TTK class-form specs: the op has no torch same-name API, so these specs are what let
+# `ttk aclnn` / `ttk kernel` compare against this golden under cross_check.
+__spec__ = {
+    "aclnnStemOamPrepVarlenQ": "StemOamPrepVarlenQAclnnSpec",
+    "stem_oam_prep_varlen_q": "StemOamPrepVarlenQKernelSpec",
+}
 
 
 # ============================================================
@@ -383,6 +397,115 @@ def stem_oam_prep_varlen_q_golden(*input_arrays, **kwargs):
     return SELECTED_GOLDEN(context)
 
 
+def _logical_view_to_fp32_numpy(value):
+    """Strided torch/numpy view -> logical float32 ndarray (fp8/bf16/fp16/fp32 values are exact in fp32)."""
+    if hasattr(value, "detach"):
+        import torch
+
+        return value.detach().to(torch.float32).cpu().numpy()
+    return np.asarray(value).astype(np.float32)
+
+
+class StemOamPrepVarlenQThirdParty:
+    """Third-party reference run on the XPU side for cross_check.
+
+    Runs golden_torch_vectorized, the sequential sum composed from PyTorch basic ops, while
+    the golden is the numpy backward reduce (golden_binary_reduce), so the two differ in
+    formulation and code. Bound by API parameter names or positionally, with either the aclnn
+    signature (q, qSeqLens, cuSeqLensQ, qScale, stemBlockSize, stemStride) or the kernel op-def
+    signature (q, qSeqLens, cuSeqLensQ, qScale), the attributes then arriving through kwargs.
+    Returns BF16 like the operator output.
+    """
+
+    def __init__(self, *args, **kwargs):
+        """TTK binds the API inputs here; nothing needs to be kept between the two calls."""
+
+    def __call__(
+        self,
+        q,
+        qSeqLens,
+        cuSeqLensQ,
+        qScale,
+        stemBlockSize=None,
+        stemStride=None,
+        **kwargs,
+    ):
+        import torch
+
+        qflat = golden_torch_vectorized(
+            _reference_context(
+                q,
+                qSeqLens,
+                cuSeqLensQ,
+                qScale,
+                {"stemBlockSize": stemBlockSize, "stemStride": stemStride},
+            )
+        )
+        return [torch.from_numpy(qflat.view(np.uint16)).view(torch.bfloat16)]
+
+
+def _reference_context(q, q_seq_lens, cu_seq_lens, q_scale, attrs):
+    """Context consumed by the golden variants, built from API arguments (torch or numpy)."""
+    return SimpleNamespace(
+        input_arrays=[
+            _logical_view_to_fp32_numpy(q),
+            np.asarray(q_seq_lens, dtype=np.int64).ravel(),
+            np.asarray(cu_seq_lens, dtype=np.int64).ravel(),
+            None if q_scale is None else _logical_view_to_fp32_numpy(q_scale),
+        ],
+        other_runtime_params={},
+        other_compilation_params={
+            "stemBlockSize": int(attrs.get("stemBlockSize") or 128),
+            "stemStride": int(attrs.get("stemStride") or 16),
+        },
+    )
+
+
+class StemOamPrepVarlenQAclnnSpec:
+    """TTK aclnn class-form golden: called positionally in C-signature order with the logical views.
+
+    (q, qSeqLens, cuSeqLensQ, qScale, stemBlockSize, stemStride[, qFlat]) plus meta kwargs; the
+    tensors already carry the declared strides/offset, i.e. the LOGICAL view.
+    """
+
+    third_party = {"torch": StemOamPrepVarlenQThirdParty}
+    tolerance = {"bfloat16": {"standard": "cross_check", "level": "L1"}}
+
+    @staticmethod
+    def golden(*args, **kwargs):
+        q, q_seq_lens, cu_seq_lens, q_scale, stem_block_size, stem_stride = args[:6]
+        context = SimpleNamespace(
+            input_arrays=[
+                _logical_view_to_fp32_numpy(q),
+                np.asarray(q_seq_lens, dtype=np.int64).ravel(),
+                np.asarray(cu_seq_lens, dtype=np.int64).ravel(),
+                _logical_view_to_fp32_numpy(q_scale),
+            ],
+            other_runtime_params={},
+            other_compilation_params={
+                "stemBlockSize": int(stem_block_size),
+                "stemStride": int(stem_stride),
+            },
+        )
+        return SELECTED_GOLDEN(context)
+
+
+class StemOamPrepVarlenQKernelSpec:
+    """TTK class-form spec for the kernel/geir route (stem_oam_prep_varlen_q).
+
+    golden receives the op-def inputs in prototype order (q, qSeqLens, cuSeqLensQ, qScale); the
+    attributes stemBlockSize/stemStride arrive through kwargs and default to 128/16.
+    """
+
+    third_party = {"torch": StemOamPrepVarlenQThirdParty}
+    tolerance = {"bfloat16": {"standard": "cross_check", "level": "L1"}}
+
+    def golden(q, qSeqLens, cuSeqLensQ, qScale, **kwargs):
+        return SELECTED_GOLDEN(
+            _reference_context(q, qSeqLens, cuSeqLensQ, qScale, kwargs)
+        )
+
+
 def StemOamPrepVarlenQ_input(*input_arrays, **kwargs):
     """Custom input generator: rebuild the varlen index inputs.
 
@@ -391,13 +514,16 @@ def StemOamPrepVarlenQ_input(*input_arrays, **kwargs):
     Platform-pregenerated int64 data cannot satisfy the varlen prefix-sum
     contract, so both index inputs are rebuilt here:
       - qSeqLens: authoritative values come from the CSV attributes relayed
-        via kwargs['qSeqLens']; otherwise parsed from the testcase name
-        suffix `_lens<val(_val)*>` (e.g. _lens0_128 -> [0, 128]), same
-        precedence as causal_conv1d's CausalConv1d_input; without either
-        source the tokens are split evenly across batches (remainder to the
-        last batch, sum strictly == total_tokens). Every source must pass
-        the shape validation (len == batch, sum == total_tokens, each >= 0),
-        otherwise the next source is tried.
+        via kwargs['qSeqLens']; otherwise the values the platform already
+        wrote into the qSeqLens input are kept (TTK applies the CSV
+        attributes before calling this hook); otherwise parsed from the
+        testcase name suffix `_lens<val(_val)*>` (e.g. _lens0_128 -> [0, 128]),
+        same precedence as causal_conv1d's CausalConv1d_input; without any
+        of these sources the tokens are split evenly across batches
+        (remainder to the last batch, sum strictly == total_tokens). Every
+        source must pass the shape validation (len == batch, sum ==
+        total_tokens, each >= 0), otherwise the next source is tried, so a
+        valid design value is never silently replaced by the even split.
       - cuSeqLensQ: always rebuilt as [0, cumsum(qSeqLens)]; platform values
         are never trusted.
       - q(0) and qScale(3) carry no semantic constraint and stay untouched.
@@ -427,12 +553,20 @@ def StemOamPrepVarlenQ_input(*input_arrays, **kwargs):
     design = kwargs.get("qSeqLens")
     if design is not None:
         seq_lens = _validated([int(v) for v in design])
-    # b) design values encoded in the testcase name (_lens256_300_128)
+    # b) design values the platform already wrote into qSeqLens (TTK applies
+    #    the CSV attributes before the hook); random pregenerated values fail
+    #    the validation and fall through to the next source.
+    if seq_lens is None:
+        pre = qsl.detach().cpu().numpy() if hasattr(qsl, "detach") else np.asarray(qsl)
+        pre = pre.ravel()
+        if pre.shape[0] == batch:
+            seq_lens = _validated([int(v) for v in pre])
+    # c) design values encoded in the testcase name (_lens256_300_128)
     if seq_lens is None:
         match = re.search(r"_lens(\d+(?:_\d+)*)", kwargs.get("testcase_name", ""))
         if match:
             seq_lens = _validated([int(v) for v in match.group(1).split("_")])
-    # c) even-split fallback (remainder to the last batch)
+    # d) even-split fallback (remainder to the last batch)
     if seq_lens is None:
         base, remainder = divmod(total_tokens, batch)
         seq_lens = [base] * batch
@@ -528,6 +662,23 @@ if __name__ == "__main__":
                 f"seq-vs-torch logic_err={err_torch:.3e}"
             )
             failed = failed or err_torch > TOL
+            if four_tensor:
+                # The cross_check third party runs the torch-vectorized reference: it
+                # must reproduce golden_torch_vectorized bit-exactly.
+                import torch
+
+                q_in, qsl_in, cu_in, qs_in = ctx.input_arrays
+                out_tp = StemOamPrepVarlenQThirdParty()(q_in, qsl_in, cu_in, qs_in)[0]
+                ok_tp = bool(
+                    np.array_equal(
+                        out_tp.view(torch.uint16).numpy(),
+                        golden_torch_vectorized(ctx).view(np.uint16),
+                    )
+                )
+                print(
+                    f"[{label}] {name}: third-party identical-to-torch-vectorized={ok_tp}"
+                )
+                failed = failed or not ok_tp
 
     # ---- DYN_GOLD platform flow simulation ----
     # CSV cases: (testcase_name, q_shape, qsl_shape, cu_shape, qs_shape,
@@ -757,6 +908,24 @@ if __name__ == "__main__":
         f"[SCN-C even-split] {name}: split={even} maxQb={out_c.shape[2]} "
         f"out{out_c.shape}, prefix-sum OK, golden identical"
     )
+
+    # ---- Regression: design values the platform wrote into the index
+    # inputs are kept when neither kwargs nor the testcase name carries them.
+    name, q_shape, qsl_shape, cu_shape, qs_shape, out_shape, attrs = csv_cases[3]
+    q_pre, qsl_pre, cu_pre, qs_pre = _pregenerate(
+        rng, q_shape, qsl_shape, cu_shape, qs_shape, q_shape[0]
+    )
+    design_ql = np.array(attrs["qSeqLens"], dtype=np.int64)
+    design_cu = np.array(attrs["cuSeqLensQ"], dtype=np.int64)
+    kept = StemOamPrepVarlenQ_input(q_pre, design_ql, design_cu, qs_pre)
+    ok_kept = (
+        kept[1].tolist() == attrs["qSeqLens"]
+        and kept[2].tolist() == attrs["cuSeqLensQ"]
+    )
+    print(
+        f"[input-hook] platform-written design kept={ok_kept} lens={kept[1].tolist()}"
+    )
+    failed = failed or not ok_kept
 
     if failed:
         print(f"SELF-CHECK FAILED (logic_err > {TOL})")

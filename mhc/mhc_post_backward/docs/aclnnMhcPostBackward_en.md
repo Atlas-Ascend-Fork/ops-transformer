@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id11 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id11 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -25,7 +28,7 @@
 
 ## Function
 
-- Description: mhc_post performs Post Mapping on the previous layer output $h_{t}^{out}$ in the MHC (Manifold-Constrained Hyper-Connection) architecture through a series of computations, performs ResMapping on the previous layer input $x_l$, and then performs residual connection on the two to obtain the next layer input $x_{l+1}$. This operator implements the backward function of the preceding process.
+- Description: mhc_post performs Post Mapping on the previous layer output $h_{l}^{out}$ in the MHC (Manifold-Constrained Hyper-Connection) architecture through a series of computations, performs ResMapping on the previous layer input $x_l$, and then performs residual connection on the two to obtain the next layer input $x_{l+1}$. This operator implements the backward function of the preceding process.
 
 - Formula:
 
@@ -51,7 +54,11 @@
   grad\_h\_post=({grad\_output} * (h_{l}^{out}.unsqueeze(-2))).sum(dim=-1)
   $$
 
-  > NOTE: hRes as an optional parameter (can be set to nullptr) is supported only on <term>Ascend 950PR&950DT products</term>.
+  Here, $grad\_output$ corresponds to the input gradOutput, $x_{l}$ to x, $H_{l}^{res}$ to hRes, $h_{l}^{out}$ to hOut and $H_{l}^{post}$ to hPost; $grad\_x$, $grad\_h\_res$, $grad\_h\_out$ and $grad\_h\_post$ correspond to the outputs gradX, gradHRes, gradHOut and gradHPost respectively.
+
+  > <!-- npu="950,960" id12 -->
+  > NOTE: hRes as an optional parameter (can be set to nullptr) is supported only on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>.
+  > <!-- end id12 -->
 
 ## Function Prototype
 
@@ -126,7 +133,7 @@ aclnnStatus aclnnMhcPostBackward(
       <td>Input</td>
       <td>Data to be computed, indicating the input data of the MHC layer in the network.</td>
       <td>        <ul>
-          <li>Empty tensor not supported.</li>
+          <li>Empty tensor not supported</li>
         </ul>
       </td>
       <td>Data type consistent with gradOutput</td>
@@ -139,8 +146,8 @@ aclnnStatus aclnnMhcPostBackward(
       <td>Input</td>
       <td>hRes transformation matrix of MHC.</td>
       <td>        <ul>
-          <li>Optional parameter. Set to nullptr if not passed.</li>
-          <li>Empty tensor not supported.</li>
+          <li>Optional parameter (set to nullptr if not passed)</li>
+          <li>Empty tensor not supported</li>
         </ul>
       </td>
       <td>FLOAT32</td>
@@ -178,7 +185,10 @@ aclnnStatus aclnnMhcPostBackward(
       <td>gradX</td>
       <td>Output</td>
       <td>Gradient of the MHC layer input data x in the network.</td>
-      <td>-</td>
+      <td>        <ul>
+          <li>Empty tensor not supported</li>
+        </ul>
+      </td>
       <td>Data type is consistent with gradOutput.</td>
       <td>ND</td>
       <td>[B,S,N,D] or [T,N,D]</td>
@@ -188,7 +198,10 @@ aclnnStatus aclnnMhcPostBackward(
       <td>gradHRes</td>
       <td>Output</td>
       <td>Gradient of the MHC layer input data hRes in the network.</td>
-      <td>-</td>
+      <td>        <ul>
+          <li>Empty tensor not supported</li>
+        </ul>
+      </td>
       <td>Data type consistent with hRes. Must be FLOAT32 if hRes is nullptr.</td>
       <td>ND</td>
       <td>[B,S,N,N], [T,N,N]</td>
@@ -198,7 +211,10 @@ aclnnStatus aclnnMhcPostBackward(
       <td>gradHOut</td>
       <td>Output</td>
       <td>Gradient of hOut, the layer input data of the MHC layer in the network.</td>
-      <td>-</td>
+      <td>        <ul>
+          <li>Empty tensor not supported</li>
+        </ul>
+      </td>
       <td>Data type consistent with hOut</td>
       <td>ND</td>
       <td>[B,S,D], [T,D]</td>
@@ -208,7 +224,10 @@ aclnnStatus aclnnMhcPostBackward(
       <td>gradHPost</td>
       <td>Output</td>
       <td>Gradient of the MHC layer input data hPost in the network.</td>
-      <td>-</td>
+      <td>        <ul>
+          <li>Empty tensor not supported</li>
+        </ul>
+      </td>
       <td>Data type consistent with hPost</td>
       <td>ND</td>
       <td>[B,S,N], [T,N]</td>
@@ -256,7 +275,7 @@ aclnnStatus aclnnMhcPostBackward(
         <tr>
           <td>ACLNN_ERR_PARAM_NULLPTR</td>
           <td>161001</td>
-          <td>gradOutput, x, hOut, hPost, gradX, gradHRes, gradHOut, or gradHPost is a null pointer; hRes is a null pointer on Atlas A2 series or Atlas A3 series products.</td>
+          <td>gradOutput, x, hOut, hPost, gradX, gradHRes, gradHOut, or gradHPost is a null pointer.</td>
         </tr>
         <tr>
           <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
@@ -264,7 +283,7 @@ aclnnStatus aclnnMhcPostBackward(
           <td>The data type of gradOutput, x, hRes, hOut, or hPost is not supported.</td>
         </tr>
           <tr>
-          <td>The shape dimension or value of gradOutput, x, hRes, hOut, or hPost is not supported.</td>
+          <td>The shape dimension or value of gradOutput, x, hRes, hOut, or hPost is not supported (including the case where any input is an empty tensor).</td>
         </tr>
         <tr>
           <td>The data type or shape of gradOutput, x, hRes, hOut, or hPost does not match.</td>
@@ -319,17 +338,18 @@ aclnnStatus aclnnMhcPostBackward(
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: In the parameter description, the value of dimension N currently only supports 4. The value of dimension D must be aligned to 128, and the value range is [1,100000].
 <!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>: In the parameter description, the value of dimension N currently only supports 4, 6, and 8.
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: In the parameter description, the value of dimension N currently only supports 4, 6, and 8.
 
 <!-- end id8 -->
 
 <!-- npu="A3,910b" id9 -->
 - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: hRes is a required parameter and must not be set to nullptr. If a null pointer is passed, error code 161001 is returned.
 <!-- end id9 -->
-<!-- npu="950" id10 -->
-- <term>Ascend 950PR&950DT products</term>: hRes can be set to nullptr. In this case, gradX equals gradOutput, and gradHRes must be FLOAT32.
+<!-- npu="950,960" id10 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: hRes can be set to nullptr. In this case, gradX equals gradOutput, and gradHRes must be FLOAT32.
 <!-- end id10 -->
+- Deterministic computing: aclnnMhcPostBackward uses a deterministic implementation by default.
 
 ## Example
 
@@ -348,14 +368,15 @@ using namespace std;
 
 namespace {
 
-#define CHECK_RET(cond) ((cond) ? true :(false))
+#define CHECK_RET(cond) ((cond) ? true : (false))
 
-#define LOG_PRINT(message, ...)                                                                                        \
-    do {                                                                                                               \
-        printf(message, ##__VA_ARGS__);                                                                                \
+#define LOG_PRINT(message, ...) \
+    do { \
+        printf(message, ##__VA_ARGS__); \
     } while (0)
 
-int64_t GetShapeSize(const std::vector<int64_t> &shape) {
+int64_t GetShapeSize(const std::vector<int64_t>& shape)
+{
     int64_t shapeSize = 1;
     for (auto i : shape) {
         shapeSize *= i;
@@ -363,7 +384,8 @@ int64_t GetShapeSize(const std::vector<int64_t> &shape) {
     return shapeSize;
 }
 
-int Init(int32_t deviceId, aclrtStream *stream) {
+int Init(int32_t deviceId, aclrtStream* stream)
+{
     // Fixed writing method, AscendCL initialization.
     auto ret = aclInit(nullptr);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
@@ -383,10 +405,10 @@ int Init(int32_t deviceId, aclrtStream *stream) {
     return 0;
 }
 
-
 template <typename T>
-int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
-                    aclDataType dataType, aclTensor **tensor) {
+int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
+                    aclDataType dataType, aclTensor** tensor)
+{
     auto size = GetShapeSize(shape) * sizeof(T);
     // Call aclrtMalloc to request device side memory.
     auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
@@ -413,9 +435,35 @@ int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &
     return 0;
 }
 
+inline float ConvertToFloat(aclFloat16 value)
+{
+    return aclFloat16ToFloat(value);
+}
+
+template <typename T>
+float ConvertToFloat(T value)
+{
+    return static_cast<float>(value);
+}
+
+template <typename T>
+bool CheckOutput(const char* name, const std::vector<T>& data, float expected)
+{
+    for (size_t i = 0; i < data.size(); ++i) {
+        float value = ConvertToFloat(data[i]);
+        if (value != expected) {
+            LOG_PRINT("%s[%zu] = %f, expected %f. ERROR: %d\n", name, i, value, expected, 1);
+            return false;
+        }
+    }
+    LOG_PRINT("%s check pass, all %zu elements equal %f\n", name, data.size(), expected);
+    return true;
+}
+
 } // namespace
 
-int main() {
+int main()
+{
     // 1. (Fixed writing method)  device/stream initialization. Refer to AscendCL's list of external interfaces.
     // Fill in the deviceId based on your actual device.
     int32_t deviceId = 0;
@@ -430,35 +478,35 @@ int main() {
 
     // 2. To construct input and output, it is necessary to customize the construction according to the API interface.
     // Example: BSND format (B, S, n, D)
-    std::vector<int64_t> gradOutputShape = {1, 1024, 4, 5120};
-    std::vector<int64_t> xShape = {1, 1024, 4, 5120};
-    std::vector<int64_t> hResShape = {1, 1024, 4, 4};
-    std::vector<int64_t> hOutShape = {1, 1024, 5120};
-    std::vector<int64_t> hPostShape = {1, 1024, 4};
-    std::vector<int64_t> gradXShape = {1, 1024, 4, 5120};
-    std::vector<int64_t> gradHResShape = {1, 1024, 4, 4};
-    std::vector<int64_t> gradHOutShape = {1, 1024, 5120};
-    std::vector<int64_t> gradHPostShape = {1, 1024, 4};
+    std::vector<int64_t> gradOutputShape = {1, 1024, 4, 5120}; // BSND
+    std::vector<int64_t> xShape = {1, 1024, 4, 5120};     // BSND
+    std::vector<int64_t> hResShape = {1, 1024, 4, 4};     // BSND
+    std::vector<int64_t> hOutShape = {1, 1024, 5120};     // BSD
+    std::vector<int64_t> hPostShape = {1, 1024, 4};       // BSn
+    std::vector<int64_t> gradXShape = {1, 1024, 4, 5120}; // BSND
+    std::vector<int64_t> gradHresShape = {1, 1024, 4, 4}; // BSND
+    std::vector<int64_t> gradHoutShape = {1, 1024, 5120}; // BSD
+    std::vector<int64_t> gradHpostShape = {1, 1024, 4};   // BSn
 
-    void *gradOutputDeviceAddr = nullptr;
-    void *xDeviceAddr = nullptr;
-    void *hResDeviceAddr = nullptr;
-    void *hOutDeviceAddr = nullptr;
-    void *hPostDeviceAddr = nullptr;
-    void *gradXDeviceAddr = nullptr;
-    void *gradHResDeviceAddr = nullptr;
-    void *gradHOutDeviceAddr = nullptr;
-    void *gradHPostDeviceAddr = nullptr;
+    void* gradOutputDeviceAddr = nullptr;
+    void* xDeviceAddr = nullptr;
+    void* hResDeviceAddr = nullptr;
+    void* hOutDeviceAddr = nullptr;
+    void* hPostDeviceAddr = nullptr;
+    void* gradXDeviceAddr = nullptr;
+    void* gradHresDeviceAddr = nullptr;
+    void* gradHoutDeviceAddr = nullptr;
+    void* gradHpostDeviceAddr = nullptr;
 
-    aclTensor *gradOutputTensor = nullptr;
-    aclTensor *xTensor = nullptr;
-    aclTensor *hResTensor = nullptr;
-    aclTensor *hOutTensor = nullptr;
-    aclTensor *hPostTensor = nullptr;
-    aclTensor *gradXTensor = nullptr;
-    aclTensor *gradHResTensor = nullptr;
-    aclTensor *gradHOutTensor = nullptr;
-    aclTensor *gradHPostTensor = nullptr;
+    aclTensor* gradOutputTensor = nullptr;
+    aclTensor* xTensor = nullptr;
+    aclTensor* hResTensor = nullptr;
+    aclTensor* hOutTensor = nullptr;
+    aclTensor* hPostTensor = nullptr;
+    aclTensor* gradXTensor = nullptr;
+    aclTensor* gradHresTensor = nullptr;
+    aclTensor* gradHoutTensor = nullptr;
+    aclTensor* gradHpostTensor = nullptr;
 
     int64_t gradOutputShapeSize = GetShapeSize(gradOutputShape);
     int64_t xShapeSize = GetShapeSize(xShape);
@@ -466,18 +514,18 @@ int main() {
     int64_t hOutShapeSize = GetShapeSize(hOutShape);
     int64_t hPostShapeSize = GetShapeSize(hPostShape);
     int64_t gradXShapeSize = GetShapeSize(gradXShape);
-    int64_t gradHResShapeSize = GetShapeSize(gradHResShape);
-    int64_t gradHOutShapeSize = GetShapeSize(gradHOutShape);
-    int64_t gradHPostShapeSize = GetShapeSize(gradHPostShape);
+    int64_t gradHresShapeSize = GetShapeSize(gradHresShape);
+    int64_t gradHoutShapeSize = GetShapeSize(gradHoutShape);
+    int64_t gradHpostShapeSize = GetShapeSize(gradHpostShape);
     std::vector<aclFloat16> gradOutputHostData(gradOutputShapeSize, aclFloatToFloat16(1.0f));
     std::vector<aclFloat16> xHostData(xShapeSize, aclFloatToFloat16(1.0f));
     std::vector<float> hResHostData(hResShapeSize, 1.0f);
     std::vector<aclFloat16> hOutHostData(hOutShapeSize, aclFloatToFloat16(1.0f));
     std::vector<float> hPostHostData(hPostShapeSize, 1.0f);
     std::vector<aclFloat16> gradXHostData(gradXShapeSize, aclFloatToFloat16(1.0f));
-    std::vector<float> gradHResHostData(gradHResShapeSize, 1.0f);
-    std::vector<aclFloat16> gradHOutHostData(gradHOutShapeSize, aclFloatToFloat16(1.0f));
-    std::vector<float> gradHPostHostData(gradHPostShapeSize, 1.0f);
+    std::vector<float> gradHresHostData(gradHresShapeSize, 1.0f);
+    std::vector<aclFloat16> gradHoutHostData(gradHoutShapeSize, aclFloatToFloat16(1.0f));
+    std::vector<float> gradHpostHostData(gradHpostShapeSize, 1.0f);
 
     ret = CreateAclTensor(gradOutputHostData, gradOutputShape, &gradOutputDeviceAddr, aclDataType::ACL_FLOAT16, &gradOutputTensor);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
@@ -509,35 +557,38 @@ int main() {
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         return ret;
     }
-    // Create gradHRes aclTensor.
-    ret = CreateAclTensor(gradHResHostData, gradHResShape, &gradHResDeviceAddr, aclDataType::ACL_FLOAT, &gradHResTensor);
+    // Create gradHres aclTensor.
+    ret =
+        CreateAclTensor(gradHresHostData, gradHresShape, &gradHresDeviceAddr, aclDataType::ACL_FLOAT, &gradHresTensor);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         return ret;
     }
-    // Create gradHOut aclTensor.
-    ret = CreateAclTensor(gradHOutHostData, gradHOutShape, &gradHOutDeviceAddr, aclDataType::ACL_FLOAT16, &gradHOutTensor);
+    // Create gradHout aclTensor.
+    ret = CreateAclTensor(gradHoutHostData, gradHoutShape, &gradHoutDeviceAddr, aclDataType::ACL_FLOAT16,
+                          &gradHoutTensor);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         return ret;
     }
-    // Create gradHPost aclTensor.
-    ret = CreateAclTensor(gradHPostHostData, gradHPostShape, &gradHPostDeviceAddr, aclDataType::ACL_FLOAT, &gradHPostTensor);
+    // Create gradHpost aclTensor.
+    ret = CreateAclTensor(gradHpostHostData, gradHpostShape, &gradHpostDeviceAddr, aclDataType::ACL_FLOAT,
+                          &gradHpostTensor);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         return ret;
     }
 
     // 3. Call CANN operator library API.
     uint64_t workspaceSize = 0;
-    aclOpExecutor *executor;
+    aclOpExecutor* executor;
     // Call the first interface.
-    ret = aclnnMhcPostBackwardGetWorkspaceSize(
-        gradOutputTensor, xTensor, hResTensor, hOutTensor, hPostTensor, gradXTensor, gradHResTensor, gradHOutTensor,
-        gradHPostTensor, &workspaceSize, &executor);
+    ret = aclnnMhcPostBackwardGetWorkspaceSize(gradOutputTensor, xTensor, hResTensor, hOutTensor, hPostTensor, gradXTensor,
+                                               gradHresTensor, gradHoutTensor, gradHpostTensor, &workspaceSize,
+                                               &executor);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("aclnnMhcPostBackwardGetWorkspaceSize failed. ERROR: %d\n", ret);
         return ret;
     }
-    // Allocate device memory based on the workspaceSize calculated from the first interface paragraph.
-    void *workspaceAddr = nullptr;
+    // Apply for device memory based on the workspaceSize calculated from the first interface paragraph.
+    void* workspaceAddr = nullptr;
     if (workspaceSize > 0U) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
         if (!CHECK_RET(ret == ACL_SUCCESS)) {
@@ -558,7 +609,6 @@ int main() {
         LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret);
         return ret;
     }
-    //gradX, gradHRes, gradHOut, gradHPost
     // 5. Retrieve the output value, copy the gradX from the device side memory to the host side.
     auto gradXsize = GetShapeSize(gradXShape);
     std::vector<aclFloat16> gradXData(gradXsize, aclFloatToFloat16(0.0f));
@@ -568,56 +618,66 @@ int main() {
         LOG_PRINT("copy gradX from device to host failed. ERROR: %d\n", ret);
         return ret;
     }
-    auto gradHRessize = GetShapeSize(gradHResShape);
-    std::vector<float> gradHResData(gradHRessize, 0.0f);
-    ret = aclrtMemcpy(gradHResData.data(), gradHResData.size() * sizeof(gradHResData[0]), gradHResDeviceAddr,
-                      gradHRessize * sizeof(gradHResData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+    auto gradHressize = GetShapeSize(gradHresShape);
+    std::vector<float> gradHresData(gradHressize, 0.0f);
+    ret = aclrtMemcpy(gradHresData.data(), gradHresData.size() * sizeof(gradHresData[0]), gradHresDeviceAddr,
+                      gradHressize * sizeof(gradHresData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("copy gradHRes from device to host failed. ERROR: %d\n", ret);
+        LOG_PRINT("copy gradHres from device to host failed. ERROR: %d\n", ret);
         return ret;
     }
-    auto gradHOutsize = GetShapeSize(gradHOutShape);
-    std::vector<aclFloat16> gradHOutData(gradHOutsize, aclFloatToFloat16(0.0f));
-    ret = aclrtMemcpy(gradHOutData.data(), gradHOutData.size() * sizeof(gradHOutData[0]), gradHOutDeviceAddr,
-                      gradHOutsize * sizeof(gradHOutData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+    auto gradHoutsize = GetShapeSize(gradHoutShape);
+    std::vector<aclFloat16> gradHoutData(gradHoutsize, aclFloatToFloat16(0.0f));
+    ret = aclrtMemcpy(gradHoutData.data(), gradHoutData.size() * sizeof(gradHoutData[0]), gradHoutDeviceAddr,
+                      gradHoutsize * sizeof(gradHoutData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("copy gradHOut from device to host failed. ERROR: %d\n", ret);
+        LOG_PRINT("copy gradHout from device to host failed. ERROR: %d\n", ret);
         return ret;
     }
-    auto gradHPostsize = GetShapeSize(gradHPostShape);
-    std::vector<float> gradHPostData(gradHPostsize, 0.0f);
-    ret = aclrtMemcpy(gradHPostData.data(), gradHPostData.size() * sizeof(gradHPostData[0]), gradHPostDeviceAddr,
-                      gradHPostsize * sizeof(gradHPostData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+    auto gradHpostsize = GetShapeSize(gradHpostShape);
+    std::vector<float> gradHpostData(gradHpostsize, 0.0f);
+    ret = aclrtMemcpy(gradHpostData.data(), gradHpostData.size() * sizeof(gradHpostData[0]), gradHpostDeviceAddr,
+                      gradHpostsize * sizeof(gradHpostData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("copy gradHPost from device to host failed. ERROR: %d\n", ret);
+        LOG_PRINT("copy gradHpost from device to host failed. ERROR: %d\n", ret);
         return ret;
     }
 
-    // 6. Release resources.
+    // 6. Check the outputs. All inputs are filled with 1.0, so every element of the four outputs has an
+    // exact expected value: gradX = sum_N(hRes * gradOutput) = N, gradHRes = sum_D(x * gradOutput) = D,
+    // gradHOut = sum_N(gradOutput * hPost) = N, gradHPost = sum_D(gradOutput * hOut) = D.
+    const float expectN = static_cast<float>(gradOutputShape[2]);
+    const float expectD = static_cast<float>(gradOutputShape[3]);
+    bool resultValid = CheckOutput("gradX", gradXData, expectN);
+    resultValid = CheckOutput("gradHRes", gradHresData, expectD) && resultValid;
+    resultValid = CheckOutput("gradHOut", gradHoutData, expectN) && resultValid;
+    resultValid = CheckOutput("gradHPost", gradHpostData, expectD) && resultValid;
+
+    // 7. Release resources.
     aclDestroyTensor(gradOutputTensor);
     aclDestroyTensor(xTensor);
     aclDestroyTensor(hResTensor);
     aclDestroyTensor(hOutTensor);
     aclDestroyTensor(hPostTensor);
     aclDestroyTensor(gradXTensor);
-    aclDestroyTensor(gradHResTensor);
-    aclDestroyTensor(gradHOutTensor);
-    aclDestroyTensor(gradHPostTensor);
+    aclDestroyTensor(gradHresTensor);
+    aclDestroyTensor(gradHoutTensor);
+    aclDestroyTensor(gradHpostTensor);
     aclrtFree(gradOutputDeviceAddr);
     aclrtFree(xDeviceAddr);
     aclrtFree(hResDeviceAddr);
     aclrtFree(hOutDeviceAddr);
     aclrtFree(hPostDeviceAddr);
     aclrtFree(gradXDeviceAddr);
-    aclrtFree(gradHResDeviceAddr);
-    aclrtFree(gradHOutDeviceAddr);
-    aclrtFree(gradHPostDeviceAddr);
+    aclrtFree(gradHresDeviceAddr);
+    aclrtFree(gradHoutDeviceAddr);
+    aclrtFree(gradHpostDeviceAddr);
     if (workspaceSize > 0U) {
         aclrtFree(workspaceAddr);
     }
     aclrtDestroyStream(stream);
     aclrtResetDevice(deviceId);
     aclFinalize();
-    return 0;
+    return resultValid ? 0 : 1;
 }
 ```

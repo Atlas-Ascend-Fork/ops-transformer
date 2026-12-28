@@ -24,25 +24,59 @@ English | [简体中文](./README.md)
     - Cast the output to the BFLOAT16 format
 - **Computation formula**:
 
+    Symbols: B = stemBlockSize, the number of tokens in each stem block (currently only 128 is supported); S = stemStride, the number of stride groups in each row (currently only 16 is supported); R = 128 / 16 = 8, the number of rows in each stem block; num_Qb[b] = ⌈qSeqLens[b] / B⌉, the number of stem blocks of batch b; r ∈ [0, R-1] is the row index within a block, and g ∈ [0, S-1] is the stride group index within a block.
+
     Stage 1 Scale Fusion
 
-    $$q\_scale[b,h,pos] = qScale[cu\_seqlens\_q[b]+pos,\ h]$$ (pos is the token index within the batch sequence)
+    $$
+    scale[b,h,pos] = qScale[cuSeqLensQ[b]+pos,\ h]
+    $$
+
+    Here, scale is the scale factor of each token position, and pos is the token index within the batch sequence.
 
     Stage 2 Varlen Positioning
 
-    $$Q\_dense[b] = Cast(q[cu\_seqlens\_q[b]:cu\_seqlens\_q[b]+q\_len[b], :, :], \text{FP32})$$
+    $$
+    Q\_seg[b] = q[cuSeqLensQ[b]:cuSeqLensQ[b]+qSeqLens[b],\ :,\ :]
+    $$
+
+    $$
+    q\_padded[b] = num\_Qb[b] \times B
+    $$
+
+    $$
+    Q\_dense[b] = zeros(q\_padded[b],\ H\_q,\ D,\ \text{FP32});\quad Q\_dense[b][:qSeqLens[b]] = Cast(Q\_seg[b],\ \text{FP32})
+    $$
+
+    Positions beyond qSeqLens[b] are zero-filled.
 
     Stage 3 Weighted Group Sum(natural order, NO flip)
 
-    $$Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_blocks[b,h,qb,r,g,:] \times qScale[cu\_seqlens\_q[b]+position(qb,r,g),\ h]$$ (where position(qb,r,g) = qb×stemBlockSize + r×stemStride + g; positions beyond qSeqLens[b] are zero-filled by the kernel and contribute zero)
+    $$
+    Q\_blocks[b,h] = reshape(Q\_dense[b][:num\_Qb[b] \times B,\ h,\ :],\ [num\_Qb[b],\ R,\ S,\ D])
+    $$
+
+    $$
+    Q\_weighted[b,h,qb,r,g,:] = Q\_blocks[b,h,qb,r,g,:] \times scale[b,\ h,\ qb \times B + r \times S + g]
+    $$
+
+    $$
+    Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_weighted[b,h,qb,r,g,:]
+    $$
 
     Stage 4 Flatten
 
-    $$qflat[b, h, qb, g \times D : (g+1) \times D] = Q\_group\_sum[b, h, qb, g, :]$$
+    $$
+    qFlat[b,h,qb,:] = reshape(Q\_group\_sum[b,h,qb,:,:],\ [kflat\_dim = S \times D])
+    $$
+
+    Expanded form: $qFlat[b,h,qb,\ g \times D : (g+1) \times D] = Q\_group\_sum[b,h,qb,g,:]$, where g ∈ [0, S-1] (natural order).
 
     Stage 5 Cast output
 
-    $$qflat\_out = qflat.to(\text{BF16})$$
+    $$
+    qFlat\_out = qFlat.to(\text{BF16})
+    $$
 
 - **Key feature**: The stride dimension on the Q side is in natural order (g ∈ [0, S-1]) and is not flipped (different from the K-side processing).
 
@@ -72,13 +106,6 @@ English | [简体中文](./README.md)
     <td>ND</td>
   </tr>
   <tr>
-    <td>qScale</td>
-    <td>Input</td>
-    <td>aclTensor on the device. Per-token scale factor of Q. It is mandatory when q is FLOAT8_E4M3FN, and the shape must be strictly equal to [total_tokens, H_q].</td>
-    <td>FLOAT</td>
-    <td>ND</td>
-  </tr>
-  <tr>
     <td>qSeqLens</td>
     <td>Input</td>
     <td>aclIntArray on the host. Q sequence length of each batch. The length equals batch, and each value must be ≥0. The maximum value of batch is 1024. If the length is 0, the input is treated as empty and the API directly returns.</td>
@@ -93,23 +120,30 @@ English | [简体中文](./README.md)
     <td>-</td>
   </tr>
   <tr>
+    <td>qScale</td>
+    <td>Input</td>
+    <td>aclTensor on the device. Per-token scale factor of Q. It is mandatory when q is FLOAT8_E4M3FN, and the shape must be strictly equal to [total_tokens, H_q].</td>
+    <td>FLOAT</td>
+    <td>ND</td>
+  </tr>
+  <tr>
     <td>stemBlockSize</td>
-    <td>Attribute</td>
-    <td>Stem block size, which controls the number of tokens in each stem block and determines the grouping granularity of Q Processing. The default value is 128. Currently, only 128 is supported.</td>
+    <td>Optional Attribute</td>
+    <td>Stem block size, which controls the number of tokens in each stem block and determines the grouping granularity of Q Processing. Currently, only 128 is supported.</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>stemStride</td>
-    <td>Attribute</td>
-    <td>Stem stride size, which controls the number of tokens in each stride group within a stem block and determines the dimension granularity of qFlat. The default value is 16. Currently, only 16 is supported.</td>
+    <td>Optional Attribute</td>
+    <td>Stem stride size, which controls the number of tokens in each stride group within a stem block and determines the dimension granularity of qFlat. Currently, only 16 is supported.</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>qFlat</td>
     <td>Output</td>
-    <td>aclTensor on the device. Flattened Q output for the OAM score computation. The shape is [batch, H_q, max_Qb, kflat_dim], where max_Qb=ceil(max(qSeqLens)/stemBlockSize) and kflat_dim=stemStride×D (default value: 16×128=2048). The data type is fixed to BFLOAT16.</td>
+    <td>aclTensor on the device. Flattened Q output for the OAM score computation. The shape is [batch, H_q, max_Qb, kflat_dim], where max_Qb=ceil(max(qSeqLens)/stemBlockSize) and kflat_dim=stemStride×D (16×128=2048). The data type is fixed to BFLOAT16.</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
@@ -120,12 +154,12 @@ English | [简体中文](./README.md)
 - **Deterministic computation**: aclnnStemOamPrepVarlenQ uses a deterministic implementation by default.
 - **Meanings of and constraints on the shape fields**
     - total_tokens: total_tokens indicates the total number of tokens of all batches
-    - H_q: H_q indicates the number of heads of Q. The value range is 1~128
+    - H_q: H_q indicates the number of heads of Q
     - stemBlockSize: stem block size. Currently, only 128 is supported
     - stemStride: stem stride size. Currently, only 16 is supported
     - D: last dimension of the Q matrix, which must be 128
     - max_Qb: maximum number of Q blocks. max_Qb=ceil(max(qSeqLens)/stemBlockSize)
-    - kflat_dim: output dimension of qFlat. kflat_dim=stemStride×D (default value: 16×128=2048)
+    - kflat_dim: output dimension of qFlat. kflat_dim=stemStride×D (16×128=2048)
 - **Stride dimension constraint**: The stride dimension on the Q side is in natural order (g ∈ [0, S-1]) and is not flipped (different from the K-side processing)
 - **Handling of zero values**: When the value of a batch in qSeqLens is 0, the corresponding qFlat output of the batch is filled with zeros
 - **Weighted path**: qScale is mandatory when q is FLOAT8_E4M3FN, and no group sum path without weights exists.
@@ -137,4 +171,4 @@ English | [简体中文](./README.md)
 | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | aclnn API | [test_aclnn_stem_oam_prep_varlen_q](./examples/test_aclnn_stem_oam_prep_varlen_q.cpp) | The StemOamPrepVarlenQ operator is called through [aclnnStemOamPrepVarlenQ](docs/aclnnStemOamPrepVarlenQ_en.md) |
 | Graph mode | [test_geir_stem_oam_prep_varlen_q](./examples/test_geir_stem_oam_prep_varlen_q.cpp) | The StemOamPrepVarlenQ operator is called through the [operator IR](./op_graph/stem_oam_prep_varlen_q_proto.h) |
-| PyTorch API | - | The stem_oam_prep_varlen_q operator is called through the [stem_oam_prep_varlen_q](docs/torchapi_stem_oam_prep_varlen_q_en.md) API. |
+| PyTorch API | [test_torch_stem_oam_prep_varlen_q](./examples/test_torch_stem_oam_prep_varlen_q.py) | The stem_oam_prep_varlen_q operator is called through the [stem_oam_prep_varlen_q](docs/torchapi_stem_oam_prep_varlen_q_en.md) API. |

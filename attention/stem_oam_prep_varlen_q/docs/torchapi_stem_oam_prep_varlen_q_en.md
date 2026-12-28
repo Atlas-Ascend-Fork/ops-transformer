@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -31,20 +34,59 @@
 
 - **Formula**:
 
+  Symbols: B = stem_block_size, the number of tokens in each stem block (currently only 128 is supported); S = stem_stride, the number of stride groups in each row (currently only 16 is supported); R = 128 / 16 = 8, the number of rows in each stem block; num_Qb[b] = ⌈qSeqLens[b] / B⌉, the number of stem blocks of batch b; r ∈ [0, R-1] is the row index within a block, and g ∈ [0, S-1] is the stride group index within a block.
+
   Stage 1 Scale Fusion:
-  $$q\_scale[b,h,pos] = qScale[cu\_seqlens\_q[b]+pos,\ h]$$ (pos is the token index within the batch sequence)
+
+  $$
+  scale[b,h,pos] = qScale[cuSeqLensQ[b]+pos,\ h]
+  $$
+
+  Here, scale is the scale factor of each token position (interface parameter q_scale), and pos is the token index within the batch sequence.
 
   Stage 2 Varlen Positioning:
-  $$Q\_dense[b] = Cast(q[cu\_seqlens\_q[b]:cu\_seqlens\_q[b]+q\_seq\_lens[b], :, :], \text{FP32})$$
+
+  $$
+  Q\_seg[b] = q[cuSeqLensQ[b]:cuSeqLensQ[b]+qSeqLens[b],\ :,\ :]
+  $$
+
+  $$
+  q\_padded[b] = num\_Qb[b] \times B
+  $$
+
+  $$
+  Q\_dense[b] = zeros(q\_padded[b],\ H\_q,\ D,\ \text{FP32});\quad Q\_dense[b][:qSeqLens[b]] = Cast(Q\_seg[b],\ \text{FP32})
+  $$
+
+  Positions beyond qSeqLens[b] are zero-filled.
 
   Stage 3 Weighted Group Sum (natural order, NO flip):
-  $$Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_blocks[b,h,qb,r,g,:] \times qScale[cu\_seqlens\_q[b]+position(qb,r,g),\ h]$$ (where position(qb,r,g) = qb*stemBlockSize + r*stemStride + g; positions beyond qSeqLens[b] are zero-filled by the kernel and contribute zero)
+
+  $$
+  Q\_blocks[b,h] = reshape(Q\_dense[b][:num\_Qb[b] \times B,\ h,\ :],\ [num\_Qb[b],\ R,\ S,\ D])
+  $$
+
+  $$
+  Q\_weighted[b,h,qb,r,g,:] = Q\_blocks[b,h,qb,r,g,:] \times scale[b,\ h,\ qb \times B + r \times S + g]
+  $$
+
+  $$
+  Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_weighted[b,h,qb,r,g,:]
+  $$
 
   Stage 4 Flatten:
-  $$qflat[b, h, qb, g \times D : (g+1) \times D] = Q\_group\_sum[b, h, qb, g, :]$$
+
+  $$
+  qFlat[b,h,qb,:] = reshape(Q\_group\_sum[b,h,qb,:,:],\ [kflat\_dim = S \times D])
+  $$
+
+  Expanded form: $qFlat[b,h,qb,\ g \times D : (g+1) \times D] = Q\_group\_sum[b,h,qb,g,:]$, where g ∈ [0, S-1] (natural order).
 
   Stage 5 Cast output:
-  $$qflat\_out = qflat.to(\text{BF16})$$
+
+  $$
+  qFlat\_out = qFlat.to(\text{BF16})
+  $$
 
 - **Key features**: The stride dimensions on the Q side are in natural order (no flip), unlike the flip processing on the K side.
 
@@ -87,7 +129,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>q_seq_lens</td>
         <td>List[int]</td>
         <td>Required</td>
-        <td>Indicates the Q sequence length of each batch. Corresponds to q_seq_lens in the formula. The length must be equal to batch. Batch value range: [0, 1024]. Each value ≥ 0. If the length is 0, an empty output is returned directly.</td>
+        <td>Indicates the Q sequence length of each batch. Corresponds to qSeqLens in the formula. The length must be equal to batch. Batch value range: [0, 1024]. Each value ≥ 0. If the length is 0, an empty output is returned directly.</td>
         <td>int64</td>
         <td>(batch,)</td>
     </tr>
@@ -95,7 +137,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>cu_seq_lens_q</td>
         <td>List[int]</td>
         <td>Required</td>
-        <td>Indicates the cumulative sequence length offsets of Q, used for varlen indexing. It corresponds to cu_seqlens_q in the corresponding formula. The length is batch+1. cu_seq_lens_q[0] must be 0, cu_seq_lens_q[batch] must be equal to total_tokens, and the prefix-sum relation cu_seq_lens_q[b+1] - cu_seq_lens_q[b] equals q_seq_lens[b] (equal adjacent values are allowed for zero-length sequences).</td>
+        <td>Indicates the cumulative sequence length offsets of Q, used for varlen indexing. It corresponds to cuSeqLensQ in the corresponding formula. The length is batch+1. cu_seq_lens_q[0] must be 0, cu_seq_lens_q[batch] must be equal to total_tokens, and the prefix-sum relation cu_seq_lens_q[b+1] - cu_seq_lens_q[b] equals q_seq_lens[b] (equal adjacent values are allowed for zero-length sequences).</td>
         <td>int64</td>
         <td>(batch+1,)</td>
     </tr>
@@ -103,7 +145,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>q_scale</td>
         <td>Tensor</td>
         <td>Required</td>
-        <td>Indicates the per-token scale factor of Q, corresponding to qscale in the formula. Required when q is of the float8_e4m3fn type, and the data type must be float32. The default value None in the function prototype is only a signature convention; since q supports only float8_e4m3fn, this argument must be passed explicitly.</td>
+        <td>Indicates the per-token scale factor of Q, corresponding to qScale in the formula. Required when q is of the float8_e4m3fn type, and the data type must be float32. The default value None in the function prototype is only a signature convention; since q supports only float8_e4m3fn, this argument must be passed explicitly.</td>
         <td>float32</td>
         <td>(total_tokens, H_q)</td>
     </tr>
@@ -126,7 +168,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
     </tbody>
 </table>
 
-## Outputs
+## Return Values
 
 <table style="undefined;table-layout: fixed; width:1200px"><colgroup>
 <col style="width: 150px">
@@ -151,7 +193,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>q_flat</td>
         <td>Tensor</td>
         <td>Required</td>
-        <td>Indicates the flattened Q output, used for OAM score computation. It is qflat_out in the corresponding formula, where max_Qb=ceil(max(q_seq_lens)/stem_block_size) and kflat_dim=stem_stride×D=2048.</td>
+        <td>Indicates the flattened Q output, used for OAM score computation. It is qFlat_out in the corresponding formula, where max_Qb=ceil(max(q_seq_lens)/stem_block_size) and kflat_dim=stem_stride×D=2048.</td>
         <td>bfloat16</td>
         <td>(batch, H_q, max_Qb, kflat_dim)</td>
     </tr>
@@ -160,7 +202,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
 
 ## Constraints
 
-- This API supports both training and inference use cases.
+- This API supports inference use cases.
 - This API can be called in single-operator mode and TorchAir graph mode.
 - The last dimension D of q must be equal to 128.
 - Only 128 is supported for stem_block_size, and only 16 is supported for stem_stride. Derived values: R = stem_block_size / stem_stride = 8, kflat_dim = stem_stride × D = 2048.
@@ -174,7 +216,13 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
 
 Defaults to a deterministic implementation.
 
-## API call
+## Example
+
+A runnable script is delivered at [test_torch_stem_oam_prep_varlen_q.py](../examples/test_torch_stem_oam_prep_varlen_q.py). After installing `cann_ops_transformer`, run it from the operator directory:
+
+```bash
+python examples/test_torch_stem_oam_prep_varlen_q.py
+```
 
 - Call in single-operator mode:
 

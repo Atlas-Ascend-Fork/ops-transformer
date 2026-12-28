@@ -8,6 +8,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 import torch
+from typing import Optional, Tuple
 from torch.library import impl
 from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 
@@ -52,7 +53,28 @@ def _mhc_post_backward_dispatch(grad_output, x, h_res, h_out, h_post):
     return op_module.mhc_post_backward(grad_output, x, h_res, h_out, h_post)
 
 
-def mhc_post_backward(grad_output, x, h_res, h_out, h_post):
+def mhc_post_backward(
+    grad_output: torch.Tensor,
+    x: torch.Tensor,
+    h_res: Optional[torch.Tensor],
+    h_out: torch.Tensor,
+    h_post: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Backward of mhc_post.
+
+    Args:
+        grad_output: Upstream gradient of the mhc_post output, same shape and dtype as ``x``.
+        x: Input token features of the current layer, (B, S, n, D) or (T, n, D), bfloat16/float16.
+        h_res: Residual connection matrix, (B, S, n, n) or (T, n, n), float32. May be None on the
+            products that support it (see the constraints in docs/aclnnMhcPostBackward.md); it is
+            then passed to the operator as an empty placeholder.
+        h_out: Output state of the previous layer, (B, S, D) or (T, D), same dtype as ``x``.
+        h_post: Post-processing weight matrix, (B, S, n) or (T, n), float32.
+
+    Returns:
+        A tuple ``(grad_x, grad_h_res, grad_h_out, grad_h_post)``: ``grad_x`` and ``grad_h_out``
+        have the dtype of ``x``, ``grad_h_res`` and ``grad_h_post`` are float32.
+    """
     if h_res is None:
         h_res = torch.empty(0, dtype=torch.float32, device=grad_output.device)
     return torch.ops.cann_ops_transformer.mhc_post_backward(

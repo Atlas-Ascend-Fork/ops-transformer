@@ -21,18 +21,18 @@
 
 namespace ge {
 /**
- * @brief Backward operator for mhc_post. Computes gradients of grad_output w.r.t.
- * x, h_res, h_out and h_post.
+ * @brief Backward operator for mhc_post. Takes the upstream gradient grad_y of the mhc_post output
+ * and computes the gradients of x, h_res, h_out and h_post.
  * @par Inputs:
- * @li grad_y: A Tensor. Gradient of output. Type is: BFloat16 or Float16. \n
+ * @li grad_y: Required. Upstream gradient, i.e. the gradient of the mhc_post output. Type is: BFloat16 or Float16. \n
  * Dataformat:ND. Supports 3D (Shape:[T, n, D]) or 4D (Shape:[B, S, n, D]) tensors.
- * @li x: A Tensor. Input data in the mHC layer. Type is: BFloat16 or Float16. \n
+ * @li x: Required. Input data in the mHC layer. Type is: BFloat16 or Float16. \n
  * Dataformat:ND. Supports 3D (Shape:[T, n, D]) or 4D (Shape:[B, S, n, D]) tensors.
- * @li h_res: A Tensor. The h_res transformation matrix. Type is: Float32. \n
+ * @li h_res: Required (IR input). The h_res transformation matrix. Type is: Float32. \n
  * Dataformat:ND. Supports 3D (Shape:[T, n, n]) or 4D (Shape:[B, S, n, n]) tensors.
- * @li h_out: A Tensor. Output of the Atten/MLP layer. Type is: BFloat16 or Float16. \n
+ * @li h_out: Required. Output of the Atten/MLP layer. Type is: BFloat16 or Float16. \n
  * Dataformat:ND. Supports 2D (Shape:[T, D]) or 3D (Shape:[B, S, D]) tensors.
- * @li h_post: A Tensor. The h_post gating vector. Type is: Float32. \n
+ * @li h_post: Required. The h_post gating vector. Type is: Float32. \n
  * Dataformat:ND. Supports 2D (Shape:[T, n]) or 3D (Shape:[B, S, n]) tensors.
  * @par Outputs:
  * @li grad_x: A Tensor. Gradient of x. Type is: BFloat16 or Float16. \n
@@ -43,6 +43,15 @@ namespace ge {
  * Dataformat:ND. Supports 2D (Shape:[T, D]) or 3D (Shape:[B, S, D]) tensors.
  * @li grad_h_post: A Tensor. Gradient of h_post. Type is: Float32. \n
  * Dataformat:ND. Supports 2D (Shape:[T, n]) or 3D (Shape:[B, S, n]) tensors.
+ *
+ * @attention Constraints
+ * @code{.c}
+ * - Empty tensors are not supported (h_res may be an empty placeholder only when it is unused).
+ * - x and h_out must have the same data type as grad_y; grad_x and grad_h_out share that data type.
+ * - grad_h_res and grad_h_post are Float32.
+ * - The supported values of N and D, and whether h_res accepts nullptr, depend on the product.
+ *   See the aclnn interface document (docs/aclnnMhcPostBackward.md).
+ * @endcode
  */
 REG_OP(MhcPostBackward)
     .INPUT(grad_y, TensorType({DT_FLOAT16, DT_BF16}))

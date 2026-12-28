@@ -22,25 +22,59 @@
     - Cast输出为BFLOAT16格式
 - **计算公式**：
 
+    符号说明：B = stemBlockSize，表示每个stem block的token数（当前仅支持128）；S = stemStride，表示每行内的stride group数（当前仅支持16）；R = 128 / 16 = 8，表示每个stem block内的行数；num_Qb[b] = ⌈qSeqLens[b] / B⌉，表示第b个batch的stem block数；r ∈ [0, R-1]为block内行下标，g ∈ [0, S-1]为block内stride group下标。
+
     阶段1 Scale Fusion
 
-    $$q\_scale[b,h,pos] = qScale[cu\_seqlens\_q[b]+pos,\ h]$$（pos为batch内token下标）
+    $$
+    scale[b,h,pos] = qScale[cuSeqLensQ[b]+pos,\ h]
+    $$
+
+    其中scale为各token位置的缩放因子，pos为batch内token下标。
 
     阶段2 Varlen定位
 
-    $$Q\_dense[b] = Cast(q[cu\_seqlens\_q[b]:cu\_seqlens\_q[b]+q\_len[b], :, :], \text{FP32})$$
+    $$
+    Q\_seg[b] = q[cuSeqLensQ[b]:cuSeqLensQ[b]+qSeqLens[b],\ :,\ :]
+    $$
 
-    阶段3 Weighted Group Sum(自然顺序，NO flip)
+    $$
+    q\_padded[b] = num\_Qb[b] \times B
+    $$
 
-    $$Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_blocks[b,h,qb,r,g,:] \times qScale[cu\_seqlens\_q[b]+position(qb,r,g),\ h]$$（其中position(qb,r,g)=qb×stemBlockSize+r×stemStride+g；position≥qSeqLens[b]的位置由内核补零，贡献为零）
+    $$
+    Q\_dense[b] = zeros(q\_padded[b],\ H\_q,\ D,\ \text{FP32});\quad Q\_dense[b][:qSeqLens[b]] = Cast(Q\_seg[b],\ \text{FP32})
+    $$
+
+    超出qSeqLens[b]的位置补零。
+
+    阶段3 Weighted Group Sum（自然顺序，NO flip）
+
+    $$
+    Q\_blocks[b,h] = reshape(Q\_dense[b][:num\_Qb[b] \times B,\ h,\ :],\ [num\_Qb[b],\ R,\ S,\ D])
+    $$
+
+    $$
+    Q\_weighted[b,h,qb,r,g,:] = Q\_blocks[b,h,qb,r,g,:] \times scale[b,\ h,\ qb \times B + r \times S + g]
+    $$
+
+    $$
+    Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_weighted[b,h,qb,r,g,:]
+    $$
 
     阶段4 Flatten
 
-    $$qflat[b, h, qb, g \times D : (g+1) \times D] = Q\_group\_sum[b, h, qb, g, :]$$
+    $$
+    qFlat[b,h,qb,:] = reshape(Q\_group\_sum[b,h,qb,:,:],\ [kflat\_dim = S \times D])
+    $$
+
+    展开式：$qFlat[b,h,qb,\ g \times D : (g+1) \times D] = Q\_group\_sum[b,h,qb,g,:]$，其中g ∈ [0, S-1]（自然顺序）。
 
     阶段5 Cast输出
 
-    $$qflat\_out = qflat.to(\text{BF16})$$
+    $$
+    qFlat\_out = qFlat.to(\text{BF16})
+    $$
 
 - **关键特性**：Q侧stride维度为自然顺序（g ∈ [0, S-1]），不翻转（与K侧处理不同）。
 
@@ -70,13 +104,6 @@
     <td>ND</td>
   </tr>
   <tr>
-    <td>qScale</td>
-    <td>输入</td>
-    <td>Device侧的aclTensor，Q的per-token scale factor。q为FLOAT8_E4M3FN时必填，shape必须严格等于[total_tokens, H_q]。</td>
-    <td>FLOAT</td>
-    <td>ND</td>
-  </tr>
-  <tr>
     <td>qSeqLens</td>
     <td>输入</td>
     <td>Host侧的aclIntArray，每个batch的Q序列长度，长度为batch，每个值≥0，batch最大值为1024；长度为0时按空输入处理，直接返回。</td>
@@ -91,23 +118,30 @@
     <td>-</td>
   </tr>
   <tr>
+    <td>qScale</td>
+    <td>输入</td>
+    <td>Device侧的aclTensor，Q的per-token scale factor。q为FLOAT8_E4M3FN时必填，shape必须严格等于[total_tokens, H_q]。</td>
+    <td>FLOAT</td>
+    <td>ND</td>
+  </tr>
+  <tr>
     <td>stemBlockSize</td>
-    <td>属性</td>
-    <td>stem block大小，控制每个stem block的token数量，决定Q Processing的分组粒度。默认值128。当前仅支持128。</td>
+    <td>可选属性</td>
+    <td>stem block大小，控制每个stem block的token数量，决定Q Processing的分组粒度。当前仅支持128。</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>stemStride</td>
-    <td>属性</td>
-    <td>stem stride大小，控制stem block内stride group的token数量，决定qFlat的维度粒度。默认值16。当前仅支持16。</td>
+    <td>可选属性</td>
+    <td>stem stride大小，控制stem block内stride group的token数量，决定qFlat的维度粒度。当前仅支持16。</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>qFlat</td>
     <td>输出</td>
-    <td>Device侧的aclTensor，flattened Q输出，供OAM score计算使用。shape为[batch, H_q, max_Qb, kflat_dim]。其中max_Qb=ceil(max(qSeqLens)/stemBlockSize)，kflat_dim=stemStride×D（默认16×128=2048）。数据类型固定为BFLOAT16。</td>
+    <td>Device侧的aclTensor，flattened Q输出，供OAM score计算使用。shape为[batch, H_q, max_Qb, kflat_dim]。其中max_Qb=ceil(max(qSeqLens)/stemBlockSize)，kflat_dim=stemStride×D（16×128=2048）。数据类型固定为BFLOAT16。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
@@ -118,12 +152,12 @@
 - **确定性说明**：aclnnStemOamPrepVarlenQ默认确定性实现。
 - **shape格式字段含义及约束**
     - total_tokens：total_tokens表示所有batch的token总数
-    - H_q：H_q表示Q多头数，取值范围：1~128
+    - H_q：H_q表示Q多头数
     - stemBlockSize：stem block大小，当前仅支持128
     - stemStride：stem stride大小，当前仅支持16
     - D：Q矩阵最后一维，必须等于128
     - max_Qb：最大Q block数，max_Qb=ceil(max(qSeqLens)/stemBlockSize)
-    - kflat_dim：qFlat输出维度，kflat_dim=stemStride×D（默认16×128=2048）
+    - kflat_dim：qFlat输出维度，kflat_dim=stemStride×D（16×128=2048）
 - **stride维度约束**：Q侧stride维度为自然顺序（g ∈ [0, S-1]），不翻转（与K侧处理不同）
 - **空值处理**：当qSeqLens中某batch值为0时，该batch对应的qFlat输出填充为零
 - **权重路径**：q为FLOAT8_E4M3FN时qScale必填，不存在无权重Group Sum路径。
@@ -135,4 +169,4 @@
 | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | aclnn接口 | [test_aclnn_stem_oam_prep_varlen_q](./examples/test_aclnn_stem_oam_prep_varlen_q.cpp) | 通过[aclnnStemOamPrepVarlenQ](./docs/aclnnStemOamPrepVarlenQ.md)调用StemOamPrepVarlenQ算子 |
 | 图模式 | [test_geir_stem_oam_prep_varlen_q](./examples/test_geir_stem_oam_prep_varlen_q.cpp) | 通过[算子IR](./op_graph/stem_oam_prep_varlen_q_proto.h)调用StemOamPrepVarlenQ算子 |
-| PyTorch API | - | 通过[stem_oam_prep_varlen_q](../../attention/stem_oam_prep_varlen_q/docs/torchapi_stem_oam_prep_varlen_q.md)接口调用stem_oam_prep_varlen_q算子。 |
+| PyTorch API | [test_torch_stem_oam_prep_varlen_q](./examples/test_torch_stem_oam_prep_varlen_q.py) | 通过[stem_oam_prep_varlen_q](../../attention/stem_oam_prep_varlen_q/docs/torchapi_stem_oam_prep_varlen_q.md)接口调用stem_oam_prep_varlen_q算子。 |

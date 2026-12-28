@@ -115,14 +115,6 @@ ge::graphStatus StemOamPrepVarlenQTiling::DoOpTiling()
         return ge::GRAPH_FAILED;
     }
 
-    if (batch_ == 0 || numQHeads_ == 0) {
-        tilingData_->usedCoreNum = 1;
-        tilingData_->blocksPerCoreBase = 0;
-        tilingData_->blocksRemainder = 0;
-        blockDim_ = 1;
-        return ge::GRAPH_SUCCESS;
-    }
-
     uint32_t B = static_cast<uint32_t>(stemBlockSize_);
     uint32_t S = static_cast<uint32_t>(stemStride_);
 
@@ -135,6 +127,17 @@ ge::graphStatus StemOamPrepVarlenQTiling::DoOpTiling()
     tilingData_->numQHeads = numQHeads_;
     tilingData_->totalTokens = totalTokens_;
     tilingData_->maxQb = maxQb_;
+
+    if (batch_ == 0 || numQHeads_ == 0) {
+        // No block to compute: keep every field the kernel reads in Init() well defined,
+        // launch a single core whose task range [qbStart, qbEnd) is empty.
+        tilingData_->usedCoreNum = 1;
+        tilingData_->blocksPerCoreBase = 0;
+        tilingData_->blocksRemainder = 0;
+        tilingData_->ubFactor = 1;
+        blockDim_ = 1;
+        return ge::GRAPH_SUCCESS;
+    }
 
     CalcCoreDistribution();
     return CalcUBFactor();
@@ -403,6 +406,14 @@ ge::graphStatus StemOamPrepVarlenQTiling::ValidateCuSeqLens(const int64_t* cuSeq
                                                   reason.c_str());
             return ge::GRAPH_FAILED;
         }
+        // Monotonicity must be established before the subtraction below: a decreasing pair such as
+        // [1, INT64_MIN] would otherwise overflow the int64_t difference.
+        if (cuSeqLensData[b + 1] < cuSeqLensData[b]) {
+            std::string reason = "must be monotonically non-decreasing at batch " + std::to_string(b);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "cuSeqLensQ", std::to_string(cuSeqLensData[b + 1]).c_str(),
+                                                  reason.c_str());
+            return ge::GRAPH_FAILED;
+        }
         if (cuSeqLensData[b + 1] - cuSeqLensData[b] != qSeqLensData[b]) {
             std::string expectedQLens = std::to_string(qSeqLensData[b]);
             std::string actualDiff = std::to_string(cuSeqLensData[b + 1] - cuSeqLensData[b]);
@@ -418,6 +429,14 @@ ge::graphStatus StemOamPrepVarlenQTiling::ValidateCuSeqLens(const int64_t* cuSeq
         std::string actualFinal = std::to_string(cuSeqLensData[batchU32]);
         std::string reason = "final element must be equal to sum of qSeqLens=" + expectedSum;
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "cuSeqLensQ", actualFinal.c_str(), reason.c_str());
+        return ge::GRAPH_FAILED;
+    }
+    // Bind every qSeqLens value to the real token count of q, so maxQb_ and totalBlocks_ derived
+    // from them stay within the range the allocated tensors can actually address.
+    if (cuSeqLensData[batchU32] != totalTokens_) {
+        std::string reason = "final element must be equal to total_tokens=" + std::to_string(totalTokens_);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "cuSeqLensQ", std::to_string(cuSeqLensData[batchU32]).c_str(),
+                                              reason.c_str());
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -517,7 +536,7 @@ ge::graphStatus StemOamPrepVarlenQTiling::CalcExpectedMaxQb()
     maxQb_ = 0;
     for (uint32_t b = 0; b < batchU32; b++) {
         int64_t qLenB = qSeqLensData[b];
-        int64_t numQbB = (qLenB > 0) ? ((qLenB + B - 1) / B) : 0;
+        int64_t numQbB = (qLenB > 0) ? (qLenB / B + (qLenB % B != 0 ? 1 : 0)) : 0;
         maxQb_ = std::max(maxQb_, numQbB);
     }
 
@@ -532,7 +551,10 @@ ge::graphStatus StemOamPrepVarlenQTiling::CalcExpectedMaxQb()
 // ===========================================================================
 void StemOamPrepVarlenQTiling::CalcCoreDistribution()
 {
-    tilingData_->usedCoreNum = std::min(totalBlocks_, static_cast<int64_t>(coreNum_));
+    // At least one core is always launched: block_dim 0 is rejected by the runtime, and the single core
+    // simply runs Init() with an empty task range when there is no block to compute.
+    tilingData_->usedCoreNum =
+        std::min(std::max(totalBlocks_, static_cast<int64_t>(1)), static_cast<int64_t>(coreNum_));
     tilingData_->blocksPerCoreBase = tilingData_->usedCoreNum == 0 ? 0 : totalBlocks_ / tilingData_->usedCoreNum;
     tilingData_->blocksRemainder = tilingData_->usedCoreNum == 0 ? 0 : totalBlocks_ % tilingData_->usedCoreNum;
     blockDim_ = static_cast<uint32_t>(tilingData_->usedCoreNum);

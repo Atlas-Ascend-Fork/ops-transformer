@@ -466,7 +466,6 @@ __simd_vf__ void ComputeGradHOutTileVf(uint32_t actualTileD, uint16_t repeatTime
                                        __ubuf__ float* gradOutTileAddr, uint32_t vfLen, __ubuf__ float* hPostLocalAddr,
                                        __ubuf__ T* gradHOutTileAddr)
 {
-    uint32_t gradOutDealNum = static_cast<uint32_t>(actualTileD);
     AscendC::Reg::RegTensor<float> gradOutF32Reg;
     AscendC::Reg::RegTensor<float> hPostLocalReg;
     AscendC::Reg::RegTensor<float> gradHOutTileReg;
@@ -475,7 +474,8 @@ __simd_vf__ void ComputeGradHOutTileVf(uint32_t actualTileD, uint16_t repeatTime
     AscendC::Reg::MaskReg pMask;
     AscendC::Reg::MaskReg pregMain = AscendC::Reg::CreateMask<float, AscendC::Reg::MaskPattern::ALL>();
     for (uint16_t k = 0; k < repeatTimes; k++) {
-        pMask = AscendC::Reg::UpdateMask<float>(gradOutDealNum);
+        uint32_t remaining = actualTileD - static_cast<uint32_t>(k) * vfLen;
+        pMask = AscendC::Reg::UpdateMask<float>(remaining);
         AscendC::Reg::Duplicate(gradHOutTileReg, 0.0f);
         for (uint16_t i = 0; i < ntimes; i++) {
             AscendC::Reg::LoadAlign(gradOutF32Reg, gradOutTileAddr + i * actualTileD + k * vfLen);
@@ -512,7 +512,6 @@ __simd_vf__ void ComputeGradXTileVf(uint32_t actualTileD, uint32_t nVal, __ubuf_
     uint32_t vfLen = 256 / sizeof(float);
     uint16_t repeatTimes = (actualTileD + vfLen - 1) / vfLen;
     uint16_t ntimes = static_cast<uint16_t>(nVal);
-    uint32_t curDealNum = vfLen;
     AscendC::Reg::RegTensor<float> gradOutF32Reg;
     AscendC::Reg::RegTensor<float> hResLocalReg;
     AscendC::Reg::RegTensor<float> gradXTileReg;
@@ -522,8 +521,8 @@ __simd_vf__ void ComputeGradXTileVf(uint32_t actualTileD, uint32_t nVal, __ubuf_
     AscendC::Reg::MaskReg pregMain = AscendC::Reg::CreateMask<float, AscendC::Reg::MaskPattern::ALL>();
     for (uint16_t i = 0; i < ntimes; i++) {
         for (uint16_t k = 0; k < repeatTimes; k++) {
-            curDealNum = (k == repeatTimes - 1) ? (actualTileD % vfLen == 0 ? vfLen : actualTileD % vfLen) : vfLen;
-            pMask = AscendC::Reg::UpdateMask<float>(curDealNum);
+            uint32_t remaining = actualTileD - static_cast<uint32_t>(k) * vfLen;
+            pMask = AscendC::Reg::UpdateMask<float>(remaining);
             AscendC::Reg::Duplicate(gradXTileReg, 0.0f, pregMain);
             for (uint16_t j = 0; j < ntimes; j++) {
                 AscendC::Reg::LoadAlign(gradOutF32Reg, gradOutTileAddr + j * actualTileD + k * vfLen);

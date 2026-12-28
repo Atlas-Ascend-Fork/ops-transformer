@@ -32,20 +32,59 @@
 
 - **计算公式**：
 
+  符号说明：B = stem_block_size，表示每个stem block的token数（当前仅支持128）；S = stem_stride，表示每行内的stride group数（当前仅支持16）；R = 128 / 16 = 8，表示每个stem block内的行数；num_Qb[b] = ⌈qSeqLens[b] / B⌉，表示第b个batch的stem block数；r ∈ [0, R-1]为block内行下标，g ∈ [0, S-1]为block内stride group下标。
+
   阶段1 Scale Fusion：
-  $$q\_scale[b,h,pos] = qScale[cu\_seqlens\_q[b]+pos,\ h]$$（pos为Batch内token下标）
+
+  $$
+  scale[b,h,pos] = qScale[cuSeqLensQ[b]+pos,\ h]
+  $$
+
+  其中scale为各token位置的缩放因子（对应接口参数q_scale），pos为Batch内token下标。
 
   阶段2 Varlen定位：
-  $$Q\_dense[b] = Cast(q[cu\_seqlens\_q[b]:cu\_seqlens\_q[b]+q\_seq\_lens[b], :, :], \text{FP32})$$
 
-  阶段3 Weighted Group Sum (自然顺序，NO flip)：
-  $$Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_blocks[b,h,qb,r,g,:] \times qScale[cu\_seqlens\_q[b]+position(qb,r,g),\ h]$$（其中position(qb,r,g)=qb×stemBlockSize+r×stemStride+g；position≥qSeqLens[b]的位置由内核补零，贡献为零）
+  $$
+  Q\_seg[b] = q[cuSeqLensQ[b]:cuSeqLensQ[b]+qSeqLens[b],\ :,\ :]
+  $$
+
+  $$
+  q\_padded[b] = num\_Qb[b] \times B
+  $$
+
+  $$
+  Q\_dense[b] = zeros(q\_padded[b],\ H\_q,\ D,\ \text{FP32});\quad Q\_dense[b][:qSeqLens[b]] = Cast(Q\_seg[b],\ \text{FP32})
+  $$
+
+  超出qSeqLens[b]的位置补零。
+
+  阶段3 Weighted Group Sum（自然顺序，NO flip）：
+
+  $$
+  Q\_blocks[b,h] = reshape(Q\_dense[b][:num\_Qb[b] \times B,\ h,\ :],\ [num\_Qb[b],\ R,\ S,\ D])
+  $$
+
+  $$
+  Q\_weighted[b,h,qb,r,g,:] = Q\_blocks[b,h,qb,r,g,:] \times scale[b,\ h,\ qb \times B + r \times S + g]
+  $$
+
+  $$
+  Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_weighted[b,h,qb,r,g,:]
+  $$
 
   阶段4 Flatten：
-  $$qflat[b, h, qb, g \times D : (g+1) \times D] = Q\_group\_sum[b, h, qb, g, :]$$
+
+  $$
+  qFlat[b,h,qb,:] = reshape(Q\_group\_sum[b,h,qb,:,:],\ [kflat\_dim = S \times D])
+  $$
+
+  展开式：$qFlat[b,h,qb,\ g \times D : (g+1) \times D] = Q\_group\_sum[b,h,qb,g,:]$，其中g ∈ [0, S-1]（自然顺序）。
 
   阶段5 Cast输出：
-  $$qflat\_out = qflat.to(\text{BF16})$$
+
+  $$
+  qFlat\_out = qFlat.to(\text{BF16})
+  $$
 
 - **关键特性**：Q侧stride维度为自然顺序（不翻转），与K侧的翻转处理不同。
 
@@ -88,7 +127,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>q_seq_lens</td>
         <td>List[int]</td>
         <td>必选</td>
-        <td>表示每个batch的Q序列长度。对应公式中q_seq_lens。长度等于batch，batch取值范围为[0, 1024]，每个值≥0；长度为0时直接返回。</td>
+        <td>表示每个batch的Q序列长度。对应公式中qSeqLens。长度等于batch，batch取值范围为[0, 1024]，每个值≥0；长度为0时直接返回。</td>
         <td>int64</td>
         <td>(batch,)</td>
     </tr>
@@ -96,7 +135,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>cu_seq_lens_q</td>
         <td>List[int]</td>
         <td>必选</td>
-        <td>表示Q的累积序列长度偏移量，用于varlen索引。对应公式中cu_seqlens_q。长度等于batch+1，cu_seq_lens_q[0]必须为0，cu_seq_lens_q[batch]必须等于total_tokens，且满足前缀和关系cu_seq_lens_q[b+1]-cu_seq_lens_q[b]=q_seq_lens[b]（零长序列允许相等）。</td>
+        <td>表示Q的累积序列长度偏移量，用于varlen索引。对应公式中cuSeqLensQ。长度等于batch+1，cu_seq_lens_q[0]必须为0，cu_seq_lens_q[batch]必须等于total_tokens，且满足前缀和关系cu_seq_lens_q[b+1]-cu_seq_lens_q[b]=q_seq_lens[b]（零长序列允许相等）。</td>
         <td>int64</td>
         <td>(batch+1,)</td>
     </tr>
@@ -104,7 +143,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>q_scale</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>表示Q的per-token scale factor。对应公式中qscale。q为float8_e4m3fn时必填，数据类型必须为float32。函数原型中的默认值None仅为签名形式，由于q仅支持float8_e4m3fn，调用时必须显式传入。</td>
+        <td>表示Q的per-token scale factor。对应公式中qScale。q为float8_e4m3fn时必填，数据类型必须为float32。函数原型中的默认值None仅为签名形式，由于q仅支持float8_e4m3fn，调用时必须显式传入。</td>
         <td>float32</td>
         <td>(total_tokens, H_q)</td>
     </tr>
@@ -127,7 +166,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
     </tbody>
 </table>
 
-## 输出说明
+## 返回值说明
 
 <table style="undefined;table-layout: fixed; width:1200px"><colgroup>
 <col style="width: 150px">
@@ -152,7 +191,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>q_flat</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>表示flattened Q输出，供OAM score计算使用。对应公式中qflat_out。其中max_Qb=ceil(max(q_seq_lens)/stem_block_size)，qflat_dim=stem_stride×D=2048。</td>
+        <td>表示flattened Q输出，供OAM score计算使用。对应公式中qFlat_out。其中max_Qb=ceil(max(q_seq_lens)/stem_block_size)，kflat_dim=stem_stride×D=2048。</td>
         <td>bfloat16</td>
         <td>(batch, H_q, max_Qb, kflat_dim)</td>
     </tr>
@@ -161,7 +200,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
 
 ## 约束说明
 
-- 该接口支持训练、推理场景下使用。
+- 该接口支持推理场景下使用。
 - 该接口支持单算子模式和TorchAir图模式调用。
 - q的最后一维D必须等于128。
 - stem_block_size仅支持128，stem_stride仅支持16。派生值：R = stem_block_size / stem_stride = 8，kflat_dim = stem_stride × D = 2048。
@@ -175,7 +214,13 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
 
 默认支持确定性计算。
 
-## 调用说明
+## 调用示例
+
+已交付的可运行脚本见[test_torch_stem_oam_prep_varlen_q.py](../examples/test_torch_stem_oam_prep_varlen_q.py)。安装`cann_ops_transformer`后，在算子目录下直接运行：
+
+```bash
+python examples/test_torch_stem_oam_prep_varlen_q.py
+```
 
 - 单算子模式调用：
 

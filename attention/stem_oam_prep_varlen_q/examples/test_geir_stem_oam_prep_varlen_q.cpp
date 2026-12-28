@@ -9,7 +9,7 @@
  */
 /*!
  * \file test_geir_stem_oam_prep_varlen_q.cpp
- * \brief GEIR test demo for StemOamPrepVarlenQ operator
+ * \brief GEIR test demo for StemOamPrepVarlenQ operator, applicable to Ascend 950PR/950DT (SOC_VERSION Ascend950PR)
  */
 
 #include <iostream>
@@ -46,7 +46,8 @@ using std::vector;
 
 #define ADD_INPUT(intputIndex, intputName, intputDtype, inputShape) \
     vector<int64_t> placeholder##intputIndex##_shape = inputShape; \
-    auto placeholder##intputIndex = op::Data("placeholder" + intputIndex).set_attr_index(0); \
+    string placeholder##intputIndex##_name = "placeholder" + std::to_string(intputIndex); \
+    auto placeholder##intputIndex = op::Data(placeholder##intputIndex##_name.c_str()).set_attr_index(0); \
     TensorDesc placeholder##intputIndex##_desc = \
         TensorDesc(ge::Shape(placeholder##intputIndex##_shape), FORMAT_ND, intputDtype); \
     placeholder##intputIndex##_desc.SetPlacement(ge::kPlacementHost); \
@@ -66,7 +67,8 @@ using std::vector;
 
 #define ADD_CONST_INPUT(intputIndex, intputName, intputDtype, inputShape, inputData) \
     vector<int64_t> placeholder##intputIndex##_shape = inputShape; \
-    auto placeholder##intputIndex = op::Const("placeholder" + intputIndex); \
+    string placeholder##intputIndex##_name = "placeholder" + std::to_string(intputIndex); \
+    auto placeholder##intputIndex = op::Const(placeholder##intputIndex##_name.c_str()); \
     TensorDesc placeholder##intputIndex##_desc = \
         TensorDesc(ge::Shape(placeholder##intputIndex##_shape), FORMAT_ND, intputDtype); \
     placeholder##intputIndex##_desc.SetPlacement(ge::kPlacementHost); \
@@ -82,9 +84,11 @@ using std::vector;
     stem_op.update_input_desc_##intputName(placeholder##intputIndex##_desc); \
     inputs.push_back(placeholder##intputIndex);
 
-#define ADD_OPTIONAL_INPUT(intputIndex, intputName, intputDtype, inputShape) \
+// dataIndex为该Data节点在RunGraph输入向量input中的下标，需与input.push_back的顺序一致
+#define ADD_OPTIONAL_INPUT(intputIndex, dataIndex, intputName, intputDtype, inputShape) \
     vector<int64_t> placeholder##intputIndex##_shape = inputShape; \
-    auto placeholder##intputIndex = op::Data("placeholder" + intputIndex).set_attr_index(0); \
+    string placeholder##intputIndex##_name = "placeholder" + std::to_string(intputIndex); \
+    auto placeholder##intputIndex = op::Data(placeholder##intputIndex##_name.c_str()).set_attr_index(dataIndex); \
     TensorDesc placeholder##intputIndex##_desc = \
         TensorDesc(ge::Shape(placeholder##intputIndex##_shape), FORMAT_ND, intputDtype); \
     placeholder##intputIndex##_desc.SetPlacement(ge::kPlacementHost); \
@@ -216,8 +220,16 @@ int32_t WriteDataToFile(string bin_file, uint64_t data_size, uint8_t* inputData)
 {
     FILE* fp;
     fp = fopen(bin_file.c_str(), "w");
-    fwrite(inputData, sizeof(uint8_t), data_size, fp);
+    if (fp == nullptr) {
+        printf("%s - ERROR - [XIR]: Open file %s failed\n", GetTime().c_str(), bin_file.c_str());
+        return FAILED;
+    }
+    size_t written = fwrite(inputData, sizeof(uint8_t), data_size, fp);
     fclose(fp);
+    if (written != data_size) {
+        printf("%s - ERROR - [XIR]: Write file %s failed\n", GetTime().c_str(), bin_file.c_str());
+        return FAILED;
+    }
     return SUCCESS;
 }
 
@@ -249,7 +261,7 @@ int CreateOppInGraph(DataType inDtype, std::vector<ge::Tensor>& input, std::vect
     ADD_INPUT(1, q, inDtype, qShape);
     ADD_CONST_INPUT(2, qSeqLens, DT_INT64, qSeqLensShape, qSeqLensData);
     ADD_CONST_INPUT(3, cuSeqLensQ, DT_INT64, cuSeqLensQShape, cuSeqLensQData);
-    ADD_OPTIONAL_INPUT(4, qScale, DT_FLOAT, qScaleShape);
+    ADD_OPTIONAL_INPUT(4, 1, qScale, DT_FLOAT, qScaleShape);
 
     ADD_OUTPUT(1, qFlat, DT_BF16, qFlatShape);
 
@@ -288,7 +300,8 @@ int main(int argc, char* argv[])
 
     ret = CreateOppInGraph(inDtype, input, inputs, outputs, graph);
     if (ret != SUCCESS) {
-        printf("%s - ERROR - [XIR]: Create ir session using build options failed\n", GetTime().c_str());
+        printf("%s - ERROR - [XIR]: Create operator graph failed\n", GetTime().c_str());
+        GEFinalize();
         return FAILED;
     }
 
@@ -304,6 +317,7 @@ int main(int argc, char* argv[])
 
     if (session == nullptr) {
         printf("%s - ERROR - [XIR]: Create ir session using build options failed\n", GetTime().c_str());
+        GEFinalize();
         return FAILED;
     }
     printf("%s - INFO - [XIR]: Create ir session using build options success\n", GetTime().c_str());
@@ -314,6 +328,12 @@ int main(int argc, char* argv[])
     };
     uint32_t graph_id = 0;
     ret = session->AddGraph(graph_id, graph, graph_options);
+    if (ret != SUCCESS) {
+        printf("%s - ERROR - [XIR]: Session add ir compute graph to ir session failed\n", GetTime().c_str());
+        delete session;
+        GEFinalize();
+        return FAILED;
+    }
 
     printf("%s - INFO - [XIR]: Session add ir compute graph to ir session success\n", GetTime().c_str());
     printf("%s - INFO - [XIR]: dump graph to txt\n", GetTime().c_str());
@@ -366,6 +386,7 @@ int main(int argc, char* argv[])
     std::string warning_str(warning_msg.GetString());
     std::cout << "Warning message: " << warning_str << std::endl;
     printf("%s - INFO - [XIR]: Start to finalize ir graph session\n", GetTime().c_str());
+    delete session;
     ret = ge::GEFinalize();
     if (ret != SUCCESS) {
         printf("%s - INFO - [XIR]: Finalize ir graph session failed\n", GetTime().c_str());

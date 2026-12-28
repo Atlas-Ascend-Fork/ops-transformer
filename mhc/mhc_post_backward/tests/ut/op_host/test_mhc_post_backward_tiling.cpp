@@ -35,7 +35,7 @@ TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s1k_n4_d5120_bf16)
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s2k_n4_d2560_bf16)
 {
     TestMhcPostBackwardBSND("case_normal_network_b1_s2k_n4_d2560_bf16", 1, 2048, 4, 2560, ge::DT_BF16, kSocVersion950,
-                            ErrorType::NONE, 5);
+                            ErrorType::NONE, 6);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s4k_n4_d2560_bf16)
@@ -53,7 +53,7 @@ TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s1k_n4_d5120_fp16)
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s2k_n4_d2560_fp16)
 {
     TestMhcPostBackwardBSND("case_normal_network_b1_s2k_n4_d2560_fp16", 1, 2048, 4, 2560, ge::DT_FLOAT16,
-                            kSocVersion950, ErrorType::NONE, 5);
+                            kSocVersion950, ErrorType::NONE, 6);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s4k_n4_d2560_fp16)
@@ -72,7 +72,7 @@ TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t1k_n4_d5120_bf16)
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t2k_n4_d2560_bf16)
 {
     TestMhcPostBackwardTND("case_normal_typical_t2k_n4_d2560_bf16", 2048, 4, 2560, ge::DT_BF16, kSocVersion950,
-                           ErrorType::NONE, 5);
+                           ErrorType::NONE, 6);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t4k_n4_d2560_bf16)
@@ -90,7 +90,7 @@ TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t1k_n4_d5120_fp16)
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t2k_n4_d2560_fp16)
 {
     TestMhcPostBackwardTND("case_normal_typical_t2k_n4_d2560_fp16", 2048, 4, 2560, ge::DT_FLOAT16, kSocVersion950,
-                           ErrorType::NONE, 5);
+                           ErrorType::NONE, 6);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t4k_n4_d2560_fp16)
@@ -400,10 +400,13 @@ TEST_P(MhcPostBackwardMergeBatchTilingTest, case_large_batch_supported_dimension
         for (uint32_t dimension : {2560U, 3584U, 4096U, 5120U, 6144U, 7168U}) {
             SCOPED_TRACE(testing::Message() << "tokens=" << tokens << ", D=" << dimension);
             for (ge::DataType dtype : {ge::DT_BF16, ge::DT_FLOAT16}) {
+                const bool isLoadFirst =
+                    tokens == 2048 && dimension == 2560 && (GetParam().socVersion == "3510" || dtype == ge::DT_BF16);
+                const int64_t expectedKey = isLoadFirst ? 6 : GetParam().expectedTilingKey;
                 TestMhcPostBackwardTND("large_batch_tnd", tokens, 4, dimension, dtype, GetParam().socVersion,
-                                       ErrorType::NONE, GetParam().expectedTilingKey);
+                                       ErrorType::NONE, expectedKey);
                 TestMhcPostBackwardBSND("large_batch_bsnd", 2, tokens / 2, 4, dimension, dtype, GetParam().socVersion,
-                                        ErrorType::NONE, GetParam().expectedTilingKey);
+                                        ErrorType::NONE, expectedKey);
             }
         }
     }

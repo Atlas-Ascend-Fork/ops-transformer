@@ -9,8 +9,9 @@
  */
 
 /*!
- * \file test_aclnn_mhc_post.cpp
- * \brief
+ * \file test_aclnn_mhc_post_backward.cpp
+ * \brief aclnn test demo for MhcPostBackward operator, applicable to Ascend 950PR/950DT (SOC_VERSION Ascend950PR);
+ *        the same inputs are also supported on Atlas A2/A3 and Ascend 960DT
  */
 
 #include <iostream>
@@ -92,6 +93,31 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
     return 0;
 }
 
+inline float ConvertToFloat(aclFloat16 value)
+{
+    return aclFloat16ToFloat(value);
+}
+
+template <typename T>
+float ConvertToFloat(T value)
+{
+    return static_cast<float>(value);
+}
+
+template <typename T>
+bool CheckOutput(const char* name, const std::vector<T>& data, float expected)
+{
+    for (size_t i = 0; i < data.size(); ++i) {
+        float value = ConvertToFloat(data[i]);
+        if (value != expected) {
+            LOG_PRINT("%s[%zu] = %f, expected %f. ERROR: %d\n", name, i, value, expected, 1);
+            return false;
+        }
+    }
+    LOG_PRINT("%s check pass, all %zu elements equal %f\n", name, data.size(), expected);
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -110,17 +136,17 @@ int main()
 
     // 2. To construct input and output, it is necessary to customize the construction according to the API interface.
     // Example: BSND format (B, S, n, D)
-    std::vector<int64_t> gradYShape = {1, 1024, 4, 5120}; // BSND
-    std::vector<int64_t> xShape = {1, 1024, 4, 5120};     // BSND
-    std::vector<int64_t> hResShape = {1, 1024, 4, 4};     // BSND
-    std::vector<int64_t> hOutShape = {1, 1024, 5120};     // BSD
-    std::vector<int64_t> hPostShape = {1, 1024, 4};       // BSn
-    std::vector<int64_t> gradXShape = {1, 1024, 4, 5120}; // BSND
-    std::vector<int64_t> gradHresShape = {1, 1024, 4, 4}; // BSND
-    std::vector<int64_t> gradHoutShape = {1, 1024, 5120}; // BSD
-    std::vector<int64_t> gradHpostShape = {1, 1024, 4};   // BSn
+    std::vector<int64_t> gradOutputShape = {1, 1024, 4, 5120}; // BSND
+    std::vector<int64_t> xShape = {1, 1024, 4, 5120};          // BSND
+    std::vector<int64_t> hResShape = {1, 1024, 4, 4};          // BSND
+    std::vector<int64_t> hOutShape = {1, 1024, 5120};          // BSD
+    std::vector<int64_t> hPostShape = {1, 1024, 4};            // BSn
+    std::vector<int64_t> gradXShape = {1, 1024, 4, 5120};      // BSND
+    std::vector<int64_t> gradHresShape = {1, 1024, 4, 4};      // BSND
+    std::vector<int64_t> gradHoutShape = {1, 1024, 5120};      // BSD
+    std::vector<int64_t> gradHpostShape = {1, 1024, 4};        // BSn
 
-    void* gradYDeviceAddr = nullptr;
+    void* gradOutputDeviceAddr = nullptr;
     void* xDeviceAddr = nullptr;
     void* hResDeviceAddr = nullptr;
     void* hOutDeviceAddr = nullptr;
@@ -130,7 +156,7 @@ int main()
     void* gradHoutDeviceAddr = nullptr;
     void* gradHpostDeviceAddr = nullptr;
 
-    aclTensor* gradYTensor = nullptr;
+    aclTensor* gradOutputTensor = nullptr;
     aclTensor* xTensor = nullptr;
     aclTensor* hResTensor = nullptr;
     aclTensor* hOutTensor = nullptr;
@@ -140,7 +166,7 @@ int main()
     aclTensor* gradHoutTensor = nullptr;
     aclTensor* gradHpostTensor = nullptr;
 
-    int64_t gradYShapeSize = GetShapeSize(gradYShape);
+    int64_t gradOutputShapeSize = GetShapeSize(gradOutputShape);
     int64_t xShapeSize = GetShapeSize(xShape);
     int64_t hResShapeSize = GetShapeSize(hResShape);
     int64_t hOutShapeSize = GetShapeSize(hOutShape);
@@ -149,7 +175,7 @@ int main()
     int64_t gradHresShapeSize = GetShapeSize(gradHresShape);
     int64_t gradHoutShapeSize = GetShapeSize(gradHoutShape);
     int64_t gradHpostShapeSize = GetShapeSize(gradHpostShape);
-    std::vector<aclFloat16> gradYHostData(gradYShapeSize, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> gradOutputHostData(gradOutputShapeSize, aclFloatToFloat16(1.0f));
     std::vector<aclFloat16> xHostData(xShapeSize, aclFloatToFloat16(1.0f));
     std::vector<float> hResHostData(hResShapeSize, 1.0f);
     std::vector<aclFloat16> hOutHostData(hOutShapeSize, aclFloatToFloat16(1.0f));
@@ -159,7 +185,8 @@ int main()
     std::vector<aclFloat16> gradHoutHostData(gradHoutShapeSize, aclFloatToFloat16(1.0f));
     std::vector<float> gradHpostHostData(gradHpostShapeSize, 1.0f);
 
-    ret = CreateAclTensor(gradYHostData, gradYShape, &gradYDeviceAddr, aclDataType::ACL_FLOAT16, &gradYTensor);
+    ret = CreateAclTensor(gradOutputHostData, gradOutputShape, &gradOutputDeviceAddr, aclDataType::ACL_FLOAT16,
+                          &gradOutputTensor);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         return ret;
     }
@@ -212,9 +239,9 @@ int main()
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor;
     // Call the first interface.
-    ret = aclnnMhcPostBackwardGetWorkspaceSize(gradYTensor, xTensor, hResTensor, hOutTensor, hPostTensor, gradXTensor,
-                                               gradHresTensor, gradHoutTensor, gradHpostTensor, &workspaceSize,
-                                               &executor);
+    ret = aclnnMhcPostBackwardGetWorkspaceSize(gradOutputTensor, xTensor, hResTensor, hOutTensor, hPostTensor,
+                                               gradXTensor, gradHresTensor, gradHoutTensor, gradHpostTensor,
+                                               &workspaceSize, &executor);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("aclnnMhcPostBackwardGetWorkspaceSize failed. ERROR: %d\n", ret);
         return ret;
@@ -275,8 +302,18 @@ int main()
         return ret;
     }
 
-    // 6. Release resources.
-    aclDestroyTensor(gradYTensor);
+    // 6. Check the outputs. All inputs are filled with 1.0, so every element of the four outputs has an
+    // exact expected value: gradX = sum_N(hRes * gradOutput) = N, gradHRes = sum_D(x * gradOutput) = D,
+    // gradHOut = sum_N(gradOutput * hPost) = N, gradHPost = sum_D(gradOutput * hOut) = D.
+    const float expectN = static_cast<float>(gradOutputShape[2]);
+    const float expectD = static_cast<float>(gradOutputShape[3]);
+    bool resultValid = CheckOutput("gradX", gradXData, expectN);
+    resultValid = CheckOutput("gradHRes", gradHresData, expectD) && resultValid;
+    resultValid = CheckOutput("gradHOut", gradHoutData, expectN) && resultValid;
+    resultValid = CheckOutput("gradHPost", gradHpostData, expectD) && resultValid;
+
+    // 7. Release resources.
+    aclDestroyTensor(gradOutputTensor);
     aclDestroyTensor(xTensor);
     aclDestroyTensor(hResTensor);
     aclDestroyTensor(hOutTensor);
@@ -285,7 +322,7 @@ int main()
     aclDestroyTensor(gradHresTensor);
     aclDestroyTensor(gradHoutTensor);
     aclDestroyTensor(gradHpostTensor);
-    aclrtFree(gradYDeviceAddr);
+    aclrtFree(gradOutputDeviceAddr);
     aclrtFree(xDeviceAddr);
     aclrtFree(hResDeviceAddr);
     aclrtFree(hOutDeviceAddr);
@@ -300,5 +337,5 @@ int main()
     aclrtDestroyStream(stream);
     aclrtResetDevice(deviceId);
     aclFinalize();
-    return 0;
+    return resultValid ? 0 : 1;
 }

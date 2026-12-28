@@ -76,17 +76,20 @@ protected:
 namespace {
 gert::TilingContextPara BuildDataPara(const std::vector<int64_t>& qSeqLensData,
                                       const std::vector<int64_t>& cuSeqLensQData,
-                                      optiling::StemPrepQCompileInfo& compileInfo)
+                                      optiling::StemPrepQCompileInfo& compileInfo, int64_t totalTokens = 128,
+                                      int64_t numHeads = 2)
 {
-    gert::TilingContextPara::TensorDescription qDesc({{128, 2, 128}, {128, 2, 128}}, ge::DT_FLOAT8_E4M3FN,
-                                                     ge::FORMAT_ND);
-    gert::TilingContextPara::TensorDescription qSeqLensDesc({{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true,
+    int64_t batch = static_cast<int64_t>(qSeqLensData.size());
+    gert::TilingContextPara::TensorDescription qDesc({{totalTokens, numHeads, 128}, {totalTokens, numHeads, 128}},
+                                                     ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND);
+    gert::TilingContextPara::TensorDescription qSeqLensDesc({{batch}, {batch}}, ge::DT_INT64, ge::FORMAT_ND, true,
                                                             (void*)qSeqLensData.data());
-    gert::TilingContextPara::TensorDescription cuSeqLensQDesc({{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true,
-                                                              (void*)cuSeqLensQData.data());
-    gert::TilingContextPara::TensorDescription qScaleDesc({{128, 2}, {128, 2}}, ge::DT_FLOAT, ge::FORMAT_ND);
-    gert::TilingContextPara::TensorDescription qFlatDesc({{1, 2, 1, 2048}, {1, 2, 1, 2048}}, ge::DT_BF16,
-                                                         ge::FORMAT_ND);
+    gert::TilingContextPara::TensorDescription cuSeqLensQDesc({{batch + 1}, {batch + 1}}, ge::DT_INT64, ge::FORMAT_ND,
+                                                              true, (void*)cuSeqLensQData.data());
+    gert::TilingContextPara::TensorDescription qScaleDesc({{totalTokens, numHeads}, {totalTokens, numHeads}},
+                                                          ge::DT_FLOAT, ge::FORMAT_ND);
+    gert::TilingContextPara::TensorDescription qFlatDesc({{batch, numHeads, 1, 2048}, {batch, numHeads, 1, 2048}},
+                                                         ge::DT_BF16, ge::FORMAT_ND);
     std::vector<gert::TilingContextPara::OpAttr> attrs = {
         {"stemBlockSize", Ops::Transformer::AnyValue::CreateFrom<int64_t>(128)},
         {"stemStride", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)}};
@@ -120,6 +123,64 @@ TEST_F(StemPrepQDataTilingTest, tiling_prefix_sum_mismatch_rejected)
     optiling::StemPrepQCompileInfo compileInfo = {64};
     auto para = BuildDataPara(qSeqLensData, cuSeqLensQData, compileInfo);
     ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(StemPrepQDataTilingTest, tiling_non_monotonic_cu_seq_lens_rejected)
+{
+    // cuSeqLensQ[1] - cuSeqLensQ[0] would overflow int64_t unless monotonicity is checked first.
+    std::vector<int64_t> qSeqLensData = {1, 0};
+    std::vector<int64_t> cuSeqLensQData = {0, 1, -9223372036854775807LL - 1};
+    optiling::StemPrepQCompileInfo compileInfo = {64};
+    auto para = BuildDataPara(qSeqLensData, cuSeqLensQData, compileInfo);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(StemPrepQDataTilingTest, tiling_q_seq_lens_exceeds_total_tokens_rejected)
+{
+    // qSeqLens[b] > total_tokens: maxQb computation must reject it instead of deriving from an overflowed value.
+    std::vector<int64_t> qSeqLensData = {9223372036854775807LL};
+    std::vector<int64_t> cuSeqLensQData = {0, 9223372036854775807LL};
+    optiling::StemPrepQCompileInfo compileInfo = {64};
+    auto para = BuildDataPara(qSeqLensData, cuSeqLensQData, compileInfo);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(StemPrepQDataTilingTest, tiling_cu_seq_lens_final_not_total_tokens_rejected)
+{
+    // Prefix sum is consistent but cuSeqLensQ[batch] != total_tokens.
+    std::vector<int64_t> qSeqLensData = {64};
+    std::vector<int64_t> cuSeqLensQData = {0, 64};
+    optiling::StemPrepQCompileInfo compileInfo = {64};
+    auto para = BuildDataPara(qSeqLensData, cuSeqLensQData, compileInfo);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(StemPrepQDataTilingTest, tiling_q_heads_above_128_accepted)
+{
+    std::vector<int64_t> qSeqLensData = {128};
+    std::vector<int64_t> cuSeqLensQData = {0, 128};
+    optiling::StemPrepQCompileInfo compileInfo = {64};
+    auto para = BuildDataPara(qSeqLensData, cuSeqLensQData, compileInfo, 128, 129);
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS);
+}
+
+TEST_F(StemPrepQDataTilingTest, tiling_zero_q_heads_launches_single_core)
+{
+    std::vector<int64_t> qSeqLensData = {128};
+    std::vector<int64_t> cuSeqLensQData = {0, 128};
+    optiling::StemPrepQCompileInfo compileInfo = {64};
+    auto para = BuildDataPara(qSeqLensData, cuSeqLensQData, compileInfo, 128, 0);
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS);
+}
+
+TEST_F(StemPrepQDataTilingTest, tiling_all_zero_seq_lens_success)
+{
+    // totalBlocks == 0 must still produce a launchable block_dim instead of 0.
+    std::vector<int64_t> qSeqLensData = {0, 0};
+    std::vector<int64_t> cuSeqLensQData = {0, 0, 0};
+    optiling::StemPrepQCompileInfo compileInfo = {64};
+    auto para = BuildDataPara(qSeqLensData, cuSeqLensQData, compileInfo, 0, 2);
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS);
 }
 
 } // namespace StemOamPrepVarlenQUT

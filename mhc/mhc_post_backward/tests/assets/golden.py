@@ -27,7 +27,7 @@ __spec__ = {
     "mhc_post_backward": "MhcPostBackwardTestSpec",
     "aclnnMhcPostBackward": "AclnnMhcPostBackwardTestSpec",
     "torch.ops.cann_ops_transformer.mhc_post_backward": "TorchMhcPostBackwardTestSpec",
-    "cann_ops_transformer.ops.mhc_post_backward": "TorchMhcPostBackwardTestSpec",
+    "cann_ops_transformer.ops.mhc_post_backward": "TorchOpsMhcPostBackwardTestSpec",
 }
 
 import numpy as np
@@ -117,6 +117,7 @@ class MhcPostBackwardTestSpec:
     tolerance = {
         "float16": {"standard": "cross_check", "level": "L1"},
         "bfloat16": {"standard": "cross_check", "level": "L1"},
+        "float32": {"standard": "cross_check", "level": "L1"},
     }
 
 
@@ -179,6 +180,48 @@ class AclnnMhcPostBackwardTestSpec:
     tolerance = {
         "float16": {"standard": "cross_check", "level": "L1"},
         "bfloat16": {"standard": "cross_check", "level": "L1"},
+        "float32": {"standard": "cross_check", "level": "L1"},
+    }
+
+
+class TorchOpsMhcPostBackwardTestSpec:
+    """MhcPostBackward 测试规范（e2e 流程，Python 包装函数 cann_ops_transformer.ops.mhc_post_backward）
+
+    形参名与包装函数签名保持一致（grad_output, x, h_res, h_out, h_post）。TTK 按形参名绑定
+    golden 与 third_party，因此不能复用按分发器 schema 命名（gradOutput/hRes/...）的
+    TorchMhcPostBackwardTestSpec。
+    """
+
+    def golden(grad_output, x, h_res, h_out, h_post, **kwargs):
+        grad_x, grad_h_res, grad_h_out, grad_h_post = _mhc_post_backward_compute(
+            grad_output.float(),
+            x.float(),
+            None if h_res is None else h_res.float(),
+            h_out.float(),
+            h_post.float(),
+        )
+        dt_x, dt_hres, dt_hout, dt_hpost = _backward_dtypes_torch(grad_output)
+        return [
+            grad_x.to(dt_x),
+            grad_h_res.to(dt_hres),
+            grad_h_out.to(dt_hout),
+            grad_h_post.to(dt_hpost),
+        ]
+
+    class ThirdPartyImpl:
+        def __init__(self, grad_output, **kwargs):
+            self.out_dtype = grad_output.dtype
+
+        def __call__(self, grad_output, x, h_res, h_out, h_post, **kwargs):
+            return TorchOpsMhcPostBackwardTestSpec.golden(
+                grad_output, x, h_res, h_out, h_post
+            )
+
+    third_party = {"torch": ThirdPartyImpl}
+    tolerance = {
+        "float16": {"standard": "cross_check", "level": "L1"},
+        "bfloat16": {"standard": "cross_check", "level": "L1"},
+        "float32": {"standard": "cross_check", "level": "L1"},
     }
 
 
@@ -230,4 +273,5 @@ class TorchMhcPostBackwardTestSpec:
     tolerance = {
         "float16": {"standard": "cross_check", "level": "L1"},
         "bfloat16": {"standard": "cross_check", "level": "L1"},
+        "float32": {"standard": "cross_check", "level": "L1"},
     }

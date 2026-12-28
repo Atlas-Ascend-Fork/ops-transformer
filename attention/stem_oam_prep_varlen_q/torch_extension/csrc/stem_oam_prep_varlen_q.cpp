@@ -25,6 +25,7 @@ at::Tensor stem_oam_prep_varlen_q(const at::Tensor& q, at::IntArrayRef qSeqLens,
                                   const c10::optional<at::Tensor>& qScale, int64_t stemBlockSize, int64_t stemStride)
 {
     TORCH_CHECK(q.size(2) == DIM_QK, "q last dim must be 128, but got ", q.size(2));
+    TORCH_CHECK(stemBlockSize > 0, "stemBlockSize must be positive, but got ", stemBlockSize);
     TORCH_CHECK(stemBlockSize % 32 == 0, "stemBlockSize must be multiple of 32");
     TORCH_CHECK(stemBlockSize <= 256, "stemBlockSize must be <= 256");
     TORCH_CHECK(stemStride <= stemBlockSize, "stemStride must be <= stemBlockSize");
