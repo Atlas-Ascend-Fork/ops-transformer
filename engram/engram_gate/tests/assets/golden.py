@@ -103,10 +103,6 @@ class _TorchCompose(_Compose):
 
 class EngramGateKernelSpec:
     third_party = {"torch": _Compose}
-    tolerance = {
-        d: {"standard": "cross_check", "level": "L1"}
-        for d in ("bfloat16", "float16", "float32")
-    }
 
     @staticmethod
     def golden(hidden_states, kv, weight_fused, **kwargs):
@@ -115,20 +111,15 @@ class EngramGateKernelSpec:
             for k in ("eps", "clamp_value", "save_for_backward")
             if k in kwargs
         }
-        return [
-            _numpy(a)
-            for a in compute(
-                hidden_states, kv, weight_fused, high_precision_output=True, **attrs
-            )
-        ]
+        # 输出精度跟随框架下发的输入精度（golden_mode=Promote 时输入已被抬档）：
+        # close/stat_rel_err 不 Promote → 输出落回算子声明 dtype；cross_check/
+        # mix_tolerance 自动 Promote → 输出即抬档真值。aclnn 的 custom golden 收不到
+        # golden_mode kwarg，输入 dtype 是唯一可靠的载体，故不在此硬编码精度。
+        return [_numpy(a) for a in compute(hidden_states, kv, weight_fused, **attrs)]
 
 
 class EngramGateAclnnSpec:
     third_party = {"torch": _AclnnCompose}
-    tolerance = {
-        d: {"standard": "cross_check", "level": "L1"}
-        for d in ("bfloat16", "float16", "float32")
-    }
 
     @staticmethod
     def golden(
@@ -152,16 +143,18 @@ class EngramGateAclnnSpec:
             float(eps),
             float(clampValue),
             bool(saveForBackward),
-            high_precision_output=True,
         )
+        # saveForBackward=False 时算子侧 4 个中间输出是 nullptr，TTK 判 NO_OUTPUT；
+        # golden 对应槽必须返回 None（SUPPRESSED），空数组会让槽位比对判 FAIL。
+        if not bool(saveForBackward):
+            result = [result[0], None, None, None, None]
         if kwargs.get("use_numpy", not isinstance(hiddenStates, torch.Tensor)):
-            return [_numpy(value) for value in result]
+            return [None if value is None else _numpy(value) for value in result]
         return result
 
 
 class EngramGateTorchSpec:
     third_party = {"torch": _TorchCompose}
-    tolerance = EngramGateAclnnSpec.tolerance
 
     @staticmethod
     def golden(
@@ -180,7 +173,6 @@ class EngramGateTorchSpec:
             eps,
             clamp_value,
             save_for_backward,
-            high_precision_output=True,
         )
         return outputs if save_for_backward else [outputs[0], None, None, None, None]
 
