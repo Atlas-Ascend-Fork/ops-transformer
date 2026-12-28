@@ -213,12 +213,17 @@ aclnnStatus aclnnMhcSinkhornGetWorkspaceSize(const aclTensor* x, float eps, int6
     bool normEmpty = (normOut == nullptr) || (normOut->GetViewShape().GetShapeSize() == 1);
     bool sumEmpty = (sumOut == nullptr) || (sumOut->GetViewShape().GetShapeSize() == 1);
     if (normEmpty && sumEmpty) {
-        Shape emptyShape({1});
-        if (normOut == nullptr) {
+        const Shape emptyShape({1});
+        // Tiling 校验存储形状。仅替换合法的 {1} 占位视图，其他形状仍由 CheckShape 校验。
+        const auto needsPlaceholder = [&emptyShape](const aclTensor* tensor) {
+            return tensor == nullptr ||
+                   (tensor->GetViewShape() == emptyShape && tensor->GetStorageShape() != emptyShape);
+        };
+        if (needsPlaceholder(normOut)) {
             normOut = (uniqueExecutor.get())->AllocTensor(emptyShape, x->GetDataType(), Format::FORMAT_ND);
             CHECK_RET(normOut != nullptr, ACLNN_ERR_INNER_NULLPTR);
         }
-        if (sumOut == nullptr) {
+        if (needsPlaceholder(sumOut)) {
             sumOut = (uniqueExecutor.get())->AllocTensor(emptyShape, x->GetDataType(), Format::FORMAT_ND);
             CHECK_RET(sumOut != nullptr, ACLNN_ERR_INNER_NULLPTR);
         }

@@ -151,7 +151,7 @@ aclnnStatus aclnnMhcSinkhorn(
      - `x`为空指针时，报错`ACLNN_ERR_PARAM_NULLPTR`。
      - x与output的数据格式须一致，否则报错`ACLNN_ERR_PARAM_INVALID`。
      - 仅支持`FLOAT32`数据类型，不支持其他精度（如FLOAT16/DOUBLE）。
-     - normOut和sumOut为可选参数，可传空指针；传空指针时不输出对应结果。不为空时，normOut的元素总数须为`2*numIters*T*n*8`，sumOut的元素总数须为`2*numIters*T*8`（其中`T`为输入合并后的batch数：3维时`T=x.shape[0]`，4维时`T=x.shape[0]*x.shape[1]`；`n`为矩阵维度，取值4/6/8；`8`为n按8对齐后的值），否则报错`ACLNN_ERR_PARAM_INVALID`。
+     - normOut和sumOut须同时启用或同时关闭。关闭时，两个参数各自可传空指针或视图形状为 `{1}` 的占位张量，算子不会写入占位张量。启用时，两者均须为一维张量，normOut的元素总数须为`2*numIters*T*n*8`，sumOut的元素总数须为`2*numIters*T*8`（其中`T`为输入合并后的batch数：3维时`T=x.shape[0]`，4维时`T=x.shape[0]*x.shape[1]`；`n`为矩阵维度，取值4/6/8；`8`为n按8对齐后的值），否则报错`ACLNN_ERR_PARAM_INVALID`。
      - 输入数据包含-inf/inf/nan时，输出结果均为nan。
   2. 内存约束：
      - Workspace内存需在Device侧申请，且大小需严格匹配第一段接口返回值。

@@ -90,6 +90,8 @@ aclnn_mhc_sinkhorn.cpp CheckShape）：
 ================================================================================
 """
 
+import os
+
 import numpy
 import torch
 
@@ -106,8 +108,8 @@ VALID_N = (4, 6, 8)
 MIN_NUM_ITERS = 1
 MAX_NUM_ITERS = 100
 # 平台参数来源：CANN 安装的 platform_config ini（与设备侧 tiling 的 PlatformAscendC
-# 同源数据）。TTK 运行时把 full_soc_version（真机经 DSMI 自动获取 / 仿真由 --plat
-# 指定，如 "Ascend950PR_9589"）写入 golden kwargs，据此定位
+# 同源数据）。Kernel 可通过 full_soc_version 传入完整型号。ACLNN 的 short_soc_version
+# 无法区分不同核数的变体，和 pre_compare 一样从 TTK_FULL_SOC_VERSION 获取完整型号，据此定位
 # {ASCEND_HOME_PATH}/{arch}-linux/data/platform_config/{full_soc_version}.ini，
 # 解析 [SoCInfo] vector_core_cnt（AIV 数）与 [AICoreSpec] ub_size。
 # 不同 950 变体 AIV 数不同（950z=8、950x/y=16、9571-9578=56、9581-9588=64、
@@ -126,8 +128,6 @@ def _platform_ini_path(full_soc_version):
       {ASCEND_HOME_PATH}/data/platform_config/
       {ASCEND_HOME_PATH}/../data/platform_config/
     """
-    import os
-
     home = (
         os.environ.get("ASCEND_HOME_PATH") or "/usr/local/Ascend/ascend-toolkit/latest"
     )
@@ -148,13 +148,13 @@ def resolve_platform_params(full_soc_version=None):
     """从 platform_config ini 解析 (aiv_core_num, ub_size)；不可用时回退 950PR_9589 默认。
 
     Args:
-        full_soc_version: TTK kwargs 的设备型号（如 "Ascend950PR_9589"）；None 时用默认
+        full_soc_version: 显式型号优先，未指定时读取 TTK_FULL_SOC_VERSION，离线无型号时用默认
     Returns:
         (aiv_core_num, ub_size, source)：source 为 "ini:<型号>" 或 "default"
     """
     import configparser
 
-    soc = full_soc_version or DEFAULT_SOC
+    soc = full_soc_version or os.environ.get("TTK_FULL_SOC_VERSION") or DEFAULT_SOC
     ini = _platform_ini_path(soc)
     if ini is None:
         return AIV_CORE_NUM, UB_SIZE_BYTES, "default"
@@ -464,7 +464,7 @@ def _sinkhorn_forward_core(x, eps, num_iters, out_flag=1, core_num=None, ub_size
     return y, norm_flat, sum_flat
 
 
-def _undefined_masks(total_length, n, num_iters, out_flag):
+def _undefined_masks(total_length, n, num_iters, out_flag, *, full_soc_version=None):
     """kernel 未定义区域掩码（True=未定义，比对时置 0 掩蔽）。
 
     norm：padding 列 c>=n（offset%8==c，与分核无关）。
@@ -474,7 +474,9 @@ def _undefined_masks(total_length, n, num_iters, out_flag):
     k_cnt = 2 * num_iters
     norm_len = total_length * k_cnt * n * ALIGN_N
     norm_mask = (torch.arange(norm_len) % ALIGN_N) >= n
-    split = split_cores(total_length, n, out_flag)
+    # sum 的未定义区间依赖每个 tile 的实际矩阵数，必须与生成参考值时使用相同的分核参数。
+    aiv_num, ub_size, _ = resolve_platform_params(full_soc_version)
+    split = split_cores(total_length, n, out_flag, core_num=aiv_num, ub_size=ub_size)
     sum_len = total_length * k_cnt * ALIGN_N
     sum_mask = torch.zeros(sum_len, dtype=torch.bool)
     kk = torch.arange(k_cnt)
@@ -498,7 +500,9 @@ def _mask_undefined(arr_flat, mask):
     return out
 
 
-def _pre_compare_sinkhorn(y, norm_out, sum_out, golden_y, golden_norm, golden_sum):
+def _pre_compare_sinkhorn(
+    y, norm_out, sum_out, golden_y, golden_norm, golden_sum, *, full_soc_version=None
+):
     """MhcSinkhorn 比对前处理：掩蔽双方未定义区域后比对（kernel/GEIR 为 numpy，
     aclnn 为 torch）。
 
@@ -520,7 +524,9 @@ def _pre_compare_sinkhorn(y, norm_out, sum_out, golden_y, golden_norm, golden_su
     )
     k_cnt = sum_numel // (total_length * ALIGN_N)
     num_iters = k_cnt // 2
-    norm_mask, sum_mask = _undefined_masks(total_length, n, num_iters, out_flag=1)
+    norm_mask, sum_mask = _undefined_masks(
+        total_length, n, num_iters, out_flag=1, full_soc_version=full_soc_version
+    )
     restored = [y, norm_out, sum_out, golden_y, golden_norm, golden_sum]
     for slot_idx, (out_slot, gold_slot, mask) in enumerate(
         ((norm_out, golden_norm, norm_mask), (sum_out, golden_sum, sum_mask))
@@ -645,8 +651,14 @@ class AclnnMhcSinkhornTestSpec:
                     )
                 )
 
+        aiv_num, ub_size, _ = resolve_platform_params(kwargs.get("full_soc_version"))
         y, norm_flat, sum_flat = _sinkhorn_forward_core(
-            x_t.reshape(total_length, n, n), eps, numIters, out_flag
+            x_t.reshape(total_length, n, n),
+            eps,
+            numIters,
+            out_flag,
+            core_num=aiv_num,
+            ub_size=ub_size,
         )
         y = y.reshape(ori_shape)
         if out_flag == 0:
