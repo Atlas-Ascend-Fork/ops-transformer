@@ -235,6 +235,16 @@
   </tr>
   <tr>
     <td>attention</td>
+    <td><a href="../../attention/flash_gdn/README.md">flash_gdn</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✓</td>
+    <td>AI Core</td>
+    <td>计算门控增量网络（GDN）前向输出及可选状态，支持变长序列、分组查询、Q/K归一化和门控激活融合。基于CANNBot DSL实现，通过PyTorch接口调用。</td>
+  </tr>
+  <tr>
+    <td>attention</td>
     <td><a href="../../attention/flash_kda/README.md">flash_kda</a></td>
     <td>✓</td>
     <td>✓</td>

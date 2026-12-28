@@ -230,6 +230,16 @@ All operator categories and operators provided by the project are as follows:
   </tr>
   <tr>
     <td>attention</td>
+    <td><a href="../../attention/flash_gdn/README_en.md">flash_gdn</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✓</td>
+    <td>AI Core</td>
+    <td>Computes Gated Delta Network (GDN) output and optional states for variable-length sequences and grouped queries. Supports fused Q/K normalization and gate activation. Implemented in CANNBot DSL and exposed through PyTorch.</td>
+  </tr>
+  <tr>
+    <td>attention</td>
     <td><a href="../../attention/flash_attention_score_grad/README_en.md">flash_attention_score_grad</a></td>
     <td>✓</td>
     <td>✓</td>
