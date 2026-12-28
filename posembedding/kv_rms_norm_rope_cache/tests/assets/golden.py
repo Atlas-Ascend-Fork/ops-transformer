@@ -28,6 +28,8 @@ __spec__ = {
     "kv_rms_norm_rope_cache": "KvRmsNormRopeCacheTestSpec",
     "aclnnKvRmsNormRopeCache": "AclnnKvRmsNormRopeCacheTestSpec",
     "aclnnKvRmsNormRopeCacheV2": "AclnnKvRmsNormRopeCacheV2TestSpec",
+    "torch_npu.npu_kv_rmsnorm_rope_cache_v2": "KvRmsNormRopeCacheTorchV2Spec",
+    "torch_npu.npu_kv_rmsnorm_rope_cache_v2_functional": "KvRmsNormRopeCacheTorchV2Spec",
 }
 
 _MODES = ("Norm", "PA", "PA_BNSD", "PA_NZ", "PA_BLK_BNSD", "PA_BLK_NZ")
@@ -83,6 +85,18 @@ def _torch_outputs(outputs, use_numpy):
     if use_numpy:
         return [_numpy(value) for value in outputs]
     return [_tensor(value) for value in outputs]
+
+
+def _as_uint8_carrier(value):
+    """e2e 通路 hifloat8 cache 以 uint8 载体返回（torch 无 CPU hifloat8），
+    golden 输出 dtype 需与 NPU 输出一致；仅改 dtype 视图，字节不变。"""
+    if (
+        value is not None
+        and isinstance(value, np.ndarray)
+        and value.dtype.name == "hifloat8"
+    ):
+        return value.view(np.uint8)
+    return value
 
 
 def _cache_storage(value, name):
@@ -435,7 +449,18 @@ class KvRmsNormRopeCacheTestSpec:
 class AclnnKvRmsNormRopeCacheTestSpec:
     """ACLNN V1: parameters follow the complete GetWorkspaceSize prototype."""
 
-    tolerance = {"int8": {"standard": "quant"}}
+    # fp8/hifloat8 量化 cache + is_output_kv=True 时，bfloat16/fp16 的 rope/rms
+    # 输出默认走 mix_tolerance 会触发 Promote（golden 升精度）。Promote 会把量化
+    # cache 抬成 fp32，使 golden 丢失原始量化 dtype 而误判为"非量化 cache"。
+    # 这里对浮点输出改用非 Promote 的 stat_rel_err（统计相对误差），让 golden
+    # 按原始 dtype 直接计算并比对；hifloat8 保持框架默认的 requant 判据。
+    tolerance = {
+        "int8": {"standard": "quant"},
+        "float8_e5m2": {"standard": "stat_rel_err"},
+        "float8_e4m3fn": {"standard": "stat_rel_err"},
+        "float16": {"standard": "stat_rel_err"},
+        "bfloat16": {"standard": "stat_rel_err"},
+    }
 
     @staticmethod
     def golden(
@@ -511,7 +536,13 @@ class AclnnKvRmsNormRopeCacheTestSpec:
 class AclnnKvRmsNormRopeCacheV2TestSpec:
     """ACLNN V2 entry, restricted to the V1 scenario supported on Ascend 950."""
 
-    tolerance = {"int8": {"standard": "quant"}}
+    tolerance = {
+        "int8": {"standard": "quant"},
+        "float8_e5m2": {"standard": "stat_rel_err"},
+        "float8_e4m3fn": {"standard": "stat_rel_err"},
+        "float16": {"standard": "stat_rel_err"},
+        "bfloat16": {"standard": "stat_rel_err"},
+    }
 
     @staticmethod
     def golden(
@@ -586,3 +617,101 @@ class AclnnKvRmsNormRopeCacheV2TestSpec:
             v_optional,
         )
         return _aclnn_inputs(inputs, cache_mode_optional)
+
+
+class KvRmsNormRopeCacheTorchV2Spec:
+    """e2e (torch_npu.npu_kv_rmsnorm_rope_cache_v2 / _v2_functional): the in-place
+    torch wrapper with explicit cache dtype override (k_cache_dtype/ckv_cache_dtype).
+
+    The torch schema returns only the two optional outputs ``(k_rope, c_kv)``;
+    the two caches are mutated in-place and TTK appends them after the returned
+    outputs, so the golden returns ``(k_rope, c_kv, k_cache, v_cache)``.
+    """
+
+    tolerance = {
+        "int8": {"standard": "quant"},
+        "float8_e5m2": {"standard": "stat_rel_err"},
+        "float8_e4m3fn": {"standard": "stat_rel_err"},
+        "float16": {"standard": "stat_rel_err"},
+        "bfloat16": {"standard": "stat_rel_err"},
+    }
+
+    @staticmethod
+    def golden(
+        kv,
+        gamma,
+        cos,
+        sin,
+        index,
+        k_cache,
+        ckv_cache,
+        k_rope_scale=None,
+        c_kv_scale=None,
+        k_rope_offset=None,
+        c_kv_offset=None,
+        v=None,
+        epsilon=1e-5,
+        cache_mode="Norm",
+        is_output_kv=False,
+        **kwargs,
+    ):
+        if v is not None:
+            raise ValueError("Ascend 950 supports the V1 scenario only: v must be None")
+        inputs = (
+            kv,
+            gamma,
+            cos,
+            sin,
+            index,
+            k_cache,
+            ckv_cache,
+            k_rope_scale,
+            c_kv_scale,
+            k_rope_offset,
+            c_kv_offset,
+        )
+        k_cache_out, v_cache_out, k_rope_out, c_kv_out = _aclnn_golden(
+            inputs, epsilon, cache_mode, is_output_kv, kwargs
+        )
+        # v2 原地语义：返回 (k_rope, c_kv)，cache 由框架按 inplace_input_indexes 追加；
+        # hifloat8 cache 对齐 NPU 的 uint8 载体 dtype
+        return [
+            _as_uint8_carrier(k_rope_out),
+            _as_uint8_carrier(c_kv_out),
+            _as_uint8_carrier(k_cache_out),
+            _as_uint8_carrier(v_cache_out),
+        ]
+
+    @staticmethod
+    def customize_inputs(
+        kv,
+        gamma,
+        cos,
+        sin,
+        index,
+        k_cache,
+        ckv_cache,
+        k_rope_scale=None,
+        c_kv_scale=None,
+        k_rope_offset=None,
+        c_kv_offset=None,
+        v=None,
+        epsilon=1e-5,
+        cache_mode="Norm",
+        is_output_kv=False,
+        **kwargs,
+    ):
+        inputs = (
+            kv,
+            gamma,
+            cos,
+            sin,
+            index,
+            k_cache,
+            ckv_cache,
+            k_rope_scale,
+            c_kv_scale,
+            k_rope_offset,
+            c_kv_offset,
+        )
+        return _aclnn_inputs(inputs, cache_mode)
