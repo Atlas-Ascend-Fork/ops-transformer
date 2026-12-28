@@ -145,11 +145,11 @@ aclnnStatus aclnnQuantGroupedMatmulDequant(
       <td>weight</td>
       <td>Input</td>
       <td>Right matrix of the input. Required parameter. weight_{quantized} in the formula.</td>
-      <td>Empty tensors are not supported.</td>
+      <td>Empty tensors and non-contiguous tensors are not supported.</td>
       <td>INT8</td>
       <td>FRACTAL_NZ, ND</td>
       <td>3, 5</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
       <tr>
       <td>weightScale</td>

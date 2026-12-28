@@ -143,11 +143,11 @@ aclnnStatus aclnnQuantGroupedMatmulDequant(
       <td>weight</td>
       <td>输入</td>
       <td>表示输入的右矩阵，必选参数，公式中的weight_{quantized}。</td>
-      <td>不支持空Tensor。</td>
+      <td>不支持空Tensor。暂不支持非连续Tensor。</td>
       <td>INT8</td>
       <td>FRACTAL_NZ、ND</td>
       <td>3、5</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
       <tr>
       <td>weightScale</td>
