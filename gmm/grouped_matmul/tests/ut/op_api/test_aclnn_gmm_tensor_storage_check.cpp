@@ -127,6 +127,17 @@ struct TensorStorageCase {
             EXPECT_EQ(gmm::CheckTensorListStorageBounds(tensors.get(), "grouped_matmul", "emptyList"), expected);
             return;
         }
+        if (target == "broadcast") {
+            auto tensor = MakeDesc().ToAclType();
+            ASSERT_NE(tensor.get(), nullptr);
+            for (auto arch : {NpuArch::DAV_3510, NpuArch::DAV_9201, NpuArch::DAV_9202}) {
+                op::ScopedPlatformNpuArch platform(arch);
+                EXPECT_EQ(gmm::CheckTensorStorageBounds(tensor.get(), "grouped_matmul", "x"), expected);
+            }
+            op::ScopedPlatformNpuArch platform(NpuArch::DAV_2201);
+            EXPECT_TRUE(gmm::CheckTensorStorageBounds(tensor.get(), "grouped_matmul", "x"));
+            return;
+        }
         if (target == "list") {
             auto tensors = TensorListDesc({TensorDesc({2, 3}, ACL_FLOAT, ACL_FORMAT_ND), MakeDesc()}).ToAclType();
             EXPECT_EQ(gmm::CheckTensorListStorageBounds(tensors.get(), "grouped_matmul", "tensorList"), expected);

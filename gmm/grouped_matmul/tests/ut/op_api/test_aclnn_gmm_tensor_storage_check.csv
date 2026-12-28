@@ -14,7 +14,15 @@ t94_offset_out_of_bounds,helper,tensor,3:2,1:3,3,2:3,HIFLOAT8,ND,false
 transpose_larger_storage_valid,helper,tensor,3:2,1:3,3,3:3,HIFLOAT8,ND,true
 strided_slice_valid,helper,tensor,2:3,8:2,3,16,FLOAT,ND,true
 strided_slice_out_of_bounds,helper,tensor,2:3,8:2,4,16,FLOAT,ND,false
-broadcast_stride_valid,helper,tensor,100:3,0:1,0,3,FLOAT,ND,true
+broadcast_stride,helper,broadcast,100:3,0:1,0,3,FLOAT,ND,false
+broadcast_singleton,helper,broadcast,1:3,0:1,0,3,FLOAT,ND,true
+broadcast_empty,helper,broadcast,0:3,3:0,0,0,FLOAT,ND,true
+broadcast_weight_e,gmm_v5,weight,4:8:16,0:16:1,0,128,FLOAT16,ND,false
+broadcast_weight_k,gmm_v5,weight,4:8:16,16:0:1,0,64,FLOAT16,ND,false
+broadcast_weight_n,gmm_v5,weight,4:8:16,8:1:0,0,32,FLOAT16,ND,false
+broadcast_x,gmm_v5,x,4:8,0:0,0,1,FLOAT16,ND,false
+broadcast_bias,gmm_v5,bias,4:8,0:1,0,8,FLOAT16,ND,false
+broadcast_out,gmm_v5,out,4:8,8:0,0,32,FLOAT16,ND,false
 singleton_large_stride_valid,helper,tensor,1:3,9223372036854775807:1,0,3,FLOAT,ND,true
 scalar_default_storage_valid,helper,tensor,NONE,NONE,0,NONE,FLOAT,ND,true
 scalar_offset_valid,helper,tensor,NONE,NONE,2,3,FLOAT,ND,true

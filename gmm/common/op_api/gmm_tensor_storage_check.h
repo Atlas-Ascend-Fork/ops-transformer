@@ -33,6 +33,13 @@ inline bool ReportInvalidTensorStorage(const aclTensor* tensor, const char* opNa
     return false;
 }
 
+// Keep the existing layout behavior on older architectures, including A2 and A3.
+inline bool RequiresGmmStrideCheck()
+{
+    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    return arch == NpuArch::DAV_3510 || arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+}
+
 // Check the caller's descriptor before any unpacking, CreateView, Contiguous or kernel preparation.
 // Use the caller's declared element counts before reinterpreting packed weights as four-bit tensors.
 // The packed FP4 NZ layout uses bytes in its innermost storage dimension and
@@ -105,6 +112,10 @@ inline bool CheckTensorStorageBoundsWithViewShape(const aclTensor* tensor, const
     int64_t remaining = storageElements - 1 - offset;
     for (size_t i = 0; i < viewShape.GetDimNum(); ++i) {
         const int64_t steps = viewShape.GetDim(i) - 1;
+        if (steps > 0 && strides[i] == 0 && RequiresGmmStrideCheck()) {
+            const auto reason = "zero stride is not supported at dimension " + std::to_string(i);
+            return ReportInvalidTensorStorage(tensor, opName, name, reason.c_str());
+        }
         if (steps != 0 && strides[i] > remaining / steps) {
             return ReportInvalidTensorStorage(tensor, opName, name, "view shape, strides and offset exceed storage");
         }
@@ -159,12 +170,6 @@ inline bool CheckMKNRange(const char* opName, const op::Shape& xShape, int64_t n
     return CheckMKNRange(opName, foldedM == 0 ? m : foldedM, xShape.GetDim(kIdx), n);
 }
 
-inline bool RequiresContiguousGmmOutput()
-{
-    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
-    return arch == NpuArch::DAV_3510 || arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
-}
-
 // Required pointers are checked by the API. Empty outputs have no elements to lay out.
 inline bool IsGmmOutputContiguous(const aclTensor* tensor)
 {
@@ -173,7 +178,7 @@ inline bool IsGmmOutputContiguous(const aclTensor* tensor)
 
 inline bool CheckOutputContiguous(const aclTensor* tensor, const char* opName, const char* name)
 {
-    if (!RequiresContiguousGmmOutput() || IsGmmOutputContiguous(tensor)) {
+    if (!RequiresGmmStrideCheck() || IsGmmOutputContiguous(tensor)) {
         return true;
     }
     OP_LOGE_FOR_INVALID_STRIDE(opName, name, op::ToString(tensor->GetViewStrides()).GetString(), "contiguous");
@@ -182,7 +187,7 @@ inline bool CheckOutputContiguous(const aclTensor* tensor, const char* opName, c
 
 inline bool CheckOutputListContiguous(const aclTensorList* tensors, const char* opName, const char* name)
 {
-    if (!RequiresContiguousGmmOutput() || tensors == nullptr) {
+    if (!RequiresGmmStrideCheck() || tensors == nullptr) {
         return true;
     }
     for (size_t i = 0; i < tensors->Size(); ++i) {
