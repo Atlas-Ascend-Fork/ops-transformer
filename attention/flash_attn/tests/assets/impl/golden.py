@@ -713,7 +713,7 @@ def _derive_head_dims(q, k, layout_q, layout_kv):
     return num_heads_q, num_heads_kv, head_dim
 
 
-def _run_reference(golden_cls, arguments):
+def _run_reference(golden_cls, arguments, *, tile_size=None):
     """Shared CPU adapter: derive heads, run forward_golden, drop suppressed LSE."""
     layout_q = arguments["layout_q"]
     layout_kv = arguments["layout_kv"]
@@ -730,6 +730,7 @@ def _run_reference(golden_cls, arguments):
         num_heads_kv=num_heads_kv,
         head_dim=head_dim,
         softmax_scale=float(arguments["softmax_scale"]),
+        tile_size=tile_size,
     )
 
     out, lse = golden.forward_golden(
@@ -757,7 +758,7 @@ def _run_reference(golden_cls, arguments):
         seed=_to_cpu(arguments.get("seed")),
         offset=_to_cpu(arguments.get("offset")),
         device_mode="cpu",
-        compute_mode="auto",
+        compute_mode="tiled" if tile_size is not None else "auto",
     )
 
     if not arguments["return_softmax_lse"]:
@@ -790,6 +791,8 @@ def cpu_flash_attn(
     dropout_p: float = 0.0,
     seed: Optional[torch.Tensor] = None,
     offset: Optional[torch.Tensor] = None,
+    batch_axis=None,
+    short_soc_version=None,
     **_unused,
 ):
     """TTK keeps FP16/BF16 inputs for close and promotes them to FP32 for cross_check."""
@@ -802,4 +805,7 @@ def cpu_flash_attn(
         if sinks is not None and sinks.dtype == torch.float64:
             arguments["sinks"] = sinks.float()
         return _run_reference(FP32Reference, arguments)
+    # Match the 128-column online softmax and P rounding of Ascend 950 consistency cases.
+    if batch_axis and (short_soc_version or "").startswith("Ascend950"):
+        return _run_reference(FlashAttnGolden, arguments, tile_size=128)
     return _run_reference(FlashAttnGolden, arguments)

@@ -83,6 +83,9 @@ ACLNN_API aclnnStatus aclnnFlashAttnMetadataGetWorkspaceSize(
     // deterministic switch. Reuse the executor's effective core limits for
     // both modes; FAG host tiling chooses whether to consume the plan.
     const auto resources = uniqueExecutor->GetOpConfigInfo();
+    const bool batchHeadConsistency = resources.deterministicLevel_ == 3;
+    CHECK_COND(!batchHeadConsistency || dropoutPValue == 0.0f, ACLNN_ERR_PARAM_INVALID,
+               "dropout_p must be 0 when batch and head consistency is enabled (deterministic level 3)");
     if (isGradEnabled && std::strcmp(layoutQ, "TND") == 0 && std::strcmp(layoutKv, "TND") == 0 &&
         std::strcmp(layoutOut, "TND") == 0 && supportsDeterPlan) {
         CHECK_RET(resources.aicNum_ > 0 && resources.aivNum_ > 0, ACLNN_ERR_PARAM_INVALID);
@@ -94,7 +97,7 @@ ACLNN_API aclnnStatus aclnnFlashAttnMetadataGetWorkspaceSize(
         l0op::FlashAttnMetadata(cuSeqlensQOptional, cuSeqlensKvOptional, sequsedQOptional, sequsedKvOptional, batchSize,
                                 maxSeqlenQ, maxSeqlenKv, numHeadsQ, numHeadsKv, headDim, headDimV, maskMode, winLeft,
                                 winRight, layoutQ, layoutKv, layoutOut, isGradEnabled, socVersion.c_str(), aicCoreNum,
-                                aivCoreNum, dropoutPValue, metaData, uniqueExecutor.get());
+                                aivCoreNum, dropoutPValue, batchHeadConsistency, metaData, uniqueExecutor.get());
     CHECK_RET(output != nullptr, ACLNN_ERR_INNER_NULLPTR);
 
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();

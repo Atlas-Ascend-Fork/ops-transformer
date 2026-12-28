@@ -108,11 +108,19 @@ inline void SetS2BaseSize(uint32_t templateId, uint32_t vHeadDim, uint32_t& s2Ba
  * @param templateId  [out] 模板类型（FA_Template_ND / templateId=2/3/4 等）
  * @param mBaseSize   [out] mBase 切块大小
  * @param s2BaseSize  [out] s2 切块大小
+ * @param batchHeadConsistency 是否固定使用 ND 合轴模板
  */
 inline void GetConfigInfo(uint32_t qkHeadDim, uint32_t vHeadDim, int32_t maskMode, int32_t maxSeqQ,
-                          uint32_t& templateId, uint32_t& mBaseSize, uint32_t& s2BaseSize)
+                          uint32_t& templateId, uint32_t& mBaseSize, uint32_t& s2BaseSize,
+                          bool batchHeadConsistency = false)
 {
     const FAMaskMode mask = static_cast<FAMaskMode>(maskMode);
+    if (batchHeadConsistency) {
+        templateId = FA_Template_ND;
+        SetMBaseSize(vHeadDim, mask, mBaseSize);
+        SetS2BaseSize(templateId, vHeadDim, s2BaseSize);
+        return;
+    }
     if (EnableDnUnmergedArch92D192(qkHeadDim, vHeadDim, mask, maxSeqQ)) {
         templateId = FA_Template_DN_Unmerged_Arch92_D192;
         mBaseSize = 128U;

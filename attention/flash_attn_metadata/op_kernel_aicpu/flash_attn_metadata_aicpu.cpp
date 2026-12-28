@@ -578,6 +578,7 @@ bool FlashAttnMetadataCpuKernel::Prepare(CpuKernelContext& ctx)
         headDimV_ = headDim_;
     }
     GetAttrValueOpt(ctx, "is_grad_enabled", fagIsGradEnabled_);
+    GetAttrValueOpt(ctx, "batch_head_consistency", batchHeadConsistency_);
     fagDeterMaxQ_ = maxSeqlenQ_;
     fagDeterMaxKv_ = maxSeqlenKv_;
     auto dropoutPAttr = ctx.GetAttr("dropout_p");
@@ -908,7 +909,7 @@ void FlashAttnMetadataCpuKernel::InitLoadBalanceParams()
         uint32_t templateId = 0;
         optiling::flash_attn::fa_tiling_util::GetConfigInfo(static_cast<uint32_t>(headDim_),
                                                             static_cast<uint32_t>(headDimV_), maskMode_, maxSeqlenQ_,
-                                                            templateId, mBaseSize_, s2BaseSize_);
+                                                            templateId, mBaseSize_, s2BaseSize_, batchHeadConsistency_);
         maxUsedAicCores_ = optiling::flash_attn::fa_tiling_util::GetMaxUsedAicCores(
             aicCoreNum_, baseInfo.batchSize, numHeadsKv_, gSize, maxSeqlenQ_, maxSeqlenKv_, mBaseSize_ * cvRatio,
             s2BaseSize_);
@@ -931,6 +932,7 @@ void FlashAttnMetadataCpuKernel::InitLoadBalanceParams()
             .winLeft = baseInfo.preToken,
             .winRight = baseInfo.nextToken,
             .hasDrop = dropoutP_ > 0.0f,
+            .batchHeadConsistency = batchHeadConsistency_,
         };
         optiling::flash_attn::fa_tiling_util::FaKernelConfigArch35 kernelConfig{};
         optiling::flash_attn::fa_tiling_util::CalcFaKernelConfigArch35::CalcConfig(kernelParam, kernelConfig);
@@ -957,7 +959,8 @@ void FlashAttnMetadataCpuKernel::InitLoadBalanceParams()
     param.l2Byte = l2BudgetMiB * 1024U * 1024U;
     param.fdTolerance = 10; // 10: tolerance block
     param.fdLeastBlock = 3; // 3: least block
-    param.fdOn = true;
+    // 一致性模式下，每个 query 行的 KV 归约由一个核完成。
+    param.fdOn = !batchHeadConsistency_;
     param.kernelSplitMode =
         dnUnmergedRouted ? load_balance::KernelSplitMode::BN1_S1_S2 : load_balance::KernelSplitMode::BN2_S1G_S2;
     KERNEL_LOG_DEBUG("InitLoadBalanceParams: mBaseSize=%u, s2BaseSize=%u, kernelSplitMode=%u", param.mBaseSize,

@@ -62,6 +62,7 @@ void FlashAttnTilingImplArch35::SplitPolicy()
         .winLeft = winLeft,
         .winRight = winRight,
         .hasDrop = faInfo_->hasDrop,
+        .batchHeadConsistency = faInfo_->batchHeadConsistency,
     };
     fa_tiling_util::CalcFaKernelConfigArch35::CalcConfig(param, kernelConfig_);
 

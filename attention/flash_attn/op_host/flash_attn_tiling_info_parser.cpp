@@ -587,6 +587,8 @@ void FaInfoParser::GenerateFeatureInfo(FaTilingInfo& faInfo)
     faInfo.dropoutP = dropoutP_;
     faInfo.hasDrop = (dropoutP_ > 0.0f);
 
+    faInfo.batchHeadConsistency = context_->GetDeterministicLevel() == 3;
+
     // SeqLengths 参数组
     faInfo.maxSeqQ = maxSeqQ_;
     faInfo.maxSeqKv = maxSeqKv_;

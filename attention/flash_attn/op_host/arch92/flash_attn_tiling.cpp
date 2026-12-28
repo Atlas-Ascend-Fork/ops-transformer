@@ -42,7 +42,7 @@ void FlashAttnTilingImplArch92::SplitPolicy()
     }
     fa_tiling_util::GetConfigInfo(static_cast<uint32_t>(faInfo_->qkHeadDim), static_cast<uint32_t>(faInfo_->vHeadDim),
                                   static_cast<int32_t>(faInfo_->maskMode), faInfo_->maxSeqQ, templateId_, sOuterFactor_,
-                                  sInnerFactor_);
+                                  sInnerFactor_, faInfo_->batchHeadConsistency);
 
     OP_LOGI(faInfo_->opName,
             "vHeadDim=%lld, maskMode=%lld, maxSeqQ=%lld, templateId=%u, sOuterFactor=%u, sInnerFactor=%u",

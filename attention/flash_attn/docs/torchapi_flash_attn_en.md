@@ -241,6 +241,16 @@ cann_ops_transformer.flash_attn(
 - attn_out: Constraint: The D dimension of this output parameter must be the same as the D of value, and the other dimensions must be consistent with the shape of the input query.
 - softmax_lse: If return_softmax_lse is True, the output is generally a Tensor with shape (B, Q_N, Q_S), or a Tensor with shape (Q_N, Q_T) when input_q is TND. If return_softmax_lse is False, the output is a Tensor with shape [1] and a value of 0.
 
+## Batch and head consistency (Ascend 950 and Ascend 960)
+
+On the same device with the same dtype and precision settings, select `torch_npu.npu.set_deterministic_level(3)` and use `dropout_p=0`. Set the level before generating metadata and running the forward operator. Regenerate metadata after changing levels. At level 3, both metadata generation and forward tiling reject `dropout_p > 0`.
+
+A valid query row retains its bitwise `attn_out` and optional `softmax_lse` when it moves between batches or head shards, provided its Q, associated K/V, mask and sink are identical. Preserve the original Q-to-KV mapping when sharding GQA heads.
+
+On both Ascend 950 and Ascend 960, the ND template merges the GQA group dimension G with the query sequence dimension S1. On Ascend 960, the tile size depends on the head dimensions and mask mode.
+
+The template and tile sizes remain fixed across changes in batch size, maximum sequence lengths and GQA group size. This mode disables FlashDecode (FD) so that one core performs each query row's KV reduction. This can reduce parallelism during long-KV decode.
+
 ## Automatic Differentiation (Training)
 
 `flash_attn` supports PyTorch autograd for training on NPU. When grad mode is enabled and at least one of `q`, `k`, `v`, or `sinks` has `requires_grad=True`, PyTorch records the forward operation and calls `flash_attn_grad` during backward to compute `dq`, `dk`, `dv`, and `dsink`.

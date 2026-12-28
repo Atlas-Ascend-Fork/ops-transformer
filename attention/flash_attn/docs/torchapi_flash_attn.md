@@ -239,6 +239,16 @@ cann_ops_transformer.flash_attn(
 - attn_out：限制：该输出参数的D维度与value的D保持一致，其余维度需要与入参query的shape保持一致。
 - softmax_lse：return_softmax_lse为True时，一般情况下，输出shape为(B, Q_N, Q_S)的Tensor，当layout_q为TND时，输出shape为(Q_N, Q_T)的Tensor；return_softmax_lse为False时，则输出shape为[1]的值为0的Tensor。
 
+## Batch 和 head 一致性（Ascend 950、Ascend 960）
+
+在同一设备、数据类型和精度配置下，使用 `torch_npu.npu.set_deterministic_level(3)` 并设置 `dropout_p=0`。先设置等级，再生成 metadata 并执行前向。切换等级后重新生成 metadata。等级 3 与 dropout 不能同时启用。此时若 `dropout_p > 0`，生成 metadata 和前向 tiling 都会报错。
+
+同一有效 query 行在更换 batch 位置、拼批或按 head 分片后，保留相同的 Q、对应的 K/V、掩码和 sink 时，可逐比特比较 `attn_out` 和可选的 `softmax_lse`。切分 GQA 时须保留原有 Q 到 KV 的映射。
+
+Ascend 950 和 Ascend 960 均使用 ND 模板，将 GQA 分组维度 G 与 query 序列维度 S1 合轴。Ascend 960 根据头维度和掩码模式选择基本块大小。
+
+模板和基本块不随 batch 大小、批内最大序列长度或 GQA 分组大小变化。此模式关闭 FlashDecode（FD），每个 query 行的 KV 归约由一个核完成，长 KV 解码的并行度可能下降。
+
 ## 自动微分（训练）
 
 `flash_attn`支持torch autograd（NPU训练态）：输入`q/k/v/sinks`

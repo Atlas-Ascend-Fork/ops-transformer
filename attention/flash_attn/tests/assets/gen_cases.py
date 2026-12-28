@@ -29,6 +29,9 @@ Usage:
     # 指定用例模块 (对应 pytests/test_cases/<module>.py, 默认 functional_stc)
     python3 gen_cases.py --case-file functional_stc -o /tmp/result.csv
 
+    # 生成 batch 和 head 一致性用例
+    python3 gen_cases.py --suite batch_head
+
     # 生成的 CSV 用 ttk e2e 跑:
     python3 -m ttk e2e -i testcase/flash_attn_stc.csv --plugin .
 
@@ -66,6 +69,7 @@ import argparse
 import ast
 import csv
 from decimal import Decimal, InvalidOperation
+from itertools import accumulate
 import os
 import sys
 from pathlib import Path
@@ -93,6 +97,8 @@ HEADER = [
 
 # kv 0 轴非连续声明列(仅套件含 nc_kv_dims 用例时输出)
 NC_HEADER = ["tensor_storage_shapes", "tensor_view_offsets", "tensor_view_strides"]
+
+BATCH_HEADER = ["batch_axis", "batch_slice_info", "batch_seed"]
 
 DTYPE_MAP = {"fp16": "float16", "bf16": "bfloat16"}
 INT_DTYPE = "int32"
@@ -890,6 +896,188 @@ def fa4_smoke_cases():
     return rows
 
 
+def _request_slices(layout, batch_size, cu_seqlens):
+    """Map each logical request to its interval on tensor axis 0."""
+    if layout in ("BSND", "BNSD"):
+        return tuple((b, b + 1, 1) for b in range(batch_size))
+    if layout != "TND":
+        raise ValueError(f"Unsupported batch consistency layout: {layout}")
+    if not cu_seqlens or len(cu_seqlens) != batch_size + 1 or cu_seqlens[0] != 0:
+        raise ValueError("TND requires B + 1 cumulative lengths starting at zero")
+    spans = tuple((a, b, 1) for a, b in zip(cu_seqlens, cu_seqlens[1:]))
+    if any(a >= b for a, b, _ in spans):
+        raise ValueError("TTK sample slices must be nonempty and increasing")
+    return spans
+
+
+def _consistency_row(name, p, axis, q_slices, kv_slices, seeds, kv_seeds=None):
+    row = _build_row(name, normalize_params(p))[: len(HEADER)]
+    shapes = ast.literal_eval(row[HEADER.index("tensor_view_shapes")])
+    axes, slices, sample_seeds = ([None] * len(shapes) for _ in range(3))
+
+    def bind(slot, dim, spans, ids, offset):
+        if len(spans) != len(ids):
+            raise ValueError(
+                f"{name}: inconsistent slice and seed counts for slot {slot}"
+            )
+        axes[slot] = (dim,)
+        slices[slot] = (spans,)
+        sample_seeds[slot] = (tuple(seed + offset for seed in ids),)
+
+    if kv_seeds is None:
+        kv_seeds = seeds
+    bind(0, axis, q_slices, seeds, 0)
+    bind(1, axis, kv_slices, kv_seeds, 1)
+    bind(2, axis, kv_slices, kv_seeds, 2)
+    if p.get("sinks"):
+        bind(8, 0, q_slices, seeds, 3)
+
+    # Prefix lengths and mask values are populated by customize_inputs.
+    ranges = list(ast.literal_eval(row[HEADER.index("input_data_ranges")]))
+    for i in (4, 5, 9):
+        if shapes[i] is not None:
+            ranges[i] = (0, 0)
+    row[HEADER.index("input_data_ranges")] = repr(tuple(ranges))
+    return row + [repr(tuple(field)) for field in (axes, slices, sample_seeds)]
+
+
+def _request_params(profile, lengths, order, max_q, max_kv):
+    p = dict(profile, B=len(order), max_seqlen_q=max_q, max_seqlen_kv=max_kv)
+    for index, suffix in enumerate(("q", "kv")):
+        sizes = [lengths[i][index] for i in order]
+        if p[f"layout_{suffix}"] == "TND":
+            p[f"cu_seqlens_{suffix}"] = list(accumulate(sizes, initial=0))
+        else:
+            if len(set(sizes)) != 1:
+                raise ValueError(
+                    "Dense consistency cases require a fixed padded length"
+                )
+            p[f"S{index + 1}"] = sizes[0]
+    return p
+
+
+def _batch_rows(profile, base, lengths, packs, tag=""):
+    for suffix, order, max_q, max_kv in packs:
+        p = _request_params(profile, lengths, order, max_q, max_kv)
+        q = _request_slices(p["layout_q"], p["B"], p.get("cu_seqlens_q"))
+        kv = _request_slices(p["layout_kv"], p["B"], p.get("cu_seqlens_kv"))
+        # Seeds follow request identity when the pack changes order or size.
+        seeds = tuple(base + 10 * i for i in order)
+        name = f"fa_batch_{tag}{_consistency_name(p)}_{suffix}"
+        yield _consistency_row(name, p, 0, q, kv, seeds)
+
+
+def _head_rows(profile, base, lengths, max_q, max_kv, *, split_group=False):
+    axis = 2 if profile["layout_q"] == "BSND" else 1
+    kind = "group" if split_group else "heads"
+    for suffix, order in (("full", (0, 1)), ("left", (0,)), ("right", (1,))):
+        p = _request_params(profile, lengths, (0, 1), max_q, max_kv)
+        p.update(N1=4 * len(order), N2=2 if split_group else len(order), sinks=True)
+        seeds = tuple(base + 10 * i for i in order)
+        q = tuple((4 * i, 4 * i + 4, 1) for i in range(len(order)))
+        kv = tuple((i, i + 1, 1) for i in range(len(order)))
+        if split_group:
+            # Even/odd Q heads keep both KV heads, changing G from 4 to 2.
+            if suffix == "full":
+                q = ((0, 8, 2), (1, 8, 2))
+            kv = ((0, 2, 1),)
+        name = f"fa_{kind}_{_consistency_name(p)}_{suffix}"
+        yield _consistency_row(
+            name, p, axis, q, kv, seeds, (base,) if split_group else seeds
+        )
+
+
+def _consistency_name(p):
+    return f"{p['layout_q']}_{p['D']}_m{p['mask_mode']}_{DTYPE_MAP[p['Dtype']]}"
+
+
+def _consistency_profile(layout, d, dv, scale, dtype, mask):
+    return dict(
+        layout_q=layout,
+        layout_kv=layout,
+        layout_out=layout,
+        D=d,
+        DV=dv,
+        scale=scale,
+        Dtype=dtype,
+        N1=8,
+        N2=2,
+        mask_mode=mask,
+        win_left=511 if mask == 4 else -1,
+        win_right=0 if mask == 4 else -1,
+        return_softmax_lse=True,
+        q_range=(-1.0, 1.0),
+        k_range=(-1.0, 1.0),
+        v_range=(-1.0, 1.0),
+    )
+
+
+def batch_head_cases():
+    lengths = ((31, 513), (257, 1025), (1, 4097))
+    packs = (
+        ("solo", (0,), 31, 513),
+        ("pair", (0, 1), 257, 1025),
+        ("mix", (2, 0, 1), 257, 4097),
+        ("reorder", (1, 2, 0), 257, 4097),
+    )
+    profiles = (
+        (64, 64, 0.125, "fp16", 3),
+        (72, 72, 0.11785113019775792, "bf16", 0),
+        (128, 128, 0.08838834764831843, "bf16", 3),
+        (192, 128, 0.07216878364870323, "fp16", 3),
+        (256, 256, 0.0625, "bf16", 0),
+        (64, 64, 0.125, "bf16", 4),
+    )
+    rows = []
+    for i, spec in enumerate(profiles):
+        profile = _consistency_profile("TND", *spec)
+        rows.extend(_batch_rows(profile, 1000 + 100 * i, lengths, packs))
+        rows.extend(_head_rows(profile, 2000 + 100 * i, lengths, 257, 1025))
+    group = _consistency_profile("TND", 64, 64, 0.125, "bf16", 3)
+    rows.extend(_head_rows(group, 4000, lengths, 257, 1025, split_group=True))
+
+    dense_packs = [(name, order, 33, 513) for name, order, _, _ in packs]
+    for i, (layout, dtype) in enumerate((("BSND", "fp16"), ("BNSD", "bf16"))):
+        dense = _consistency_profile(layout, 64, 64, 0.125, dtype, 3)
+        rows.extend(_batch_rows(dense, 5000 + 100 * i, ((33, 513),) * 3, dense_packs))
+        rows.extend(
+            _head_rows(
+                dict(dense, mask_mode=0), 6000 + 100 * i, ((33, 513),) * 2, 33, 513
+            )
+        )
+
+    rows.extend(_batch_boundary_cases())
+    return rows
+
+
+def _batch_boundary_cases():
+    # Requests 0 and 2 have identical lengths but distinct seeds.
+    prefill = ((127, 255), (128, 256), (127, 255), (129, 257))
+    decode = ((1, 4097), (1, 513), (1, 4097), (1, 1025))
+    prefill_packs = (
+        ("solo", (0,), 127, 255),
+        ("pair", (0, 1), 128, 256),
+        ("mix", (2, 0, 3, 1), 129, 257),
+        ("reorder", (3, 1, 2, 0), 129, 257),
+        ("subset", (3, 2), 129, 257),
+    )
+    decode_packs = [(name, order, 1, 4097) for name, order, _, _ in prefill_packs]
+    dense_packs = [(name, order, 129, 257) for name, order, _, _ in prefill_packs]
+    for i, spec in enumerate(
+        ((128, 128, 0.08838834764831843, "bf16", 3), (256, 256, 0.0625, "fp16", 0))
+    ):
+        profile = _consistency_profile("TND", *spec)
+        yield from _batch_rows(
+            profile, 7000 + 100 * i, prefill, prefill_packs, "prefill_"
+        )
+        yield from _batch_rows(profile, 8000 + 100 * i, decode, decode_packs, "decode_")
+    for i, (layout, dtype) in enumerate((("BSND", "bf16"), ("BNSD", "fp16"))):
+        profile = _consistency_profile(layout, 128, 128, 0.08838834764831843, dtype, 3)
+        yield from _batch_rows(
+            profile, 9000 + 100 * i, ((129, 257),) * 4, dense_packs, "prefill_"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Convert pytests TestCases → TTK E2E CSV"
@@ -907,27 +1095,29 @@ def main():
     )
     parser.add_argument(
         "--suite",
-        choices=("pytest", "metadata", "fa4_smoke"),
+        choices=("pytest", "metadata", "fa4_smoke", "batch_head"),
         default="pytest",
     )
     args = parser.parse_args()
-    if args.suite in ("metadata", "fa4_smoke"):
-        defaults = {
-            "metadata": "testcase/flash_attn_metadata_viewshape.csv",
-            "fa4_smoke": "testcase/flash_attn_fa4_smoke.csv",
+    if args.suite != "pytest":
+        suites = {
+            "metadata": ("flash_attn_metadata_viewshape.csv", metadata_cases, []),
+            "fa4_smoke": ("flash_attn_fa4_smoke.csv", fa4_smoke_cases, NC_HEADER),
+            "batch_head": ("flash_attn_batch_head.csv", batch_head_cases, BATCH_HEADER),
         }
+        filename, generate, extra_header = suites[args.suite]
         output = (
             Path(args.output)
             if args.output != "testcase/flash_attn_stc.csv"
-            else Path(defaults[args.suite])
+            else Path("testcase") / filename
         )
         if not output.is_absolute():
             output = Path(_HERE) / output
         output.parent.mkdir(parents=True, exist_ok=True)
-        rows = metadata_cases() if args.suite == "metadata" else fa4_smoke_cases()
+        rows = generate()
         with output.open("w", newline="") as stream:
             writer = csv.writer(stream, lineterminator="\n")
-            writer.writerow(HEADER + NC_HEADER if args.suite == "fa4_smoke" else HEADER)
+            writer.writerow(HEADER + extra_header)
             writer.writerows(rows)
         print(f"wrote {output} ({len(rows)} cases)")
         return

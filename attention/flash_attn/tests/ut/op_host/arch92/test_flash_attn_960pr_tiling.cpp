@@ -55,11 +55,11 @@ TEST(FlashAttnAscend960Pr, SelectsArch92KeysForNdAndUnmergedDn)
     EXPECT_EQ(result.tilingKey,
               GET_TPL_TILING_KEY(InOutLayoutType_BSND, KvLayoutType_NO_PA, false, false, FA_Template_ND, 1));
     ASSERT_TRUE(RunTiling(128, 128, 128, ge::DT_BF16, result));
-    EXPECT_EQ(result.tilingKey,
-              GET_TPL_TILING_KEY(InOutLayoutType_BSND, KvLayoutType_NO_PA, false, false, FA_Template_DN_Unmerged, 3));
+    EXPECT_EQ(result.tilingKey, GET_TPL_TILING_KEY(InOutLayoutType_BSND, KvLayoutType_NO_PA, false, false,
+                                                   FA_Template_DN_Unmerged_Arch92, 9));
     ASSERT_TRUE(RunTiling(128, 192, 128, ge::DT_BF16, result));
-    EXPECT_EQ(result.tilingKey,
-              GET_TPL_TILING_KEY(InOutLayoutType_BSND, KvLayoutType_NO_PA, false, false, FA_Template_ND, 6));
+    EXPECT_EQ(result.tilingKey, GET_TPL_TILING_KEY(InOutLayoutType_BSND, KvLayoutType_NO_PA, false, false,
+                                                   FA_Template_DN_Unmerged_Arch92_D192, 10));
 }
 
 } // namespace

@@ -40,6 +40,7 @@ struct FaKernelParamArch35 {
     int64_t winLeft{-1};
     int64_t winRight{-1};
     bool hasDrop{false};
+    bool batchHeadConsistency{false};
 };
 
 struct FaKernelConfigArch35 {
@@ -107,7 +108,7 @@ private:
 
     static uint32_t CalcTemplateId(const FaKernelParamArch35& param)
     {
-        if (param.hasDrop) {
+        if (param.batchHeadConsistency || param.hasDrop) {
             return FA_Template_ND;
         }
         if (param.vHeadDim >= 256) { // VD>=256时, 直接路由到ND合轴模板, 因为其在所有场景性能最优
@@ -130,7 +131,8 @@ private:
         if (config.templateId == FA_Template_ND) {
             config.sOuter = 64;
             config.sInner = 128;
-            if (IsAdjustMBaseSizeForTemplateND(param)) {
+            // 一致性模式固定使用 ND 的 128 x 128 基本块，单个 AIV 处理 64 行。
+            if (!param.batchHeadConsistency && IsAdjustMBaseSizeForTemplateND(param)) {
                 config.sOuter = 32;
                 config.sInner = 256;
             }

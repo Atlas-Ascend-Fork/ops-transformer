@@ -140,13 +140,17 @@ void FlashAttnTilingBase::CalcWorkspaceSize()
     uint32_t dSize = faInfo_->vHeadDim;
     workspaceSize_ = sysWorkspaceSize;
 
-    // Flash Decode 由 metadata 决定，tiling 阶段需预留对应的 workspace。
+    // 一致性模式下 metadata 关闭 Flash Decode，无需预留归约 workspace。
     constexpr uint32_t partialsPerCore = 2; // 每个核最多产生首尾两个跨核任务
     constexpr uint32_t fdBroadcastElements = BUFFER_SIZE_BYTE_32B / sizeof(float);
     constexpr uint32_t resLseNum = 2; // 分别存储 sum 和 max
 
-    uint32_t faTmpAttenGmSize = platformInfo_.coreNum * partialsPerCore * mSize * dSize;
-    uint32_t faTmpResLseGmSize = platformInfo_.coreNum * partialsPerCore * mSize * fdBroadcastElements;
+    uint32_t fdSlots = 0U;
+    if (!faInfo_->batchHeadConsistency) {
+        fdSlots = platformInfo_.coreNum * partialsPerCore;
+    }
+    uint32_t faTmpAttenGmSize = fdSlots * mSize * dSize;
+    uint32_t faTmpResLseGmSize = fdSlots * mSize * fdBroadcastElements;
     workspaceSize_ += (faTmpAttenGmSize + resLseNum * faTmpResLseGmSize) * sizeof(float);
     tilingData_.baseTiling.flashAttnWorkspaceParams.accumOutSize = faTmpAttenGmSize;
     tilingData_.baseTiling.flashAttnWorkspaceParams.logSumExpSize = faTmpResLseGmSize;

@@ -80,6 +80,12 @@ ge::graphStatus DropoutChecker::CheckMultiPara(const FaTilingInfo& faInfo)
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "seed, offset",
                                                  "seed and offset must be absent when dropout_p is 0"),
         return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        faInfo.hasDrop && faInfo.batchHeadConsistency,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, DROPOUT_P_NAME,
+                                                 "dropout_p must be 0 when batch and head consistency is enabled "
+                                                 "(deterministic level 3)"),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(faInfo.hasDrop && faInfo.pageAttentionFlag,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     faInfo.opName, "layout_kv", "dropout does not support paged KV cache (PA_BBND/PA_BNBD/PA_NZ)"),

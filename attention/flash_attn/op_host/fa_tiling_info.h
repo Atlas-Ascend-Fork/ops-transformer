@@ -228,6 +228,7 @@ public:
     bool hasDrop = false;
 
     // Others Flag
+    bool batchHeadConsistency = false;
     bool batchContinuousFlag = true;
     KvStorageMode kvStorageMode = KvStorageMode::BATCH_CONTINUOUS;
     bool softmaxLseFlag = false;
