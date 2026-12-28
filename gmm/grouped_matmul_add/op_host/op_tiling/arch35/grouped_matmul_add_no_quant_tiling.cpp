@@ -134,7 +134,8 @@ bool GroupedMatmulAddNoQuantTiling::CalMatMulTiling(const gert::TilingContext* c
                                                         1, 1024)
                         .c_str()),
                 return false);
-    CalSplitKBasicBlockTiling(compileInfoPtr);
+    OP_CHECK_IF(!CalSplitKBasicBlockTiling(context, compileInfoPtr),
+                OP_LOGE(context->GetNodeName(), "Unable to calculate SplitKBasicBlockTiling."), return false);
     mL1_ = baseM_;
     nL1_ = baseN_;
     dbL0C_ = 1UL;

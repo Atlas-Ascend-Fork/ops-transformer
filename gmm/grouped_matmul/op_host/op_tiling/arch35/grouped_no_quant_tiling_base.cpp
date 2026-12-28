@@ -197,7 +197,7 @@ void GroupedNoQuantTilingBase::FormulateBasicBlock(const GMMCompileInfo* compile
     }
     mCnt = GroupedMatmul::CeilDiv(m_, baseM_);
     nCnt = GroupedMatmul::CeilDiv(n_, baseN_);
-    uint64_t kValueAlign = GroupedMatmul::CeilAlign(k_, BASIC_BLOCK_SIZE_16);
+    uint64_t kValueAlign = std::max(GroupedMatmul::CeilAlign(k_, BASIC_BLOCK_SIZE_16), BASIC_BLOCK_SIZE_16);
     uint64_t kValueMax =
         GroupedMatmul::FloorAlign(static_cast<uint64_t>(compileInfoPtr->l0ASize / DB_SIZE / GetSizeByDataType(xDType_) /
                                                         std::max(baseM_, baseN_)),
@@ -251,14 +251,22 @@ void GroupedNoQuantTilingBase::CalcTailBasicBlock(const GMMCompileInfo* compileI
     }
 }
 
-void GroupedNoQuantTilingBase::CalSplitKBasicBlockTiling(const GMMCompileInfo* compileInfoPtr)
+bool GroupedNoQuantTilingBase::CalSplitKBasicBlockTiling(const gert::TilingContext* context,
+                                                         const GMMCompileInfo* compileInfoPtr)
 {
+    OP_CHECK_IF(m_ == 0UL || n_ == 0UL,
+                OP_LOGE(context->GetNodeName(), "m_ or n_ cannot be 0, m_ is %lu, n_ is %lu.", m_, n_), return false);
     uint32_t remainCoreNum = std::max(1U, compileInfoPtr->aicNum / groupNum_);
     FormulateBasicBlock(compileInfoPtr, remainCoreNum);
+    OP_CHECK_IF(baseM_ == 0UL || baseN_ == 0UL || baseK_ == 0UL,
+                OP_LOGE(context->GetNodeName(), "baseM_, baseN_, or baseK_ cannot be 0."), return false);
     if (groupNum_ == 1U) {
         CalcTailBasicBlock(compileInfoPtr);
         CalAswtL1Tiling(compileInfoPtr);
     }
+    OP_CHECK_IF(stepKa_ == 0UL || stepKb_ == 0UL, OP_LOGE(context->GetNodeName(), "stepKa_ or stepKb_ cannot be 0."),
+                return false);
+    return true;
 }
 
 void GroupedNoQuantTilingBase::SetL0cDbTiling(const GMMCompileInfo* compileInfoPtr)
