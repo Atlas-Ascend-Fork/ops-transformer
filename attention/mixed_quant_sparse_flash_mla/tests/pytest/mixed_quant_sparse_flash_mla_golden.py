@@ -65,7 +65,17 @@ def gen_fp8_data_in_range(left, right, shape):
     if value is not None:
         # The BF16 scale carries all non-finite semantics in quant_mode=1.
         return torch.ones(shape, dtype=torch.float8_e4m3fn)
-    return torch.tensor(np.random.uniform(left, right, shape)).to(torch.float8_e4m3fn)
+    # Keep the original float64 samples and RNG order. Limit the temporary
+    # NumPy allocation to 64 MiB even for highly uneven padded KV lengths.
+    chunk_size = 8 * 1024 * 1024
+    if math.prod(shape) <= chunk_size:
+        return torch.as_tensor(np.random.uniform(left, right, shape)).to(
+            torch.float8_e4m3fn
+        )
+    payload = torch.empty(shape, dtype=torch.float8_e4m3fn)
+    for chunk in payload.view(-1).split(chunk_size):
+        chunk.copy_(torch.as_tensor(np.random.uniform(left, right, chunk.numel())))
+    return payload
 
 
 def _e4m3_nonfinite_payload(shape, value, *, signed_inf):
@@ -863,20 +873,16 @@ class GeneralizedSFAQuant:
         if ori_topk_length_bnsd is not None:
             valid_count = min(int(ori_topk_length_bnsd[i_B, 0, i_S1, 0]), valid_count)
 
-        for i_valid in range(valid_count):
-            cur_topk_id = topk_id[i_valid]
+        # 一次读取有效前缀，避免逐个索引转换张量标量。
+        left, right = int(left_bound), int(right_bound)
+        for cur_topk_id in topk_id[: max(0, int(valid_count))].tolist():
             if cur_topk_id == -1:
                 break
             begin_idx = cur_topk_id * sparse_block_size
-            end_idx = min(begin_idx + sparse_block_size, cur_act_kv)
-            if begin_idx >= right_bound:
-                continue
-            if begin_idx < left_bound:
-                continue
-            if end_idx <= right_bound:
-                s2_sparse.extend(np.arange(begin_idx, end_idx))
-            else:
-                s2_sparse.extend(np.arange(begin_idx, right_bound))
+            if left <= begin_idx < right:
+                s2_sparse.extend(
+                    range(begin_idx, min(begin_idx + sparse_block_size, right))
+                )
         empty_flag = len(s2_sparse) == 0
         k_sparse = k_tensor[i_B, i_N2, s2_sparse, :] if not empty_flag else []
         return empty_flag, k_sparse
@@ -1905,14 +1911,14 @@ def _gen_kv_records(
         aux_type,
     )
 
+    # Apply one scale per group without scanning all padded KV rows per channel.
     for d_loop in range(quant_scale_head_dim):
-        for tile_loop in range(tile_size):
-            offset = d_loop * tile_size + tile_loop
-            k_nope_bnsd[:, :, :, offset : offset + 1] = torch.mul(
-                k_nope_bnsd[:, :, :, offset : offset + 1],
-                kv_quant_param_tensor[:, :, :, d_loop : d_loop + 1],
-            )
+        start = d_loop * tile_size
+        k_nope_bnsd[..., start : start + tile_size].mul_(
+            kv_quant_param_tensor[..., d_loop : d_loop + 1]
+        )
     k_bnsd = torch.concat([k_nope_bnsd.to(q_type), k_rope_bnsd.to(q_type)], dim=3)
+    del k_nope_bnsd  # Release the dense copy before assembling the packed KV.
 
     pad_tensor = torch.tensor(np.random.uniform(0, 0, (*shape, pad_d))).to(
         torch.uint8 if kv_type == torch.int8 else torch.float8_e8m0fnu

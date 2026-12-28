@@ -21,6 +21,7 @@ base_spec = importlib.util.spec_from_file_location(
 base = importlib.util.module_from_spec(base_spec)
 base_spec.loader.exec_module(base)
 fp32_reference = base.load_impl_module("fp32_reference")
+base.load_impl_module("gpu_preprocess")
 cross_check = base.load_impl_module("cross_check")
 
 

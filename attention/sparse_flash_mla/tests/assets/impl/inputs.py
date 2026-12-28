@@ -527,6 +527,23 @@ def generate_sparse_flash_mla_inputs(
         )
         op_input["sinks"] = None
     metadata_input = data.get("metadata_input", {})
+    if (
+        layout_kv == "PA_BBND"
+        and topk_value_mode == 1
+        and batch_random is None
+        and seqused_cmp_kv is not None
+        and cmp_kv is not None
+        and cmp_block_table is not None
+        and params.get("block_num2", cmp_kv.shape[0]) == cmp_kv.shape[0]
+    ):
+        # Pytest allocates only the pages required by the explicit CMP lengths.
+        # Copy into the active views, preserving TTK's spare storage and strides.
+        lengths = INPUT_ADAPTER.list_value(params, "seqused_cmp_kv")
+        if lengths and min(lengths) >= 0:
+            page_size = cmp_kv.shape[1]
+            pages = [(n + page_size - 1) // page_size for n in lengths]
+            cmp_kv = cmp_kv[: sum(pages)]
+            cmp_block_table = cmp_block_table[:, : max(pages)]
     for branch in ("ori", "cmp"):
         length = metadata_input.get(branch + "_topk_length")
         if length is None:
@@ -561,6 +578,20 @@ def generate_sparse_flash_mla_inputs(
             source = None
         if name in ("ori_topk_length", "cmp_topk_length") and source is None:
             source = metadata_input.get(name)
+        if (
+            name == "cmp_kv"
+            and layout_kv == "BSND"
+            and seqused_cmp_kv is not None
+            and tensor is not None
+            and source is not None
+            and tensor.ndim == source.ndim == 4
+            and source.shape[1] < tensor.shape[1]
+        ):
+            # Pytest materializes max(seqused_cmp_kv) tokens. Keep the CSV
+            # capacity, original batch stride and TTK's unused tail intact.
+            lengths = INPUT_ADAPTER.list_value(params, "seqused_cmp_kv")
+            if lengths and max(lengths) == source.shape[1]:
+                tensor = tensor[:, : source.shape[1]]
         INPUT_ADAPTER.copy_tensor(tensor, source, name)
     zero_metadata(metadata)
     testcase_name = params.get("testcase_name")

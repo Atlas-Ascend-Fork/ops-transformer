@@ -8,11 +8,13 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""TTK L2 comparison and CPU ordinary reference for SparseFlashMla."""
+"""TTK CPU reference, FlashMLA calls and output checks for SMLA."""
 
 import logging
+import math
 import re
 
+import smla_ttk_gpu_preprocess as gpu_preprocess
 import torch
 from smla_ttk_golden import cpu_tensor, mixed_reference
 
@@ -33,8 +35,107 @@ def aclnn_names(arguments):
     }
 
 
+def _flashmla_reference(q, **kwargs):
+    count = math.prod(q.shape[:-2])
+    start = 0
+    attention = stats = None
+    for query, kv, indices in gpu_preprocess.prefill_batches(q, **kwargs):
+        out, lse = _prefill(query, kv, indices, kwargs)
+        del indices
+        stop = start + len(query)
+        if len(query) == count:
+            attention, stats = out, lse
+        else:
+            if start == 0:
+                attention = out.new_empty((count, *out.shape[1:]))
+                stats = None if lse is None else lse.new_empty((count, lse.shape[1]))
+            attention[start:stop].copy_(out)
+            if stats is not None:
+                stats[start:stop].copy_(lse)
+        start = stop
+        del out, lse
+    if start != count or attention is None:
+        raise ValueError("FlashMLA did not cover every query")
+    return attention.reshape(q.shape), (
+        None if stats is None else stats.reshape(q.shape[:-1]).unsqueeze(-3)
+    )
+
+
+def _prefill(q, kv, indices, kwargs):
+    query, sink, scale, lengths, lse_sink = gpu_preprocess.prepare_prefill(
+        q, indices, kwargs
+    )
+    with_lse = kwargs.get("return_softmax_lse", False)
+    import flash_mla
+
+    with torch.cuda.device(q.device), torch.no_grad():
+        method = "flash_mla_sparse_fwd"
+        out, _, lse = flash_mla.flash_mla_sparse_fwd(
+            q=query,
+            kv=kv,
+            indices=indices,
+            sm_scale=scale,
+            d_v=512,
+            attn_sink=sink,
+            topk_length=lengths,
+        )
+    if out.shape != query.shape or out.device != q.device or out.dtype != q.dtype:
+        raise ValueError("unexpected FlashMLA attention shape, dtype or device")
+    logger.info(
+        "SMLA %s returned on %s, q=%s kv=%s indices=%s library=%s",
+        method,
+        q.device,
+        tuple(query.shape),
+        tuple(kv.shape),
+        tuple(indices.shape),
+        flash_mla.__file__,
+    )
+    out = out[..., : q.shape[-2], :].contiguous()
+    if not with_lse:
+        return out, None
+    if (
+        lse.shape != query.shape[:-1]
+        or lse.device != q.device
+        or lse.dtype != torch.float32
+    ):
+        raise ValueError("unexpected FlashMLA LSE shape, dtype or device")
+    lse = lse[..., : q.shape[-2]].contiguous()
+    # FlashMLA returns +inf for no visible KV. Verify the sentinel against
+    # both streams before merging sinks. Never overwrite native attention.
+    empty = lengths[:, None] == 0
+    has_empty = bool(empty.any())
+    if has_empty and not (torch.isposinf(lse) | ~empty).all():
+        raise ValueError("expected FlashMLA +inf LSE on empty or padded rows")
+    if lse_sink is not None:
+        # FlashMLA already includes the sink in attention. Only CANN's LSE
+        # includes its contribution to the normalizer.
+        if not (torch.isfinite(lse) | empty).all():
+            raise NotImplementedError("Cannot convert non-finite FlashMLA LSE")
+        lse = torch.logaddexp(lse, lse_sink)
+        logger.info(
+            "SMLA LSE converted from FlashMLA with the original per-head sink stats_source=derived"
+        )
+    if has_empty:
+        # Broadcast the original, unpadded head values on skipped rows only.
+        if lse_sink is None and kwargs.get("sinks") is not None:
+            raise NotImplementedError("empty-row LSE requires finite sinks")
+        lse = torch.where(empty, lse_sink if lse_sink is not None else 0.0, lse)
+        logger.info(
+            "SMLA skipped=%d init=%s stats_source=derived",
+            int(empty.sum()),
+            "sink" if lse_sink is not None else "0",
+        )
+    return out, lse
+
+
 class TorchReference:
     def __call__(self, q, **kwargs):
+        if torch.is_tensor(q) and q.is_cuda:
+            return _flashmla_reference(q, **kwargs)
+        if torch.is_tensor(q) and q.device.type != "cpu":
+            raise ValueError(
+                f"third-party reference requires CPU or CUDA inputs, got {q.device}"
+            )
         logger.info("SMLA CPU ordinary third-party reference")
         return mixed_reference(q, **kwargs)
 

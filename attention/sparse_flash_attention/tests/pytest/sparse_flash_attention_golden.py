@@ -689,9 +689,8 @@ def _generate_block_table_and_cache(
         kv_nopa_preprocessing(input_tensor_dict, fa_param)
 
 
-def compute_golden(input_tensor_dict, params, return_bench=False, *, promote=False):
-    """Compute the pytest golden, retaining FP32 intermediates when promote=True."""
-    print("Running the CPU reference...")
+def prepare_golden_inputs(input_tensor_dict, params):
+    """Populate sparse indices, page tables and caches in the original RNG order."""
 
     def _to_cpu_float32_tensor(val):
         if torch.is_tensor(val):
@@ -705,7 +704,7 @@ def compute_golden(input_tensor_dict, params, return_bench=False, *, promote=Fal
     }
     fa_param = _prepare_fa_param(cpu_input, params)
     if not fa_param["normal_flag"]:
-        return torch.zeros(fa_param["out_shape"])
+        return fa_param
 
     out_shape = fa_param["out_shape"]
     layoutQuery = fa_param["layout_query"]
@@ -727,6 +726,17 @@ def compute_golden(input_tensor_dict, params, return_bench=False, *, promote=Fal
     _generate_block_table_and_cache(
         input_tensor_dict, fa_param, params, actualSeqLengths_kv, out_shape
     )
+    return fa_param
+
+
+def compute_golden(input_tensor_dict, params, return_bench=False, *, promote=False):
+    """Compute the pytest golden, retaining FP32 intermediates when promote=True."""
+    print("Running the CPU reference...")
+    fa_param = prepare_golden_inputs(input_tensor_dict, params)
+    out_shape = fa_param["out_shape"]
+    if not fa_param["normal_flag"]:
+        return torch.zeros(out_shape)
+    layoutQuery = fa_param["layout_query"]
 
     y_all, softmax_max, softmax_sum = _t_increattention_bnsd(fa_param, promote=promote)
     y_all = trans_bnsd_to_layout(

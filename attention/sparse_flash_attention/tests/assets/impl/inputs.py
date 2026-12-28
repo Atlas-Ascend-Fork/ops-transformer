@@ -106,7 +106,7 @@ class SparseFlashAttentionInputAdapter:
         layout_kv="BSND", sparse_mode=3, attention_mode=0, return_softmax_lse=False,
         testcase_name=None, input_ranges=None, **kwargs,
     ):  # fmt: skip
-        """Generate final API tensors and the CPU golden through pytest."""
+        """Generate final API tensors through pytest before TTK runs its references."""
         del input_ranges
         golden_module = self.golden_module()
         params, pytest_golden = (
@@ -129,15 +129,11 @@ class SparseFlashAttentionInputAdapter:
         if golden_module.is_packed_wo_rope(query, query_rope, key_rope):
             params["packed_wo_rope"] = True
         # TTK seeds Python per case. Pytest also uses the CPU torch RNG for
-        # RoPE and sinks, then for sparse indices and pages inside compute_cpu.
+        # RoPE and sinks, then for sparse indices and pages.
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(random.getrandbits(32))
             generated = pytest_golden.generate_input_tensors(params)
-            outputs, generated, _ = pytest_golden.compute_cpu(
-                generated, params, return_bench=False
-            )
-        if outputs is None:
-            raise RuntimeError("SparseFlashAttention pytest compute_cpu failed")
+            pytest_golden.prepare_golden_inputs(generated, params)
 
         self.copy_tensor(query, generated.get("query"), "query")
         self.copy_tensor(key, generated.get("key_cache", generated.get("key")), "key")

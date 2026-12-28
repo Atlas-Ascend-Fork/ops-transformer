@@ -897,28 +897,21 @@ class GeneralizedSFA:
         left_bound = min(left_bound, cur_ori_act_kv)
 
         valid_count = min(K, math.ceil(right_bound / sparse_block_size))
-        if topk_length_bnsd != None:
-            valid_count = min(topk_length_bnsd[i_B, 0, i_S1, 0], valid_count)
+        if topk_length_bnsd is not None:
+            valid_count = min(int(topk_length_bnsd[i_B, 0, i_S1, 0]), valid_count)
 
+        # Read the valid prefix once, keeping order, duplicates and the first -1.
+        left, right = int(left_bound), int(right_bound)
+        ids = topk_id[: max(0, valid_count)].tolist()
         for i_valid in range(valid_count):
-            cur_topk_id = topk_id[i_valid]
-
+            cur_topk_id = ids[i_valid]
             if cur_topk_id == -1:
                 break
             begin_idx = cur_topk_id * sparse_block_size
-            end_idx = (
-                begin_idx + sparse_block_size
-                if begin_idx + sparse_block_size <= cur_ori_act_kv
-                else cur_ori_act_kv
-            )
-            if begin_idx >= right_bound:
-                continue
-            if begin_idx < left_bound:
-                continue
-            if end_idx <= right_bound:
-                s2_sparse.extend(np.arange(begin_idx, end_idx))
-            else:
-                s2_sparse.extend(np.arange(begin_idx, right_bound))
+            if left <= begin_idx < right:
+                s2_sparse.extend(
+                    range(begin_idx, min(begin_idx + sparse_block_size, right))
+                )
 
         empty_flag = False
         if len(s2_sparse) == 0:
