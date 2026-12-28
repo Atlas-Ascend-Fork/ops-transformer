@@ -1079,9 +1079,7 @@ int main() {
     ret = aclrtMemcpy(result.data(), resultBytes, context.metadata.deviceAddr, resultBytes, ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMemcpy failed. ERROR: %d\n", ret);
 
-    const char* soc = aclrtGetSocName();
-    CHECK_LOG_RET(soc != nullptr, ACL_ERROR_FAILURE, "Failed to query SoC name");
-    const uint32_t vectorsPerBlock = std::strncmp(soc, "Ascend960", 9) == 0 ? 1U : 2U;
+    const uint32_t vectorsPerBlock = 2U;
     const uint32_t blocks = std::min(context.aicNum, std::max(1U, context.aivNum / vectorsPerBlock));
     for (uint32_t i = 0; i < blocks; ++i) {
         printf("AIC Core%u\n", i);
