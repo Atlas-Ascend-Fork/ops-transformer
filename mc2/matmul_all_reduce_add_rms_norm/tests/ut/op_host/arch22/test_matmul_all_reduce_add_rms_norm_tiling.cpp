@@ -252,6 +252,17 @@ static TestParam g_inValidCheckcasesParamsQuant[] = {
     // epsilon
     {"InValidMODEL0_group_sum_4096_688_4096_1_0_0_0_-1_0_0_1_0_0_INT8_INT8_INT32_BF16", 8, 0},
     {"InValidMODEL0_group_sum_4096_688_4096_1_0_0_0_-1_0_0_1_0_1_INT8_INT8_INT32_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4096_688_4096_1_0_0_0_-1_0_0_1_0_nan_INT8_INT8_INT32_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4096_688_4096_1_0_0_0_-1_0_0_1_0_inf_INT8_INT8_INT32_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4096_688_4096_1_0_0_0_-1_0_0_1_0_-inf_INT8_INT8_INT32_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4_4096_11008_1_0_0_0_32_0_0_0_32_0_BF16_BF16_BF16_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4_4096_11008_1_0_0_0_32_0_0_0_32_1_BF16_BF16_BF16_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4_4096_11008_1_0_0_0_32_0_0_0_32_nan_BF16_BF16_BF16_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4_4096_11008_1_0_0_0_32_0_0_0_32_inf_BF16_BF16_BF16_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4_4096_11008_1_0_0_0_32_0_0_0_32_-inf_BF16_BF16_BF16_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4_4096_11008_1_0_0_0_32_1_1_0_32_nan_BF16_INT4_BF16_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4_4096_11008_1_0_0_0_32_1_1_0_32_inf_BF16_INT4_BF16_BF16", 8, 0},
+    {"InValidMODEL0_group_sum_4_4096_11008_1_0_0_0_32_1_1_0_32_-inf_BF16_INT4_BF16_BF16", 8, 0},
     // reduceOp
     {"InValidMODEL0_group_mul_4096_688_4096_1_0_0_0_-1_0_0_1_0_0.1_INT8_INT8_INT32_BF16", 8, 0},
     // commTurn

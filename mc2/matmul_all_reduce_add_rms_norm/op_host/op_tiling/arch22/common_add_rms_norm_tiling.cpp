@@ -15,6 +15,8 @@
 
 #include "common_add_rms_norm_tiling.h"
 
+#include <cmath>
+
 namespace optiling {
 namespace {
 constexpr uint32_t DTYPE_KEY_FP16 = 1U;
@@ -189,7 +191,7 @@ ge::graphStatus CommonAddResNormTiling::CheckAddRmsNormInput(const gert::TilingC
     MC2_CHECK_LOG_RET(context->GetNodeName(), CheckAddRmsNormInputDtype(context, x2Type, gammaType, yType, xType));
     MC2_CHECK_LOG_RET(context->GetNodeName(), CheckAddRmsNormInputShape(context, x2Shape, gammaShape, yShape, xShape));
     OP_TILING_CHECK(
-        (epsilon != nullptr && (*epsilon <= 0 || *epsilon >= 1)),
+        (epsilon != nullptr && (!std::isfinite(*epsilon) || *epsilon <= 0.0f || *epsilon >= 1.0f)),
         OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "epsilon", std::to_string(*epsilon).c_str(), "(0, 1)"),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
