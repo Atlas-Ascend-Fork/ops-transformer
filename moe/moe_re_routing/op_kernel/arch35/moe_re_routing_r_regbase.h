@@ -162,28 +162,35 @@ __aicore__ inline void MoeReRoutingRRegbase<T, TIndex, TScale, hasScales>::Proce
 template <typename T, typename TIndex, typename TScale, bool hasScales>
 __aicore__ inline void MoeReRoutingRRegbase<T, TIndex, TScale, hasScales>::UbOverLoad(const int64_t currTokenNum)
 {
-    int64_t ubFactor = tilingData_->ubFactor;
-    for (int64_t tIdx = 0; tIdx < currTokenNum; tIdx++) {
-        int64_t ubLoopCnt = Ops::Base::CeilDiv(tokenSize_, ubFactor);
-        int64_t subTokSize = ubFactor;
+    // tilingData_->ubFactor 是 queBind_ 单块的字节容量，换算为当前 dtype 下的最大元素个数后，
+    // 再对 token 和 scale 行分块。
+    const int64_t ubFactorBytes = tilingData_->ubFactor;
+    const int64_t tokenMaxElems = ubFactorBytes / static_cast<int64_t>(sizeof(T));
+    for (int64_t tokenIdx = 0; tokenIdx < currTokenNum; tokenIdx++) {
+        int64_t ubLoopCnt = Ops::Base::CeilDiv(tokenSize_, tokenMaxElems);
+        int64_t subTokSize = tokenMaxElems;
         for (int64_t loopIdx = 0; loopIdx < ubLoopCnt; loopIdx++) {
-            if (loopIdx == ubLoopCnt - 1 && tokenSize_ % ubFactor != 0) {
-                subTokSize = tokenSize_ % ubFactor;
+            if (loopIdx == ubLoopCnt - 1 && tokenSize_ % tokenMaxElems != 0) {
+                subTokSize = tokenSize_ % tokenMaxElems;
             }
-            int64_t currTokenSrc = CalTokenOffset(tokensSrc_ + tIdx) + loopIdx * ubFactor;
-            int64_t currTokenDst = CalTokenOffset(tokensDst_ + tIdx) + loopIdx * ubFactor;
+            int64_t currTokenSrc = CalTokenOffset(tokensSrc_ + tokenIdx) + loopIdx * tokenMaxElems;
+            int64_t currTokenDst = CalTokenOffset(tokensDst_ + tokenIdx) + loopIdx * tokenMaxElems;
             CopyInToken(subTokSize, currTokenSrc);
             CopyOutToken(subTokSize, currTokenDst);
         }
         if constexpr (hasScales) {
-            int64_t ubLoopCnt = Ops::Base::CeilDiv(scaleSize_, ubFactor);
-            int64_t subScaleSize = ubFactor;
+            if (scaleSize_ <= 0) {
+                continue;
+            }
+            const int64_t scaleMaxElems = ubFactorBytes / static_cast<int64_t>(sizeof(TScale));
+            int64_t ubLoopCnt = Ops::Base::CeilDiv(scaleSize_, scaleMaxElems);
+            int64_t subScaleSize = scaleMaxElems;
             for (int64_t loopIdx = 0; loopIdx < ubLoopCnt; loopIdx++) {
-                if (loopIdx == ubLoopCnt - 1 && scaleSize_ % ubFactor != 0) {
-                    subScaleSize = scaleSize_ % ubFactor;
+                if (loopIdx == ubLoopCnt - 1 && scaleSize_ % scaleMaxElems != 0) {
+                    subScaleSize = scaleSize_ % scaleMaxElems;
                 }
-                int64_t currScaleSrc = (tokensSrc_ + tIdx) * scaleSize_ + loopIdx * ubFactor;
-                int64_t currScaleDst = (tokensDst_ + tIdx) * scaleSize_ + loopIdx * ubFactor;
+                int64_t currScaleSrc = (tokensSrc_ + tokenIdx) * scaleSize_ + loopIdx * scaleMaxElems;
+                int64_t currScaleDst = (tokensDst_ + tokenIdx) * scaleSize_ + loopIdx * scaleMaxElems;
                 CopyInScale(subScaleSize, currScaleSrc);
                 CopyOutScale(subScaleSize, currScaleDst);
             }
