@@ -536,9 +536,10 @@ def generate_li_test_data(params, force_discontiguous_key=False):
     blockFusion = None
 
     if layout_key == "PA_BSND":
-        k_max_block_num_per_batch = math.ceil(
-            k_max_s2 / block_size
-        )  # 遍历batch得到的最大的block num
+        k_max_block_num_per_batch = max(
+            math.ceil(k_max_s2 / block_size),  # 遍历batch得到的最大的block num
+            1,  # 整批无有效 K（act_seq_k 全 0）时保底 1 列，避免 [B,0] 空 block_table
+        )
         key_block_num_per_batch = []
         key_block_num_sum = 0
         for cur_act_k in act_seq_k:
@@ -655,7 +656,9 @@ def li_output_single(params, force_discontiguous_key=False):
         data["weights"].npu(),
         actual_seq_lengths_query=data["actual_seq_lengths_query"].npu(),
         actual_seq_lengths_key=data["actual_seq_lengths_key"].npu(),
-        block_table=data["block_table"].npu(),
+        block_table=(
+            data["block_table"].npu() if data["block_table"] is not None else None
+        ),
         layout_query=layout_query,
         layout_key=layout_key,
         sparse_count=sparse_count,

@@ -829,8 +829,11 @@ __aicore__ inline void LightningIndexerV2Kernel<LIT>::ProcessInvalid()
         // batchSize 因子；若沿用 B×T×N2×K 将越界写 B 倍。BSND 输出 [B,S1,N2,K] 与 SLI 同构
         uint64_t totalQuerySize =
             (LAYOUT_T == LI_V2_LAYOUT::TND) ? constInfo.qSeqSize : constInfo.batchSize * constInfo.qSeqSize;
-        // batch 一致性开关（GetDeterministicLevel==3）：TND 按 cuSeqlensQ 前缀和取实际全域 token 数
-        if (constInfo.batchInvariant && constInfo.outputLayout == LI_V2_LAYOUT::TND && constInfo.actualLenQDims > 0) {
+        // TND 按 cuSeqlensQ 前缀和取实际全域 token 数：candidate 关闭时 host GetS1Size 不下发
+        // s1Size（恒 0），整批无完整 KV 块（usedCoreNum==0）时若仅 batch 一致性分支覆盖，普通路径
+        // 清理量算成 0，输出保留脏内存（issue #10475）；TND 强制要求 cuSeqlensQ 非空
+        // （actualLenQDims=B+1>0 恒成立），candidate 开启时与 s1Size=query.dim0 取值一致
+        if (constInfo.outputLayout == LI_V2_LAYOUT::TND && constInfo.actualLenQDims > 0) {
             totalQuerySize = actualSeqLengthsGmQ.GetValue(constInfo.batchSize);
         }
         uint64_t totalOutputSize = totalQuerySize * constInfo.kHeadNum * constInfo.sparseCount;

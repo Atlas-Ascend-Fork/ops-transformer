@@ -309,6 +309,52 @@ TestCases = {
         "layout_k": ["TND"],
         "return_value": [1],
     },
+    # ------ TND 整批无完整压缩块清理（issue #10475 看护）
+    # TND + PA 整批无完整压缩 KV 块（seqused_k 全 0、仅 cmp 余数）：无效索引须全域填 -1，
+    # 输出不得保留缓冲区脏内存（修复前 A3 保留预填值、A5 符合预期）。
+    "TND_PA_EMPTY_30": {
+        **BASE,
+        "qk_dtype": [torch.bfloat16],
+        "batch_size": [2],
+        "q_seq": [3],
+        "k_seq": [128],
+        "q_t_size": [6],
+        "k_t_size": [128],
+        "q_head_num": [4],
+        "block_size": [32],
+        "block_num": [4],
+        "cu_seqlens_q": [[0, 3, 6]],
+        "seqused_k": [[0, 0]],
+        "cmp_residual_k": [[3, 3]],
+        "layout_q": ["TND"],
+        "layout_k": ["PA_BBND"],
+        "topk": [512],
+        "mask_mode": [3],
+        "cmp_ratio": [4],
+        "return_value": [0],
+    },
+    # 部分批次无完整块（batch0 空、batch1 有 1 个完整块）：空批行填 -1、有效批索引不受影响。
+    "TND_PA_EMPTY_PARTIAL_31": {
+        **BASE,
+        "qk_dtype": [torch.bfloat16],
+        "batch_size": [2],
+        "q_seq": [3],
+        "k_seq": [128],
+        "q_t_size": [7],
+        "k_t_size": [128],
+        "q_head_num": [4],
+        "block_size": [32],
+        "block_num": [4],
+        "cu_seqlens_q": [[0, 3, 7]],
+        "seqused_k": [[0, 1]],
+        "cmp_residual_k": [[3, 0]],
+        "layout_q": ["TND"],
+        "layout_k": ["PA_BBND"],
+        "topk": [512],
+        "mask_mode": [3],
+        "cmp_ratio": [4],
+        "return_value": [0],
+    },
 }
 
 
@@ -366,6 +412,9 @@ if (
             "PA_MULTI_BATCH_28",
             # ------ return_value
             "TND_RETURN_VALUE_29",
+            # ------ TND 整批无完整块清理（issue #10475 看护）
+            "TND_PA_EMPTY_30",
+            "TND_PA_EMPTY_PARTIAL_31",
         )
     ]
 

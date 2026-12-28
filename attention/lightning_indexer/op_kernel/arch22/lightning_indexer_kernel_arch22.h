@@ -579,8 +579,16 @@ __aicore__ inline void LightningIndexerKernel<LIT>::ProcessInvalid()
 {
     if ASCEND_IS_AIV {
         uint32_t aivCoreNum = GetBlockNum() * 2; // 2 means c:v = 1:2
-        uint64_t totalOutputSize =
-            constInfo.batchSize * constInfo.qSeqSize * constInfo.kHeadNum * constInfo.sparseCount;
+        // TND 输出 [T,N2,topk]：host GetS1Size 仅 BSND 下发 s1Size（TND 恒 0），qSeqSize 不可用作
+        // 清理量；实际行数取 actual_seq_lens_q 末项（TND 下为包含式前缀和共 B 项，末项即总 token
+        // 数 T，与 DealActSeqLenIsZero 同约定）。整批无完整 KV 块（usedCoreNum==0）时保证无效索引
+        // 全域填 -1（issue #10475）；TND 强制要求 actual_seq_lens_q 非空（actualLenQDims=B>0 恒成立），
+        // BSND 输出 [B,S1,N2,K] 维持原 B×S1×N2×K 公式
+        uint64_t totalQuerySize = constInfo.batchSize * constInfo.qSeqSize;
+        if (constInfo.outputLayout == LI_LAYOUT::TND && constInfo.actualLenQDims > 0) {
+            totalQuerySize = actualSeqLengthsGmQ.GetValue(constInfo.batchSize - 1);
+        }
+        uint64_t totalOutputSize = totalQuerySize * constInfo.kHeadNum * constInfo.sparseCount;
         uint64_t singleCoreSize =
             LICommon::Align((totalOutputSize + aivCoreNum - 1) / aivCoreNum, GM_ALIGN_BYTES / sizeof(OUT_T));
         uint64_t baseSize = tmpBlockIdx * singleCoreSize;

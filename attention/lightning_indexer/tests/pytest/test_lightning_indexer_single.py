@@ -11,6 +11,7 @@
 # -----------------------------------------------------------------------------------------------------------
 
 import itertools
+import numpy as np
 import torch
 import torch_npu
 from test_lightning_indexer_paramset import ENABLED_PARAMS
@@ -190,3 +191,58 @@ def test_li_pa_key_noncontiguous():
     print("result", fulfill_percent)
     if result != "Pass":
         pytest.fail("Test case execution failed")
+
+
+# issue #10475 看护：TND 整批无有效 K（act_seq_k 全 0）时 usedCoreNum==0 走 ProcessInvalid，
+# 修复前清理量算成 0、输出保留缓冲区旧值。本用例直接断言 NPU 输出全域 -1（不走 topk 宽松
+# 比对）：先跑一轮同形状有效 K 使缓存块写入非 -1 索引，随后复跑全空 K，断言必须被完整清理。
+@pytest.mark.ci
+def test_li_tnd_empty_block_guard():
+    from test_lightning_indexer_paramset import TEST_PARAMS
+
+    guard_fields = [
+        "batch_size",
+        "q_seq",
+        "k_seq",
+        "q_t_size",
+        "k_t_size",
+        "q_head_num",
+        "k_head_num",
+        "head_dim",
+        "block_size",
+        "block_num",
+        "qk_dtype",
+        "weight_dtype",
+        "actual_seq_dtype",
+        "act_seq_q",
+        "act_seq_k",
+        "layout_query",
+        "layout_key",
+        "sparse_count",
+        "sparse_mode",
+        "query_datarange",
+        "key_datarange",
+        "weights_datarange",
+    ]
+
+    def make_test_data(act_seq_k):
+        guard_params = dict(TEST_PARAMS["li_tnd_empty_block"])
+        guard_params["act_seq_k"] = [act_seq_k]
+        return tuple(guard_params[name][0] for name in guard_fields) + (None,)
+
+    torch_npu.npu.set_device(0)
+    # 第一轮：同形状有效 K，输出索引非负，同时向缓存块写入非 -1 数据
+    _, npu_warm, _, _ = lightning_indexer_golden.li_output_single(
+        make_test_data([128, 128])
+    )
+    warm = npu_warm.cpu().numpy()
+    assert warm.size > 0 and not np.all(warm == -1), "warm 轮应产出有效索引"
+    # 第二轮：同形状整批无有效 K，输出必须全域 -1（复用同尺寸缓存块，残留可观测）
+    _, npu_empty, _, _ = lightning_indexer_golden.li_output_single(
+        make_test_data([0, 0])
+    )
+    empty = npu_empty.cpu().numpy()
+    assert np.all(empty == -1), (
+        "TND 整批无有效 K 时无效索引未填 -1（issue #10475）："
+        f"非 -1 元素 {np.count_nonzero(empty != -1)}/{empty.size}"
+    )

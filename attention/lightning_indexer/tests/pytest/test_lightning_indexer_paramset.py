@@ -61,6 +61,34 @@ TEST_PARAMS = {
     },
     "li_default_a3": {},
     "li_default_a5": {},
+    # issue #10475 看护：TND query + PA_BSND key 整批无有效 K（act_seq_k 全 0）。
+    # 全批无计算任务时 usedCoreNum==0 走 ProcessInvalid，TND 下 host 不下发 s1Size（恒 0），
+    # 修复前清理量算成 0、输出保留脏内存；act_seq_q 为前缀和（TND 约定）、act_seq_k 为
+    # 逐批实际 token 数（PA 约定），sparse_mode=0 规避 mask 依赖，预期输出全域 -1。
+    "li_tnd_empty_block": {
+        "batch_size": [2],
+        "q_seq": [3],
+        "k_seq": [128],
+        "q_t_size": [6],
+        "k_t_size": [128],
+        "q_head_num": [4],
+        "k_head_num": [1],
+        "head_dim": [128],
+        "block_size": [128],
+        "block_num": [2],
+        "qk_dtype": [torch.bfloat16],
+        "weight_dtype": [torch.bfloat16],
+        "actual_seq_dtype": [torch.int32],
+        "act_seq_q": [[3, 6]],
+        "act_seq_k": [[0, 0]],
+        "layout_query": ["TND"],
+        "layout_key": ["PA_BSND"],
+        "sparse_count": [64],
+        "sparse_mode": [0],
+        "query_datarange": [[-1, 1]],
+        "key_datarange": [[-1, 1]],
+        "weights_datarange": [[-130, 130]],
+    },
 }
 
 # 按需选择要启用的测试参数（例如默认启用所有）
@@ -80,3 +108,6 @@ else:
         f"Unknown device: {properties.name}; using the default configuration (li_default_a2)"
     )
     ENABLED_PARAMS = [TEST_PARAMS["li_default_a2"]]
+# issue #10475 看护用例：A2/A3 共用 arch22 内核，随非空基础配置一并启用
+if ENABLED_PARAMS[0]:
+    ENABLED_PARAMS.append(TEST_PARAMS["li_tnd_empty_block"])
