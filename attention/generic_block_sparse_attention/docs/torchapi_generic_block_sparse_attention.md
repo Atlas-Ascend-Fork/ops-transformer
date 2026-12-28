@@ -294,7 +294,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 <!-- end id7 -->
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化FLOAT16/BFLOAT16场景：`head_dim`支持1～256的任意值；`layout_q/layout_kv`支持`TND/PA_BBND`、`TND/PA_BNBD`、`TND/TND`、`BSND/BSND`、`BNSD/BNSD`、`BSND/PA_BBND`、`BNSD/PA_BBND`、`BSND/PA_BNBD`和`BNSD/PA_BNBD`；`block_shape=[1,Y]`，Y支持1、2、4、8、16、32、64、128；`mask_mode`支持0（非因果）、1（causal）和3（union，见下方Union约束）；`residual_block_mode`支持0或1。TND KV须传入`cu_seqlens_kv`，dense Q/K/V按对应布局连续存储；causal模式下各batch须满足实际KV长度不小于实际Q长度。
-- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> Union（`mask_mode=3`）仅支持 `quant_mode=0`（FLOAT16/BFLOAT16 非量化）、`block_shape=[X,Y]`（X 为 2 至 16 的偶数）、`residual_block_mode=0`。Y 支持 1、2、4、8、16、32、64、128，分页 KV 的页大小为 128。支持 TND、BSND、BNSD 的同布局 dense KV 以及 PA_BBND、PA_BNBD 分页 KV。须传 INT32 exactMask，GQA 分组大小与 blockShapeX 的乘积须不大于 128。
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> Union（`mask_mode=3`）支持 `quant_mode=0`（FP16/BF16 非量化）和 `quant_mode=7`（INT8 全量化）。其中，非量化要求 `residual_block_mode=0`、`block_shape=[X,Y]`（X 为 2 至 16 的偶数），Y 支持 1、2、4、8、16、32、64、128，GQA 分组大小与 `block_shape[0]` 的乘积须不大于 128，支持 TND、BSND、BNSD 的同布局 dense KV，以及页大小为 128 的 PA_BBND、PA_BNBD 分页 KV；INT8 全量化要求 `residual_block_mode=0`、`is_consistent_topk=False`，`head_dim` 支持 128、192、256，`block_shape=[X,Y]`（X 为 2 至 16 的偶数，Y 支持 4、8、16、32、64、128），GQA 分组大小不得超过 16，且与 X 的乘积不得超过 128，支持 TND、BSND、BNSD 的同布局 dense KV，以及页大小为 128 的 PA_BBND、PA_BNBD 分页 KV。Union 须传 INT32 exactMask。
 <!-- end id8 -->
 <!-- npu="950,A3,910b" id9 -->
 - <term>Ascend 950PR&950DT系列产品</term> 常规 FP8 量化：`head_dim`仅支持128，`mask_mode=1`、`residual_block_mode=0`、`block_shape=[1,Y]`（`1≤Y≤128`）。

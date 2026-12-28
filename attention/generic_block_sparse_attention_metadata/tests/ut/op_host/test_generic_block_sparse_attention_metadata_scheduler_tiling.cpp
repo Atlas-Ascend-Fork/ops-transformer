@@ -1084,7 +1084,7 @@ TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, UnionQuantTypeWhitelist
         ScheduleResult result;
         EXPECT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS) << "quantType=" << quantType;
     }
-    for (int64_t quantType : {-1, 6, 7, 8, 9}) {
+    for (int64_t quantType : {-1, 6, 8, 9}) {
         input.quantType = quantType;
         ScheduleResult result;
         EXPECT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_INVALID_PARAM) << "quantType=" << quantType;
@@ -1106,6 +1106,25 @@ TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, UnionQuantTypeWhitelist
     EXPECT_FALSE(IsScheduleInputValid(input));
     input.numKvHeads = 2;
     EXPECT_FALSE(IsScheduleInputValid(input));
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Int8UnionBlockShapeX)
+{
+    auto input = MakeDecodeInput();
+    input.maskType = 3;
+    input.headDim = 128;
+    input.blockShapeY = 128;
+    input.quantType = 7;
+    for (int64_t x : {2, 4, 6, 8, 10, 12, 14, 16}) {
+        input.blockShapeX = x;
+        ScheduleResult result;
+        EXPECT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS) << x;
+    }
+    for (int64_t x : {0, 1, 3, 15, 18}) {
+        input.blockShapeX = x;
+        ScheduleResult rejected;
+        EXPECT_EQ(BuildSchedule(input, rejected), BSAScheduleStatus::BSA_INVALID_PARAM);
+    }
 }
 
 TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Int8SevenPreservesRegularFdSchedule)
@@ -1353,4 +1372,54 @@ TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Mxfp8Q64FdUsesKv256Work
             }
         }
     }
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Int8UnionKeepsMetadataEncoding)
+{
+    auto input = MakeInput();
+    input.maskType = 3;
+    input.blockShapeX = 8;
+    input.numQHeads = 32;
+    input.headDim = 256;
+    input.blockShapeY = 4;
+    input.blockIndexStride = 512;
+    input.qBlockStorageNum = 8;
+    input.validBlockNums = {512, 0, 2, 3, 4, 0};
+
+    ScheduleResult baseline, quantized;
+    ASSERT_EQ(BuildSchedule(input, baseline), BSAScheduleStatus::BSA_SUCCESS);
+    input.quantType = 7;
+    ASSERT_EQ(BuildSchedule(input, quantized), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_EQ(quantized.saTotalTaskNum, 6);
+    EXPECT_EQ(quantized.fdScheduleFlags, FD_ACTUAL_BLOCK_PREFIX);
+    EXPECT_EQ(quantized.fdActiveCoreNum, 0);
+    EXPECT_EQ(quantized.fdPartialTaskNum, 0);
+    EXPECT_EQ(quantized.combineTaskNum, 0);
+
+    std::array<MetadataType, METADATA_TOTAL_SIZE> expected{}, actual{};
+    ASSERT_EQ(EncodeMetadata(baseline, expected.data(), expected.size()), BSAScheduleStatus::BSA_SUCCESS);
+    ASSERT_EQ(EncodeMetadata(quantized, actual.data(), actual.size()), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_EQ(actual, expected);
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Int8UnionRejectsIncompatibleModes)
+{
+    auto input = MakeDecodeInput();
+    input.maskType = 3;
+    input.quantType = 7;
+    input.blockShapeX = 8;
+    input.blockShapeY = 4;
+    input.headDim = 256;
+    ScheduleResult result;
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+
+    auto invalid = input;
+    invalid.residualBlockMode = 1;
+    EXPECT_FALSE(IsScheduleInputValid(invalid));
+    invalid = input;
+    invalid.isConsistentTopk = 1;
+    EXPECT_FALSE(IsScheduleInputValid(invalid));
+    invalid = input;
+    invalid.isPackedGQA = 0;
+    EXPECT_FALSE(IsScheduleInputValid(invalid));
 }

@@ -511,9 +511,9 @@ void SetPagedFirstAxisStride(gert::TilingContextPara::TensorDescription& tensor,
 }
 
 std::vector<gert::TilingContextPara::TensorDescription> MakeInt8PagedInputs(const std::string& layoutKv, int64_t dim,
-                                                                            int64_t kvHeads)
+                                                                            int64_t kvHeads, int64_t groupSize = kN1)
 {
-    const int64_t qHeads = kN1 * kvHeads;
+    const int64_t qHeads = groupSize * kvHeads;
     auto inputs = MakeInputs(ge::DT_INT8, dim, qHeads, kvHeads);
     if (layoutKv == "PA_BNBD") {
         inputs[1] = {{{kMaxBlocks, kvHeads, kBlockSize, dim}, {kMaxBlocks, kvHeads, kBlockSize, dim}},
@@ -3631,4 +3631,105 @@ TEST_F(generic_block_sparse_attention_tiling_ut, arch92_d128_union_v2_capacity)
     EXPECT_EQ(SplitUnionKvTile(192, 8, false, UB_CAPACITY_BYTES, l1Bytes), ENABLE_STEP5_UNION_V2 ? 128U : 0U);
     EXPECT_EQ(SplitUnionKvTile(192, 8, true, UB_CAPACITY_BYTES, l1Bytes), 0U);
     EXPECT_EQ(SplitUnionKvTile(256, 4, false, UB_CAPACITY_BYTES, l1Bytes), 0U);
+}
+
+namespace {
+constexpr int64_t kInt8UnionGroups = 2;
+constexpr int64_t kInt8UnionTopK = 16; // Large enough for regular FD.
+constexpr int64_t kInt8UnionDim = 256;
+constexpr int64_t kInt8UnionBlockY = 4;
+constexpr int64_t kInt8UnionKvHeads = 2;
+
+auto MakeInt8UnionPagedInputs(int64_t groupSize, int64_t dim = kInt8UnionDim, int64_t blockY = kInt8UnionBlockY)
+{
+    auto inputs = MakeInt8PagedInputs("PA_BNBD", dim, kInt8UnionKvHeads, groupSize);
+    inputs[3] = MakeTensorDescription(gert::Shape({kInt8UnionKvHeads, kInt8UnionGroups, kInt8UnionTopK}), ge::DT_INT32);
+    inputs[4] = MakeTensorDescription(gert::Shape({kInt8UnionKvHeads, kInt8UnionGroups}), ge::DT_INT32);
+    inputs[6] = MakeTensorDescription(gert::Shape({kInt8UnionKvHeads, kInt8UnionGroups, kInt8UnionTopK * blockY}),
+                                      ge::DT_INT32);
+    return inputs;
+}
+} // namespace
+
+TEST_F(generic_block_sparse_attention_tiling_ut, int8_union_keys_and_workspace)
+{
+    constexpr size_t qTileOffset = 176U;
+    constexpr size_t kvTileOffset = 180U;
+    constexpr size_t fdEnabledOffset = 120U;
+    for (int64_t blockY : {4, 8, 16, 32, 64, 128}) {
+        SCOPED_TRACE(blockY);
+        for (int64_t groupSize : {3, 16}) {
+            const auto inputs = MakeInt8UnionPagedInputs(groupSize, kInt8UnionDim, blockY);
+            const uint64_t rows = groupSize == 3 ? 32U : 128U;
+            for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+                for (bool lse : {false, true}) {
+                    SCOPED_TRACE(testing::Message() << "GQA=" << groupSize << " dtype=" << dtype << " LSE=" << lse);
+                    GenericBlockSparseAttentionCompileInfo compileInfo;
+                    gert::TilingContextPara context(
+                        "GenericBlockSparseAttention", inputs,
+                        MakeOutputs(dtype, lse, kInt8UnionDim, groupSize * kInt8UnionKvHeads),
+                        MakeAttrs(3, 7, 0, lse, 0.0f, -1, -1, 4, "TND", "PA_BNBD", 0, false,
+                                  {kUnionBlockShapeX, blockY}),
+                        &compileInfo, "Ascend910B", 40, 196608);
+                    TilingInfo info;
+                    ASSERT_TRUE(ExecuteTiling(context, info));
+                    const int64_t key = dtype == ge::DT_FLOAT16 ? 9200002071001032LL : 9200002071001042LL;
+                    EXPECT_EQ(info.tilingKey, key + (lse ? kUnionLseKeyOffset : 0U));
+                    EXPECT_EQ(ReadTilingU32(info, qTileOffset), rows);
+                    EXPECT_EQ(ReadTilingU32(info, kvTileOffset), 512U);
+                    EXPECT_EQ(ReadTilingU32(info, fdEnabledOffset), 0U);
+                    const uint64_t stageRows = info.blockNum * 3U * rows;
+                    EXPECT_EQ(ReadTilingU64(info, 48U), stageRows * 512U * sizeof(int32_t)); // S
+                    EXPECT_EQ(ReadTilingU64(info, 56U), stageRows * 512U);                   // P
+                    EXPECT_EQ(ReadTilingU64(info, 64U), stageRows * 256U * sizeof(int32_t)); // OTmp
+                    EXPECT_EQ(ReadTilingU64(info, 72U), 0U);                                 // OUpdate
+                }
+            }
+        }
+    }
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, int8_union_rejects_incompatible_inputs)
+{
+    constexpr int64_t groupSize = 4;
+    constexpr int64_t blockYs[] = {
+        kInt8UnionBlockY, kInt8UnionBlockY, kInt8UnionBlockY, kInt8UnionBlockY, 2, kInt8UnionBlockY, 12, 256};
+    for (size_t option = 0; option < std::size(blockYs); ++option) {
+        SCOPED_TRACE(option);
+        const int64_t dim = option == 3 ? 96 : kInt8UnionDim;
+        const int64_t blockY = blockYs[option];
+        auto inputs = MakeInt8UnionPagedInputs(groupSize, dim, blockY);
+        if (option == 0) {
+            inputs[6] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+        }
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara context("GenericBlockSparseAttention", inputs,
+                                        MakeOutputs(ge::DT_FLOAT16, false, dim, groupSize * kInt8UnionKvHeads),
+                                        MakeAttrs(3, 7, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BNBD", option == 1 ? 1 : 0,
+                                                  option == 2, {option == 5 ? 1 : kUnionBlockShapeX, blockY}),
+                                        &compileInfo, "Ascend910B", 40, 196608);
+        ExecuteTestCase(context, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, int8_union_shape_and_platform_support)
+{
+    constexpr int64_t groupSize = 4;
+    for (int64_t dim : {128, 192, 256}) {
+        for (int64_t blockY : {4, 8, 16, 32, 64, 128}) {
+            SCOPED_TRACE(testing::Message() << "headDim=" << dim << " blockY=" << blockY);
+            const auto inputs = MakeInt8UnionPagedInputs(groupSize, dim, blockY);
+            for (const auto* soc : {"Ascend910B", "Ascend950"}) {
+                SCOPED_TRACE(soc);
+                GenericBlockSparseAttentionCompileInfo compileInfo;
+                gert::TilingContextPara context(
+                    "GenericBlockSparseAttention", inputs,
+                    MakeOutputs(ge::DT_FLOAT16, false, dim, groupSize * kInt8UnionKvHeads),
+                    MakeAttrs(3, 7, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BNBD", 0, false, {kUnionBlockShapeX, blockY}),
+                    &compileInfo, soc, 40, 196608);
+                TilingInfo info;
+                EXPECT_EQ(ExecuteTiling(context, info), std::string(soc) == "Ascend910B");
+            }
+        }
+    }
 }

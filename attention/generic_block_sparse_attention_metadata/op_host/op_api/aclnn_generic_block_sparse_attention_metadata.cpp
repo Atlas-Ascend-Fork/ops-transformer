@@ -486,16 +486,16 @@ aclnnStatus CheckGbsaResidualBlockMode(int64_t residualBlockMode, bool arch35Res
 }
 
 aclnnStatus CheckGbsaMaskAttrs(int64_t maskType, int64_t windowSizeLeft, int64_t windowSizeRight, bool isArch35,
-                               bool arch35NonQuant, bool arch35Fp8 = false, bool arch22NonQuant = false)
+                               bool arch35NonQuant, bool arch35Fp8 = false, bool arch22Union = false)
 {
     // maskType: 1=causal (default), 0=non-causal on A2/A3 or A5 non-quant/MXFP8,
-    // 3=union exactMask on A2/A3 non-quant or A5 non-quant/MXFP4/FP8.
-    const bool allowUnion = arch35NonQuant || arch35Fp8 || arch22NonQuant;
+    // 3=union exactMask on A2/A3 non-quant/INT8 or A5 non-quant/MXFP4/FP8.
+    const bool allowUnion = arch35NonQuant || arch35Fp8 || arch22Union;
     if (maskType != GBSA_CURRENT_MASK_TYPE && !((!isArch35 || arch35NonQuant) && maskType == 0) &&
         !(allowUnion && maskType == 3)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
                 "maskType supports %lld, 0 on A2/A3 or A5 non-quant/MXFP8, and 3 (union) on A2/A3 "
-                "non-quant or A5 non-quant/MXFP4/FP8, but got %lld.",
+                "non-quant/INT8 or A5 non-quant/MXFP4/FP8, but got %lld.",
                 GBSA_CURRENT_MASK_TYPE, maskType);
         return ACLNN_ERR_PARAM_INVALID;
     }
@@ -560,7 +560,7 @@ aclnnStatus CheckGbsaMetadataParams(const aclTensor* sparseBlockIdx, const aclTe
     }
     if (maskType == GBSA_MASK_TYPE_UNION && mx8Quant) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "Union mode (maskType=3) only supports quantType=0, 4 or 5, but got quantType=%lld.", quantType);
+                "Union mode supports A2/A3 quantType=0/7 or A5 quantType=0/4/5, but got quantType=%lld.", quantType);
         return ACLNN_ERR_PARAM_INVALID;
     }
     // Match main-op gate: FP8 Union on PA skips actualKvLen clip, so Y must divide pageSize 128.
@@ -624,12 +624,10 @@ aclnnStatus CheckGbsaMetadataParams(const aclTensor* sparseBlockIdx, const aclTe
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
-    if (!isArch35 && quantType == GBSA_QUANT_TYPE_INT8 &&
-        (headDim < 1 || headDim > 256 || numQHeads / numKvHeads > 16 || blockShapeX != 1 || blockShapeY < 1 ||
-         blockShapeY > 128 || (blockShapeY & (blockShapeY - 1)) != 0 || (maskType != 0 && maskType != 1))) {
+    if (int8Layout && (headDim < 1 || headDim > 256 || numQHeads / numKvHeads > 16 || blockShapeY < 1 ||
+                       blockShapeY > 128 || (blockShapeY & (blockShapeY - 1)) != 0)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "INT8 metadata requires D in [1,256], GQA group<=16, X=1, power-of-two Y in [1,128], "
-                "and causal/no mask.");
+                "INT8 metadata requires D in [1,256], GQA group<=16 and power-of-two Y in [1,128].");
         return ACLNN_ERR_PARAM_INVALID;
     }
     status = CheckGbsaMetadataShape(metadata);
@@ -669,7 +667,8 @@ aclnnStatus CheckGbsaMetadataParams(const aclTensor* sparseBlockIdx, const aclTe
     return CheckGbsaMaskAttrs(
         maskType, windowSizeLeft, windowSizeRight, isArch35,
         isArch35 && (quantType == GBSA_QUANT_TYPE_NONE || quantType == GBSA_QUANT_TYPE_MXFP8 || a8c4 || a4c4),
-        isArch35 && quantType == GBSA_QUANT_TYPE_FLOAT8, !isArch35 && quantType == GBSA_QUANT_TYPE_NONE);
+        isArch35 && quantType == GBSA_QUANT_TYPE_FLOAT8,
+        !isArch35 && (quantType == GBSA_QUANT_TYPE_NONE || int8Layout));
 }
 
 aclnnStatus ParseBlockShape(const aclIntArray* blockShape, int64_t& blockShapeX, int64_t& blockShapeY)
@@ -763,6 +762,11 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadataGetWorkspaceSize(
                                      layoutSparsePattern, maskType, quantType, softmaxPrecision, winLeft, winRight,
                                      residualBlockMode, isArch35 || isArch92, metadataOptional);
     CHECK_RET(status == ACLNN_SUCCESS, status);
+    if (!isArch35 && quantType == GBSA_QUANT_TYPE_INT8 && maskType == GBSA_MASK_TYPE_UNION &&
+        (residualBlockMode != 0 || isConsistentTopk)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Union metadata requires residualBlockMode=0 and isConsistentTopk=false.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     // Map the layout pattern to the AICPU-side packed-GQA flag (1: packed by KV head, 0: unpacked).
     const int64_t isPackedGqaFlag = layoutSparsePattern == GBSA_LAYOUT_SPARSE_KVN_TOTALQB_KB ? 1 : 0;

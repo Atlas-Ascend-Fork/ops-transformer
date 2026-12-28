@@ -23,14 +23,16 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
 
     GbsaFullQuantVectorArch22& state;
 
+    template <bool deferVScale = false>
     __aicore__ inline void Update(AscendC::GlobalTensor<int32_t> output, uint32_t round)
     {
+        static_assert(!deferVScale || !singleRowTile);
         if constexpr (singleRowTile) {
             if (state.totalRows_ == 0U) {
                 return;
             }
             state.rowOffset_ = 0U;
-            UpdateBatch(output, round);
+            UpdateBatch<false>(output, round);
             return;
         }
         // Match FP16's 8192-element O tile. S and O are used in separate
@@ -40,7 +42,7 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         for (state.rowOffset_ = 0U; state.rowOffset_ < state.totalRows_; state.rowOffset_ += updateRows) {
             state.rows_ =
                 state.totalRows_ - state.rowOffset_ < updateRows ? state.totalRows_ - state.rowOffset_ : updateRows;
-            UpdateBatch(output, round);
+            UpdateBatch<deferVScale>(output, round);
         }
     }
 
@@ -78,6 +80,52 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         }
     }
 
+    // V_SCALE holds V scale / P scale for one KV head, shared by all tiles and rows of this task.
+    __aicore__ inline void ApplyUnionVScale()
+    {
+        auto acc = state.template Ub<float>(BufferLayout::O_ACC);
+        auto scale = state.template Ub<float>(BufferLayout::V_SCALE);
+        const uint8_t rowStride = state.alignedDim_ / 8U;
+        state.FullMask();
+        for (uint32_t column = 0U; column < state.alignedDim_; column += 64U) {
+            const uint32_t remaining = state.alignedDim_ - column;
+            if (remaining < 64U) {
+                state.RowMask(remaining);
+            }
+            AscendC::Mul<float, false>(acc[column], acc[column], scale[column], uint64_t{0}, state.totalRows_,
+                                       AscendC::BinaryRepeatParams(1, 1, 1, rowStride, rowStride, 0));
+        }
+        state.FullMask();
+        AscendC::PipeBarrier<PIPE_V>();
+    }
+
+    template <bool outputLse>
+    __aicore__ inline void StoreUnion(AscendC::GlobalTensor<ElementO> output, AscendC::GlobalTensor<float> lse,
+                                      const UnionRowAddress& address)
+    {
+        static_assert(!singleRowTile, "Union uses the wide-row INT8 pipeline.");
+        if (state.totalRows_ == 0U) {
+            return;
+        }
+        ApplyUnionVScale();
+        const bool contiguous = address.HasContiguousQRows();
+        if (contiguous) {
+            output = output[address.qScaleBase * state.headDim_];
+        }
+        for (state.rowOffset_ = 0U; state.rowOffset_ < state.totalRows_; state.rowOffset_ += BATCH_ROWS) {
+            const uint32_t remain = state.totalRows_ - state.rowOffset_;
+            state.rows_ = remain < BATCH_ROWS ? remain : BATCH_ROWS;
+            if (contiguous) {
+                StoreBatch(output);
+            } else {
+                StoreBatch<true>(output, 0U, &address);
+            }
+            if constexpr (outputLse) {
+                StoreLseBatch<true>(lse, 1U, &address);
+            }
+        }
+    }
+
     __aicore__ inline void StorePartial(AscendC::GlobalTensor<float> output, AscendC::GlobalTensor<float> lse,
                                         uint32_t partialTask, uint32_t groupSize, uint32_t lseSubStride)
     {
@@ -102,6 +150,7 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         }
     }
 
+    template <bool deferVScale>
     __aicore__ inline void UpdateBatch(AscendC::GlobalTensor<int32_t> output, uint32_t round)
     {
         if (state.totalRows_ == 0U) {
@@ -120,6 +169,14 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         AscendC::DataCopy(input, output[(state.rowStart_ + state.rowOffset_) * state.alignedDim_],
                           state.rows_ * state.alignedDim_);
         state.template Sync<AscendC::HardEvent::MTE2_V>();
+        // Union accumulates unscaled PV in FP32. Initialize the accumulator directly on the first tile.
+        if constexpr (deferVScale) {
+            if (round == 0U) {
+                AscendC::Cast(acc, input, AscendC::RoundMode::CAST_NONE, state.rows_ * state.alignedDim_);
+                AscendC::PipeBarrier<PIPE_V>();
+                return;
+            }
+        }
         AscendC::Cast(work, input, AscendC::RoundMode::CAST_NONE, state.rows_ * state.alignedDim_);
         AscendC::PipeBarrier<PIPE_V>();
         auto alpha = state.template Ub<float>(BufferLayout::ALPHA +
@@ -134,9 +191,11 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
             if (remaining < 64U) {
                 state.RowMask(remaining);
             }
-            AscendC::Mul<float, false>(round == 0U ? acc[column] : work[column], work[column],
-                                       state.template Ub<float>(BufferLayout::V_SCALE)[column], uint64_t{0},
-                                       state.rows_, AscendC::BinaryRepeatParams(1, 1, 1, rowStride, rowStride, 0));
+            if constexpr (!deferVScale) {
+                AscendC::Mul<float, false>(round == 0U ? acc[column] : work[column], work[column],
+                                           state.template Ub<float>(BufferLayout::V_SCALE)[column], uint64_t{0},
+                                           state.rows_, AscendC::BinaryRepeatParams(1, 1, 1, rowStride, rowStride, 0));
+            }
             if (round != 0U) {
                 AscendC::Mul<float, false>(acc[column], acc[column], alpha, uint64_t{0}, state.rows_,
                                            AscendC::BinaryRepeatParams(1, 1, 0, rowStride, rowStride, 1));
@@ -150,7 +209,9 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         AscendC::PipeBarrier<PIPE_V>();
     }
 
-    __aicore__ inline void StoreBatch(AscendC::GlobalTensor<ElementO> output, uint64_t headStride = 0U)
+    template <bool unionRows = false>
+    __aicore__ inline void StoreBatch(AscendC::GlobalTensor<ElementO> output, uint64_t headStride = 0U,
+                                      const UnionRowAddress* address = nullptr)
     {
         auto acc = state.template Ub<float>(BufferLayout::O_ACC + state.rowOffset_ * state.alignedDim_ * sizeof(float));
         auto dst = state.template Ub<ElementO>(BufferLayout::O_TEMP);
@@ -162,7 +223,15 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
             AscendC::DataCopyExtParams copy{static_cast<uint16_t>(state.rows_),
                                             state.headDim_ * uint32_t{sizeof(ElementO)},
                                             (state.alignedDim_ - copyAligned) / 16U, 0, 0};
-            if (headStride == 0U || headStride == state.headDim_) {
+            if constexpr (unionRows) {
+                copy.blockCount = 1U;
+                copy.srcStride = 0U;
+                const uint32_t firstRow = state.rowStart_ + state.rowOffset_;
+                for (uint32_t row = 0U; row < state.rows_; ++row) {
+                    AscendC::DataCopyPad(output[address->QRowOffset(firstRow + row) * state.headDim_],
+                                         dst[row * state.alignedDim_], copy);
+                }
+            } else if (headStride == 0U || headStride == state.headDim_) {
                 AscendC::DataCopyPad(output[(state.rowStart_ + state.rowOffset_) * state.headDim_], dst, copy);
             } else if ((headStride - state.headDim_) <= UINT32_MAX / sizeof(ElementO)) {
                 copy.dstStride = (headStride - state.headDim_) * sizeof(ElementO);
@@ -183,7 +252,9 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
 
     // Reuse output scratch after Store has completed its MTE3 transfer.
     // Match FP16: LSE is [Tq, Nq, 1] or [B, Nq, Sq, 1]; empty rows use -FLT_MAX.
-    __aicore__ inline void StoreLseBatch(AscendC::GlobalTensor<float> output, uint32_t headStride = 1U)
+    template <bool unionRows = false>
+    __aicore__ inline void StoreLseBatch(AscendC::GlobalTensor<float> output, uint32_t headStride = 1U,
+                                         const UnionRowAddress* address = nullptr)
     {
         if (state.rows_ == 0U) {
             return;
@@ -211,7 +282,19 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         AscendC::Ln(result, result, BATCH_ROWS);
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::Add(result, result, maximum, BATCH_ROWS);
-        if (headStride == 1U) {
+        if constexpr (unionRows) {
+            // DataCopyPad reads each scalar from a separately aligned UB block.
+            auto packed = result[BATCH_ROWS];
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::Brcb(packed.template ReinterpretCast<uint32_t>(), result.template ReinterpretCast<uint32_t>(),
+                          BATCH_ROWS / 8U, AscendC::BrcbRepeatParams(1, 8));
+            state.template Sync<AscendC::HardEvent::V_MTE3>();
+            const AscendC::DataCopyExtParams copy{1, sizeof(float), 0U, 0U, 0U};
+            const uint32_t firstRow = state.rowStart_ + state.rowOffset_;
+            for (uint32_t row = 0U; row < state.rows_; ++row) {
+                AscendC::DataCopyPad(output[address->LseOffset(firstRow + row)], packed[row * STAT_STRIDE], copy);
+            }
+        } else if (headStride == 1U) {
             state.template Sync<AscendC::HardEvent::V_MTE3>();
             AscendC::DataCopyPad(output[state.rowStart_ + state.rowOffset_], result,
                                  AscendC::DataCopyExtParams(1, state.rows_ * uint32_t{sizeof(float)}, 0, 0, 0));
@@ -275,13 +358,14 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         AscendC::PipeBarrier<PIPE_V>();
     }
 
-    template <bool withLse>
+    template <bool withLse, bool unionRows = false>
     __aicore__ inline void WriteEmptyOutput(AscendC::GlobalTensor<ElementO> gOutput, AscendC::GlobalTensor<float> gLse,
-                                            uint32_t groupSize, uint32_t embed)
+                                            uint32_t totalRows, uint32_t embed,
+                                            const UnionRowAddress* address = nullptr)
     {
         const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
-        const uint32_t rowSplit = groupSize == 1U ? 0U : groupSize / AscendC::GetSubBlockNum();
-        const uint32_t rowNum = subBlockIdx == 0U ? rowSplit : groupSize - rowSplit;
+        const uint32_t rowSplit = totalRows / AscendC::GetSubBlockNum();
+        const uint32_t rowNum = subBlockIdx == 0U ? rowSplit : totalRows - rowSplit;
         const uint32_t rowOffset = subBlockIdx == 0U ? 0U : rowSplit;
         if (rowNum == 0U) {
             return;
@@ -297,11 +381,16 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         AscendC::PipeBarrier<PIPE_V>();
         state.template Sync<AscendC::HardEvent::V_MTE3>();
         for (uint32_t r = 0U; r < rowNum; ++r) {
-            AscendC::DataCopyPad(gOutput[static_cast<uint64_t>(rowOffset + r) * embed],
-                                 state.template Ub<ElementO>(BufferLayout::O_TEMP),
+            const uint32_t row = rowOffset + r;
+            const uint64_t outputRow = unionRows ? address->QRowOffset(row) : static_cast<uint64_t>(row);
+            AscendC::DataCopyPad(gOutput[outputRow * embed], dst,
                                  AscendC::DataCopyExtParams(1, embed * sizeof(ElementO), 0, 0, 0));
+            if constexpr (withLse && unionRows) {
+                AscendC::DataCopyPad(gLse[address->LseOffset(row)], state.template Ub<float>(BufferLayout::REDUCE_MAX),
+                                     AscendC::DataCopyExtParams(1, sizeof(float), 0, 0, 0));
+            }
         }
-        if constexpr (withLse) {
+        if constexpr (withLse && !unionRows) {
             AscendC::DataCopyPad(gLse[rowOffset], state.template Ub<float>(BufferLayout::REDUCE_MAX),
                                  AscendC::DataCopyExtParams(1, rowNum * sizeof(float), 0, 0, 0));
         }

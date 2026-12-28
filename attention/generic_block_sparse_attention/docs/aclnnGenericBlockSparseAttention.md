@@ -614,7 +614,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
 <!-- end id10 -->
 <!-- npu="A3,910b" id11 -->
 - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化FLOAT16/BFLOAT16场景：`headDim`支持1～256的任意值；`layoutQ/layoutKv`支持`TND/PA_BBND`、`TND/PA_BNBD`、`TND/TND`、`BSND/BSND`、`BNSD/BNSD`、`BSND/PA_BBND`、`BNSD/PA_BBND`、`BSND/PA_BNBD`和`BNSD/PA_BNBD`；`blockShape=[1,Y]`，Y支持1、2、4、8、16、32、64、128；`maskType`支持0（非因果）、1（causal）和3（union，见下方Union约束）；`residualBlockMode`支持0或1。TND KV须传入`cuSeqLengthsKvOptional`，dense Q/K/V按对应布局连续存储；causal模式下各batch须满足实际KV长度不小于实际Q长度。
-- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> Union（`maskType=3`）仅支持 `quantType=0`（FLOAT16/BFLOAT16非量化）、`blockShape=[X,Y]`（X 为 2 至 16 的偶数）、`residualBlockMode=0`。Y支持1、2、4、8、16、32、64、128，分页KV的页大小为128。支持TND、BSND、BNSD的同布局dense KV以及PA_BBND、PA_BNBD分页KV。须传INT32 exactMask，GQA分组大小与blockShapeX的乘积须不大于128。
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> Union（`maskType=3`）支持 `quantType=0`（FP16/BF16 非量化）和 `quantType=7`（INT8 全量化）。其中，非量化要求 `residualBlockMode=0`、`blockShape=[X,Y]`（X 为 2 至 16 的偶数），Y 支持 1、2、4、8、16、32、64、128，GQA 分组大小与 `blockShapeX` 的乘积须不大于 128，支持 TND、BSND、BNSD 的同布局 dense KV，以及页大小为 128 的 PA_BBND、PA_BNBD 分页 KV；INT8 全量化要求 `residualBlockMode=0`、`isConsistentTopk=false`，`headDim` 支持 128、192、256，`blockShape=[X,Y]`（X 为 2 至 16 的偶数，Y 支持 4、8、16、32、64、128），GQA 分组大小不得超过 16，且与 X 的乘积不得超过 128，支持 TND、BSND、BNSD 的同布局 dense KV，以及页大小为 128 的 PA_BBND、PA_BNBD 分页 KV。Union 须传 INT32 exactMask。
 <!-- end id11 -->
 <!-- npu="950,A3,910b" id12 -->
 - <term>Ascend 950PR&950DT系列产品</term> 常规FP8量化要求 `headDim=128`、`maskType=1`、`residualBlockMode=0`、`blockShape=[1,Y]`（`1≤Y≤128`）。
@@ -1057,7 +1057,7 @@ A8C8（quantType=6）的Q/K/V输入均为8位FLOAT8_E4M3FN，输出为FLOAT16或
   </table>
 
   <!-- npu="950,A3,910b" id19 -->
-  <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>及<term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16场景支持maskType=0（非因果）或1（算子内置causal）；<term>Ascend 950PR&950DT系列产品</term> `A8C8` 和A8C4也支持maskType=0 或1；quantType=5的FP8常规路径仅支持1。maskType=0/1均要求attenMaskOptional为nullptr、winLeft/winRight为-1。<term>Ascend 950PR&950DT系列产品</term>及非量化的<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>另支持maskType=3（Union），须传INT32 exactMask（见上表），且winLeft/winRight为-1；maskType=2/4/5不支持。
+  <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>及<term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16场景支持maskType=0（非因果）或1（算子内置causal）；<term>Ascend 950PR&950DT系列产品</term> `A8C8` 和 A8C4 也支持 maskType=0 或 1；quantType=5的FP8常规路径仅支持1。maskType=0/1均要求attenMaskOptional为nullptr、winLeft/winRight为-1。<term>Ascend 950PR&950DT系列产品</term>及<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的相应量化模式另支持maskType=3（Union），须传INT32 exactMask（见上表），且winLeft/winRight为-1；maskType=2/4/5不支持。
   <!-- end id19 -->
 
 ### 其他约束

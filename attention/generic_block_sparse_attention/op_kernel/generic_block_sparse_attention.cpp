@@ -17,7 +17,7 @@
 
 #include "generic_block_sparse_attention_kernel_interface.cpp"
 #if (__CCE_AICORE__ == 220)
-#include "arch22/generic_block_sparse_attention_kernel_arch22_full_quant.h"
+#include "arch22/generic_block_sparse_attention_kernel_arch22_full_quant_union.h"
 #endif
 #endif
 
@@ -693,6 +693,29 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention(
 #endif
         GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData, int8Tiling, tiling);
         kernel(params, scales, int8Tiling);
+#elif TILING_KEY_VAR == GBSA_INT8_FP16_UNION_TILING || TILING_KEY_VAR == GBSA_INT8_BF16_UNION_TILING || \
+    TILING_KEY_VAR == GBSA_INT8_FP16_UNION_LSE_TILING || TILING_KEY_VAR == GBSA_INT8_BF16_UNION_LSE_TILING
+        GbsaKernelArch22::GbsaKernelParamsArch22 params{
+            query,    key,       value,      sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv,
+            sequsedQ, sequsedKv, blockTable, attentionOut,   softmaxLse,       user,     tiling,       attenMask};
+        const GbsaKernelArch22::Int8::FullQuantScales scales{qDequantScale, kDequantScale, vDequantScale, pQuantScale};
+        GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData, int8Tiling, tiling);
+#if TILING_KEY_VAR == GBSA_INT8_FP16_UNION_TILING || TILING_KEY_VAR == GBSA_INT8_FP16_UNION_LSE_TILING
+        using UnionOutput = half;
+#else
+        using UnionOutput = bfloat16_t;
+#endif
+        constexpr bool outputLse =
+            TILING_KEY_VAR == GBSA_INT8_FP16_UNION_LSE_TILING || TILING_KEY_VAR == GBSA_INT8_BF16_UNION_LSE_TILING;
+        if (blockTable != nullptr) {
+            GbsaKernelArch22::Int8::GbsaFullQuantUnionKernelArch22<UnionOutput, outputLse, true> kernel(params,
+                                                                                                        int8Tiling);
+            kernel(params, scales);
+        } else {
+            GbsaKernelArch22::Int8::GbsaFullQuantUnionKernelArch22<UnionOutput, outputLse, false> kernel(params,
+                                                                                                         int8Tiling);
+            kernel(params, scales);
+        }
 #endif
 
 #if TILING_KEY_VAR == GBSA_FP16_TND_PA_BBND_TILING_RESIDUAL_LSE_OUT || \

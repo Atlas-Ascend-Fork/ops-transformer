@@ -1154,3 +1154,32 @@ TEST_F(aclnn_generic_block_sparse_attention_ut, mxfp8_precision_and_lse_output_c
     EXPECT_EQ(check(0, badRank.get()), ACLNN_ERR_PARAM_INVALID);
     aclDestroyIntArray(blocks);
 }
+
+TEST_F(aclnn_generic_block_sparse_attention_ut, int8_union_dense_tnd_workspace)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+    constexpr int64_t dim = 256;
+    constexpr int64_t blockY = 4;
+    auto query = TensorDesc({9, 6, dim}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-8, 8);
+    auto key = TensorDesc({257, 2, dim}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-8, 8);
+    auto indices = TensorDesc({2, 3, 3}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{0});
+    auto counts = TensorDesc({2, 3}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{1});
+    auto metadata = TensorDesc({1024}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{0});
+    auto mask = TensorDesc({2, 3, 3 * blockY}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{255});
+    auto qs = TensorDesc({9, 6}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(.01, .1);
+    auto ks = TensorDesc({2, 257}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(.01, .1);
+    auto vs = TensorDesc({2, dim}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(.01, .1);
+    auto ps = TensorDesc({1}, ACL_FLOAT, ACL_FORMAT_ND).Value(vector<float>{127.0f});
+    auto cuQ = TensorDesc({2}, ACL_INT64, ACL_FORMAT_ND).Value(vector<int64_t>{0, 9});
+    auto cuKv = TensorDesc({2}, ACL_INT64, ACL_FORMAT_ND).Value(vector<int64_t>{0, 257});
+    auto blocks = IntArrayDesc(vector<int64_t>{8, blockY});
+    auto output = TensorDesc({9, 6, dim}, ACL_BF16, ACL_FORMAT_ND);
+    auto lse = TensorDesc({9, 6, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char layout[] = "TND";
+    auto ut = OP_API_UT(aclnnGenericBlockSparseAttention,
+                        INPUT(query, key, key, indices, counts, metadata, mask, qs, ks, vs, ps, cuQ, cuKv, nullptr,
+                              nullptr, nullptr, blocks, layout, layout, 4, 1.0 / 16, 3, 7, 0.0, 0, -1, -1, 1, 0, false),
+                        OUTPUT(output, lse));
+    uint64_t workspace = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspace), ACLNN_SUCCESS);
+}

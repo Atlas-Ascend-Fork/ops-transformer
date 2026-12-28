@@ -409,7 +409,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
   <!-- npu="A3,910b" id19 -->
   - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>：
     - blockShape：非量化支持1、2、4、8、16、32、64、128。
-    - maskType：非量化另支持3（union）。
+    - maskType：非量化和INT8全量化另支持3（union）。
     - quantType：7为INT8。
     - softmaxPrecision：INT8（quantType=7）要求softmaxPrecision=0。
   <!-- end id19 -->
@@ -510,7 +510,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
 <!-- end id8 -->
 <!-- npu="A3,910b" id9 -->
 - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化FLOAT16/BFLOAT16场景：`headDim`支持1～256的任意值；`layoutQ/layoutKv`支持`TND/PA_BBND`、`TND/PA_BNBD`、`TND/TND`、`BSND/BSND`、`BNSD/BNSD`、`BSND/PA_BBND`、`BNSD/PA_BBND`、`BSND/PA_BNBD`和`BNSD/PA_BNBD`；`blockShape=[1,Y]`，Y支持1、2、4、8、16、32、64、128；`maskType`支持0（非因果）、1（causal）和3（union，见下方Union约束）；`residualBlockMode`支持0或1。TND KV须传入`cuSeqLengthsKvOptional`；causal模式下各batch须满足实际KV长度不小于实际Q长度。
-- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> Union（`maskType=3`）仅支持 `quantType=0`（FLOAT16/BFLOAT16非量化）、`blockShape=[X,Y]`（X 为 2 至 16 的偶数）、`residualBlockMode=0`。Y支持1、2、4、8、16、32、64、128，分页KV的页大小为128。稀疏索引按各batch有效Q长度分组，须与主算子的Union参数一致。
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> Union（`maskType=3`）支持 `quantType=0`（FP16/BF16 非量化）和 `quantType=7`（INT8 全量化）。其中，非量化要求 `residualBlockMode=0`、`blockShape=[X,Y]`（X 为 2 至 16 的偶数），Y 支持 1、2、4、8、16、32、64、128，支持 TND、BSND、BNSD 的同布局 dense KV，以及页大小为 128 的 PA_BBND、PA_BNBD 分页 KV；INT8 全量化要求 `residualBlockMode=0`、`isConsistentTopk=false`，`headDim` 支持 128、192、256，`blockShape=[X,Y]`（X 为 2 至 16 的偶数，Y 支持 4、8、16、32、64、128），GQA 分组大小不得超过 16，且与 X 的乘积不得超过 128，支持 TND、BSND、BNSD 的同布局 dense KV，以及页大小为 128 的 PA_BBND、PA_BNBD 分页 KV。稀疏索引按各 batch 的有效 Q 长度分组，Union 参数须与主算子一致。
 <!-- end id9 -->
 <!-- npu="950,A3,910b" id10 -->
 - <term>Ascend 950PR&950DT系列产品</term> A8C8（`quantType=6`）仅支持`headDim=192/256`、`blockShape=[1,Y]`（Y=4/8/16/32/64/128）、`numQHeads/numKvHeads=1～64`。Metadata接口直接拒绝其他`headDim`或稀疏块大小，返回`ACLNN_ERR_PARAM_INVALID`。Q支持`TND/BSND/BNSD`，KV支持同布局非分页输入或`PA_BBND/PA_BNBD`；主算子要求分页KV的页大小为128。支持`maskType=0/1`、`softmaxPrecision=0`（FLOAT32 score），显式传入1会报错；`residualBlockMode=0/1`，主算子支持可选FLOAT32 LSE输出。Metadata不接收Q/K/V及scale，参数校验通过不替代主算子的scale、地址及缓冲容量检查。
@@ -580,7 +580,7 @@ A8C8的 `residualBlockMode=1` 要求显式count只统计可见完整块；Metada
 
 - 本接口必须与`aclnnGenericBlockSparseAttention`配套使用。公共Tensor和属性须与随后调用的主算子完全一致，每次调用主算子前均须重新生成`metadataOptional`。主算子的完整约束见[aclnnGenericBlockSparseAttention](../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md#约束说明)。
 <!-- npu="950,A3,910b" id14 -->
-- 布局组合及适用范围见[产品差异约束](#产品差异约束)。`layoutSparsePattern=4`、`winLeft=winRight=-1`；非union时`blockShapeX=1`，union时`blockShapeX`为2至16的偶数；headDim范围见[产品差异约束](#产品差异约束)。maskType支持0/1；<term>Ascend 950PR&950DT系列产品</term>及非量化的<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>另支持3（union）；<term>Ascend 950PR&950DT系列产品</term> `A8C8`亦支持0或1；quantType=5的FP8常规路径仅支持1。
+- 布局组合及适用范围见[产品差异约束](#产品差异约束)。`layoutSparsePattern=4`、`winLeft=winRight=-1`；非union时`blockShapeX=1`，union时`blockShapeX`为2至16的偶数；headDim范围见[产品差异约束](#产品差异约束)。maskType支持0/1；<term>Ascend 950PR&950DT系列产品</term>及<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的特定模式另支持3（union）；<term>Ascend 950PR&950DT系列产品</term> `A8C8`亦支持0或1；quantType=5的FP8常规路径仅支持1。
 - `sparseBlockIdx`的shape为`[numKvHeads, totalQBlocks, maxSparseBlockCount]`，`sparseBlockCount`的shape为`[numKvHeads, totalQBlocks]`。`maxSparseBlockCount`须大于0，且须不小于`sparseBlockCount`中所有元素的最大值。容量上限：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化和INT8全量化为INT32_MAX，<term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16、A8C8及常规FP8（含FP8 Union）为INT32_MAX。
 <!-- end id14 -->
 

@@ -10,6 +10,7 @@
 #ifndef GBSA_BLOCK_EPILOGUE_FULL_QUANT_HPP
 #define GBSA_BLOCK_EPILOGUE_FULL_QUANT_HPP
 
+#include "../../../arch22/gbsa_full_quant_union_task.hpp"
 #include "../../arch/gbsa_resource.hpp"
 #include "../../../arch22/gbsa_full_quant_utils.hpp"
 #include "../../../arch22/kernel_utils.hpp"
@@ -63,6 +64,7 @@ struct WideUbLayout {
     static constexpr uint32_t Q_SCALE = 160 * FullQuantLayout::KIB;
     static constexpr uint32_t K_SCALE = 161 * FullQuantLayout::KIB;
     static constexpr uint32_t V_SCALE = 165 * FullQuantLayout::KIB;
+    static constexpr uint32_t K_SCALE_SLOT_BYTES = FullQuantLayout::KV_TILE * sizeof(float);
     static constexpr uint32_t P_SCALE = 166 * FullQuantLayout::KIB;
     static constexpr uint32_t RUNNING_MAX = 167 * FullQuantLayout::KIB;
     static constexpr uint32_t RUNNING_SUM = 168 * FullQuantLayout::KIB;
@@ -108,6 +110,10 @@ template <>
 struct VectorUbLayout<true, false> : UbLayout {};
 template <>
 struct VectorUbLayout<true, true> : CompactUbLayout {};
+static_assert(WideUbLayout::O_ACC + FullQuantLayout::MAX_VECTOR_ROWS * FullQuantLayout::HEAD_DIM * sizeof(float) <=
+              WideUbLayout::Q_SCALE);
+static_assert(WideUbLayout::K_SCALE + FullQuantLayout::DOUBLE_BUFFER * WideUbLayout::K_SCALE_SLOT_BYTES <=
+              WideUbLayout::V_SCALE);
 static_assert(WideUbLayout::END <= 192 * FullQuantLayout::KIB);
 
 // The 8 KiB plan occupies FP16 quantization scratch only before Softmax.
@@ -160,6 +166,32 @@ public:
                                 AscendC::GlobalTensor<float> pScale, uint32_t headDim = FullQuantLayout::HEAD_DIM,
                                 uint32_t scaleHeadStride = 1U, uint32_t head = UINT32_MAX)
     {
+        InitTask<false>(rows, qScale, vScale, pScale, headDim, scaleHeadStride, head, nullptr);
+    }
+
+    __aicore__ inline void InitUnion(uint32_t rows, const UnionRowAddress& address, AscendC::GlobalTensor<float> qScale,
+                                     AscendC::GlobalTensor<float> vScale, AscendC::GlobalTensor<float> pScale,
+                                     uint32_t headDim, uint32_t kvHead)
+    {
+        static_assert(!singleRowTile, "Union uses the wide-row INT8 pipeline.");
+        InitTask<true>(rows, qScale, vScale, pScale, headDim, 1U, kvHead, &address);
+    }
+
+private:
+    __aicore__ inline void CopyContiguousQScale(AscendC::GlobalTensor<float> qScale)
+    {
+        const AscendC::DataCopyExtParams copy{1, totalRows_ * uint32_t{sizeof(float)}, 0U, 0U, 0U};
+        const AscendC::DataCopyPadExtParams<float> padding{true, 0U, static_cast<uint8_t>((8U - totalRows_ % 8U) % 8U),
+                                                           0.0f};
+        AscendC::DataCopyPad(Ub<float>(BufferLayout::Q_SCALE), qScale, copy, padding);
+    }
+
+    template <bool unionRows>
+    __aicore__ inline void InitTask(uint32_t rows, AscendC::GlobalTensor<float> qScale,
+                                    AscendC::GlobalTensor<float> vScale, AscendC::GlobalTensor<float> pScale,
+                                    uint32_t headDim, uint32_t scaleHeadStride, uint32_t head,
+                                    const UnionRowAddress* address)
+    {
         qScaleReady_ = false;
         headDim_ = headDim;
         alignedDim_ = (headDim + 31U) / 32U * 32U;
@@ -175,12 +207,27 @@ public:
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(0U);
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(1U);
         }
-        if (scaleHeadStride == 1U) {
+        if constexpr (unionRows) {
+            if (address->HasContiguousQRows()) {
+                // Order the DMA after any previous vector reads of Q_SCALE.
+                Sync<AscendC::HardEvent::V_MTE2>();
+                CopyContiguousQScale(qScale[address->qScaleBase + rowStart_]);
+            } else {
+                auto packedScale = Ub<float>(BufferLayout::Q_SCALE);
+                // The previous task's vector operations may still read this UB region.
+                Sync<AscendC::HardEvent::V_S>();
+                for (uint32_t row = 0; row < totalRows_; ++row) {
+                    packedScale.SetValue(row, qScale.GetValue(address->QRowOffset(rowStart_ + row)));
+                }
+                const uint32_t paddedRows = (totalRows_ + 7U) / 8U * 8U;
+                for (uint32_t row = totalRows_; row < paddedRows; ++row) {
+                    packedScale.SetValue(row, 0.0f);
+                }
+                Sync<AscendC::HardEvent::S_V>();
+            }
+        } else if (scaleHeadStride == 1U) {
             // Q head scales are contiguous. The existing MTE2_V fence below completes Qscale and Vscale.
-            AscendC::DataCopyExtParams qCopy{1, totalRows_ * uint32_t{sizeof(float)}, 0U, 0U, 0U};
-            AscendC::DataCopyPadExtParams<float> qPadding{true, 0U, static_cast<uint8_t>((8U - totalRows_ % 8U) % 8U),
-                                                          0.0f};
-            AscendC::DataCopyPad(Ub<float>(BufferLayout::Q_SCALE), qScale[rowStart_], qCopy, qPadding);
+            CopyContiguousQScale(qScale[rowStart_]);
         } else {
             // Scalar access reads exactly the valid tail, not the 1 KiB allocation padding.
             for (uint32_t row = 0; row < totalRows_; ++row) {
@@ -226,6 +273,7 @@ public:
         }
     }
 
+public:
     __aicore__ inline void Finish()
     {
         if constexpr (fullPage) {

@@ -1595,7 +1595,14 @@ ge::graphStatus GBSATiling::CheckInt8Config(gert::TilingContext* context)
                                               "INT8 quantization requires quantType=7");
         return ge::GRAPH_FAILED;
     }
-    if (embeddingSize_ != 128U && embeddingSize_ != 256U) {
+    const bool isUnion = maskType_ == GBSA_MASK_TYPE_UNION;
+    const bool validUnionDim = embeddingSize_ == 128U || embeddingSize_ == 192U || embeddingSize_ == 256U;
+    if (isUnion && !validUnionDim) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "headDim", std::to_string(embeddingSize_).c_str(),
+                                              "INT8 union requires headDim in {128,192,256}");
+        return ge::GRAPH_FAILED;
+    }
+    if (!isUnion && embeddingSize_ != 128U && embeddingSize_ != 256U) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "headDim", std::to_string(embeddingSize_).c_str(),
                                               "INT8 quantization requires headDim=128 or 256");
         return ge::GRAPH_FAILED;
@@ -1620,21 +1627,10 @@ ge::graphStatus GBSATiling::CheckInt8Config(gert::TilingContext* context)
                                               "INT8 paged KV requires page size 128");
         return ge::GRAPH_FAILED;
     }
-    if (blockShapeX_ != 1U) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "blockShapeX",
-                                              std::to_string(blockShapeX_).c_str(),
-                                              "INT8 quantization requires blockShapeX=1");
-        return ge::GRAPH_FAILED;
-    }
     if (blockShapeY_ < 4U || blockShapeY_ > 128U || (blockShapeY_ & (blockShapeY_ - 1U)) != 0U) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "blockShapeY",
                                               std::to_string(blockShapeY_).c_str(),
                                               "INT8 quantization requires a power-of-two blockShapeY in [4,128]");
-        return ge::GRAPH_FAILED;
-    }
-    if (maskType_ != 0 && maskType_ != 1) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "maskType", std::to_string(maskType_).c_str(),
-                                              "INT8 quantization supports only maskType=0 or 1");
         return ge::GRAPH_FAILED;
     }
     if (residualBlockMode_ != 0 && residualBlockMode_ != 1) {
@@ -1649,8 +1645,16 @@ ge::graphStatus GBSATiling::CheckInt8Config(gert::TilingContext* context)
                                               "INT8 quantization requires softmaxPrecision=0 (FP32 Softmax)");
         return ge::GRAPH_FAILED;
     }
-    // Reuse the FP16 metadata split-K schedule and FP32 partial-output merge.
-    fdStaticEnabled_ = topK_ >= 12U;
+    if (isUnion && (residualBlockMode_ != 0U || isConsistentTopk_)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "residualBlockMode and isConsistentTopk",
+                                              ("residualBlockMode=" + std::to_string(residualBlockMode_) +
+                                               ", isConsistentTopk=" + std::to_string(isConsistentTopk_))
+                                                  .c_str(),
+                                              "INT8 union requires residualBlockMode=0 and isConsistentTopk=false");
+        return ge::GRAPH_FAILED;
+    }
+    // Regular INT8 keeps its existing split-K schedule; union tasks are never split.
+    fdStaticEnabled_ = !isUnion && topK_ >= 12U;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -2287,7 +2291,8 @@ uint64_t GBSATiling::GenerateTilingKey()
 {
     if (dataType_ == ge::DT_INT8) {
         const uint64_t base = attentionOutDtype_ == ge::DT_FLOAT16 ? 9200000071001032ULL : 9200000071001042ULL;
-        return base + (returnSoftmaxlse_ ? GBSA_LSE_OUT_OFFSET : 0ULL);
+        return base + (returnSoftmaxlse_ ? GBSA_LSE_OUT_OFFSET : 0ULL) +
+               (maskType_ == GBSA_MASK_TYPE_UNION ? GBSA_UNION_MODE_TILING_OFFSET : 0ULL);
     }
     /**
      * BSA-style decimal bitfields (must match op_kernel tilingkey.h):
@@ -2726,7 +2731,8 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
         }
     }
     if (dataType_ == ge::DT_INT8) {
-        qBaseTile_ = AlignUp(groupSize_, GBSA_TILE_SIZE_16);
+        const uint32_t maxTaskRows = maskType_ == GBSA_MASK_TYPE_UNION ? groupSize_ * blockShapeX_ : groupSize_;
+        qBaseTile_ = AlignUp(maxTaskRows, GBSA_TILE_SIZE_16);
         kvBaseTile_ = 512;
         mm1L1TileM_ = mm2L1TileM_ = qBaseTile_;
         mm1L1TileN_ = mm1L1TileKLeft_ = mm1L1TileKRight_ = 256;

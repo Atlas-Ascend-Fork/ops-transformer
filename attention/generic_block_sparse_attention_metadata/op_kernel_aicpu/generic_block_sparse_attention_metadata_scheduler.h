@@ -28,6 +28,7 @@ namespace generic_block_sparse_attention_metadata {
 
 constexpr int64_t GBSA_QUANT_TYPE_A4C4 = 4;
 constexpr int64_t GBSA_QUANT_TYPE_MXFP8 = 6;
+constexpr int64_t GBSA_QUANT_TYPE_INT8 = 7;
 constexpr int64_t GBSA_MASK_TYPE_UNION = 3;
 
 inline bool IsAicCoreNumSupported(int64_t coreNum)
@@ -256,7 +257,7 @@ inline BSAScheduleStatus AccumulateFdCost(int64_t m16, int64_t validBlockNum, ui
 
 inline bool IsUnionQuantTypeSupported(int64_t quantType)
 {
-    return quantType == 0 || quantType == GBSA_QUANT_TYPE_A4C4 || quantType == 5;
+    return quantType == 0 || quantType == GBSA_QUANT_TYPE_A4C4 || quantType == 5 || quantType == GBSA_QUANT_TYPE_INT8;
 }
 
 inline bool IsMxfp4UnionInputValid(const ScheduleInput& input)
@@ -279,29 +280,49 @@ inline bool IsMxfp4UnionInputValid(const ScheduleInput& input)
     return y >= MIN_BLOCK_SHAPE_Y && y <= MAX_BLOCK_SHAPE_Y && (y & (y - 1)) == 0;
 }
 
+inline bool HasValidScheduleDimensions(const ScheduleInput& input)
+{
+    return input.batchSize >= 0 && input.numQHeads > 0 && input.numKvHeads > 0 && input.headDim > 0;
+}
+
+inline bool HasValidScheduleStorage(const ScheduleInput& input)
+{
+    return input.blockShapeY > 0 && input.blockIndexStride > 0 && input.qBlockStorageNum > 0 &&
+           input.qSeqLens.size() == static_cast<size_t>(input.batchSize);
+}
+
+inline bool HasValidScheduleMode(const ScheduleInput& input)
+{
+    const bool isUnion = input.maskType == 3;
+    const bool validFlags = (input.isPackedGQA == 0 || input.isPackedGQA == 1) &&
+                            (input.residualBlockMode == 0 || input.residualBlockMode == 1);
+    const bool validMask =
+        isUnion ? IsUnionQuantTypeSupported(input.quantType) : (input.maskType == 0 || input.maskType == 1);
+    // Keep the scheduler's config signature aligned with the attention kernel.
+    const bool validX = isUnion ?
+                            optiling::generic_block_sparse_attention_metadata::IsSupportedUnionSize(input.blockShapeX) :
+                            input.blockShapeX == 1;
+    if (!validFlags || !validMask || !validX) {
+        return false;
+    }
+
+    if (isUnion && input.quantType == GBSA_QUANT_TYPE_INT8) {
+        return input.isPackedGQA == 1 && input.residualBlockMode == 0 && input.isConsistentTopk == 0 &&
+               input.numQHeads % input.numKvHeads == 0;
+    }
+    return input.quantType != GBSA_QUANT_TYPE_MXFP8 ||
+           (input.numQHeads % input.numKvHeads == 0 &&
+            input.numQHeads / input.numKvHeads <= GbsaKernelArch35::Mxfp8Descriptor::MAX_GROUP_SIZE);
+}
+
 inline bool IsScheduleInputValid(const ScheduleInput& input)
 {
-    using namespace optiling::generic_block_sparse_attention_metadata;
     if (input.quantType == GBSA_QUANT_TYPE_A4C4 && input.maskType == GBSA_MASK_TYPE_UNION &&
         !IsMxfp4UnionInputValid(input)) {
         return false;
     }
-    // Regular modes keep X=1. Union (maskType=3) feeds the runtime union size so
-    // CalculateConfigSignature stays aligned with the attention kernel's tiling->blockShapeX.
-    // qSeqLens are already converted to group counts before BuildSchedule for Union.
-    const bool isValidBlockShapeX =
-        input.maskType == 3 ? IsSupportedUnionSize(input.blockShapeX) : input.blockShapeX == 1;
-    return input.batchSize >= 0 && input.numQHeads > 0 && input.numKvHeads > 0 && input.headDim > 0 &&
-           isValidBlockShapeX &&
-           (input.quantType != 6 ||
-            (input.numQHeads % input.numKvHeads == 0 &&
-             input.numQHeads / input.numKvHeads <= GbsaKernelArch35::Mxfp8Descriptor::MAX_GROUP_SIZE)) &&
-           input.blockShapeY > 0 && input.blockIndexStride > 0 && input.qBlockStorageNum > 0 &&
-           (input.isPackedGQA == 0 || input.isPackedGQA == 1) &&
-           (input.residualBlockMode == 0 || input.residualBlockMode == 1) &&
-           (input.maskType == 0 || input.maskType == 1 || input.maskType == 3) &&
-           (input.maskType != 3 || IsUnionQuantTypeSupported(input.quantType)) &&
-           IsAicCoreNumSupported(input.aicCoreNum) && input.qSeqLens.size() == static_cast<size_t>(input.batchSize);
+    return HasValidScheduleDimensions(input) && HasValidScheduleStorage(input) && HasValidScheduleMode(input) &&
+           IsAicCoreNumSupported(input.aicCoreNum);
 }
 
 inline BSAScheduleStatus BuildSaTaskInfo(const ScheduleInput& input, ScheduleResult& result)

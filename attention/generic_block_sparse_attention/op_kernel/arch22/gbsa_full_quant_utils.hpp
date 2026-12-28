@@ -174,18 +174,66 @@ __aicore__ inline KvCopyWindow MakeKvCopyWindow(uint32_t dim, uint32_t heads, ui
     return {required > aligned ? required : aligned, backward};
 }
 
+// Union widths are powers of two in [4, 128]. AIC keeps the cached shift for K/V copies.
+struct UnionGeometry {
+    uint32_t blockY;
+    uint32_t blockShift;
+
+    __aicore__ inline uint32_t BlockShift() const
+    {
+#ifdef __DAV_C220_VEC__
+        // Derive the shift from the live width instead of carrying a second value through the AIV loop.
+        if (blockY <= 8U) {
+            return blockY == 4U ? 2U : 3U;
+        }
+        return blockY <= 32U ? (blockY == 16U ? 4U : 5U) : (blockY == 64U ? 6U : 7U);
+#else
+        return blockShift;
+#endif
+    }
+
+    __aicore__ inline uint32_t Blocks(uint32_t tokens) const
+    {
+        return tokens >> BlockShift();
+    }
+
+    __aicore__ inline uint32_t TileCount(uint32_t blocks) const
+    {
+        static_assert((FullQuantLayout::KV_TILE & (FullQuantLayout::KV_TILE - 1U)) == 0U);
+        constexpr uint32_t TILE_SHIFT = __builtin_ctz(FullQuantLayout::KV_TILE);
+        const uint32_t shift = TILE_SHIFT - BlockShift();
+        return ((blocks - 1U) >> shift) + 1U; // Empty selections never enter the pipeline.
+    }
+};
+
 // Sparse block IDs are logical blockY units, never physical page IDs. Keep the
 // same compact token order for K, V and Kscale. Only merge adjacent source spans;
 // unlike FP16 pair-copy, reordering K/V alone would detach their token scales.
-template <bool isPaged, bool hasResidualBlock, class IndexTensor>
+template <bool isPaged, bool hasResidualBlock, class IndexTensor, bool unionRows = false>
 class SparseSource {
+    static_assert(!unionRows || !hasResidualBlock);
+
+    __aicore__ inline uint32_t BlockY() const
+    {
+        return blockY_;
+    }
+
+    __aicore__ inline uint32_t FullBlocks(uint32_t tokens) const
+    {
+        if constexpr (unionRows) {
+            return UnionGeometry{blockY_, blockShift_}.Blocks(tokens);
+        }
+        return tokens / blockY_;
+    }
+
 public:
     __aicore__ inline SparseSource(IndexTensor indices, IndexTensor table, uint32_t blockY, uint32_t visibleEnd,
                                    uint32_t maxPages, uint32_t explicitCount = 0,
                                    uint32_t headDim = FullQuantLayout::HEAD_DIM, uint64_t tokenStride = 0,
-                                   uint64_t headStride = 0, bool includeResidual = true)
+                                   uint64_t headStride = 0, bool includeResidual = true, uint32_t blockShift = 0U)
         : indices_(indices),
           table_(table),
+          blockShift_(blockShift),
           blockY_(blockY),
           visibleEnd_(visibleEnd),
           maxPages_(maxPages),
@@ -202,12 +250,12 @@ public:
 
     __aicore__ inline bool ReadBlock(int32_t id, SparseRun& run) const
     {
-        const uint64_t token = static_cast<uint64_t>(id) * blockY_;
+        const uint64_t token = static_cast<uint64_t>(id) * BlockY();
         if (id < 0 || token >= visibleEnd_ || (isPaged && token / FullQuantLayout::PAGE_TOKENS >= maxPages_)) {
             return false;
         }
         const uint32_t remaining = visibleEnd_ - token;
-        run.length = remaining < blockY_ ? remaining : blockY_;
+        run.length = remaining < BlockY() ? remaining : BlockY();
         if constexpr (isPaged) {
             const uint32_t logicalPage = token / FullQuantLayout::PAGE_TOKENS;
             if (logicalPage != cachedLogicalPage_) {
@@ -292,30 +340,68 @@ public:
         return tile;
     }
 
+    // Tile positions are relative to the selection. Only the KV and scale addresses use startToken.
+    __aicore__ inline Tile DescribeContiguousUnionTile(uint32_t step, uint32_t startToken, uint32_t tokenCount) const
+    {
+        static_assert(unionRows);
+        constexpr uint32_t PAGE = FullQuantLayout::PAGE_TOKENS;
+        const uint32_t offset = step * FullQuantLayout::KV_TILE;
+        const uint32_t remaining = tokenCount - offset;
+        uint32_t valid = remaining < FullQuantLayout::KV_TILE ? remaining : FullQuantLayout::KV_TILE;
+        Tile tile{};
+        tile.alignedColumns = (valid + 31U) / 32U * 32U;
+        uint64_t logicalToken = static_cast<uint64_t>(startToken) + offset;
+        for (auto& part : tile.pages) {
+            if (valid == 0U) {
+                break;
+            }
+            part.contiguous = true;
+            if constexpr (isPaged) {
+                const uint32_t page = static_cast<uint32_t>(logicalToken / PAGE);
+                part.sourceToken = static_cast<uint64_t>(PhysicalPage(page)) * PAGE;
+            } else {
+                part.sourceToken = logicalToken;
+            }
+            part.validTokens = valid < PAGE ? valid : PAGE;
+            valid -= part.validTokens;
+            logicalToken += PAGE;
+        }
+        return tile;
+    }
+
     // Cube only needs chunk bounds before issuing K. Do not walk the same
     // sparse list here and again when generating DMA descriptors.
     __aicore__ inline Tile DescribeTile(uint32_t& cursor, uint32_t count) const
     {
-        if (blockY_ == FullQuantLayout::PAGE_TOKENS) {
+        if (!unionRows && BlockY() == FullQuantLayout::PAGE_TOKENS) {
             return PageTile(cursor, count);
         }
         Tile tile{};
+        const uint32_t room = FullBlocks(FullQuantLayout::PAGE_TOKENS);
         for (auto& part : tile.pages) {
             part.firstIndex = cursor;
-            const uint32_t room = FullQuantLayout::PAGE_TOKENS / blockY_;
             const uint32_t blocks = count - cursor < room ? count - cursor : room;
             cursor += blocks;
             part.endIndex = cursor;
-            part.validTokens = blocks * blockY_;
+            part.validTokens = blocks * BlockY();
             if constexpr (hasResidualBlock) {
                 if (part.firstIndex <= explicitCount_ && cursor > explicitCount_) {
-                    part.validTokens -= blockY_ - residualSize_;
+                    part.validTokens -= BlockY() - residualSize_;
+                }
+            } else if constexpr (unionRows) {
+                // Sparse chunks still need address resolution in ForEachKvRecord.
+                part.contiguous = false;
+                // Sorted, clipped IDs can only touch a partial KV block at the end of the list.
+                const uint32_t tail = visibleEnd_ & (BlockY() - 1U);
+                if (tail != 0U && blocks != 0U && cursor == count &&
+                    static_cast<uint32_t>(indices_.GetValue(cursor - 1U)) == FullBlocks(visibleEnd_)) {
+                    part.validTokens -= BlockY() - tail;
                 }
             } else if (blocks != 0U) {
-                const uint64_t last = static_cast<uint64_t>(indices_.GetValue(cursor - 1U)) * blockY_;
+                const uint64_t last = static_cast<uint64_t>(indices_.GetValue(cursor - 1U)) * BlockY();
                 const uint32_t tail = visibleEnd_ - last;
-                if (tail < blockY_) {
-                    part.validTokens -= blockY_ - tail;
+                if (tail < BlockY()) {
+                    part.validTokens -= BlockY() - tail;
                 }
             }
         }
@@ -325,15 +411,16 @@ public:
     // One pass resolves each selected block once, merges contiguous spans,
     // pairs forward sources, and immediately emits K plus the saved V record.
     // Preserve token order so the independently built Kscale plan stays aligned.
-    template <class Emit>
+    template <bool sharedOffset, class Emit>
     __aicore__ inline void ForEachKvRecord(const Page& part, uint64_t kPageStride, uint64_t vPageStride, uint32_t heads,
                                            uint32_t head, uint64_t kvStart, Emit emit) const
     {
-        if (blockY_ == FullQuantLayout::PAGE_TOKENS) {
+        if (unionRows ? part.contiguous : BlockY() == FullQuantLayout::PAGE_TOKENS) {
             if (part.validTokens != 0U) {
                 KvCopyRecord copyRecord{};
                 copyRecord.key = KvOffset(part.sourceToken, kPageStride, heads, head, kvStart);
-                copyRecord.value = KvOffset(part.sourceToken, vPageStride, heads, head, kvStart);
+                copyRecord.value =
+                    sharedOffset ? copyRecord.key : KvOffset(part.sourceToken, vPageStride, heads, head, kvStart);
                 copyRecord.rows = static_cast<uint16_t>(part.validTokens);
                 // One ND matrix starts at row zero of the current L1 slot.
                 copyRecord.ndNum = 1U;
@@ -342,7 +429,7 @@ public:
             return;
         }
         if constexpr (isPaged) {
-            if (WriteContiguousY4Record(part, kPageStride, vPageStride, heads, head, kvStart, emit)) {
+            if (WriteContiguousRecord<sharedOffset>(part, kPageStride, vPageStride, heads, head, kvStart, emit)) {
                 return;
             }
         }
@@ -358,37 +445,70 @@ public:
         // DescribeTile has already clipped the sorted visible prefix. Like
         // FP16's loader, resolve full-block addresses without rechecking every
         // token bound or reconstructing and then decoding a physical token.
-        const uint32_t fullByTokens = part.firstIndex + part.validTokens / blockY_;
+        const uint32_t fullByTokens = part.firstIndex + FullBlocks(part.validTokens);
         const uint32_t fullEnd = explicitEnd < fullByTokens ? explicitEnd : fullByTokens;
-        for (uint32_t i = part.firstIndex; i < fullEnd; ++i) {
-            const uint32_t token = static_cast<uint32_t>(indices_.GetValue(i)) * blockY_;
-            uint64_t key, value;
-            if constexpr (isPaged) {
-                const uint32_t logicalPage = token / FullQuantLayout::PAGE_TOKENS;
-                if (logicalPage != cachedLogicalPage_) {
-                    cachedLogicalPage_ = logicalPage;
-                    cachedPhysicalPage_ = table_.GetValue(logicalPage);
+        if constexpr (unionRows && isPaged) {
+            constexpr uint32_t PAGE_SHIFT = __builtin_ctz(FullQuantLayout::PAGE_TOKENS);
+            const uint32_t pageBlockShift = PAGE_SHIFT - UnionGeometry{blockY_, blockShift_}.BlockShift();
+            const uint32_t pageBlockMask = (1U << pageBlockShift) - 1U;
+            const uint64_t blockStride = tokenStride * blockY_;
+            // Bases include this head and both operand strides. Keep them local to this chunk.
+            uint32_t basePage = UINT32_MAX;
+            uint64_t keyBase = 0;
+            uint64_t valueBase = 0;
+            for (uint32_t i = part.firstIndex; i < fullEnd; ++i) {
+                const uint32_t block = static_cast<uint32_t>(indices_.GetValue(i));
+                const uint32_t page = block >> pageBlockShift;
+                if (page != basePage) {
+                    basePage = page;
+                    if (page != cachedLogicalPage_) {
+                        cachedLogicalPage_ = page;
+                        cachedPhysicalPage_ = table_.GetValue(page);
+                    }
+                    const uint64_t physical = static_cast<uint64_t>(cachedPhysicalPage_);
+                    keyBase = physical * kPageStride + headOffset;
+                    if constexpr (!sharedOffset) {
+                        valueBase = physical * vPageStride + headOffset;
+                    }
                 }
-                const uint64_t inner = (token % FullQuantLayout::PAGE_TOKENS) * tokenStride + headOffset;
-                key = static_cast<uint64_t>(cachedPhysicalPage_) * kPageStride + inner;
-                value = static_cast<uint64_t>(cachedPhysicalPage_) * vPageStride + inner;
-            } else {
-                key = kvStart * heads * HeadDim() + token * tokenStride + headOffset;
-                value = key;
+                const uint64_t offset = (block & pageBlockMask) * blockStride;
+                const uint64_t key = keyBase + offset;
+                const uint64_t value = sharedOffset ? key : valueBase + offset;
+                AppendKvAddress<sharedOffset>(key, value, blockY_, pending, pendingSpan, dstRow, tokenStride, emit);
             }
-            AppendKvAddress(key, value, blockY_, pending, pendingSpan, dstRow, tokenStride, emit);
+        } else {
+            for (uint32_t i = part.firstIndex; i < fullEnd; ++i) {
+                const uint32_t token = static_cast<uint32_t>(indices_.GetValue(i)) * BlockY();
+                uint64_t key, value;
+                if constexpr (isPaged) {
+                    const uint32_t logicalPage = token / FullQuantLayout::PAGE_TOKENS;
+                    if (logicalPage != cachedLogicalPage_) {
+                        cachedLogicalPage_ = logicalPage;
+                        cachedPhysicalPage_ = table_.GetValue(logicalPage);
+                    }
+                    const uint64_t inner = (token % FullQuantLayout::PAGE_TOKENS) * tokenStride + headOffset;
+                    key = static_cast<uint64_t>(cachedPhysicalPage_) * kPageStride + inner;
+                    value = sharedOffset ? key : static_cast<uint64_t>(cachedPhysicalPage_) * vPageStride + inner;
+                } else {
+                    key = kvStart * heads * HeadDim() + token * tokenStride + headOffset;
+                    value = key;
+                }
+                AppendKvAddress<sharedOffset>(key, value, BlockY(), pending, pendingSpan, dstRow, tokenStride, emit);
+            }
         }
         for (uint32_t i = fullEnd; i < explicitEnd; ++i) {
             SparseRun run;
             if (ReadBlock(indices_.GetValue(i), run)) {
-                AppendKv(run, pending, pendingSpan, dstRow, kPageStride, vPageStride, heads, head, kvStart, emit);
+                AppendKv<sharedOffset>(run, pending, pendingSpan, dstRow, kPageStride, vPageStride, heads, head,
+                                       kvStart, emit);
             }
         }
         if constexpr (hasResidualBlock) {
             if (part.firstIndex <= explicitCount_ && part.endIndex > explicitCount_) {
                 SparseRun run;
                 if (ReadBlock(static_cast<int32_t>(residualBlockId_), run)) {
-                    AppendKv(run, pending, pendingSpan, dstRow, kPageStride, vPageStride, heads, head, kvStart, emit);
+                    AppendKv<sharedOffset>(run, pending, pendingSpan, dstRow, kPageStride, vPageStride, heads, head,
+                                           kvStart, emit);
                 }
             }
         }
@@ -404,13 +524,32 @@ public:
                (!isPaged || left.token / FullQuantLayout::PAGE_TOKENS == right.token / FullQuantLayout::PAGE_TOKENS);
     }
 
+private:
+    template <class PlanType>
+    struct ScalePlanEmitter {
+        PlanType* plan;
+
+        __aicore__ inline void operator()(uint32_t record, uint32_t, const Page&, const SparseRun& span)
+        {
+            plan->SetSpan(record, span.token, span.length);
+        }
+    };
+
+public:
     template <class PlanType = CopyPlan>
     __aicore__ inline Tile NextTile(uint32_t& cursor, uint32_t count, PlanType* plan = nullptr) const
     {
-        if (blockY_ == FullQuantLayout::PAGE_TOKENS) {
+        ScalePlanEmitter<PlanType> recordSpan{plan};
+        return NextScaleTile(cursor, count, recordSpan, plan != nullptr);
+    }
+
+    template <class Emit>
+    __aicore__ inline Tile NextScaleTile(uint32_t& cursor, uint32_t count, Emit& emit, bool emitSpans = true) const
+    {
+        if (!unionRows && BlockY() == FullQuantLayout::PAGE_TOKENS) {
             return PageTile(cursor, count);
         }
-        const uint32_t blocksPerChunk = FullQuantLayout::PAGE_TOKENS / blockY_;
+        const uint32_t blocksPerChunk = FullBlocks(FullQuantLayout::PAGE_TOKENS);
         Tile tile{};
         uint32_t record = 0;
         for (uint32_t chunk = 0; chunk < FullQuantLayout::PAGES_PER_TILE; ++chunk) {
@@ -436,19 +575,19 @@ public:
                         continue;
                     }
                 }
-                AppendScale(run, pending, part, plan, record, blocks);
+                AppendScale(run, pending, part, emit, emitSpans, chunk, record, blocks);
             }
             if constexpr (hasResidualBlock) {
                 if (cursor == explicitCount_ && cursor < count && blocks < blocksPerChunk) {
                     SparseRun run;
                     ++cursor;
                     if (ReadBlock(static_cast<int32_t>(residualBlockId_), run)) {
-                        AppendScale(run, pending, part, plan, record, blocks);
+                        AppendScale(run, pending, part, emit, emitSpans, chunk, record, blocks);
                     }
                 }
             }
-            if (plan != nullptr && pending.length != 0) {
-                plan->SetSpan(record++, pending.token, pending.length);
+            if (emitSpans && pending.length != 0) {
+                emit(record++, chunk, part, pending);
             }
             part.endIndex = cursor;
             part.planEnd = record;
@@ -457,13 +596,13 @@ public:
     }
 
 private:
-    // PA with blockY == 4: one full page of consecutive blocks shares a single page-table entry.
-    template <class Emit>
-    __aicore__ inline bool WriteContiguousY4Record(const Page& part, uint64_t kPageStride, uint64_t vPageStride,
-                                                   uint32_t heads, uint32_t head, uint64_t kvStart, Emit emit) const
+    // Consecutive complete blocks within a PA page share one page-table entry.
+    template <bool sharedOffset, class Emit>
+    __aicore__ inline bool WriteContiguousRecord(const Page& part, uint64_t kPageStride, uint64_t vPageStride,
+                                                 uint32_t heads, uint32_t head, uint64_t kvStart, Emit emit) const
     {
         const uint32_t blockCount = part.endIndex - part.firstIndex;
-        if (blockY_ != 4U || blockCount == 0U || part.validTokens != blockCount * blockY_) {
+        if ((!unionRows && BlockY() != 4U) || blockCount == 0U || part.validTokens != blockCount * BlockY()) {
             return false;
         }
         if constexpr (hasResidualBlock) {
@@ -478,8 +617,8 @@ private:
             static_cast<uint32_t>(lastBlock - firstBlock) + 1U != blockCount) {
             return false;
         }
-        const uint64_t firstToken = static_cast<uint64_t>(firstBlock) * blockY_;
-        const uint64_t lastToken = static_cast<uint64_t>(lastBlock) * blockY_;
+        const uint64_t firstToken = static_cast<uint64_t>(firstBlock) * BlockY();
+        const uint64_t lastToken = static_cast<uint64_t>(lastBlock) * BlockY();
         const uint64_t logicalPage = firstToken / FullQuantLayout::PAGE_TOKENS;
         if (logicalPage >= static_cast<uint64_t>(maxPages_) ||
             lastToken / FullQuantLayout::PAGE_TOKENS != logicalPage) {
@@ -490,7 +629,7 @@ private:
             physicalPage * FullQuantLayout::PAGE_TOKENS + firstToken % FullQuantLayout::PAGE_TOKENS;
         KvCopyRecord record{};
         record.key = KvOffset(sourceToken, kPageStride, heads, head, kvStart);
-        record.value = KvOffset(sourceToken, vPageStride, heads, head, kvStart);
+        record.value = sharedOffset ? record.key : KvOffset(sourceToken, vPageStride, heads, head, kvStart);
         record.rows = static_cast<uint16_t>(part.validTokens);
         record.ndNum = 1U;
         emit(record);
@@ -520,32 +659,36 @@ private:
     }
 
     // Keep the tail in the same merge/pair stream as the explicit prefix.
-    template <class Emit>
+    template <bool sharedOffset, class Emit>
     __aicore__ inline void AppendKv(const SparseRun& run, KvCopyRecord& pending, uint64_t& pendingSpan,
                                     uint32_t& dstRow, uint64_t kPageStride, uint64_t vPageStride, uint32_t heads,
                                     uint32_t head, uint64_t kvStart, Emit& emit) const
     {
         const uint64_t key = KvOffset(run.token, kPageStride, heads, head, kvStart);
-        const uint64_t value = KvOffset(run.token, vPageStride, heads, head, kvStart);
-        AppendKvAddress(key, value, run.length, pending, pendingSpan, dstRow, TokenStride(heads), emit);
+        const uint64_t value = sharedOffset ? key : KvOffset(run.token, vPageStride, heads, head, kvStart);
+        AppendKvAddress<sharedOffset>(key, value, run.length, pending, pendingSpan, dstRow, TokenStride(heads), emit);
     }
 
-    template <class Emit>
+    __aicore__ inline bool CanPairOffsets(uint64_t next, uint64_t previous) const
+    {
+        return next > previous && next - previous < 65536U && ((next - previous) & 31U) == 0U;
+    }
+
+    template <bool sharedOffset, class Emit>
     __aicore__ inline void AppendKvAddress(uint64_t key, uint64_t value, uint32_t rows, KvCopyRecord& pending,
                                            uint64_t& pendingSpan, uint32_t& dstRow, uint64_t tokenStride,
                                            Emit& emit) const
     {
         if (pending.rows != 0U) {
-            if (key == pending.key + pendingSpan && value == pending.value + pendingSpan) {
+            if (key == pending.key + pendingSpan && (sharedOffset || value == pending.value + pendingSpan)) {
                 pending.rows += rows;
                 pendingSpan += static_cast<uint64_t>(rows) * tokenStride;
                 return;
             }
-            if (pending.rows == rows && key > pending.key && value > pending.value && key - pending.key < 65536U &&
-                value - pending.value < 65536U && ((key - pending.key) & 31U) == 0U &&
-                ((value - pending.value) & 31U) == 0U) {
+            if (pending.rows == rows && CanPairOffsets(key, pending.key) &&
+                (sharedOffset || CanPairOffsets(value, pending.value))) {
                 pending.keyStride = key - pending.key;
-                pending.valueStride = value - pending.value;
+                pending.valueStride = sharedOffset ? pending.keyStride : value - pending.value;
                 pending.ndNum = 2;
                 pending.dstRow = dstRow;
                 emit(pending);
@@ -561,9 +704,9 @@ private:
         pendingSpan = static_cast<uint64_t>(rows) * tokenStride;
     }
 
-    template <class PlanType>
-    __aicore__ inline void AppendScale(const SparseRun& run, SparseRun& pending, Page& part, PlanType* plan,
-                                       uint32_t& record, uint32_t& blocks) const
+    template <class Emit>
+    __aicore__ inline void AppendScale(const SparseRun& run, SparseRun& pending, Page& part, Emit& emit, bool emitSpans,
+                                       uint32_t chunk, uint32_t& record, uint32_t& blocks) const
     {
         if (blocks == 0) {
             part.sourceToken = run.token;
@@ -574,8 +717,8 @@ private:
             pending.length += run.length;
         } else {
             part.contiguous = false;
-            if (plan != nullptr) {
-                plan->SetSpan(record++, pending.token, pending.length);
+            if (emitSpans) {
+                emit(record++, chunk, part, pending);
             }
             pending = run;
         }
@@ -599,6 +742,7 @@ private:
     }
 
     IndexTensor indices_, table_;
+    uint32_t blockShift_;
     uint32_t blockY_, visibleEnd_, maxPages_, explicitCount_, headDim_;
     uint64_t tokenStride_, headStride_;
     uint32_t residualBlockId_ = 0, residualSize_ = 0;
