@@ -83,12 +83,15 @@ def _normalize_optional_tensor(t: Optional[torch.Tensor]) -> Optional[torch.Tens
     return t
 
 
-def _resolve_softmax_scale(q, softmax_scale):
+def _resolve_softmax_scale(q, softmax_scale, layout_q):
     """Use the documented default only when softmax_scale is omitted or None."""
     if softmax_scale is None:
         torch._check(q.dim() > 0, lambda: "q must have at least one dimension")
         head_dim_qk = q.size(-1)
         torch._check(head_dim_qk > 0, lambda: "head_dim_qk must be greater than 0")
+        # INT8 BSH packs all query heads into H. Its per-head width excludes RoPE.
+        if layout_q == "BSH":
+            head_dim_qk = MLA_INT8_HEAD_DIM_QK
         return head_dim_qk**-0.5
     return softmax_scale
 
@@ -424,11 +427,11 @@ class QuantFlashMlaOpBuilder(OpBuilder):
                 q.dim() >= 2,
                 lambda: f"q must have at least 2 dimensions, but got {q.dim()}D",
             )
-            softmax_scale = _resolve_softmax_scale(q, softmax_scale)
             # 形状推导与 csrc/quant_flash_mla.cpp 运行时保持同一套 layout_q/layout_out 分支
             layout_q_str = str(layout_q).upper() if layout_q else "BSND"
             layout_out_str = str(layout_out).upper() if layout_out else "BSND"
             _check_mla_layout_pair(layout_q_str, layout_out_str)
+            _resolve_softmax_scale(q, softmax_scale, layout_q_str)
             if layout_q_str == "TND":
                 t_size, n_size = q.size(0), q.size(1)
                 if cu_seqlens_q is not None and cu_seqlens_q.dim() > 0:
@@ -757,7 +760,7 @@ def quant_flash_mla(
             )
 
     _check_mla_layout_pair(layout_q, layout_out)
-    softmax_scale = _resolve_softmax_scale(q, softmax_scale)
+    softmax_scale = _resolve_softmax_scale(q, softmax_scale, layout_q)
 
     op_module = quant_flash_mla_op_builder.load()
     return op_module.quant_flash_mla(
