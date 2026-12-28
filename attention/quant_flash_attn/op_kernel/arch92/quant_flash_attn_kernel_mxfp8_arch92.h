@@ -278,6 +278,28 @@ public:
         // 保存p结果的L1内存必须放在第一个L1 policy上，保证和vec申请的地址相同
         // TODO，共享buffer初始化放到block层
         l1PBuffers_.Init(l1BufferManager_, mm2LeftSize);
+        if constexpr (CubeBlockType::ENABLE_D256_MM2_FAST) {
+            if ASCEND_IS_AIC {
+                // D256 V2_DN 满形状：每个 P 环槽的 K=128..255 半区量化系数恒为 E8M0(1.0)，AIV 写 P 时只覆盖
+                // 主区与 K=0..127 半区系数；因此按槽一次性填好 0x7f7f，Mm2 调用时不再逐次 InitConstValue。
+                constexpr uint32_t pScaleOffset = mBaseSize * s2BaseSize;
+                constexpr uint32_t pScaleConstOffset =
+                    pScaleOffset + mBaseSize * s2SplitSize / QFA_MXFP_SCALE_GROUP_ELEMENTS;
+                constexpr uint32_t pScaleConstBytes = mBaseSize * s2SplitSize / QFA_MXFP_SCALE_GROUP_ELEMENTS;
+                static_assert(PLayout::SLOT_COUNT == 3U && pScaleConstBytes == 256U && (pScaleConstOffset % 2U) == 0U &&
+                                  (PLayout::SLOT_BYTES % 2U) == 0U && (pScaleConstBytes % 32U) == 0U,
+                              "unexpected D256 P scale constant region layout");
+                for (uint32_t slot = 0; slot < PLayout::SLOT_COUNT; ++slot) {
+                    auto& pBuf = l1PBuffers_.Get();
+                    for (uint32_t tile = 0; tile < mTileCount; ++tile) {
+                        LocalTensor<int16_t> pScaleConst = pBuf.template GetTensor<int16_t>(
+                            (tile * PLayout::SLOT_BYTES + pScaleConstOffset) / sizeof(int16_t));
+                        InitConstValue(pScaleConst, {1, pScaleConstBytes / 32U, 0, 0x7f7f});
+                    }
+                }
+                AscendC::PipeBarrier<PIPE_ALL>();
+            }
+        }
         ubBufferManager_.Init(pipe_, mm1ResultSize * 2 + mm2ResultSize * 2);
         bmm2Buffers_.Init(ubBufferManager_, mm2ResultSize);
         bmm1Buffers_.Init(ubBufferManager_, mm1ResultSize);
@@ -683,6 +705,12 @@ public:
 
     __aicore__ inline void ExecuteTask(uint64_t loop, RunInfoX taskRunInfo[PRELOAD_TASK_CACHE_SIZE])
     {
+        if constexpr (CubeBlockType::ENABLE_D256_MM2_FAST) {
+            if ASCEND_IS_AIC {
+                ExecuteTaskFull(loop, taskRunInfo);
+                return;
+            }
+        }
         RunInfoX& current = taskRunInfo[loop % PRELOAD_TASK_CACHE_SIZE];
         if (current.isValid) {
             for (uint32_t tile = 0; tile < CeilDiv(current.actMSize, mBaseSize); ++tile) {
@@ -705,6 +733,45 @@ public:
                         ComputeMm2(info);
                     } else {
                         ComputeVec2(info);
+                    }
+                }
+                previous.isValid = false;
+            }
+        }
+    }
+
+    // P2: D256 满块 AIC 专用任务执行路径。
+    // task 级满块条件：actMSize==2*mBaseSize==128（两个 mTile 均满 64 行）且
+    // actSingleLoopS2Size==s2BaseSize==256；短 S2/行尾/非满任务仍走原 ExecuteTask 通用循环与模板裁剪。
+    // 满块任务不再为每个 mTile 复制整份 RunInfoX，直接以 task + 常量 (mTile, sub) 调用专用快路。
+    __aicore__ inline void ExecuteTaskFull(uint64_t loop, RunInfoX taskRunInfo[PRELOAD_TASK_CACHE_SIZE])
+    {
+        RunInfoX& current = taskRunInfo[loop % PRELOAD_TASK_CACHE_SIZE];
+        if (current.isValid) {
+            if (current.actMSize == mScheduleSize && current.actSingleLoopS2Size == s2BaseSize) {
+                cubeBlock_.template IterateBmm1DnFull<0U, 0U>(this->bmm1Buffers_.Get(), current);
+                cubeBlock_.template IterateBmm1DnFull<0U, 1U>(this->bmm1Buffers_.Get(), current);
+                cubeBlock_.template IterateBmm1DnFull<1U, 0U>(this->bmm1Buffers_.Get(), current);
+                cubeBlock_.template IterateBmm1DnFull<1U, 1U>(this->bmm1Buffers_.Get(), current);
+            } else {
+                for (uint32_t tile = 0; tile < CeilDiv(current.actMSize, mBaseSize); ++tile) {
+                    RunInfoX info = GetMTileInfo(current, tile);
+                    for (uint32_t sub = 0; sub < CeilDiv(info.actSingleLoopS2Size, s2SplitSize); ++sub) {
+                        cubeBlock_.IterateBmm1(this->bmm1Buffers_.Get(), info, sub);
+                    }
+                }
+            }
+        }
+        if (loop >= PRELOAD_N) {
+            RunInfoX& previous = taskRunInfo[(loop - PRELOAD_N) % PRELOAD_TASK_CACHE_SIZE];
+            if (previous.isValid) {
+                if (previous.actMSize == mScheduleSize && previous.actSingleLoopS2Size == s2BaseSize) {
+                    cubeBlock_.template IterateBmm2DnFull<0U>(this->bmm2Buffers_.Get(), this->l1PBuffers_, previous);
+                    cubeBlock_.template IterateBmm2DnFull<1U>(this->bmm2Buffers_.Get(), this->l1PBuffers_, previous);
+                } else {
+                    for (uint32_t tile = 0; tile < CeilDiv(previous.actMSize, mBaseSize); ++tile) {
+                        RunInfoX info = GetMTileInfo(previous, tile);
+                        cubeBlock_.IterateBmm2(this->bmm2Buffers_.Get(), this->l1PBuffers_, info);
                     }
                 }
                 previous.isValid = false;
