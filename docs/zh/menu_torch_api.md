@@ -1,5 +1,6 @@
 # Transformer类torch接口
 
+- [Transformer类torch接口列表](torch_api_list.md)
 - [all_gather_quant_matmul](../../mc2/all_gather_matmul_v3/docs/torchapi_all_gather_quant_matmul.md)
 - [all_to_all_quant_matmul](../../mc2/allto_all_matmul_v2/docs/torchapi_all_to_all_quant_matmul.md)
 - [apply_rotary_pos_emb](../../posembedding/apply_rotary_pos_emb/docs/torchapi_apply_rotary_pos_emb.md)
@@ -86,5 +87,4 @@
 - [sparse_lightning_indexer_kl_loss_grad](../../attention/sparse_lightning_indexer_kl_loss_grad/docs/torchapi_sparse_lightning_indexer_kl_loss_grad.md)
 - [stem_oam_prep_paged_kv](../../attention/stem_oam_prep_paged_kv/docs/torchapi_stem_oam_prep_paged_kv.md)
 - [stem_oam_prep_varlen_q](../../attention/stem_oam_prep_varlen_q/docs/torchapi_stem_oam_prep_varlen_q.md)
-- [Transformer类torch接口列表](torch_api_list.md)
 - [und_gen_qkv_rms_norm_rope_cache](../../posembedding/und_gen_qkv_rms_norm_rope_cache/docs/torchapi_und_gen_qkv_rms_norm_rope_cache.md)
