@@ -235,9 +235,9 @@ public:
 private:
     __aicore__ inline void RunStage1(const ChunkGroup& cg)
     {
-        GDRStageOneInitParams initStageOneParams{query_, key_,         value_,        beta_,   g_,
-                                                 gCum_,  kCumDecay_,   vInner_,       qPrime_, kg_,
-                                                 qkt_,   stageWsAddr_, stageOneMask_, cg,      gFlag_};
+        GDRStageOneInitParams initStageOneParams{
+            query_, key_,         value_,        beta_,           g_, gCum_, kCumDecay_, vInner_, qPrime_, kg_,
+            qkt_,   stageWsAddr_, stageOneMask_, stageThreeMask_, cg, gFlag_};
         stageOneOp_.Init(initStageOneParams, pipe_, tiling_);
         stageOneOp_.Process();
         pipe_->Reset();
@@ -261,14 +261,7 @@ private:
     {
         Stage3 stageThreeOp;
         StageThreeParams initStageThreeParams{
-            qkt_,         gCum_,
-            vInner_,      stageThreeMask_[int(GetBlockIdx() / 2) * tiling_->chunkSize * tiling_->chunkSize],
-            stageWsAddr_, out_[cg.startPos * tiling_->nv * tiling_->dv],
-            &stage3MT_,   pipe_,
-            &cg,          tiling_->scale,
-            tiling_->nv,  tiling_->nk,
-            tiling_->dv,  tiling_->dk,
-            gFlag_};
+            qkt_, vInner_, out_[cg.startPos * tiling_->nv * tiling_->dv], &stage3MT_, &cg, tiling_->nv, tiling_->dv};
         stageThreeOp.Init(&initStageThreeParams, tiling_->aiCoreNum);
         stageThreeOp.Process();
         pipe_->Reset();

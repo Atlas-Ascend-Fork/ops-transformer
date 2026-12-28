@@ -28,11 +28,12 @@ using bT1 = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using cT1 = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using StageOneMT = matmul::MatmulImpl<aT1, bT1, cT1>;
 
-constexpr uint64_t UB_REST_BYTES = 140 * 1024; // 140KB
+constexpr uint64_t UB_REST_BYTES = 152 * 1024; // 152KB，含掩码 Q^T 所用的下三角掩码 16KB、单位阵 4KB 等
 constexpr uint64_t INVERSE_SHAPE = 32;         // 对角块边长
 constexpr uint64_t INVERSE_COUNT = 5;          // 求逆所需空间
 constexpr uint32_t ALIGN_SIZE = 16;
 constexpr uint32_t MAX_PARALLEL_NUM = 6;
+constexpr uint32_t INVERSE_BATCH_SLOTS = 4; // 批量求逆一次最多处理的 chunk 数，相关缓冲区按它分配
 constexpr uint32_t HALF_TWO = 2;
 
 // Matmul 形状参数结构体
@@ -61,7 +62,8 @@ struct GDRStageOneInitParams {
     GlobalTensor<bfloat16_t> qK;        // (Nv, cg_len, C)
     // other
     GM_ADDR ws;
-    GlobalTensor<float> stageOneMask; // (Nv, cg_len, C)
+    GlobalTensor<float> stageOneMask;   // (Nv, cg_len, C)
+    GlobalTensor<float> stageThreeMask; // 含对角线的下三角掩码，用于在 stage1 内生成 masked qkt
     ChunkGroup cg;
     bool gOptional;
 };
@@ -85,6 +87,7 @@ public:
         outKgBaseGm_ = initParams.kG;
         outQkGm_ = initParams.qK;
         stageOneMask_ = initParams.stageOneMask;
+        stageThreeMask_ = initParams.stageThreeMask;
 
         if (gOptional_) {
             gGm_ = initParams.g;
@@ -118,7 +121,7 @@ public:
     {
         maxLen_ = AscendC::Std::max(AscendC::Std::max(dvAligned_ / HALF_TWO, dkAligned_ / HALF_TWO), chunkSize_);
         pipe_->InitBuffer(inQueue_, BUFFER_NUM_ONE, chunkSize_ * maxLen_ * sizeof(float));
-        pipe_->InitBuffer(outQueue_, BUFFER_NUM_ONE, chunkSize_ * maxLen_ * sizeof(float));
+        pipe_->InitBuffer(outQueue_, BUFFER_NUM_ONE, chunkSize_ * maxLen_ * sizeof(bfloat16_t));
         if (gOptional_) {
             pipe_->InitBuffer(gOutQueue_, BUFFER_NUM_ONE, chunkSize_ * sizeof(float));
         }
@@ -141,22 +144,31 @@ public:
         buffOffset += halfChunkSize_ * sizeof(float) * paraNum_;
 
         uint64_t tmpBufferLen = chunkSize_ * maxLen_ * paraNum_;
-        gBroadUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
-        gammaUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
         valueUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
         qUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
         buffOffset += tmpBufferLen * sizeof(float);
 
-        tmpBufferLen = chunkSize_ * maxLen_;
-        gTransBroadUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
-        attnUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
-        gCumExpBroadUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
+        // 批量求逆用的 L tile：[INVERSE_BATCH_SLOTS 个 chunk][32 行][64 列] fp32，共 32KB。
+        // gTransBroad/gCumExpBroad 以及 qUbFloatCon/kUbFloatCon 在求逆结束之后才使用，与之分时复用同一区域。
+        tmpBufferLen = INVERSE_BATCH_SLOTS * halfChunkSize_ * chunkSize_;
+        batchL_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
+        gTransBroadUbFloat_ = batchL_;
+        gCumExpBroadUbFloat_ = batchL_;
+        qUbFloatCon_ = batchL_[tmpBufferLen / 2];
+        kUbFloatCon_ = qUbFloatCon_;
         buffOffset += tmpBufferLen * sizeof(float);
 
-        tmpBufferLen = halfChunkSize_ * dkAligned_;
-        qUbFloatCon_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
-        kUbFloatCon_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
-        buffOffset += tmpBufferLen * sizeof(float);
+        // 批量求逆的其余临时区，复用 valueUbFloat_（它在之后的 v_beta 步骤才被写入）
+        // valueUbFloat_ 共 64KB，按使用阶段分时复用：
+        //   生成 L tile 时：batchGamma_ [0, 8192) 浮点；batchBroadA_/B_ 为广播临时区 [8192, 12272)
+        //   求逆时：batchLT_ [0, 4096)、batchCol_ [4096, 8192)、batchY_ [8192, 12288)、batchX_ [12288, 16384)
+        batchGamma_ = valueUbFloat_;
+        batchLT_ = valueUbFloat_;
+        batchCol_ = valueUbFloat_[2 * chunkSize_ * halfChunkSize_];
+        batchY_ = valueUbFloat_[4 * chunkSize_ * halfChunkSize_];
+        batchX_ = valueUbFloat_[6 * chunkSize_ * halfChunkSize_];
+        batchBroadA_ = valueUbFloat_[4 * chunkSize_ * halfChunkSize_];
+        batchBroadB_ = batchBroadA_[chunkSize_ * halfChunkSize_];
 
         inputGatherBuffer_ = tmpBuff_.GetWithOffset<uint32_t>(static_cast<uint32_t>(chunkSize_), buffOffset);
         buffOffset += chunkSize_ * sizeof(uint32_t);
@@ -168,7 +180,6 @@ public:
         buffOffset += chunkSize_ * sizeof(float) * paraNum_;
 
         tmpBufferLen = halfChunkSize_ * halfChunkSize_ * INVERSE_COUNT;
-        inverseBuffer_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
         qPrimeUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
         vBetaUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
         gBKUbFloat_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
@@ -176,10 +187,13 @@ public:
         kkLocal_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(tmpBufferLen), buffOffset);
         buffOffset += tmpBufferLen * sizeof(float);
 
-        inverseGatherBuffer_ = tmpBuff_.GetWithOffset<uint32_t>(static_cast<uint32_t>(INVERSE_SHAPE), buffOffset);
-        buffOffset += INVERSE_SHAPE * sizeof(uint32_t);
+        maskedQktMask_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(chunkSize_ * chunkSize_), buffOffset);
+        buffOffset += chunkSize_ * chunkSize_ * sizeof(float);
 
-        inverseRes_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(chunkSize_ * halfChunkSize_), buffOffset);
+        identity_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(INVERSE_SHAPE * INVERSE_SHAPE), buffOffset);
+        buffOffset += INVERSE_SHAPE * INVERSE_SHAPE * sizeof(float);
+
+        ltUpperMask_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(INVERSE_SHAPE * INVERSE_SHAPE), buffOffset);
     }
 
     __aicore__ inline void InitGatherBuffer()
@@ -187,8 +201,36 @@ public:
         for (uint32_t i = 0; i < chunkSize_; ++i) {
             inputGatherBuffer_.SetValue(i, i * BLOCK_SIZE);
         }
+        Duplicate(identity_, static_cast<float>(0.0f), INVERSE_SHAPE * INVERSE_SHAPE);
+        // 严格上三角 mask（行 j、列 t，t > j 取 1.0），生成 L 对角块的转置时使用。
+        // 行列下标由 CreateVecIndex 生成，mask = clamp(列下标 - 行下标, 0, 1)。
+        LocalTensor<int32_t> rowIdx = batchBroadA_.ReinterpretCast<int32_t>();
+        LocalTensor<int32_t> rowBase = batchBroadB_.ReinterpretCast<int32_t>();
+        LocalTensor<int32_t> diff = batchBroadA_[INVERSE_SHAPE * INVERSE_SHAPE].ReinterpretCast<int32_t>();
+        const int32_t maskCount = INVERSE_SHAPE * INVERSE_SHAPE;
+        CreateVecIndex<int32_t>(diff, static_cast<int32_t>(0), maskCount); // diff = idx = j * 32 + t
+        PipeBarrier<PIPE_V>();
+        // 行下标 j = idx >> 5，列下标 t = idx - j * 32（不用带符号的移位取低位）
+        ShiftRight<int32_t, int32_t>(rowIdx, diff, static_cast<int32_t>(5), maskCount);
+        PipeBarrier<PIPE_V>();
+        ShiftLeft<int32_t, int32_t>(rowBase, rowIdx, static_cast<int32_t>(5), maskCount);
+        PipeBarrier<PIPE_V>();
+        Sub(diff, diff, rowBase, maskCount); // diff = t
+        PipeBarrier<PIPE_V>();
+        Sub(diff, diff, rowIdx, maskCount); // diff = t - j
+        PipeBarrier<PIPE_V>();
+        Cast(ltUpperMask_, diff, RoundMode::CAST_NONE, maskCount);
+        PipeBarrier<PIPE_V>();
+        Maxs(ltUpperMask_, ltUpperMask_, static_cast<float>(0.0f), maskCount);
+        PipeBarrier<PIPE_V>();
+        Mins(ltUpperMask_, ltUpperMask_, static_cast<float>(1.0f), maskCount);
+        PipeBarrier<PIPE_V>();
+        // 先等向量写完成，再用标量写对角线，避免被 Duplicate 覆盖
+        const int32_t identityEvent = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::V_S));
+        SetFlag<HardEvent::V_S>(identityEvent);
+        WaitFlag<HardEvent::V_S>(identityEvent);
         for (uint32_t i = 0; i < INVERSE_SHAPE; ++i) {
-            inverseGatherBuffer_.SetValue<uint32_t>(i, (i * chunkSize_) * sizeof(float));
+            identity_.SetValue(i * INVERSE_SHAPE + i, static_cast<float>(1.0f));
         }
         int32_t eventID = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::S_V));
         SetFlag<HardEvent::S_V>(eventID);
@@ -205,7 +247,8 @@ public:
         chunkSize_ = tiling_->chunkSize;
         dk_ = tiling_->dk;
         dv_ = tiling_->dv;
-        paraNum_ = tiling_->stageOneParaNum;
+        // 一个 para-batch 的 chunk 数不超过批量求逆缓冲区的 slot 数（当前 tiling 取 4，与之一致）
+        paraNum_ = AscendC::Std::min(static_cast<uint32_t>(tiling_->stageOneParaNum), INVERSE_BATCH_SLOTS);
         dkAligned_ = (dk_ + ALIGN_SIZE - 1) / ALIGN_SIZE * ALIGN_SIZE;
         dvAligned_ = (dv_ + ALIGN_SIZE - 1) / ALIGN_SIZE * ALIGN_SIZE;
         scale_ = tiling_->scale;
@@ -227,6 +270,16 @@ public:
             InitGatherBuffer();
         }
         SetGlobalTensors(initParams);
+        if ASCEND_IS_AIV {
+            // 本 subblock 负责的 32 行下三角掩码（含对角线），每个 chunk group 搬入一次
+            DataCopyExtParams maskInParams{static_cast<uint16_t>(chunkSize_),
+                                           static_cast<uint32_t>(chunkSize_ * sizeof(float)), 0, 0, 0};
+            DataCopyPadExtParams<float> maskPadParams{false, 0, 0, 0};
+            DataCopyPad(maskedQktMask_, stageThreeMask_[GetBlockIdx() * ccOffset_], maskInParams, maskPadParams);
+            const int32_t maskEvent = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::MTE2_V));
+            SetFlag<HardEvent::MTE2_V>(maskEvent);
+            WaitFlag<HardEvent::MTE2_V>(maskEvent);
+        }
     }
 
     __aicore__ inline void Process()
@@ -351,8 +404,8 @@ private:
                 GCumExpCompute(gGm_[bgOffsetBatch_[i]], outGCumExpGm_[chunkRowBase_[i]],
                                gCumSumUbFloat_[i * chunkSize_], gCumExpUbFloat_[i * chunkSize_], validLenBatch_[i]);
                 // attn_1 = (g_cum_exp[:None] / g_cum_exp[None,:]) * mask
-                uint64_t gUbOffset = i * chunkSize_ * maxLen_;
-                GammaCompute(gBroadUbFloat_[gUbOffset], gammaUbFloat_[gUbOffset], gCumSumUbFloat_[i * chunkSize_]);
+                // 只生成本 subblock 负责的 32 行 gamma，紧凑存放到 batchGamma_ 的第 i 个 slot
+                GammaCompute(i, gCumSumUbFloat_[i * chunkSize_]);
             }
         }
 
@@ -362,12 +415,27 @@ private:
         }
         AscendC::CrossCoreWaitFlag(0x8); // 同步1
 
+        // attn_1 = kkt * beta * gamma，本 para-batch 的各 chunk 的 L tile 先全部生成，
+        // 再对最多 4 个 chunk 的 32x32 对角块一次性做前代求逆（各 chunk 的同名向量指令合并执行）
         for (uint32_t i = 0; i < curParaNum; ++i) {
-            // attn_1 = kkt * attn_1
-            KKBetaCompute(kkWsGm_[i * ccOffset_], betaUbFloat_[i * halfChunkSize_]);
-            // attn_1对角块求逆，对角块shape为INVERSE_SHAPE=32
-            InverseCompute(attnWsGm_[i * ccOffset_], gammaUbFloat_[i * chunkSize_ * maxLen_]);
+            BuildBatchL(i, betaUbFloat_[i * halfChunkSize_]);
         }
+        for (uint32_t i = curParaNum; i < INVERSE_BATCH_SLOTS; ++i) {
+            // 不足 4 个 chunk 时把空 slot 清零，求逆结果不会被使用
+            Duplicate(batchL_[i * halfChunkSize_ * chunkSize_], static_cast<float>(0.0f), halfChunkSize_ * chunkSize_);
+            PipeBarrier<PIPE_V>();
+        }
+        // L tile 生成后 gamma 不再使用，这段临时区改放转置对角块
+        for (uint32_t i = 0; i < curParaNum; ++i) {
+            BuildBatchLT(i, betaUbFloat_[i * halfChunkSize_], gCumSumUbFloat_[i * chunkSize_]);
+        }
+        for (uint32_t i = curParaNum; i < INVERSE_BATCH_SLOTS; ++i) {
+            Duplicate(batchLT_[i * halfChunkSize_ * halfChunkSize_], static_cast<float>(0.0f),
+                      halfChunkSize_ * halfChunkSize_);
+            PipeBarrier<PIPE_V>();
+        }
+        BatchedInverse(curParaNum);
+        StoreInverseTiles(curParaNum);
         AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(0x7); // 同步2
 
         for (uint32_t i = 0; i < curParaNum; ++i) {
@@ -397,7 +465,88 @@ private:
                           gCumExpUbFloat_[i * chunkSize_], queryConGm_[wsOffset_]);
         }
         AscendC::CrossCoreWaitFlag(0xA); // 同步5
+
+        // masked qkt 原在 stage3 由 AIV 逐 tile 计算并与 AIC 握手；这里在 stage1 末尾一次算完，
+        // 就地写回 qkt workspace，stage3 只剩 AIC 的 matmul。
+        for (uint32_t i = 0; i < curParaNum; ++i) {
+            MaskedQKT(outQkGm_[chunkRowBase_[i] * chunkSize_], gCumSumUbFloat_[i * chunkSize_], validLenBatch_[i]);
+        }
     }
+    // M = tril(scale * (Q@K^T) * exp(G_i - G_j))，只算本 subblock 负责的行（token 下标 [subOffset_, subOffset_+32)）。
+    // 运算顺序与原 stage3 实现保持一致，结果逐位相同。
+    __aicore__ inline void MaskedQKT(GlobalTensor<bfloat16_t> qktGm, LocalTensor<float> gCumSumUbFloat,
+                                     uint32_t validRows)
+    {
+        // 整块：两个 subblock 各处理 32 行，结果按行距 chunkSize 就地写回 qkt tile。
+        // 尾块（有效行数 < 64）：Q@K^T 由 Cube 按行距 validRows 紧凑写出，结果也要按紧凑行距存放，由 subblock 0
+        // 独自处理全部有效行。不能让两个 subblock 分摊：就地写回时行距变大，会覆盖另一个 subblock 尚未读取的输入。
+        const bool isTail = validRows != chunkSize_;
+        const uint32_t rows =
+            isTail ? validRows :
+                     (validRows > subOffset_ ? AscendC::Std::min(validRows - subOffset_, halfChunkSize_) : 0);
+        if (rows == 0 || (isTail && subOffset_ != 0)) {
+            return;
+        }
+        // 尾块结果的行距：validRows 按 16 个 BF16（32B）向上取整，补齐的列为 0，矩阵乘的 K 取该行距
+        const uint32_t pitch = isTail ? (validRows + ALIGN_SIZE - 1) / ALIGN_SIZE * ALIGN_SIZE : chunkSize_;
+        const uint32_t count = rows * chunkSize_;
+        // 两个 [rows, C] 的 fp32 临时区，复用此时空闲的 valueUbFloat_ 缓冲
+        LocalTensor<float> gamma = valueUbFloat_[0];
+        LocalTensor<float> qktFp32 = valueUbFloat_[chunkSize_ * maxLen_];
+        if (gOptional_) {
+            uint32_t dstShape[2] = {rows, chunkSize_};
+            uint32_t rowShape[2] = {rows, 1};
+            uint32_t colShape[2] = {1, chunkSize_};
+            Broadcast<float, BROADCAST_AXIS, 1>(gamma, gCumSumUbFloat[subOffset_], dstShape, rowShape);
+            Broadcast<float, BROADCAST_AXIS, 0>(qktFp32, gCumSumUbFloat, dstShape, colShape);
+            PipeBarrier<PIPE_V>();
+            Sub(gamma, gamma, qktFp32, count);
+            PipeBarrier<PIPE_V>();
+            Mul(gamma, gamma, maskedQktMask_[subOffset_ * chunkSize_], count);
+            PipeBarrier<PIPE_V>();
+            Exp<float, 0, true>(gamma, gamma, count);
+            PipeBarrier<PIPE_V>();
+        } else {
+            Duplicate(gamma, static_cast<float>(1.0f), count);
+            PipeBarrier<PIPE_V>();
+        }
+
+        // 读入 Q@K^T：整块行距为 chunkSize，尾块行距为 validRows。读入 UB 后统一按行距 chunkSize 排放；
+        // 尾块每行补齐到 32B 的部分先清零，避免补齐区的残留数据参与后续乘法。
+        const uint32_t qktPitch = isTail ? validRows : chunkSize_;
+        const uint32_t paddedPitch = (qktPitch + ALIGN_SIZE - 1) / ALIGN_SIZE * ALIGN_SIZE;
+        DataCopyExtParams inParams{static_cast<uint16_t>(rows), static_cast<uint32_t>(qktPitch * sizeof(bfloat16_t)), 0,
+                                   static_cast<uint32_t>((chunkSize_ - paddedPitch) * sizeof(bfloat16_t) / BLOCK_SIZE),
+                                   0};
+        DataCopyPadExtParams<bfloat16_t> inPadParams{false, 0, 0, 0};
+        LocalTensor<bfloat16_t> qktBf16 = inQueue_.AllocTensor<bfloat16_t>();
+        if (isTail) {
+            Duplicate(qktBf16, static_cast<bfloat16_t>(0), count);
+            const int32_t zeroEvent = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::V_MTE2));
+            SetFlag<HardEvent::V_MTE2>(zeroEvent);
+            WaitFlag<HardEvent::V_MTE2>(zeroEvent);
+        }
+        DataCopyPad(qktBf16, qktGm[subOffset_ * qktPitch], inParams, inPadParams);
+        inQueue_.EnQue(qktBf16);
+        qktBf16 = inQueue_.DeQue<bfloat16_t>();
+        LocalTensor<bfloat16_t> outBf16 = outQueue_.AllocTensor<bfloat16_t>();
+        Cast(qktFp32, qktBf16, RoundMode::CAST_NONE, count);
+        Muls(qktFp32, qktFp32, scale_, count);
+        Mul(qktFp32, qktFp32, gamma, count);
+        // 乘下三角掩码
+        Mul(qktFp32, qktFp32, maskedQktMask_[subOffset_ * chunkSize_], count);
+        Cast(outBf16, qktFp32, RoundMode::CAST_RINT, count);
+        outQueue_.EnQue(outBf16);
+        outBf16 = outQueue_.DeQue<bfloat16_t>();
+        // 写出：每行取前 pitch 个元素。整块时 pitch = chunkSize；尾块时超出 validRows 的列已被 mask 置 0。
+        DataCopyExtParams outParams{static_cast<uint16_t>(rows), static_cast<uint32_t>(pitch * sizeof(bfloat16_t)),
+                                    static_cast<uint32_t>((chunkSize_ - pitch) * sizeof(bfloat16_t) / BLOCK_SIZE), 0,
+                                    0};
+        DataCopyPad(qktGm[subOffset_ * pitch], outBf16, outParams);
+        outQueue_.FreeTensor(outBf16);
+        inQueue_.FreeTensor(qktBf16);
+    }
+
     __aicore__ inline void QKPreProcess(const GlobalTensor<bfloat16_t>& srcGm, const GlobalTensor<bfloat16_t>& dstGm,
                                         const GlobalTensor<bfloat16_t>& outKgGm, uint32_t subValidRows,
                                         bool kgFlag = false)
@@ -459,123 +608,186 @@ private:
         PipeBarrier<PIPE_V>();
     }
 
-    __aicore__ inline void GammaCompute(const LocalTensor<float> gBroadUbFloat, LocalTensor<float> gammaUbFloat,
-                                        LocalTensor<float> gCumSumUbFloat)
+    // gamma = exp(G_i - G_j) * mask，只算本 subblock 负责的行，写入 batchGamma_ 的第 slot 个 slot（[32, 64] fp32）。
+    // 运算与原来对全部 64 行的计算逐元素相同，因此数值逐位一致。
+    __aicore__ inline void GammaCompute(uint32_t slot, LocalTensor<float> gCumSumUbFloat)
     {
-        // BroadCast
-        uint32_t divShape[2] = {chunkSize_, chunkSize_};
-        uint32_t gShape[2] = {chunkSize_, 1};
+        const uint32_t rows = halfChunkSize_;
+        const uint32_t count = rows * chunkSize_;
+        LocalTensor<float> gamma = batchGamma_[slot * count];
+        uint32_t divShape[2] = {rows, chunkSize_};
+        uint32_t gShape[2] = {rows, 1};
         uint32_t gTransShape[2] = {1, chunkSize_};
-        Broadcast<float, BROADCAST_AXIS, 1>(gBroadUbFloat, gCumSumUbFloat, divShape, gShape);
-        Broadcast<float, BROADCAST_AXIS, 0>(gTransBroadUbFloat_, gCumSumUbFloat, divShape, gTransShape);
+        Broadcast<float, BROADCAST_AXIS, 1>(batchBroadA_, gCumSumUbFloat[subOffset_], divShape, gShape);
+        Broadcast<float, BROADCAST_AXIS, 0>(batchBroadB_, gCumSumUbFloat, divShape, gTransShape);
         PipeBarrier<PIPE_V>();
         // div
-        Sub(gammaUbFloat, gBroadUbFloat, gTransBroadUbFloat_, ccOffset_);
+        Sub(gamma, batchBroadA_, batchBroadB_, count);
         PipeBarrier<PIPE_V>();
         // mask  1
-        DataCopyInFp32(ccOffset_, stageOneMask_[GetBlockIdx() * ccOffset_]);
+        DataCopyInFp32(count, stageOneMask_[GetBlockIdx() * ccOffset_ + subOffset_ * chunkSize_]);
         auto maskLocal = inQueue_.DeQue<float>();
-        Mul(gammaUbFloat, gammaUbFloat, maskLocal, ccOffset_);
+        Mul(gamma, gamma, maskLocal, count);
         PipeBarrier<PIPE_V>();
         // exp
-        Exp<float, 0, true>(gammaUbFloat, gammaUbFloat, ccOffset_);
+        Exp<float, 0, true>(gamma, gamma, count);
         PipeBarrier<PIPE_V>();
         // mask  2
-        Mul(gammaUbFloat, gammaUbFloat, maskLocal, ccOffset_);
+        Mul(gamma, gamma, maskLocal, count);
         PipeBarrier<PIPE_V>();
-
         inQueue_.FreeTensor(maskLocal);
         PipeBarrier<PIPE_V>();
     }
 
-    __aicore__ inline void KKBetaCompute(const GlobalTensor<bfloat16_t> src, LocalTensor<float> betaUbFloat)
+    // 生成本 subblock 负责的 32 行 L tile：attn_1 = kkt * beta * gamma（无 g 时乘下三角 mask），写入 batchL_[slot]。
+    // 乘法顺序与原 KKBetaCompute + InverseCompute 一致。
+    __aicore__ inline void BuildBatchL(uint32_t slot, LocalTensor<float> betaUbFloat)
     {
-        // copy value
-        uint32_t kkLength = chunkSize_ * halfChunkSize_;
+        const uint32_t count = halfChunkSize_ * chunkSize_;
         uint64_t kkBeginOffset = subOffset_ * chunkSize_;
-        DataCopyInBf16(kkLength, src[kkBeginOffset]);
+        DataCopyInBf16(count, kkWsGm_[slot * ccOffset_][kkBeginOffset]);
         auto bf16Local = inQueue_.DeQue<bfloat16_t>();
-        Cast(kkLocal_, bf16Local, RoundMode::CAST_NONE, kkLength);
+        Cast(kkLocal_, bf16Local, RoundMode::CAST_NONE, count);
         PipeBarrier<PIPE_V>();
         inQueue_.FreeTensor(bf16Local);
 
         uint32_t betaShape[2] = {halfChunkSize_, 1};
         uint32_t kkShape[2] = {halfChunkSize_, chunkSize_};
-        Broadcast<float, BROADCAST_AXIS, 1>(attnUbFloat_, betaUbFloat, kkShape, betaShape);
+        // beta 广播临时区复用 batchBroadA_（gamma 计算已结束），不能与 kkLocal_ 同址
+        Broadcast<float, BROADCAST_AXIS, 1>(batchBroadA_, betaUbFloat, kkShape, betaShape);
         PipeBarrier<PIPE_V>();
-        Mul(attnUbFloat_, kkLocal_, attnUbFloat_, chunkSize_ * halfChunkSize_);
+        Mul(batchBroadA_, kkLocal_, batchBroadA_, count);
         PipeBarrier<PIPE_V>();
-    }
-
-    __aicore__ inline void InverseCompute(const GlobalTensor<bfloat16_t> dst, LocalTensor<float> gammaUbFloat)
-    {
-        uint64_t curVecLen = chunkSize_ * halfChunkSize_;
+        LocalTensor<float> tile = batchL_[slot * count];
         if (gOptional_) {
-            Mul(attnUbFloat_, attnUbFloat_, gammaUbFloat[subOffset_ * chunkSize_], curVecLen);
+            Mul(tile, batchBroadA_, batchGamma_[slot * count], count);
         } else {
-            DataCopyInFp32(curVecLen, stageOneMask_[GetBlockIdx() * ccOffset_ + subOffset_ * chunkSize_]);
+            DataCopyInFp32(count, stageOneMask_[GetBlockIdx() * ccOffset_ + subOffset_ * chunkSize_]);
             auto maskLocal = inQueue_.DeQue<float>();
-            Mul(attnUbFloat_, attnUbFloat_, maskLocal, curVecLen);
+            Mul(tile, batchBroadA_, maskLocal, count);
             inQueue_.FreeTensor(maskLocal);
         }
         PipeBarrier<PIPE_V>();
-
-        Muls(inverseRes_, attnUbFloat_, static_cast<float>(-1.0), curVecLen);
-        PipeBarrier<PIPE_V>();
-        int32_t eventID = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::V_S));
-        SetFlag<HardEvent::V_S>(eventID);
-        WaitFlag<HardEvent::V_S>(eventID);
-
-        InverseAIV(subOffset_, INVERSE_SHAPE);
-        auto tmp = outQueue_.AllocTensor<bfloat16_t>();
-        Cast(tmp, inverseRes_, RoundMode::CAST_RINT, curVecLen);
-        outQueue_.EnQue(tmp);
-        DataCopyOutBf16(halfChunkSize_, chunkSize_, chunkSize_, dst[subOffset_ * chunkSize_]);
     }
 
-    __aicore__ inline void InverseAIV(uint64_t offset, uint32_t inverseVecLen)
+    // 生成 L 对角块的转置 batchLT_[slot]（[32, 32] fp32，行 j 对应 L 的列、列 t 对应 L 的行）。
+    // K@K^T 对称，所以 KKT[j][t] 直接按行主序读取；元素值为 KKT[j][t] * beta[t] * exp(G[t] - G[j])，
+    // 并用严格上三角 mask 压掉 t <= j 的部分（对应 L 的上三角为 0）。乘法顺序与 L tile 相同。
+    __aicore__ inline void BuildBatchLT(uint32_t slot, LocalTensor<float> betaUbFloat,
+                                        LocalTensor<float> gCumSumUbFloat)
     {
+        const uint32_t rows = halfChunkSize_;
+        const uint32_t count = rows * rows;
+        // KKT 对角块：32 行，每行 32 个 bf16（64B），源行间距 128B
+        // DataCopyPad 的 srcStride 以字节为单位：每行读完 64B 后跳过本 subblock 之外的 32 列（64B）
+        DataCopyExtParams inParams{static_cast<uint16_t>(rows), static_cast<uint32_t>(rows * sizeof(bfloat16_t)),
+                                   static_cast<uint32_t>((chunkSize_ - rows) * sizeof(bfloat16_t)), 0, 0};
+        DataCopyPadExtParams<bfloat16_t> inPadParams{false, 0, 0, 0};
+        LocalTensor<bfloat16_t> kkBlock = inQueue_.AllocTensor<bfloat16_t>();
+        DataCopyPad(kkBlock, kkWsGm_[slot * ccOffset_][subOffset_ * chunkSize_ + subOffset_], inParams, inPadParams);
+        inQueue_.EnQue(kkBlock);
+        kkBlock = inQueue_.DeQue<bfloat16_t>();
+        Cast(kkLocal_, kkBlock, RoundMode::CAST_NONE, count);
         PipeBarrier<PIPE_V>();
-        uint64_t inverseBufferOffset = 0;
-        auto row = inverseBuffer_[inverseBufferOffset];
-        inverseBufferOffset += inverseVecLen * inverseVecLen;
-        auto col = inverseBuffer_[inverseBufferOffset];
-        inverseBufferOffset += inverseVecLen * inverseVecLen + inverseVecLen;
-        auto yLocal = inverseBuffer_[inverseBufferOffset];
-        inverseBufferOffset += inverseVecLen * inverseVecLen;
-        auto ei = inverseBuffer_[inverseBufferOffset];
+        inQueue_.FreeTensor(kkBlock);
 
-        Duplicate(ei, static_cast<float>(0.0), inverseVecLen);
-        Duplicate(yLocal, static_cast<float>(0.0), inverseVecLen * inverseVecLen); // yLocal清零
-        inverseRes_.SetValue(offset, static_cast<float>(1.0));
+        uint32_t divShape[2] = {rows, rows};
+        uint32_t colShape[2] = {1, rows};
+        uint32_t rowShape[2] = {rows, 1};
+        LocalTensor<float> lt = batchLT_[slot * count];
+        if (gOptional_) {
+            // exp(G[t] - G[j])：列方向广播 G[t]，行方向广播 G[j]
+            Broadcast<float, BROADCAST_AXIS, 0>(batchBroadA_, gCumSumUbFloat[subOffset_], divShape, colShape);
+            Broadcast<float, BROADCAST_AXIS, 1>(batchBroadB_, gCumSumUbFloat[subOffset_], divShape, rowShape);
+            PipeBarrier<PIPE_V>();
+            Sub(batchBroadA_, batchBroadA_, batchBroadB_, count);
+            PipeBarrier<PIPE_V>();
+            Mul(batchBroadA_, batchBroadA_, ltUpperMask_, count);
+            PipeBarrier<PIPE_V>();
+            Exp<float, 0, true>(batchBroadA_, batchBroadA_, count);
+            PipeBarrier<PIPE_V>();
+            Mul(batchBroadA_, batchBroadA_, ltUpperMask_, count);
+            PipeBarrier<PIPE_V>();
+        }
+        // beta 按列广播（转置后 beta[t] 位于列方向）
+        Broadcast<float, BROADCAST_AXIS, 0>(batchBroadB_, betaUbFloat, divShape, colShape);
+        PipeBarrier<PIPE_V>();
+        Mul(lt, kkLocal_, batchBroadB_, count);
+        PipeBarrier<PIPE_V>();
+        if (gOptional_) {
+            Mul(lt, lt, batchBroadA_, count);
+        } else {
+            Mul(lt, lt, ltUpperMask_, count);
+        }
+        PipeBarrier<PIPE_V>();
+    }
 
-        uint32_t srcShape[2] = {1, inverseVecLen};
-        int32_t eventID = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::S_V));
-        SetFlag<HardEvent::S_V>(eventID);
-        WaitFlag<HardEvent::S_V>(eventID);
-        for (int i = 1; i < inverseVecLen; ++i) {
-            uint32_t curI = i - 1;
-            uint32_t validRows = inverseVecLen - i;
-            Gather(col, attnUbFloat_[offset + i * chunkSize_ + curI], inverseGatherBuffer_, (uint32_t)0, validRows);
+    // 对一个 para-batch 内各 chunk 的 32x32 单位下三角阵 (I + L) 求逆（前代法）。
+    // 对第 i 行：y_t += L[t][i-1] * x_{i-1} (t >= i)，随后 x_i = e_i - y_i。
+    //   batchLT_  : [chunk][j][t]，L 对角块的转置；第 i 步要用的列元素 L[t][i-1] (t >= i) 就是它第 i-1 行的连续一段
+    //   batchCol_ : [chunk][t][32]，列元素在行内展开后的乘加操作数
+    //   batchY_   : [chunk][t][32]，累加器
+    //   batchX_   : [chunk][i][32]，逆矩阵的行
+    // 每个 chunk 用一条带 repeat 的向量指令完成本步对全部 t >= i 的更新；chunk 内的乘加顺序与逐 chunk 求逆相同。
+    __aicore__ inline void BatchedInverse(uint32_t validSlots)
+    {
+        constexpr uint32_t N = INVERSE_SHAPE;
+        constexpr uint32_t SLOTS = INVERSE_BATCH_SLOTS;
+        const uint32_t usedSlots = (validSlots == 0) ? 1 : validSlots;
+        Duplicate(batchY_, static_cast<float>(0.0), SLOTS * N * N);
+        PipeBarrier<PIPE_V>();
+        // 第 0 行：x_0 = e_0 - y_0
+        Sub(batchX_, identity_, batchY_, N, SLOTS,
+            BinaryRepeatParams(1, 1, 1, N * N / BLOCK_FLOAT_NUM, 0, N * N / BLOCK_FLOAT_NUM));
+        PipeBarrier<PIPE_V>();
+        for (uint32_t i = 1; i < N; ++i) {
+            const uint32_t validRows = N - i;
+            // Broadcast 的源地址需要 32B 对齐：从第 i 行所在 32B 块的首行 beginRow 起取列元素并展开。
+            // t < i 的列元素 L[t][i-1] 本来就是 0（严格下三角），多展开的几行不参与乘加。
+            const uint32_t beginRow = i / BLOCK_FLOAT_NUM * BLOCK_FLOAT_NUM;
+            const uint32_t expandRows = N - beginRow;
+            uint32_t dstShape[2] = {expandRows, N};
+            uint32_t srcShape[2] = {expandRows, 1};
+            // 列元素 L[t][i-1] = batchLT_[c][i-1][t]，在行内展开成 32 个 fp32
+            for (uint32_t c = 0; c < usedSlots; ++c) {
+                Broadcast<float, BROADCAST_AXIS, 1>(batchCol_[(c * N + beginRow) * N],
+                                                    batchLT_[(c * N + i - 1) * N + beginRow], dstShape, srcShape);
+            }
             PipeBarrier<PIPE_V>();
-            uint32_t dstShape[2] = {validRows, inverseVecLen};
-            uint32_t colSrcShape[2] = {validRows, 1};
-            Broadcast<float, BROADCAST_AXIS, 1>(col[inverseVecLen], col, dstShape, colSrcShape);
-            Broadcast<float, BROADCAST_AXIS, 0>(row, inverseRes_[offset + curI * chunkSize_], dstShape, srcShape);
+            // y_t += col * x_{i-1}，t = i..31；repeat 模式的参数顺序是 (mask, repeatTimes)
+            for (uint32_t c = 0; c < usedSlots; ++c) {
+                MulAddDst(batchY_[(c * N + i) * N], batchCol_[(c * N + i) * N], batchX_[(c * N + i - 1) * N], N,
+                          validRows, BinaryRepeatParams(1, 1, 1, N / BLOCK_FLOAT_NUM, N / BLOCK_FLOAT_NUM, 0));
+            }
             PipeBarrier<PIPE_V>();
-            MulAddDst(yLocal[i * inverseVecLen], col[inverseVecLen], row, inverseVecLen * validRows);
+            // x_i = e_i - y_i
+            Sub(batchX_[i * N], identity_[i * N], batchY_[i * N], N, SLOTS,
+                BinaryRepeatParams(1, 1, 1, N * N / BLOCK_FLOAT_NUM, 0, N * N / BLOCK_FLOAT_NUM));
             PipeBarrier<PIPE_V>();
-            int32_t eventID = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::V_S));
-            SetFlag<HardEvent::V_S>(eventID);
-            WaitFlag<HardEvent::V_S>(eventID);
-            ei.SetValue(i - 1, static_cast<float>(0.0));
-            ei.SetValue(i, static_cast<float>(1.0));
-            eventID = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::S_V));
-            SetFlag<HardEvent::S_V>(eventID);
-            WaitFlag<HardEvent::S_V>(eventID);
-            // xi = (I - SUM) / Lii = I - SUM
-            Sub(inverseRes_[offset + i * chunkSize_], ei, yLocal[i * inverseVecLen], inverseVecLen);
-            PipeBarrier<PIPE_V>();
+        }
+    }
+
+    // 把求逆结果写回 attn workspace：tile = -L，对角块位置换成逆矩阵 x，再转 BF16 写出。
+    __aicore__ inline void StoreInverseTiles(uint32_t validSlots)
+    {
+        constexpr uint32_t N = INVERSE_SHAPE;
+        constexpr uint32_t SLOTS = INVERSE_BATCH_SLOTS;
+        const uint32_t count = halfChunkSize_ * chunkSize_;
+        Muls(batchL_, batchL_, static_cast<float>(-1.0), SLOTS * count);
+        PipeBarrier<PIPE_V>();
+        // 对角块 [32s, 32s+32) 列写入 x：每个 slot 32 行，每行 4 个 32B 块，目的行间距 8 块
+        const DataCopyParams diagParams(static_cast<uint16_t>(N), static_cast<uint16_t>(N / BLOCK_FLOAT_NUM), 0,
+                                        static_cast<uint16_t>(chunkSize_ / BLOCK_FLOAT_NUM - N / BLOCK_FLOAT_NUM));
+        for (uint32_t slot = 0; slot < validSlots; ++slot) {
+            DataCopy(batchL_[slot * count + subOffset_], batchX_[slot * N * N], diagParams);
+        }
+        PipeBarrier<PIPE_V>();
+        for (uint32_t slot = 0; slot < validSlots; ++slot) {
+            auto tmp = outQueue_.AllocTensor<bfloat16_t>();
+            Cast(tmp, batchL_[slot * count], RoundMode::CAST_RINT, count);
+            outQueue_.EnQue(tmp);
+            DataCopyOutBf16(halfChunkSize_, chunkSize_, chunkSize_,
+                            attnWsGm_[slot * ccOffset_][subOffset_ * chunkSize_]);
         }
     }
 
@@ -886,6 +1098,7 @@ private:
     GlobalTensor<bfloat16_t> queryConGm_;
     GlobalTensor<bfloat16_t> keyConGm_;
     GlobalTensor<float> stageOneMask_;
+    GlobalTensor<float> stageThreeMask_;
 
     // UB queues
     TQue<QuePosition::VECIN, 1> inQueue_;
@@ -898,20 +1111,25 @@ private:
     LocalTensor<bfloat16_t> betaUbBfloat16_;
     LocalTensor<float> betaUbFloat_;
     LocalTensor<float> valueUbFloat_;
-    LocalTensor<float> attnUbFloat_;
-    LocalTensor<float> inverseBuffer_;
-    LocalTensor<float> inverseRes_;
+    LocalTensor<float> batchL_;        // [4][32][64] fp32，批量求逆的 L tile
+    LocalTensor<float> batchGamma_;    // [4][32][64] fp32，本 subblock 行的 gamma
+    LocalTensor<float> batchY_;        // [4][32][32] fp32，累加器
+    LocalTensor<float> batchX_;        // [4][32][32] fp32
+    LocalTensor<float> batchLT_;       // [4][32][32] fp32，L 对角块的转置
+    LocalTensor<float> batchCol_;      // [4][32][32] fp32，行内展开后的列操作数
+    LocalTensor<float> ltUpperMask_;   // [32, 32] fp32 严格上三角 mask
+    LocalTensor<float> batchBroadA_;   // [32][64] fp32，gamma 计算的行广播临时区
+    LocalTensor<float> batchBroadB_;   // [32][64] fp32，gamma 计算的列广播临时区
+    LocalTensor<float> maskedQktMask_; // [C, C] fp32 下三角（含对角线）掩码
+    LocalTensor<float> identity_;      // [32, 32] fp32 单位阵
     LocalTensor<float> gCumUbFloat_;
     LocalTensor<float> gCumSumUbFloat_;
     LocalTensor<float> gCumExpUbFloat_;
     LocalTensor<float> gCumExpBroadUbFloat_;
     LocalTensor<float> gBUbFloat_;
     LocalTensor<float> qUbFloat_;
-    LocalTensor<float> gBroadUbFloat_;
     LocalTensor<float> gTransBroadUbFloat_;
     LocalTensor<float> gEndBroadUbFloat_;
-    LocalTensor<float> gammaUbFloat_;
-    LocalTensor<uint32_t> inverseGatherBuffer_;
     LocalTensor<float> qUbFloatCon_;
     LocalTensor<float> kUbFloatCon_;
     LocalTensor<float> gBKUbFloat_;
