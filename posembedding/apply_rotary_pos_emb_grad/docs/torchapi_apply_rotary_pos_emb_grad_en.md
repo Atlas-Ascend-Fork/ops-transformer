@@ -115,8 +115,8 @@ cann_ops_transformer.apply_rotary_pos_emb_grad(
 
 - **grad_query** (`Tensor`): Gradient of the forward input `query`. The shape and data type are the same as those of `grad_query_embed`.
 - **grad_key** (`Tensor`): Gradient of the forward input `key`. The shape and data type are the same as those of `grad_key_embed`.
-- **grad_cos** (`Optional[Tensor]`): Gradient of the forward input `cos`. If both `query` and `key` are passed in, the shape and data type are the same as those of `cos`; otherwise, the value is `None`.
-- **grad_sin** (`Optional[Tensor]`): Gradient of the forward input `sin`. If both `query` and `key` are passed in, the shape and data type are the same as those of `sin`; otherwise, the value is `None`.
+- **grad_cos** (`Optional[Tensor]`): Gradient of the forward input `cos`. If both `query` and `key` are passed in, the shape and data type are the same as those of `cos`; Valid when query and key are non-empty.
+- **grad_sin** (`Optional[Tensor]`): Gradient of the forward input `sin`. If both `query` and `key` are passed in, the shape and data type are the same as those of `sin`; Valid when query and key are non-empty.
 
 ## Constraints
 

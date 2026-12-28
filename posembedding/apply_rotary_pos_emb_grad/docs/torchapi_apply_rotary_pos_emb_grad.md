@@ -113,8 +113,8 @@ cann_ops_transformer.apply_rotary_pos_emb_grad(
 
 - **grad_query**（`Tensor`）：正向输入`query`的梯度，shape和数据类型与`grad_query_embed`一致。
 - **grad_key**（`Tensor`）：正向输入`key`的梯度，shape和数据类型与`grad_key_embed`一致。
-- **grad_cos**（`Optional[Tensor]`）：正向输入`cos`的梯度。当`query`和`key`均传入时，shape和数据类型与`cos`一致；否则为`None`。
-- **grad_sin**（`Optional[Tensor]`）：正向输入`sin`的梯度。当`query`和`key`均传入时，shape和数据类型与`sin`一致；否则为`None`。
+- **grad_cos**（`Optional[Tensor]`）：正向输入`cos`的梯度。当`query`和`key`均传入时，shape和数据类型与`cos`一致；query和key非空时有效。
+- **grad_sin**（`Optional[Tensor]`）：正向输入`sin`的梯度。当`query`和`key`均传入时，shape和数据类型与`sin`一致；query和key非空时有效。
 
 ## 约束说明
 
