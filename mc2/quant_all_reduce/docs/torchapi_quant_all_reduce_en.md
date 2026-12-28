@@ -23,7 +23,7 @@
 - <term>Atlas training products</term>: Not supported
 <!-- end id6 -->
 
-**NOTE:** When using this API, ensure that both the driver and firmware package and the CANN package are of the matching 9.2.0 version or a later matching version. Otherwise, errors such as BUS ERROR may occur.
+**NOTE** When using this API, ensure that both the driver and firmware package and the CANN package are of the matching 9.2.0 version or a later matching version. Otherwise, errors such as BUS ERROR may occur.
 
 ## Function
 
@@ -105,7 +105,7 @@ cann_ops_transformer.ops.quant_all_reduce(
 
 - Communication domain usage constraints:
   - Only the `aclnnQuantAllReduce` and `aclnnQuantReduceScatter` operators can be executed consecutively within the same communicator, and no other communication operators are allowed in this communicator.
-  - `HCCL_BUFFSIZE`: Before calling this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB. It defaults to 200 MB when not configured. The requirement is `HCCL_BUFFSIZE` >= 2 * (`xDataSize` + `scalesDataSize + 1`). Here, `xDataSize` is the data size of the input `x`, with the formula: `xDataSize = BS * H * 1 (Byte)`. `scalesDataSize` is the data size of `scales`. When the quantization mode is pertoken-pergroup quantization, the formula is: `scalesDataSize = BS * H / 128 * 4 (Byte)`. When the quantization mode is mx quantization, the formula is: `scalesDataSize = BS * H / 32 * 1 (Byte)`.
+  - `HCCL_BUFFSIZE`: Before calling this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB. It defaults to 200 MB when not configured. The requirement is `HCCL_BUFFSIZE` \* 1024 \* 1024 >= 2 \* (`xDataSize` + `scalesDataSize` + `reserveSize`). Here, `xDataSize` is the data size of the input `x`, with the formula: `xDataSize = BS * H * 1(Byte)`. `scalesDataSize` is the data size of `scales`. When the quantization mode is pertoken-pergroup quantization, the formula is: `scalesDataSize = BS * H / 128 * 4(Byte)`. When the quantization mode is mx quantization, the formula is: `scalesDataSize = BS * H / 32 * 1(Byte)`. `reserveSize = 1 * 1024 * 1024 (Byte)`, which is reserved for the status region.
 
 - Data type constraints:
 

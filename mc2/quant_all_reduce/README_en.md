@@ -13,7 +13,7 @@ English | [简体中文](./README.md)
 | <term>Atlas inference products</term>                               |    ×    |
 | <term>Atlas training products</term>                              |    ×    |
 
-**NOTE:** When using this interface, ensure that both the driver firmware package and the CANN package are of the matched 9.2.0 version or a later matched version. Otherwise, errors such as BUS ERROR will occur.
+**NOTE** When using this interface, ensure that both the driver firmware package and the CANN package are of the matched 9.2.0 version or a later matched version. Otherwise, errors such as BUS ERROR will occur.
 
 ## Function Description
 
@@ -166,7 +166,7 @@ English | [简体中文](./README.md)
  </tbody>
 </table>
 
-**NOTE:** The PyTorch interface also provides the optional parameters `x_dtype` and `scales_dtype`, which are used to annotate the real data types carried by uint8 tensors for custom data types (such as HIFLOAT8 and FLOAT8_E8M0); the `hcom` parameter is the communication domain handle name, obtained through the get_hccl_comm_name interface.
+**NOTE** The PyTorch interface also provides the optional parameters `x_dtype` and `scales_dtype`, which are used to annotate the real data types carried by uint8 tensors for custom data types (such as HIFLOAT8 and FLOAT8_E8M0); the `hcom` parameter is the communication domain handle name, obtained through the get_hccl_comm_name interface.
 
 ## Constraints
 
@@ -179,7 +179,7 @@ English | [简体中文](./README.md)
 - **Communication domain constraints**:
   - The communication domain size supports 2, 4 and 8.
   - Within the same communication domain, only the `aclnnQuantAllReduce` and `aclnnQuantReduceScatter` operators are allowed to be executed consecutively, and no other communication operators are allowed in this communication domain.
-  - `HCCL_BUFFSIZE`: Before calling this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communication domain, in MB, defaulting to 200 MB when not configured. It is required that `HCCL_BUFFSIZE` >= 2 * CeilDiv(`xDataSize` + `scalesDataSize` + `reserveSize`, 1024 * 1024), where CeilDiv is the ceiling division and the right-hand side is expressed in MB. All terms are calculated in bytes: `xDataSize` is the data size of the input `x`, `xDataSize = BS * H * 1 (Byte)`; `scalesDataSize` is the data size of `scales`, `BS * H / 128 * 4 (Byte)` for pertoken-pergroup quantization and `BS * H / 32 * 1 (Byte)` for MX quantization; `reserveSize = 1 * 1024 * 1024 (Byte)` is reserved for the status region.
+  - `HCCL_BUFFSIZE`: Before calling this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communication domain, in MB, defaulting to 200 MB when not configured. It is required that `HCCL_BUFFSIZE` \* 1024 \* 1024 >= 2 \* (`xDataSize` + `scalesDataSize` + `reserveSize`). Here, `xDataSize` is the data size of the input `x`, with the formula: `xDataSize = BS * H * 1(Byte)`. `scalesDataSize` is the data size of `scales`. When the quantization mode is pertoken-pergroup quantization, the formula is: `scalesDataSize = BS * H / 128 * 4(Byte)`. When the quantization mode is mx quantization, the formula is: `scalesDataSize = BS * H / 32 * 1(Byte)`. `reserveSize = 1 * 1024 * 1024 (Byte)`, which is reserved for the status region.
 
 - **Parameter constraints**:
   - The BS axis of `x` (the merged B*S axes for 3-dimensional input) must be divisible by `world_size`.

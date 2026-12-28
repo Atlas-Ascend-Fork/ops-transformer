@@ -11,7 +11,7 @@
 | <term>Atlas推理系列产品</term>                               |    ×    |
 | <term>Atlas训练系列产品</term>                              |    ×    |
 
-**说明：** 使用该接口时，请确保驱动固件包和CANN包都为配套的9.2.0版本或者配套的更高版本，否则将会引发报错，比如BUS ERROR等。
+**说明** 使用该接口时，请确保驱动固件包和CANN包都为配套的9.2.0版本或者配套的更高版本，否则将会引发报错，比如BUS ERROR等。
 
 ## 功能说明
 
@@ -164,7 +164,7 @@
  </tbody>
 </table>
 
-**说明：** PyTorch接口还提供 `x_dtype`、`scales_dtype` 可选参数，用于在以uint8张量承载的自定义数据类型（如HIFLOAT8、FLOAT8_E8M0）上标注真实的数据类型；`hcom` 参数表示通信域handle名，通过get_hccl_comm_name接口获取。
+**说明** PyTorch接口还提供 `x_dtype`、`scales_dtype` 可选参数，用于在以uint8张量承载的自定义数据类型（如HIFLOAT8、FLOAT8_E8M0）上标注真实的数据类型；`hcom` 参数表示通信域handle名，通过get_hccl_comm_name接口获取。
 
 ## 约束说明
 
@@ -177,7 +177,7 @@
 - **通信域约束**：
   - 通信域大小支持2、4、8。
   - 同一通信域内仅允许连续执行`aclnnQuantAllReduce`和`aclnnQuantReduceScatter`算子，且该通信域中不允许有其他通信算子。
-  - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。要求满足`HCCL_BUFFSIZE` >= 2 * CeilDiv(`xDataSize` + `scalesDataSize` + `reserveSize`, 1024 * 1024)，其中CeilDiv为向上取整除法，等式右侧结果单位转换为MB。各项均以字节(Byte)为计算单位：`xDataSize`为输入`x`的数据大小，`xDataSize = BS * H * 1 (Byte)`；`scalesDataSize`为`scales`的数据大小，pertoken-pergroup量化下为`BS * H / 128 * 4 (Byte)`，MX量化下为`BS * H / 32 * 1 (Byte)`；`reserveSize = 1 * 1024 * 1024 (Byte)`，为状态区预留。
+  - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。要求满足`HCCL_BUFFSIZE` \* 1024 \* 1024 >= 2 \* (`xDataSize` + `scalesDataSize` + `reserveSize`)。其中`xDataSize`为输入`x`的数据大小，计算公式为：`xDataSize = BS * H * 1(Byte)`，`scalesDataSize`为`scales`的数据大小，当量化方式为pertoken-pergroup量化时，计算公式为：`scalesDataSize = BS * H / 128 * 4(Byte)`，当量化方式为mx量化时，计算公式为：`scalesDataSize = BS * H / 32 * 1(Byte)`。`reserveSize = 1 * 1024 * 1024 (Byte)`，为状态区预留。
 
 - **参数约束**：
   - `x`的BS轴（3维时为B*S合轴）必须能被`world_size`整除。
