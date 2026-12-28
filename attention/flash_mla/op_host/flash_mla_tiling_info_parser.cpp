@@ -373,6 +373,11 @@ ge::graphStatus FlashMlaInfoParser::GetS2SizeForPageAttention()
     if (GetBlockNum() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
+    const uint32_t blockTableDimNum = opParamInfo_.blockTable.tensor->GetStorageShape().GetDimNum();
+    OP_CHECK_IF(
+        blockTableDimNum != 2,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(opName_, "block_table", (std::to_string(blockTableDimNum) + "D").c_str(), "2D"),
+        return ge::GRAPH_FAILED);
     maxBlockNumPerBatch_ = opParamInfo_.blockTable.tensor->GetStorageShape().GetDim(1);
     s2Size_ = static_cast<int64_t>(maxBlockNumPerBatch_) * blockSize_;
     return ge::GRAPH_SUCCESS;

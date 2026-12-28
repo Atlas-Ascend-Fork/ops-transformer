@@ -38,6 +38,7 @@ TD KCache(int64_t lastDim = HEAD_DIM_V + ROPE_DIM)
 struct Para {
     TD q = Q();
     TD kCache = KCache();
+    TD blockTable = TD(gert::StorageShape({2, 2}, {2, 2}), ge::DT_INT32, ge::FORMAT_ND);
     TD attnMask = TD_DEFAULT;
     int64_t maskMode = 0;
 };
@@ -60,7 +61,6 @@ gert::TilingContextPara MakePara(const Para& p)
         {"layout_out", AnyValue::CreateFrom<std::string>("BSND")},
         {"return_softmax_lse", AnyValue::CreateFrom<int64_t>(0)},
     };
-    TD blockTable(gert::StorageShape({2, 2}, {2, 2}), ge::DT_INT32, ge::FORMAT_ND);
     TD cacheSeqlens(gert::StorageShape({2}, {2}), ge::DT_INT32, ge::FORMAT_ND);
     TD metadata(gert::StorageShape({4096}, {4096}), ge::DT_INT32, ge::FORMAT_ND);
     TD attnOut(gert::StorageShape({2, 2, 1, HEAD_DIM_V}, {2, 2, 1, HEAD_DIM_V}), ge::DT_FLOAT16, ge::FORMAT_ND);
@@ -69,7 +69,8 @@ gert::TilingContextPara MakePara(const Para& p)
     // (空 shape + DT_UNDEFINED) 建张量而崩溃
     const uint32_t maskInstance = (p.attnMask.dtype_ == ge::DT_UNDEFINED) ? 0U : 1U;
     return gert::TilingContextPara(
-        "FlashMla", {p.q, p.kCache, blockTable, cacheSeqlens, TD_DEFAULT, TD_DEFAULT, TD_DEFAULT, p.attnMask, metadata},
+        "FlashMla",
+        {p.q, p.kCache, p.blockTable, cacheSeqlens, TD_DEFAULT, TD_DEFAULT, TD_DEFAULT, p.attnMask, metadata},
         {attnOut, softmaxLse}, attrs, {1, 1, 1, 1, 0, 0, 0, maskInstance, 1}, {1, 1}, &compileInfo, "Ascend950", 64,
         262144, 8192);
 }
@@ -97,6 +98,13 @@ TEST(FlashMlaErrorCodeTest, BaselineSucceedsWithoutError)
     (void)ErrorManager::GetInstance().GetRawErrorMessages();
     ExecuteTestCase(MakePara(Para()), ge::GRAPH_SUCCESS, UINT64_MAX, "", {}, 0, true);
     EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+}
+
+TEST(FlashMlaErrorCodeTest, ReportsEz0011WhenBlockTableIsOneDimensional)
+{
+    Para p;
+    p.blockTable = TD(gert::StorageShape({8}, {8}), ge::DT_INT32, ge::FORMAT_ND);
+    RunAndExpect(p, "EZ0011", "block_table");
 }
 
 // 用户可构造: q 某维为 0 -> EZ0015 (flash_mla_tiling_info_parser.cpp GetEmptyTensorFlag)

@@ -49,6 +49,7 @@ TD Meta()
 struct Para {
     TD q = Q();
     TD metadata = Meta();
+    TD blockTable = TD_DEFAULT;
     std::string layoutQ = "BSND";
     std::string layoutKv = "BSND";
     std::string layoutOut = "BSND";
@@ -77,7 +78,7 @@ gert::TilingContextPara MakePara(const Para& p)
         {"return_softmax_lse", AnyValue::CreateFrom<int64_t>(0)},
     };
     return gert::TilingContextPara("FlashAttn",
-                                   {p.q, Kv(), Kv(), TD_DEFAULT, TD_DEFAULT, TD_DEFAULT, TD_DEFAULT, TD_DEFAULT,
+                                   {p.q, Kv(), Kv(), p.blockTable, TD_DEFAULT, TD_DEFAULT, TD_DEFAULT, TD_DEFAULT,
                                     TD_DEFAULT, p.attnMask, p.metadata},
                                    {AttnOut(), TD_DEFAULT}, attrs, &compileInfo, "Ascend950", p.coreNum, UB_SIZE,
                                    TILING_DATA_SIZE);
@@ -108,6 +109,14 @@ TEST(FlashAttnErrorCodeTest, BaselineSucceedsWithoutError)
     (void)ErrorManager::GetInstance().GetRawErrorMessages();
     ExecuteTestCase(MakePara(Para()), ge::GRAPH_SUCCESS, UINT64_MAX, "", {}, 0, true);
     EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+}
+
+TEST(FlashAttnErrorCodeTest, ReportsEz0011WhenBlockTableIsOneDimensional)
+{
+    Para p;
+    p.layoutKv = "PA_BBND";
+    p.blockTable = TD(gert::StorageShape({8}, {8}), ge::DT_INT32, ge::FORMAT_ND);
+    RunAndExpect(p, "EZ0011", "block_table");
 }
 
 TEST(FlashAttnErrorCodeTest, ValidatesBandWindowInt32UpperBound)
