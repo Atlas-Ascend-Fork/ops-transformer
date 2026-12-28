@@ -1713,6 +1713,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
       - 入参queryQuantMode为3（per-token叠加per-head模式），keyAntiquantMode为3（per-token叠加per-head模式），valueAntiquantMode为2（per-tensor叠加per-head模式）
       - 入参quantScale1的shape为（1），dtype为FLOAT32，复用quantScale1作为pScale
       - kv cache排布仅支持BnNBsD（blocknum, KV_N, blocksize, D）
+      - GQA FP8全量化场景仅支持非连续场景
 - 存在性约束
   - 伪量化场景
     - 入参keyAntiquantScale和valueAntiquantScale应满足以下条件：

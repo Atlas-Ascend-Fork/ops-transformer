@@ -299,7 +299,7 @@ The tables list the combined support across products. Use values that satisfy th
 
 > [!NOTE]
 >
-> k/v/k_descale/v_descale support non-contiguous tensors only in the Paged Attention use case. For the axis constraints supported in the non-contiguous case, see the feature cross validation in <a href="#paged-attention-parameter-group">Paged Attention Parameter Group</a>.<br>Note: The stride of each dimension of a non-contiguous tensor cannot be 0. When quant_mode=6, v_descale does not support non-contiguous tensors.
+> k/v/k_descale/v_descale support non-contiguous tensors only in the Paged Attention use case. For the axis constraints supported in the non-contiguous case, see the feature cross validation in <a href="#paged-attention-parameter-group">Paged Attention Parameter Group</a>.<br>Note: The stride of each dimension of a non-contiguous tensor cannot be 0. GQA FP8 (quant_mode=6) supports only non-contiguous scenarios.
 
 <!-- end id17 -->
 

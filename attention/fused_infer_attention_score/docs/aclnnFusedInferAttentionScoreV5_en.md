@@ -1666,6 +1666,7 @@ In the documented constraints, common fields are described as follows:
       - The input queryQuantMode is 3 (per-token stacked with per-head mode), keyAntiquantMode is 3 (per-token stacked with per-head mode), and valueAntiquantMode is 2 (per-tensor stacked with per-head mode)
       - The shape of input quantScale1 is (1), the dtype is FLOAT32, and quantScale1 is reused as pScale
       - The kv cache layout supports only BnNBsD (blocknum, KV_N, blocksize, D)
+      - GQA FP8 full quantization supports only non-contiguous scenarios
 - Existence Constraint
   - Pseudo Quantization Scenario
     - Input keyAntiquantScale and valueAntiquantScale must satisfy the following conditions:
