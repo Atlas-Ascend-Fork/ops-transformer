@@ -514,6 +514,11 @@ stages:
               fi
               mkdir -p kernel_pkg
               tar -xzf build_out_distest/kernel_ascend910b.tar.gz -C kernel_pkg
+              if [[ -z "$(find kernel_pkg/ascend910b/bin -type f -print -quit 2>/dev/null)" ]]; then
+                  echo "skip repackage: no kernel deliverables in kernel_ascend910b.tar.gz (empty compile scope)"
+                  touch build_out_distest/cann-ops-transformer-custom_linux-aarch64.run
+                  exit 0
+              fi
               chmod +x build_out_distest/custom_host_ascend910b.run
               bash scripts/ci/repack_custom_operator.sh \
                   --host-pkg "${WORKSPACE}/build_out_distest/custom_host_ascend910b.run" \
@@ -595,6 +600,13 @@ stages:
               printf 'skip=no\nhost_bytes=%s\nkernel_bytes=%s\n' "${host_bytes}" "${kernel_bytes}" > "${skip_flag}"
               mkdir -p kernel_pkg
               tar -xzf "${kernel_pkg}" -C kernel_pkg
+              if [[ -z "$(find kernel_pkg/ascend950/bin -type f -print -quit 2>/dev/null)" ]]; then
+                  printf 'skip=yes\nreason=kernel_empty\nhost_bytes=%s\nkernel_bytes=%s\n' \
+                      "${host_bytes}" "${kernel_bytes}" > "${skip_flag}"
+                  echo "skip repackage: kernel_empty (no kernel deliverables in ${kernel_pkg})"
+                  : > "${final_pkg}"
+                  exit 0
+              fi
               chmod +x "${host_pkg}"
               bash scripts/ci/repack_custom_operator.sh \
                   --host-pkg "${WORKSPACE}/build_out_distest/custom_host_ascend950.run" \

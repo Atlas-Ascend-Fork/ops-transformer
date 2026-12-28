@@ -305,7 +305,8 @@ elif [[ "${task_name}" == "Pre_Compile_kernel_910B" || "${task_name}" == "Pre_Co
         exit 0
     fi
     DP_ASSERT_CHECK_SKIP "$BUILD_EXIT_CODE" "Build ${REPOSITORY_NAME}."
-    if [[ ! -d "${WORKSPACE}/build/binary/${SOC_NAME}/bin" ]]; then
+    kernel_bin_dir="${WORKSPACE}/build/binary/${SOC_NAME}/bin"
+    if [[ -z "$(find "${kernel_bin_dir}" -type f -print -quit 2>/dev/null)" ]]; then
         # 增量编译空跑兼容: 修改不涉及算子编译(或该 soc 无编译范围)时无 kernel 产物, touch 空包占位
         LOG_HEAD "NOTE: no kernel products under build/binary/${SOC_NAME} (empty compile scope), touch placeholder"
         mkdir -p "${WORKSPACE}/build_out"
