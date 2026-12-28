@@ -228,6 +228,83 @@ __aicore__ inline uint32_t BuildFullPagedKvRecords(Indices indices, Pages pages,
     return count;
 }
 
+// Union paged KV record builder: preserves exactMask sparse column order and
+// optionally stages scale pages for panel packing.
+template <uint32_t PageRows, uint32_t BlockRows = 0U, bool Panel = false, class Indices, class Pages, class Records,
+          class Consumer>
+__aicore__ inline uint32_t BuildFullPagedKvRecordsUnion(Indices indices, Pages pages, Records records, uint32_t blocks,
+                                                        uint32_t runtimeRows, uint64_t tokenStride, uint64_t pageStride,
+                                                        Consumer& consumer)
+{
+    const uint32_t blockRows = BlockRows == 0U ? runtimeRows : BlockRows;
+    uint64_t cachedPage = 0xFFFFFFFFFFFFFFFFULL;
+    uint64_t pageBase = 0, offset = 0;
+    uint32_t page = 0, rows = 0, previousPage = 0, previousEnd = 0;
+    uint32_t count = 0;
+    for (uint32_t index = 0; index < blocks; ++index) {
+        const uint64_t token = static_cast<uint64_t>(indices[index]) * blockRows;
+        const uint64_t logicalPage = token / PageRows;
+        const uint32_t inner = token % PageRows;
+        if (logicalPage != cachedPage) {
+            page = pages[logicalPage];
+            pageBase = static_cast<uint64_t>(page) * pageStride;
+            if constexpr (Panel) {
+                consumer.StageScalePage(logicalPage, pageBase);
+            }
+            cachedPage = logicalPage;
+        }
+        const uint64_t next = pageBase + inner * tokenStride;
+        if (rows != 0U && page == previousPage && inner == previousEnd) {
+            rows += blockRows;
+        } else {
+            // Union pairs keep exactMask order. A backwards unsigned delta
+            // exceeds the 32-bit ND2NZ stride range and stays unpaired.
+            const uint64_t stride = next - offset;
+            if (rows == blockRows && stride >= blockRows * tokenStride && stride <= 0xFFFFFFFFULL &&
+                stride % 16U == 0U) {
+                const uint32_t word = 8U + count * 2U;
+                records[word] = offset;
+                records[word + 1U] = (stride << 32U) | (static_cast<uint64_t>(blockRows) << 1U) | 1U;
+                if constexpr (BlockRows == 0U) {
+                    consumer.Record(offset, blockRows, stride, 2U);
+                } else if constexpr (!Panel) {
+                    consumer.template Record<BlockRows>(offset, blockRows, stride, 2U);
+                }
+                ++count;
+                rows = 0U;
+            } else {
+                if (rows != 0U) {
+                    const uint32_t word = 8U + count * 2U;
+                    records[word] = offset;
+                    records[word + 1U] = static_cast<uint64_t>(rows) << 1U;
+                    if constexpr (BlockRows == 0U) {
+                        consumer.Record(offset, rows, 0U, 1U);
+                    } else if constexpr (!Panel) {
+                        consumer.template Record<BlockRows>(offset, rows, 0U, 1U);
+                    }
+                    ++count;
+                }
+                offset = next;
+                rows = blockRows;
+            }
+        }
+        previousPage = page;
+        previousEnd = inner + blockRows;
+    }
+    if (rows != 0U) {
+        const uint32_t word = 8U + count * 2U;
+        records[word] = offset;
+        records[word + 1U] = static_cast<uint64_t>(rows) << 1U;
+        if constexpr (BlockRows == 0U) {
+            consumer.Record(offset, rows, 0U, 1U);
+        } else if constexpr (!Panel) {
+            consumer.template Record<BlockRows>(offset, rows, 0U, 1U);
+        }
+        ++count;
+    }
+    return count;
+}
+
 } // namespace NpuArch::Gemm::Tile
 
 #endif // GBSA_BUILD_KV_RECORDS_MXFP8_HPP

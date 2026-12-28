@@ -257,7 +257,8 @@ inline BSAScheduleStatus AccumulateFdCost(int64_t m16, int64_t validBlockNum, ui
 
 inline bool IsUnionQuantTypeSupported(int64_t quantType)
 {
-    return quantType == 0 || quantType == GBSA_QUANT_TYPE_A4C4 || quantType == 5 || quantType == GBSA_QUANT_TYPE_INT8;
+    return quantType == 0 || quantType == GBSA_QUANT_TYPE_A4C4 || quantType == 5 ||
+           quantType == GBSA_QUANT_TYPE_MXFP8 || quantType == GBSA_QUANT_TYPE_INT8;
 }
 
 inline bool IsMxfp4UnionInputValid(const ScheduleInput& input)

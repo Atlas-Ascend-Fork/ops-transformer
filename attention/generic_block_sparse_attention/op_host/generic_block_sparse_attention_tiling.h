@@ -216,7 +216,6 @@ private:
         PAGED_KV_LAYOUT,
         PAGE_SIZE,
         HEAD_DIM,
-        BLOCK_X,
         BLOCK_Y,
         GROUP_SIZE,
         KV_CAPACITY,
@@ -235,8 +234,7 @@ private:
     uint32_t numHeads_ = 0;
     uint32_t kvHeads_ = 0;
     uint32_t embeddingSize_ = 0;
-    // Non-union: blockShapeX=1. Union (maskType=3): blockShapeX carries unionSize
-    // and currently only 8 is supported.
+    // Non-union: blockShapeX=1. Union (maskType=3): blockShapeX carries even unionSize in [2, 16].
     uint32_t blockShapeX_ = 1;
     uint32_t blockShapeY_ = 128;
     uint32_t blockSize_ = 128;

@@ -95,6 +95,24 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention(
         TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_FP16_Q64);
         TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_FP16_RESIDUAL);
         TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_FP16_RESIDUAL_Q64);
+        TILING_KEY_IS(GBSA_MXFP8_TND_TND_UNION_FP16);
+        TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_UNION_FP16);
+        TILING_KEY_IS(GBSA_MXFP8_TND_PA_BNBD_UNION_FP16);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_BNSD_UNION_FP16);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BBND_UNION_FP16);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_UNION_FP16);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_BSND_UNION_FP16);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_PA_BBND_UNION_FP16);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_PA_BNBD_UNION_FP16);
+        TILING_KEY_IS(GBSA_MXFP8_TND_TND_UNION_FP16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_UNION_FP16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_TND_PA_BNBD_UNION_FP16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_BNSD_UNION_FP16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BBND_UNION_FP16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_UNION_FP16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_BSND_UNION_FP16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_PA_BBND_UNION_FP16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_PA_BNBD_UNION_FP16_LSE);
         TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_FP16);
         TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_FP16_Q64);
         TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_FP16_RESIDUAL);
@@ -133,6 +151,24 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention(
         TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_BF16_Q64);
         TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_BF16_RESIDUAL);
         TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_BF16_RESIDUAL_Q64);
+        TILING_KEY_IS(GBSA_MXFP8_TND_TND_UNION_BF16);
+        TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_UNION_BF16);
+        TILING_KEY_IS(GBSA_MXFP8_TND_PA_BNBD_UNION_BF16);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_BNSD_UNION_BF16);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BBND_UNION_BF16);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_UNION_BF16);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_BSND_UNION_BF16);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_PA_BBND_UNION_BF16);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_PA_BNBD_UNION_BF16);
+        TILING_KEY_IS(GBSA_MXFP8_TND_TND_UNION_BF16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_UNION_BF16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_TND_PA_BNBD_UNION_BF16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_BNSD_UNION_BF16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BBND_UNION_BF16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BNSD_PA_BNBD_UNION_BF16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_BSND_UNION_BF16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_PA_BBND_UNION_BF16_LSE);
+        TILING_KEY_IS(GBSA_MXFP8_BSND_PA_BNBD_UNION_BF16_LSE);
         TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_BF16);
         TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_BF16_Q64);
         TILING_KEY_IS(GBSA_MXFP8_TND_PA_BBND_BF16_RESIDUAL);
@@ -1162,6 +1198,17 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention(
                              NpuArch::Epilogue::LseFormat::TN1>(
             query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
             sequsedKv, blockTable, attentionOut, softmaxLse, user, tiling);
+#elif GBSA_IS_MXFP8_UNION_KEY
+#if ((TILING_KEY_VAR / 10ULL) % 10ULL) == 1ULL
+        using MxUnionOutput = half;
+#else
+        using MxUnionOutput = bfloat16_t;
+#endif
+        constexpr bool mxUnionPaged = ((TILING_KEY_VAR / 1000000ULL) % 10ULL) == 1ULL;
+        GbsaInferInterfaceMxfp8Union<MxUnionOutput, mxUnionPaged>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
 #elif GBSA_MXFP8_LAYOUT_KEY == GBSA_MXFP8_SCALE_PIPELINE_FP16_SM1_LSE0
         GbsaInferInterfaceMxfp8Full<half>(query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths,
                                           cuSeqLengthsKv, sequsedQ, sequsedKv, blockTable, qDequantScale, kDequantScale,

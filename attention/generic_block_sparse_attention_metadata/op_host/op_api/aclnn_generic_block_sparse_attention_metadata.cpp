@@ -543,7 +543,6 @@ aclnnStatus CheckGbsaMetadataParams(const aclTensor* sparseBlockIdx, const aclTe
     const bool int8Layout = !isArch35 && quantType == GBSA_QUANT_TYPE_INT8;
     const bool a8c4 = isArch35 && quantType == GBSA_QUANT_TYPE_A8C4;
     const bool a4c4 = isArch35 && quantType == GBSA_QUANT_TYPE_A4C4;
-    const bool mx8Quant = isArch35 && quantType == GBSA_QUANT_TYPE_MXFP8;
     if (a8c4 && blockShapeY != GBSA_CURRENT_BLOCK_SHAPE_Y) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A8C4 requires blockShapeY=%lld, but got %lld.", GBSA_CURRENT_BLOCK_SHAPE_Y,
                 blockShapeY);
@@ -556,11 +555,6 @@ aclnnStatus CheckGbsaMetadataParams(const aclTensor* sparseBlockIdx, const aclTe
     if (a8c4 && !GbsaIsLayout(kvInputLayout, qInputLayout) && !GbsaIsLayout(kvInputLayout, "PA_BBND") &&
         !GbsaIsLayout(kvInputLayout, "PA_BNBD")) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A8C4 dense KV layout must match Q.");
-        return ACLNN_ERR_PARAM_INVALID;
-    }
-    if (maskType == GBSA_MASK_TYPE_UNION && mx8Quant) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "Union mode supports A2/A3 quantType=0/7 or A5 quantType=0/4/5, but got quantType=%lld.", quantType);
         return ACLNN_ERR_PARAM_INVALID;
     }
     // Match main-op gate: FP8 Union on PA skips actualKvLen clip, so Y must divide pageSize 128.

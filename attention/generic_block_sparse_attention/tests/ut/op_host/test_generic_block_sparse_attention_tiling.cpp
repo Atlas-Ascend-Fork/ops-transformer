@@ -2408,11 +2408,152 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_fp8_rejects_softmax_preci
 
 TEST_F(generic_block_sparse_attention_tiling_ut, union_mode_rejects_mxfp8)
 {
-    // Union mode only supports quantType=0, 4 or 5; MXFP8 (quantType=6) must fail.
+    // MXFP8 Union requires headDim=192/256; D128 must still fail.
     GenericBlockSparseAttentionCompileInfo compileInfo;
     gert::TilingContextPara ctx("GenericBlockSparseAttention", MakeUnionInputs(ge::DT_FLOAT8_E4M3FN, 128, 16, 128),
                                 MakeOutputs(ge::DT_FLOAT16, false, 128, 16),
                                 MakeAttrs(3, 6, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, kUnionBlockShape),
+                                &compileInfo, "Ascend950", 56, 262144);
+    ExecuteTestCase(ctx, ge::GRAPH_FAILED);
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, union_mxfp8_layout_dispatch)
+{
+    constexpr int64_t dim = 192;
+    constexpr int64_t heads = 4;
+    constexpr int64_t kvHeads = 1;
+    constexpr int64_t scalePairs = (dim + 63) / 64;
+    for (const std::string layout : {"TND", "BSND", "BNSD"}) {
+        for (auto outDtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+            for (const std::string& kvLayout : {layout, std::string("PA_BBND"), std::string("PA_BNBD")}) {
+                const bool paged = kvLayout != layout;
+                auto inputs = MakeUnionInputs(ge::DT_FLOAT8_E4M3FN, dim, heads, 128);
+                if (layout == "TND") {
+                    inputs[0] = MakeTensorDescription({kT, heads, dim}, ge::DT_FLOAT8_E4M3FN);
+                    inputs[7] = MakeTensorDescription({kT, heads, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+                } else if (layout == "BSND") {
+                    inputs[0] = MakeTensorDescription({kBatch, kS1, heads, dim}, ge::DT_FLOAT8_E4M3FN);
+                    inputs[1] = MakeTensorDescription({kBatch, kS2, kvHeads, dim}, ge::DT_FLOAT8_E4M3FN);
+                    inputs[7] = MakeTensorDescription({kBatch, kS1, heads, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+                } else {
+                    inputs[0] = MakeTensorDescription({kBatch, heads, kS1, dim}, ge::DT_FLOAT8_E4M3FN);
+                    inputs[1] = MakeTensorDescription({kBatch, kvHeads, kS2, dim}, ge::DT_FLOAT8_E4M3FN);
+                    inputs[7] = MakeTensorDescription({kBatch, heads, kS1, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+                }
+                if (kvLayout == "PA_BBND") {
+                    inputs[1] = MakeTensorDescription({kMaxBlocks, kBlockSize, kvHeads, dim}, ge::DT_FLOAT8_E4M3FN);
+                    inputs[8] =
+                        MakeTensorDescription({kMaxBlocks, kBlockSize, kvHeads, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+                    inputs[9] =
+                        MakeTensorDescription({kMaxBlocks, kBlockSize / 64, kvHeads, dim, 2}, ge::DT_FLOAT8_E8M0);
+                } else if (kvLayout == "PA_BNBD") {
+                    inputs[1] = MakeTensorDescription({kMaxBlocks, kvHeads, kBlockSize, dim}, ge::DT_FLOAT8_E4M3FN);
+                    inputs[8] =
+                        MakeTensorDescription({kMaxBlocks, kvHeads, kBlockSize, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+                    inputs[9] =
+                        MakeTensorDescription({kMaxBlocks, kvHeads, kBlockSize / 64, dim, 2}, ge::DT_FLOAT8_E8M0);
+                } else if (layout == "TND") {
+                    inputs[1] = MakeTensorDescription({kS2, kvHeads, dim}, ge::DT_FLOAT8_E4M3FN);
+                    inputs[8] = MakeTensorDescription({kS2, kvHeads, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+                    inputs[9] = MakeTensorDescription({kBatch, kvHeads, dim, 2}, ge::DT_FLOAT8_E8M0);
+                } else if (layout == "BSND") {
+                    inputs[8] = MakeTensorDescription({kBatch, kS2, kvHeads, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+                    inputs[9] = MakeTensorDescription({kBatch, kvHeads, dim, 2}, ge::DT_FLOAT8_E8M0);
+                } else {
+                    inputs[8] = MakeTensorDescription({kBatch, kvHeads, kS2, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+                    inputs[9] = MakeTensorDescription({kBatch, kvHeads, dim, 2}, ge::DT_FLOAT8_E8M0);
+                }
+                inputs[2] = inputs[1];
+                if (layout == "TND") {
+                    inputs[11] = MakeTensorDescription({kBatch + 1}, ge::DT_INT64);
+                    inputs[12] = kvLayout == "TND" ?
+                                     MakeTensorDescription({kBatch + 1}, ge::DT_INT64) :
+                                     gert::TilingContextPara::TensorDescription{{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+                    inputs[13] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+                    inputs[14] = paged ?
+                                     MakeTensorDescription({kBatch}, ge::DT_INT32) :
+                                     gert::TilingContextPara::TensorDescription{{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+                } else {
+                    inputs[11] = inputs[12] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+                    inputs[13] = inputs[14] = MakeTensorDescription({kBatch}, ge::DT_INT32);
+                }
+                inputs[15] = paged ? MakeTensorDescription({kBatch, kMaxBlocks}, ge::DT_INT32) :
+                                     gert::TilingContextPara::TensorDescription{{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+                const bool bnsd = layout == "BNSD";
+                const bool bsnd = layout == "BSND";
+                const uint64_t kvField = kvLayout == "PA_BNBD" ? 81000000ULL :
+                                         paged                 ? 71000000ULL :
+                                         bnsd                  ? 10000000ULL :
+                                         bsnd                  ? 20000000ULL :
+                                                                 30000000ULL;
+                const uint64_t dtypeField = outDtype == ge::DT_FLOAT16 ? 10ULL : 20ULL;
+                const uint64_t qField = bnsd ? 3ULL : bsnd ? 4ULL : 2ULL;
+                const uint64_t baseKey = 9250004000000000ULL + kvField + dtypeField + qField;
+                for (bool returnLse : {false, true}) {
+                    auto outputs = MakeOutputs(outDtype, returnLse, dim, heads);
+                    if (bnsd) {
+                        outputs[0] = MakeTensorDescription({kBatch, heads, kS1, dim}, outDtype);
+                    } else if (bsnd) {
+                        outputs[0] = MakeTensorDescription({kBatch, kS1, heads, dim}, outDtype);
+                    }
+                    if (returnLse) {
+                        outputs[1] = bnsd || bsnd ? MakeTensorDescription({kBatch, heads, kS1, 1}, ge::DT_FLOAT) :
+                                                    MakeTensorDescription({kT, heads, 1}, ge::DT_FLOAT);
+                    }
+                    GenericBlockSparseAttentionCompileInfo compileInfo;
+                    gert::TilingContextPara ctx(
+                        "GenericBlockSparseAttention", inputs, outputs,
+                        MakeAttrs(3, 6, 0, returnLse, 0.0f, -1, -1, 4, layout, kvLayout, 0, false, kUnionBlockShape),
+                        &compileInfo, "Ascend950", 56, 262144);
+                    ExecuteTestCase(ctx, ge::GRAPH_SUCCESS, baseKey + (returnLse ? kUnionLseKeyOffset : 0ULL));
+                }
+            }
+        }
+    }
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, union_mxfp8_block_shape_x)
+{
+    constexpr int64_t dim = 192;
+    constexpr int64_t heads = 8;
+    constexpr int64_t kvHeads = 1;
+    constexpr int64_t scalePairs = (dim + 63) / 64;
+    auto inputs = MakeUnionInputs(ge::DT_FLOAT8_E4M3FN, dim, heads, 128);
+    inputs[0] = MakeTensorDescription({kT, heads, dim}, ge::DT_FLOAT8_E4M3FN);
+    inputs[1] = MakeTensorDescription({kMaxBlocks, kBlockSize, kvHeads, dim}, ge::DT_FLOAT8_E4M3FN);
+    inputs[2] = inputs[1];
+    inputs[7] = MakeTensorDescription({kT, heads, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+    inputs[8] = MakeTensorDescription({kMaxBlocks, kBlockSize, kvHeads, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+    inputs[9] = MakeTensorDescription({kMaxBlocks, kBlockSize / 64, kvHeads, dim, 2}, ge::DT_FLOAT8_E8M0);
+    inputs[11] = MakeTensorDescription({kBatch + 1}, ge::DT_INT64);
+    inputs[12] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+    inputs[13] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+    inputs[14] = MakeTensorDescription({kBatch}, ge::DT_INT32);
+    inputs[15] = MakeTensorDescription({kBatch, kMaxBlocks}, ge::DT_INT32);
+    auto outputs = MakeOutputs(ge::DT_BF16, false, dim, heads);
+    for (int64_t blockX : {2, 4, 6, 8, 10, 12, 14, 16}) {
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", inputs, outputs,
+            MakeAttrs(3, 6, 0, false, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {blockX, 128}), &compileInfo,
+            "Ascend950", 56, 262144);
+        ExecuteTestCase(ctx, ge::GRAPH_SUCCESS, 9250004071000022ULL);
+    }
+    for (int64_t blockX : {1, 3, 15, 18}) {
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", inputs, outputs,
+            MakeAttrs(3, 6, 0, false, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {blockX, 128}), &compileInfo,
+            "Ascend950", 56, 262144);
+        ExecuteTestCase(ctx, ge::GRAPH_FAILED);
+    }
+    // Unified Union bound: groupSize * blockShapeX must stay <= 128 (16 * 10 = 160 fails).
+    inputs[0] = MakeTensorDescription({kT, 16, dim}, ge::DT_FLOAT8_E4M3FN);
+    inputs[7] = MakeTensorDescription({kT, 16, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+    auto outputs16 = MakeOutputs(ge::DT_BF16, false, dim, 16);
+    GenericBlockSparseAttentionCompileInfo compileInfo;
+    gert::TilingContextPara ctx("GenericBlockSparseAttention", inputs, outputs16,
+                                MakeAttrs(3, 6, 0, false, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {10, 128}),
                                 &compileInfo, "Ascend950", 56, 262144);
     ExecuteTestCase(ctx, ge::GRAPH_FAILED);
 }

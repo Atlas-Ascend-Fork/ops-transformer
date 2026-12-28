@@ -1041,6 +1041,22 @@ TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, UnionRuntimeBlockShapeX
         ScheduleResult rejected;
         EXPECT_EQ(BuildSchedule(input, rejected), BSAScheduleStatus::BSA_INVALID_PARAM);
     }
+
+    input.quantType = 6;
+    input.headDim = 192;
+    input.blockShapeY = 128;
+    for (int64_t blockShapeX : {2, 4, 6, 8, 10, 12, 14, 16}) {
+        input.blockShapeX = blockShapeX;
+        ScheduleResult mxfp8Union;
+        ASSERT_EQ(BuildSchedule(input, mxfp8Union), BSAScheduleStatus::BSA_SUCCESS) << "X=" << blockShapeX;
+        EXPECT_NE(mxfp8Union.configSignature, unionResult.configSignature);
+    }
+    for (int64_t blockShapeX : {1, 3, 15, 18}) {
+        input.blockShapeX = blockShapeX;
+        ScheduleResult mxfp8UnionRejected;
+        EXPECT_EQ(BuildSchedule(input, mxfp8UnionRejected), BSAScheduleStatus::BSA_INVALID_PARAM)
+            << "X=" << blockShapeX;
+    }
 }
 
 // Union sparse dim1 is capacity: qBlockStorageNum may exceed actual group count.
@@ -1084,7 +1100,19 @@ TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, UnionQuantTypeWhitelist
         ScheduleResult result;
         EXPECT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS) << "quantType=" << quantType;
     }
-    for (int64_t quantType : {-1, 6, 8, 9}) {
+    input.quantType = 6;
+    input.headDim = 192;
+    for (int64_t blockShapeX : {2, 4, 8, 16}) {
+        input.blockShapeX = blockShapeX;
+        ScheduleResult mxfp8Union;
+        EXPECT_EQ(BuildSchedule(input, mxfp8Union), BSAScheduleStatus::BSA_SUCCESS) << "quantType=6 X=" << blockShapeX;
+    }
+    input.blockShapeX = 3;
+    ScheduleResult mxfp8UnionX3;
+    EXPECT_EQ(BuildSchedule(input, mxfp8UnionX3), BSAScheduleStatus::BSA_INVALID_PARAM) << "quantType=6 X=3";
+    input.blockShapeX = kUnionSize;
+    input.headDim = 128;
+    for (int64_t quantType : {-1, 8, 9}) {
         input.quantType = quantType;
         ScheduleResult result;
         EXPECT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_INVALID_PARAM) << "quantType=" << quantType;

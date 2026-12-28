@@ -161,13 +161,13 @@ TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, dtype_sparse_block_idx_fp1
 
 TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, metadata_rejects_union_mxfp8)
 {
-    // Union (maskType=3) only supports quantType=0, 4 or 5; quantType=6 must fail here,
-    // not only later in the main operator tiling.
+    // MXFP8 Union requires headDim=192/256 and even blockShapeX in [2, 16].
     // Host-only UT cannot register AICPU (561103); keep reject-path only.
-    // Allowed (0/4/5) SUCCESS covered by scheduler tiling UT.
     constexpr int64_t kUnionX = 8;
     EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND950, 6, 0, kD, kBlockSize, 0, 3, kUnionX),
               ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND950, 6, 0, 192, kBlockSize, 0, 3, 3), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND950, 6, 0, 192, kBlockSize, 0, 3, 18), ACLNN_ERR_PARAM_INVALID);
 }
 
 TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, rejects_unsupported_quant_types_and_precision)

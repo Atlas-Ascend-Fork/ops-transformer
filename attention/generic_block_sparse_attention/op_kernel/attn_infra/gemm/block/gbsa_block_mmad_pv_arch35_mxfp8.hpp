@@ -35,9 +35,11 @@ struct PvMxfp8FullBuffers {
     uint32_t V_SLOTS;
     uint32_t V_SLOT_BYTES;
     uint32_t L0_B_EVENT_BASE;
+    uint32_t PV_A_SLOTS = 2U;
 };
 
-template <bool Paged, const PvMxfp8FullBuffers* BufferConfig = nullptr>
+template <bool Paged, const PvMxfp8FullBuffers* BufferConfig = nullptr, bool MergeRecords = false,
+          bool TransposeP = false>
 struct BlockPVMxfp8Full {
 public:
     struct DispatchPolicy {
@@ -50,7 +52,8 @@ public:
     using ElementB = fp8_e4m3fn_t;
     using ElementC = float;
     using ElementStorage = uint8_t;
-    using TileCopy = Tile::PackedTileCopyMxfp8Full<Paged, true>;
+    using TileCopy = std::conditional_t<MergeRecords, Tile::PackedTileCopyMxfp8Union<Paged, true, true>,
+                                        Tile::PackedTileCopyMxfp8Full<Paged, true>>;
     using TileMmad = Tile::TileMmadTla<ArchTag, ElementA, layout::zN>;
     using LayoutTagL1A = typename TileCopy::LayoutTagL1A;
     using LayoutTagL1B = typename TileCopy::LayoutTagL1B;
@@ -63,7 +66,7 @@ public:
     static constexpr uint32_t L0_STAGES = DispatchPolicy::L0_STAGES;
     using Buffers = PvMxfp8FullBuffers;
     template <const Buffers* Binding>
-    using WithBuffers = BlockPVMxfp8Full<Paged, Binding>;
+    using WithBuffers = BlockPVMxfp8Full<Paged, Binding, MergeRecords, TransposeP>;
     // The Kernel owns these constants; binding them in the type keeps
     // slot arithmetic and Cube tile loops constant after outlining.
     static constexpr Buffers layout = BufferConfig == nullptr ? Buffers{} : *BufferConfig;
@@ -93,9 +96,11 @@ public:
         for (uint32_t i = 0; i < layout.P_SLOTS; ++i) {
             l1PTensor[i] = resource.l1Buf.template GetBufferByByte<uint8_t>(layout.P_OFFSET + i * layout.P_SLOT_BYTES);
         }
-        for (uint32_t i = 0; i < L0_STAGES; ++i) {
+        for (uint32_t i = 0; i < layout.PV_A_SLOTS; ++i) {
             l0ATensor[i] =
                 resource.l0ABuf.template GetBufferByByte<ElementA>(layout.PV_A_OFFSET + i * layout.PV_A_SLOT_BYTES);
+        }
+        for (uint32_t i = 0; i < L0_STAGES; ++i) {
             l0BTensor[i] =
                 resource.l0BBuf.template GetBufferByByte<ElementB>(layout.PV_B_OFFSET + i * layout.PV_B_SLOT_BYTES);
             l0CTensor[i] =
@@ -174,8 +179,20 @@ private:
             const uint32_t chunk = FullTile ? layout.PV_REDUCTION : min(layout.PV_REDUCTION, reduction - kvBegin);
             const uint32_t aEvent = L0_A_EVENT + pL0BufId;
             AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(aEvent);
-            copyL1ToL0A(l0ATensor[pL0BufId], l1PTensor[pSlot], alignedRows, chunk, alignedRows, 0, layout.KV_ROWS,
-                        kvBegin);
+            if constexpr (TransposeP) {
+                AscendC::LoadData2DParamsV2 load;
+                load.mStartPosition = kvBegin / 16U;
+                load.kStartPosition = 0U;
+                load.mStep = chunk / 16U;
+                load.kStep = alignedRows / 32U;
+                load.srcStride = layout.KV_ROWS / 16U;
+                load.dstStride = alignedRows / 16U;
+                load.ifTranspose = true;
+                AscendC::LoadData(l0ATensor[pL0BufId], l1PTensor[pSlot].template ReinterpretCast<fp8_e4m3fn_t>(), load);
+            } else {
+                copyL1ToL0A(l0ATensor[pL0BufId], l1PTensor[pSlot], alignedRows, chunk, alignedRows, 0, layout.KV_ROWS,
+                            kvBegin);
+            }
             AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(aEvent);
             for (uint32_t n = 0; n < N_SLICES; ++n) {
                 const uint32_t channel = n * layout.PV_COLUMNS;
@@ -198,7 +215,9 @@ private:
                 vL0BufId ^= 1;
             }
             AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(aEvent);
-            pL0BufId ^= 1;
+            if constexpr (layout.PV_A_SLOTS == 2U) {
+                pL0BufId ^= 1;
+            }
         }
         AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(ValueEvent(vSlot));
         Arch::CubeWaitBoth<PIPE_FIX>(pvFlag);

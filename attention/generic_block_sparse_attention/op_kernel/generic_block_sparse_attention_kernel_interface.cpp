@@ -25,6 +25,15 @@
 #include "arch35/generic_block_sparse_attention_kernel_arch35_union.h"
 #if (!defined(ORIG_DTYPE_QUERY) || ORIG_DTYPE_QUERY == -1 || ORIG_DTYPE_QUERY == DT_FLOAT8_E4M3FN) && \
     (!defined(ORIG_DTYPE_KEY) || ORIG_DTYPE_KEY == -1 || ORIG_DTYPE_KEY == DT_FLOAT8_E4M3FN)
+#if !defined(TILING_KEY_VAR) || GBSA_IS_MXFP8_UNION_KEY
+#include "arch35/generic_block_sparse_attention_kernel_arch35_mxfp8_union.h"
+#include "attn_infra/epilogue/block/gbsa_block_epilogue_prepare_k_scale_arch35_mxfp8_union.hpp"
+#include "attn_infra/epilogue/block/gbsa_block_epilogue_rescale_o_arch35_mxfp8_union.hpp"
+#include "attn_infra/epilogue/block/gbsa_block_epilogue_online_softmax_arch35_mxfp8_union.hpp"
+#include "attn_infra/gemm/block/gbsa_block_mmad_pv_arch35_mxfp8.hpp"
+#include "attn_infra/gemm/block/gbsa_block_mmad_qk_arch35_mxfp8_union.hpp"
+#include "attn_infra/epilogue/block/gbsa_block_epilogue_prepare_kv_mxfp8_union_arch35.hpp"
+#endif // MXFP8 Union components
 #if !defined(TILING_KEY_VAR) || \
     (GBSA_MXFP8_LAYOUT_KEY >= 9250002900000020ULL && GBSA_MXFP8_LAYOUT_KEY <= 9250002900000021ULL) || \
     (GBSA_MXFP8_LAYOUT_KEY >= 9250002900000032ULL && GBSA_MXFP8_LAYOUT_KEY <= 9250002900000033ULL) || \
@@ -314,6 +323,28 @@ __aicore__ inline void GbsaInferInterfaceMxfp4(const Mxfp4::KernelParams& params
 
 #if (!defined(ORIG_DTYPE_QUERY) || ORIG_DTYPE_QUERY == -1 || ORIG_DTYPE_QUERY == DT_FLOAT8_E4M3FN) && \
     (!defined(ORIG_DTYPE_KEY) || ORIG_DTYPE_KEY == -1 || ORIG_DTYPE_KEY == DT_FLOAT8_E4M3FN)
+#if !defined(TILING_KEY_VAR) || GBSA_IS_MXFP8_UNION_KEY
+template <class Output, bool Paged>
+__aicore__ inline void GbsaInferInterfaceMxfp8Union(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR idx, GM_ADDR count,
+                                                    GM_ADDR metadata, GM_ADDR cuQ, GM_ADDR cuKv, GM_ADDR usedQ,
+                                                    GM_ADDR usedKv, GM_ADDR pages, GM_ADDR qScale, GM_ADDR kScale,
+                                                    GM_ADDR vScale, GM_ADDR pScale, GM_ADDR o, GM_ADDR lse,
+                                                    GM_ADDR workspace, GM_ADDR tiling, GM_ADDR exactMask)
+{
+    using Qk = Gemm::Block::BlockQKMxfp8Union<Paged, nullptr, true, true>;
+    using Pv = Gemm::Block::BlockPVMxfp8Full<Paged, nullptr, true, true>;
+    using Softmax = Epilogue::Block::SoftmaxMxfp8Union<64U, 256U, true, true>;
+    using Rescale = Epilogue::Block::RescaleOMxfp8Union<Output, 128U>;
+    // Keep K, V and KScale in the same column order as the Union exactMask.
+    constexpr bool preserveSparseOrder = true;
+    using Offsets = Epilogue::Block::PrepareMxfp8UnionOffsets<Paged, false, preserveSparseOrder>;
+    using Scale = Epilogue::Block::PrepareKScaleMxfp8Union<Paged, 256U>;
+    Mxfp8Full::KernelParams params{q,     k,      v,      idx,    count,  metadata, cuQ, cuKv,      usedQ, usedKv,
+                                   pages, qScale, kScale, vScale, pScale, o,        lse, workspace, tiling};
+    GbsaMxfp8UnionKernelArch35<Qk, Pv, Softmax, Rescale, Offsets, Scale> kernel;
+    kernel(params, exactMask);
+}
+#endif
 #if !defined(TILING_KEY_VAR) || \
     (GBSA_MXFP8_LAYOUT_KEY >= 9250002900000020ULL && GBSA_MXFP8_LAYOUT_KEY <= 9250002900000021ULL) || \
     (GBSA_MXFP8_LAYOUT_KEY >= 9250002900000032ULL && GBSA_MXFP8_LAYOUT_KEY <= 9250002900000033ULL) || \

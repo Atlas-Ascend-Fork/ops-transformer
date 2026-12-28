@@ -148,7 +148,7 @@ constexpr uint32_t GBSA_TILE_SIZE_512 = 512U;
 constexpr int64_t GBSA_QUANT_TYPE_NONE = 0;
 constexpr int64_t GBSA_QUANT_TYPE_FULL = 5;
 constexpr int64_t GBSA_MASK_TYPE_UNION = 3;
-// Union and MXFP8 share the 2e9 field but are mutually exclusive (maskType=3 vs quantType=6).
+// Regular Union and regular MXFP8 share the 2e9 field. MXFP8 Union uses the dedicated 9250004 range.
 constexpr uint64_t GBSA_UNION_MODE_TILING_OFFSET = 2000000000ULL;
 constexpr int64_t GBSA_QUANT_TYPE_MXFP8 = 6;
 constexpr uint64_t GBSA_MXFP8_TILING_OFFSET = 2000000000ULL;
@@ -1037,11 +1037,9 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
         // MXFP8 uses descriptor rings instead of an identity index array.
         pipelineWorkspaceSize =
             quantType_ == GBSA_QUANT_TYPE_MXFP8 ? 32U : static_cast<uint64_t>(topK_) * sizeof(int32_t);
-        if (IsMxfp8FullTilePath()) {
-            const uint32_t rows =
-                Mxfp8Tiling::DescriptorRows(embeddingSize_, isPaged_, Mxfp8Tiling::KvTile(groupSize_));
-            const uint64_t words =
-                Mxfp8Tiling::DescriptorTileWords(rows, blockShapeY_, isPaged_, Mxfp8Tiling::KvTile(groupSize_));
+        if (quantType_ == GBSA_QUANT_TYPE_MXFP8) {
+            const uint32_t rows = Mxfp8Tiling::DescriptorRows(embeddingSize_, isPaged_, kvBaseTile_);
+            const uint64_t words = Mxfp8Tiling::DescriptorTileWords(rows, blockShapeY_, isPaged_, kvBaseTile_);
             // Match the source workspace alignment. The 64-byte descriptor
             // header is independent of the 512-byte workspace base alignment.
             const uint64_t offset = AlignUp(pipelineWorkspaceSize, GSA_FD_WORKSPACE_ALIGNMENT);
@@ -1088,7 +1086,9 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
     // Union packed O/LSE when a task's GQA rows are non-contiguous in GM
     // (kvHeads>1 with UNION_SIZE>1). Always reserved so the device path can
     // choose contiguous vs gather/scatter without a second tiling signature.
-    if (!IsMxfp4() && socVer_ == SOC_VER_950_CODE && maskType_ == GBSA_MASK_TYPE_UNION) {
+    // MXFP4/MXFP8 Union write O/LSE directly without this pack buffer.
+    if (!IsMxfp4() && quantType_ != GBSA_QUANT_TYPE_MXFP8 && socVer_ == SOC_VER_950_CODE &&
+        maskType_ == GBSA_MASK_TYPE_UNION) {
         unionIoPackORowStride_ = AlignUp(embeddingSize_, 16U);
         const uint64_t oBytes = static_cast<uint64_t>(qBaseTile_) * unionIoPackORowStride_ * sizeof(uint16_t);
         const uint64_t lseBytes = static_cast<uint64_t>(AlignUp(qBaseTile_, 8U)) * sizeof(float);
@@ -2058,10 +2058,10 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
                     "Union FP8 paged KV requires blockShapeY to divide the PA page size 128");
                 return ge::GRAPH_FAILED;
             }
-        } else {
+        } else if (quantType_ != GBSA_QUANT_TYPE_MXFP8) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "quantType",
                                                   std::to_string(quantType_).c_str(),
-                                                  "Union mode only supports quantType=0, 4 or 5");
+                                                  "Union mode only supports quantType=0, 4, 5 or 6");
             return ge::GRAPH_FAILED;
         }
     }
@@ -2163,9 +2163,6 @@ GBSATiling::Mxfp8ConfigError GBSATiling::GetMxfp8ConfigError() const
     if (embeddingSize_ != 192U && embeddingSize_ != GBSA_TILE_SIZE_256) {
         return Mxfp8ConfigError::HEAD_DIM;
     }
-    if (blockShapeX_ != 1U) {
-        return Mxfp8ConfigError::BLOCK_X;
-    }
     if (blockShapeY_ != 4U && blockShapeY_ != 8U && blockShapeY_ != 16U && blockShapeY_ != 32U && blockShapeY_ != 64U &&
         blockShapeY_ != 128U) {
         return Mxfp8ConfigError::BLOCK_Y;
@@ -2206,7 +2203,7 @@ GBSATiling::Mxfp8ConfigError GBSATiling::GetMxfp8ConfigError() const
 
 bool GBSATiling::IsMxfp8FullTilePath() const
 {
-    return GetMxfp8ConfigError() == Mxfp8ConfigError::NONE;
+    return quantType_ == GBSA_QUANT_TYPE_MXFP8 && maskType_ != GBSA_MASK_TYPE_UNION;
 }
 
 void GBSATiling::LogMxfp8ConfigError(gert::TilingContext* context, Mxfp8ConfigError error) const
@@ -2242,9 +2239,6 @@ void GBSATiling::LogMxfp8ConfigError(gert::TilingContext* context, Mxfp8ConfigEr
             break;
         case Mxfp8ConfigError::HEAD_DIM:
             logValue("headDim", embeddingSize_, "A8C8 supports headDim=192 or 256");
-            break;
-        case Mxfp8ConfigError::BLOCK_X:
-            logValue("blockShapeX", blockShapeX_, "A8C8 requires blockShapeX=1");
             break;
         case Mxfp8ConfigError::BLOCK_Y:
             logValue("blockShapeY", blockShapeY_, "A8C8 supports blockShapeY=4, 8, 16, 32, 64 or 128");
@@ -2709,8 +2703,9 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
             kvBaseTile_ = smallM && embeddingSize_ <= GBSA_TILE_SIZE_256 ? GBSA_TILE_SIZE_512 : GBSA_TILE_SIZE_256;
         }
     } else if (quantType_ == GBSA_QUANT_TYPE_MXFP8) {
-        qBaseTile_ = Mxfp8Tiling::QueryTile(groupSize_);
-        kvBaseTile_ = Mxfp8Tiling::KvTile(groupSize_);
+        const bool unionMode = maskType_ == GBSA_MASK_TYPE_UNION;
+        qBaseTile_ = unionMode ? GBSA_TILE_SIZE_128 : Mxfp8Tiling::QueryTile(groupSize_);
+        kvBaseTile_ = unionMode ? GBSA_TILE_SIZE_256 : Mxfp8Tiling::KvTile(groupSize_);
         mm1L1TileM_ = qBaseTile_;
         mm1L1TileN_ = kvBaseTile_;
         mm1L1TileKLeft_ = mm1L1TileKRight_ = Mxfp8Tiling::CAPACITY_DIM;
@@ -2718,8 +2713,8 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
         mm2L1TileN_ = Mxfp8Tiling::CAPACITY_DIM;
         mm2L1TileKLeft_ = mm2L1TileKRight_ = kvBaseTile_;
         qL1BufNum_ = kL1BufNum_ = 1U;
-        pL1BufNum_ = Mxfp8Tiling::P_STAGES;
-        vL1BufNum_ = 2U;
+        pL1BufNum_ = unionMode ? 1U : Mxfp8Tiling::P_STAGES;
+        vL1BufNum_ = unionMode ? 1U : 2U;
     }
     // SoftmaxUnion adds exact-mask UB cost beyond regular 950 packing. Keep the
     // shared 950 tile table, then dynamically shrink kvBaseTile when D is wide

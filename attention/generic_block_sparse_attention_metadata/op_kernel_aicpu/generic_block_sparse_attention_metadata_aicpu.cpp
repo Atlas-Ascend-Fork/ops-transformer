@@ -134,7 +134,7 @@ bool GenericBlockSparseAttentionMetadataAicpu::CheckInputs()
         return false;
     }
     if (maskType_ == 3 && !generic_block_sparse_attention_metadata::IsUnionQuantTypeSupported(quantType_)) {
-        KERNEL_LOG_ERROR("Union mode only supports quantType=0, 4, 5 or 7 (platform restrictions apply), got %lld.",
+        KERNEL_LOG_ERROR("Union mode only supports quantType=0, 4, 5, 6 or 7 (platform restrictions apply), got %lld.",
                          quantType_);
         return false;
     }

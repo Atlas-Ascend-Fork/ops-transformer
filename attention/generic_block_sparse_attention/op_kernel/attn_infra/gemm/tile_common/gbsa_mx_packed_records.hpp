@@ -239,5 +239,137 @@ private:
     }
 };
 
+template <bool Paged, bool MergeRecords = true>
+struct CopySparsePackedGmToL1Mxfp8Union {
+    uint32_t D, KV_ROWS, GroupRows;
+    __aicore__ CopySparsePackedGmToL1Mxfp8Union(uint32_t dim, uint32_t kvRows, uint32_t groupRows)
+        : D(dim),
+          KV_ROWS(kvRows),
+          GroupRows(groupRows)
+    {}
+
+    template <bool Value>
+    __aicore__ inline void operator()(const AscendC::LocalTensor<uint8_t>& dst,
+                                      const AscendC::GlobalTensor<uint8_t>& src,
+                                      const AscendC::GlobalTensor<uint64_t>& descriptors, uint32_t groupWords,
+                                      uint32_t validTokens, uint64_t sourceTokenStrideBytes,
+                                      uint32_t firstToken = 0U) const
+    {
+        Copy<Value, false>(dst, src, descriptors, groupWords, validTokens, sourceTokenStrideBytes, dst, src,
+                           firstToken);
+    }
+
+    template <bool HeaderReady = false>
+    __aicore__ inline void CopyKeyAndScale(const AscendC::LocalTensor<uint8_t>& dst,
+                                           const AscendC::GlobalTensor<uint8_t>& src,
+                                           const AscendC::LocalTensor<uint8_t>& dstScale,
+                                           const AscendC::GlobalTensor<uint8_t>& srcScale,
+                                           const AscendC::GlobalTensor<uint64_t>& descriptors, uint32_t groupWords,
+                                           uint32_t validTokens, uint64_t sourceTokenStrideBytes,
+                                           uint32_t firstToken = 0U) const
+    {
+        Copy<false, true, HeaderReady>(dst, src, descriptors, groupWords, validTokens, sourceTokenStrideBytes, dstScale,
+                                       srcScale, firstToken);
+    }
+
+private:
+    template <bool Value, bool WithScale, bool HeaderReady = false>
+    __aicore__ inline void Copy(const AscendC::LocalTensor<uint8_t>& dst, const AscendC::GlobalTensor<uint8_t>& src,
+                                const AscendC::GlobalTensor<uint64_t>& descriptors, uint32_t groupWords,
+                                uint32_t validTokens, uint64_t sourceTokenStrideBytes,
+                                const AscendC::LocalTensor<uint8_t>& dstScale,
+                                const AscendC::GlobalTensor<uint8_t>& srcScale, uint32_t firstToken = 0U) const
+    {
+        // Fix the logical position before the descriptor loop, as in the
+        // non-quantized Block. DataCopy can then select L1 at compile time.
+        const AscendC::LocalTensor<uint8_t> l1Base(AscendC::TPosition::A1, 0, Arch::AtlasA5::L1_SIZE);
+        const uint32_t dstAddress = static_cast<uint32_t>((uint64_t)dst.GetPhyAddr() - (uint64_t)l1Base.GetPhyAddr());
+        const AscendC::LocalTensor<uint8_t> dstData(AscendC::TPosition::A1, dstAddress, dst.GetSize());
+        auto l1Layout = tla::MakeLayout<uint8_t, layout::zN>(KV_ROWS, D);
+        auto l1Tensor = tla::MakeTensor(dstData, l1Layout, Arch::PositionL1{});
+        AscendC::Nd2NzParams copyParams;
+        copyParams.dValue = D;
+        copyParams.srcDValue = sourceTokenStrideBytes;
+        copyParams.dstNzC0Stride = tla::get<1, 1>(l1Tensor.stride()) / BYTE_PER_C0;
+        copyParams.dstNzNStride = tla::get<0, 0>(l1Tensor.stride()) / BYTE_PER_C0;
+        for (uint32_t group = 0; group * GroupRows < validTokens; ++group) {
+            auto descriptor = descriptors[group * groupWords];
+            if constexpr (!Value) {
+                // Start this group's DMA before refreshing the next group.
+                // PV reuses the immutable descriptor until it releases the slot.
+                RefreshMxfp8FullDescriptor<Paged, HeaderReady>(descriptor, groupWords);
+            }
+            const __gm__ uint64_t* records = descriptor.GetPhyAddr();
+            const uint32_t count = records[0];
+            uint32_t dstRow = firstToken + group * GroupRows;
+            if constexpr (WithScale && !Paged) {
+                if (CanCopyKScaleDirectMxfp8Full(srcScale, records, sourceTokenStrideBytes, D, GroupRows)) {
+                    CopyQueryScaleGmToL1Mxfp8Full copyScale;
+                    copyScale(dstScale, srcScale[records[GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS] / 32], 0,
+                              dstRow, GroupRows, D);
+                }
+            }
+            if constexpr (Paged && MergeRecords) {
+                // Uniform independent K/V records carry the common height
+                // in the high word of the header. The low word is the pitch.
+                const uint32_t height = static_cast<uint32_t>(records[1] >> 32U);
+                if (height != 0U) {
+                    const auto pairs = records + GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS + (Value ? 1U : 0U);
+                    copyParams.nValue = height;
+                    copyParams.dstNzMatrixStride = height * BYTE_PER_C0;
+                    for (uint32_t j = 0; j < count;) {
+                        const uint64_t offset = pairs[2U * j];
+                        const uint64_t step = j + 1U < count ? pairs[2U * j + 2U] - offset : 0U;
+                        const bool pair =
+                            step >= height * sourceTokenStrideBytes && step <= 0xFFFFFFFFULL && step % 16U == 0U;
+                        copyParams.ndNum = pair ? 2U : 1U;
+                        copyParams.srcNdMatrixStride = pair ? static_cast<uint32_t>(step) : 0U;
+                        AscendC::DataCopy(dstData[l1Layout(tla::MakeCoord(dstRow + j * height, 0))], src[offset],
+                                          copyParams);
+                        j += pair ? 2U : 1U;
+                    }
+                    continue;
+                }
+            }
+            const uint32_t recordWords =
+                Paged ? static_cast<uint32_t>(records[1]) : GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS;
+            // A shared record is [offset, meta]. Independent pitches use [kOffset, vOffset, kMeta, vMeta].
+            const uint32_t metaWord = recordWords / 2U;
+            const uint32_t operand = Value ? metaWord - 1U : 0U;
+            const __gm__ uint64_t* record = records + GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS + operand;
+            for (uint32_t index = 0; index < count; ++index, record += recordWords) {
+                const uint64_t offset = record[0];
+                const uint64_t meta = record[metaWord];
+                const uint32_t rows = static_cast<uint32_t>(meta) >> 1;
+                uint32_t matrices = 1 + static_cast<uint32_t>(meta & 1);
+                uint32_t stride = static_cast<uint32_t>(meta >> 32);
+                if constexpr (Paged && MergeRecords) {
+                    if (matrices == 1U && index + 1U < count) {
+                        const auto next = record + recordWords;
+                        const uint64_t nextMeta = next[metaWord];
+                        const uint64_t distance = next[0] - offset;
+                        if (meta == nextMeta && distance >= rows * sourceTokenStrideBytes &&
+                            distance <= 0xFFFFFFFFULL && distance % 16U == 0U) {
+                            stride = static_cast<uint32_t>(distance);
+                            matrices = 2U;
+                            ++index;
+                            record = next;
+                        }
+                    }
+                }
+                // Paired records use one ND2NZ, preserving compact destination order.
+                copyParams.ndNum = matrices;
+                copyParams.nValue = rows;
+                copyParams.srcNdMatrixStride = stride;
+                copyParams.dstNzMatrixStride = rows * BYTE_PER_C0;
+                // The producer emits only positive-length records; an empty
+                // group has count == 0 and never enters this loop.
+                AscendC::DataCopy(dstData[l1Layout(tla::MakeCoord(dstRow, 0))], src[offset], copyParams);
+                dstRow += rows * matrices;
+            }
+        }
+    }
+};
+
 } // namespace NpuArch::Gemm::Tile
 #endif // GBSA_MX_PACKED_RECORDS_HPP

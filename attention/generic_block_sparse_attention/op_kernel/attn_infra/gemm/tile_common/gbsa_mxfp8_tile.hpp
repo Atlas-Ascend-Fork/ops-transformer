@@ -128,5 +128,18 @@ struct PackedTileCopyMxfp8Full {
     using CopyL1ToL0B = std::conditional_t<IsPV, CopyL1ToL0Mxfp8FullV, CopyL1ToL0Mxfp8FullQK>;
     using CopyL0CToUB = CopyL0CToUbMxfp8Full<IsPV>;
 };
+
+template <bool Paged, bool IsPV, bool MergeRecords = true>
+struct PackedTileCopyMxfp8Union {
+    using LayoutTagL1A = layout::zN;
+    using LayoutTagL1B = layout::zN;
+    using LayoutTagL0A = layout::zZ;
+    using LayoutTagL0B = layout::nZ;
+    using CopyGmToL1B = CopySparsePackedGmToL1Mxfp8Union<Paged, MergeRecords>;
+    using CopyGmToL1Scale = CopyQueryScaleGmToL1Mxfp8Full;
+    using CopyL1ToL0A = std::conditional_t<IsPV, CopyL1ToL0Mxfp8FullP, CopyL1ToL0Mxfp8FullQK>;
+    using CopyL1ToL0B = std::conditional_t<IsPV, CopyL1ToL0Mxfp8FullV, CopyL1ToL0Mxfp8FullQK>;
+    using CopyL0CToUB = CopyL0CToUbMxfp8Full<IsPV>;
+};
 } // namespace NpuArch::Gemm::Tile
 #endif
