@@ -1007,7 +1007,7 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
         optiling::quant_flash_attn::qfa_tiling_util::AdjustSinnerAndSouter(
             static_cast<uint32_t>(headDimV_), static_cast<int64_t>(maxSeqlenQ_), static_cast<int64_t>(maxSeqlenKv_),
             static_cast<int64_t>(winLeft_), static_cast<int64_t>(winRight_), static_cast<uint32_t>(quantMode_),
-            sOuterFactor, sInnerFactor);
+            sOuterFactor, sInnerFactor, isDecode);
     }
     mBaseSize_ = sOuterFactor;
     s2BaseSize_ = sInnerFactor;

@@ -34,6 +34,8 @@ ASCENDC_TPL_ARGS_DECL(QuantFlashAttn,
                       //    3: Config_S1Aligned128_S2Aligned256_DAligned256_DVAligned256
                       //    4: Config_S1Aligned128_S2Aligned512_DAligned72_DVAligned72
                       //    5: Config_S1Aligned128_S2Aligned512_DAligned192_DVAligned128（D/Dv 非对称）
+                      //    6: Config_S1Aligned128_S2Aligned512_DAligned512_DVAligned512
+                      //    7: Config_S1Aligned64_S2Aligned512_DAligned512_DVAligned512
                       ASCENDC_TPL_UINT_DECL(Config, ASCENDC_TPL_10_BW, ASCENDC_TPL_UI_RANGE, 1, 0, 1023),
                       //    QuantMode (5-bit)
                       //    0: QFA_HIF8_FP32
@@ -80,6 +82,50 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA,
                                               KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
                          ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
+                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0),
+                         ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
+    // MXFP8 D=512 PREFILL (DN)：Q 和输出仅支持 TND 布局。
+    ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_TND_TND),
+                         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
+                                              Config_S1Aligned128_S2Aligned512_DAligned512_DVAligned512),
+                         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_PREFILL),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
+                         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA,
+                                              KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
+                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0),
+                         ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
+    // MXFP8 D=512 PREFILL (DN)：BF16 V 尾块仅支持 PA 模式。
+    ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_TND_TND),
+                         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
+                                              Config_S1Aligned128_S2Aligned512_DAligned512_DVAligned512),
+                         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_PREFILL),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
+                         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND,
+                                              KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1),
+                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0),
+                         ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
+    // MXFP8 D=512 DECODE (ND)：Q 和输出仅支持 TND 布局。
+    ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_TND_TND),
+                         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
+                                              Config_S1Aligned64_S2Aligned512_DAligned512_DVAligned512),
+                         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_DECODE),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
+                         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA,
+                                              KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
+                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0),
+                         ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
+    // MXFP8 D=512 DECODE (ND)：BF16 V 尾块仅支持 PA 模式。
+    ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_TND_TND),
+                         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
+                                              Config_S1Aligned64_S2Aligned512_DAligned512_DVAligned512),
+                         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_DECODE),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
+                         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND,
+                                              KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1),
                          ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // MXFP8 DECODE(ND): 仅 TND/BSND(BNSD 不支持 decode)

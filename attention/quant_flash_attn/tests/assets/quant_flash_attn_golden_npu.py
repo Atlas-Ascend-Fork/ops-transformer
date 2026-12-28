@@ -49,6 +49,18 @@ except ImportError as e:
 E8M0_MIN_POSITIVE = 2 ** (-127)
 FP8_DTYPE = torch.float8_e4m3fn
 QUANT_GROUP_SIZE = 32
+SINKS = None
+WIN_LEFT = -1
+WIN_RIGHT = -1
+
+
+def _sink_values_for(head_idx):
+    """按 query head 索引取 sink 值; head_idx 可为 tensor (每行一个 query head)。"""
+    sink_t = (
+        SINKS if torch.is_tensor(SINKS) else torch.tensor(SINKS, dtype=torch.float32)
+    )
+    return sink_t.to(torch.float32)[head_idx].to(torch.float32)
+
 
 # ==============================================================================
 # 量化 scale 计算
@@ -728,6 +740,7 @@ def pa_to_bnsd_data(pa_tensor, seq_lens, block_size, block_table, kv_layout="BnN
 def _build_attention_mask(b, Sq, Skv, actual_seq_q, actual_seq_kv, sparse_mode):
     """构建全局 attention mask
     sparse_mode=3: causal + padding mask (左下三角 + 右上 padding)
+    sparse_mode=4: band/window + padding mask (右对齐对角线为中心, 左右各 WIN_LEFT/WIN_RIGHT)
     其他: 仅 padding mask
     """
     q_lens_t = torch.tensor(actual_seq_q, dtype=torch.int32)
@@ -746,8 +759,15 @@ def _build_attention_mask(b, Sq, Skv, actual_seq_q, actual_seq_kv, sparse_mode):
         delta = k_lens_acl - q_lens_acl
         causal_mask = (k_range > (q_range + delta)) & (k_range < k_lens_acl)
         return causal_mask | q_padding_mask
-    else:
-        return q_padding_mask | k_padding_mask
+    if sparse_mode == 4:
+        # 右对齐对角线 k = q + delta; band 有效域 [q+delta-win_left, q+delta+win_right]
+        delta = k_lens_acl - q_lens_acl
+        win_left = WIN_LEFT if WIN_LEFT >= 0 else Skv  # -1 视为无界(左窗无限大)
+        win_right = WIN_RIGHT if WIN_RIGHT >= 0 else Sq  # -1 视为无界(右窗无限大)
+        next_mask = k_range > (q_range + delta + win_right)
+        pre_mask = k_range < (q_range + delta - win_left)
+        return next_mask | pre_mask | q_padding_mask | k_padding_mask
+    return q_padding_mask | k_padding_mask
 
 
 def _compute_c1_npu(
@@ -883,15 +903,23 @@ def _qfa_calc_s2_block_range(mi, m_base, s2_base, q_len, kv_len, sched_group):
 
     m 轴为 S1G 合轴行 (row = s1 * sched_group + g; sched_group=1 时即 s1)。
     支持 mask_mode=3 RIGHT_DOWN_CAUSAL (preToken=querySeq, nextToken=kvS-qS,
-    见 base_info.h GetPreTokenLeftUp/GetNextTokenLeftUp) 与 mask_mode=5 BUTT
-    (无 mask 全范围); 其它模式不支持, 由调用方回退全局语义。
+    见 base_info.h GetPreTokenLeftUp/GetNextTokenLeftUp)、mask_mode=4 band(左右窗
+    WIN_LEFT/WIN_RIGHT) 与 mask_mode=0/5 (无 mask 全范围); 其它模式不支持,
+    由调用方回退全局语义。
     返回 m-block mi 的 (s2Start块, s2End块), s2End 为开区间; 无有效范围返回 (0, 0)。
     """
     if q_len == 0 or kv_len == 0:
         return 0, 0
     if SPARSE_MODE in (0, 5):
         return 0, (kv_len + s2_base - 1) // s2_base
-    if SPARSE_MODE != 3:
+    # band/window: 有效 s2 范围由左右窗口约束, 与 causal 同构, 仅 pre/next token 不同
+    if SPARSE_MODE == 4:
+        pre_token = (WIN_LEFT if WIN_LEFT >= 0 else kv_len) + q_len - kv_len
+        next_token = (WIN_RIGHT if WIN_RIGHT >= 0 else q_len) + kv_len - q_len
+    elif SPARSE_MODE == 3:
+        pre_token = q_len
+        next_token = kv_len - q_len
+    else:
         raise ValueError(f"golden 分段解码不支持 mask_mode={SPARSE_MODE}")
     m_size = q_len * sched_group
     m_first = mi * m_base
@@ -900,8 +928,8 @@ def _qfa_calc_s2_block_range(mi, m_base, s2_base, q_len, kv_len, sched_group):
     m_last = min(m_first + m_base, m_size) - 1  # NumToIndex
     s1_first = m_first // sched_group  # GetIsS1G (TND/BSH/BSND) 合轴映射
     s1_last = m_last // sched_group  # closed
-    s2_first_tok = s1_first - q_len  # preTokenLeftUp = querySeq, 恒 <= 0
-    s2_last_tok = s1_last + kv_len - q_len  # nextTokenLeftUp = kvS - qS
+    s2_first_tok = s1_first - pre_token  # preTokenLeftUp
+    s2_last_tok = s1_last + next_token  # nextTokenLeftUp
     if s2_first_tok >= kv_len or s2_last_tok < 0 or s2_last_tok < s2_first_tok:
         return 0, 0
     s2_first_tok = max(0, min(s2_first_tok, kv_len - 1))  # Clip(0, NumToIndex(s2Size))
@@ -926,6 +954,8 @@ def get_qfa_section_info(actual_seq_q, actual_seq_kv):
         N_kv,
         D,
         SPARSE_MODE,
+        WIN_LEFT,
+        WIN_RIGHT,
         globals().get("INPUT_LAYOUT"),
         globals().get("KV_CACHE_LAYOUT"),
         globals().get("ENABLE_PA"),
@@ -1018,6 +1048,8 @@ def _build_qfa_section_info(actual_seq_q, actual_seq_kv):
         seqused_q=seqused_q_t,
         seqused_kv=seqused_kv_t,
         mask_mode=SPARSE_MODE,
+        win_left=WIN_LEFT,
+        win_right=WIN_RIGHT,
         layout_q=layout_q,
         layout_q_descale=q_runtime_layout,
         layout_kv=layout_kv,
@@ -1252,6 +1284,11 @@ def _cpu_mxfp8_golden_sectioned(
 
     out = torch.zeros([b, n, s, dv], dtype=torch.float32)
     lse = torch.full([b, n, s, 1], float("inf"), dtype=torch.float32)
+    if SINKS is not None:
+        # 未被任何分段覆盖的行(kv 长度为 0 / 调度跳过)与 kernel 的 LSE 初值一致:
+        # 开 sink 时预置 sink[head], 不随基本块是否被跳过而变化。
+        sink_all = _sink_values_for(torch.arange(n)).to(torch.float32)
+        lse = sink_all.view(1, n, 1, 1).expand_as(lse).clone()
 
     for bi in range(b):
         q_len = int(actual_seq_q[bi])
@@ -1281,9 +1318,17 @@ def _cpu_mxfp8_golden_sectioned(
                 dq_sel = deq_q_flat[bi, head_idx, s1_idx, :]  # (R,Dg) e8m0 字节
                 q_sel_4d = q_sel.unsqueeze(0).unsqueeze(0)
                 dq_sel_npu = dq_sel.unsqueeze(0).unsqueeze(0).npu().contiguous()
-                causal_bound = None
+                next_bound = None
+                pre_bound = None
+                delta = kv_len - q_len
                 if SPARSE_MODE == 3:
-                    causal_bound = (s1_idx + (kv_len - q_len)).long()[:, None]
+                    next_bound = (s1_idx + delta).long()[:, None]
+                elif SPARSE_MODE == 4:
+                    # band: 右边界 k <= q+delta+win_right, 左边界 k >= q+delta-win_left
+                    if WIN_RIGHT >= 0:
+                        next_bound = (s1_idx + delta + WIN_RIGHT).long()[:, None]
+                    if WIN_LEFT >= 0:
+                        pre_bound = (s1_idx + delta - WIN_LEFT).long()[:, None]
 
                 o_g = torch.zeros((r1 - r0, dv), dtype=torch.float32)
                 s_g = torch.zeros((r1 - r0, 1), dtype=torch.float32)
@@ -1293,11 +1338,24 @@ def _cpu_mxfp8_golden_sectioned(
                 m_valid_g = torch.full((r1 - r0,), float("-inf"), dtype=torch.float32)
 
                 diag_segments = []
-                for blk_a, blk_b in segs:
+                for seg_idx, (blk_a, blk_b) in enumerate(segs):
                     # 每个分段独立 online softmax (对应 kernel 的一个 core chunk)
                     o = torch.zeros_like(o_g)
                     st = torch.zeros_like(s_g)
                     mx = torch.full_like(m_g, minValue)
+                    if SINKS is not None:
+                        # 所有 S2 分段共享 sink 网格 max m0(与 kernel 一致: 各分段状态/P
+                        # 量化域相同); sink 的分母项 exp(sink-m0) 仅由 owner 分段(全局
+                        # 首个)计入, FD 合并不会重复累加。
+                        sink_rows = _sink_values_for(head_idx)
+                        ln_ps = math.log(p_scale)
+                        # sink 不限制取值范围; |s| 大到网格乘法溢出时退化为 m0 = s - ln_ps
+                        sink_c = sink_rows
+                        m0 = torch.ceil(sink_c * INV_LN2) * LN2 - ln_ps
+                        m0 = torch.where(sink_c.abs() > 2.0e38, sink_c - ln_ps, m0)
+                        mx = m0.reshape(-1, 1).to(torch.float32)
+                        if seg_idx == 0:
+                            st = torch.exp(sink_c - m0).reshape(-1, 1).to(torch.float32)
                     for j in range(blk_a * chunks_per_s2, blk_b * chunks_per_s2):
                         lo = j * K_BLOCK_SIZE
                         hi = min(
@@ -1327,24 +1385,14 @@ def _cpu_mxfp8_golden_sectioned(
                                 sij = F.pad(sij, (0, tile_hi - hi), value=mask_fill)
                                 hi = tile_hi
                         cols = torch.arange(lo, hi)
-                        mask_kv = (cols >= kv_len)[None, :].expand(r1 - r0, hi - lo)
-                        mask_causal = None
-                        if causal_bound is not None:
-                            mask_causal = (
-                                (cols[None, :] > causal_bound)
-                                & (cols[None, :] < kv_len)
-                            ).expand(r1 - r0, hi - lo)
-                        # 本块 own 网格: m 对齐到 ln2 整数倍 (ceil), 模拟 NPU 量化
-                        # kv_len 以外列 -inf (P=0, 不产生 C2 贡献);
-                        # causal 掩码列填 kernel vreg_min 语义 (P 非零, 乘真实 V)
-                        sij_masked = sij.masked_fill(mask_kv, mask_fill)
-                        if mask_causal is not None:
-                            sij_masked = sij_masked.masked_fill(mask_causal, mask_fill)
-                            s_valid = sij_masked.masked_fill(mask_causal, float("-inf"))
-                        else:
-                            s_valid = sij_masked
-                        m_valid_blk, _ = torch.max(s_valid, dim=-1)
-                        m_valid_g = torch.maximum(m_valid_g, m_valid_blk)
+                        mask_j = (cols >= kv_len)[None, :].expand(r1 - r0, hi - lo)
+                        if next_bound is not None:
+                            mask_j = mask_j | (cols[None, :] > next_bound)
+                        if pre_bound is not None:
+                            mask_j = mask_j | (cols[None, :] < pre_bound)
+                        sij_masked = sij.masked_fill(mask_j, mask_fill)
+                        valid_scores = sij.masked_fill(mask_j, float("-inf"))
+                        m_valid_g = torch.maximum(m_valid_g, valid_scores.amax(dim=-1))
                         m_blk_j, _ = torch.max(sij_masked, dim=-1, keepdims=True)
                         if not is_decode:
                             # DN initializes its raw reduction with the finite sentinel.
@@ -1352,25 +1400,17 @@ def _cpu_mxfp8_golden_sectioned(
                         m_own = torch.ceil(m_blk_j * INV_LN2) * LN2 - ln_p_scale
                         if is_decode:
                             m_own = torch.clamp(m_own, min=neg_min_ln2)
-                        m_own_safe = torch.where(
-                            m_blk_j == float("-inf"),
-                            torch.zeros_like(m_own),
-                            m_own,
-                        )
-                        s_blk = torch.sum(
-                            torch.exp(sij_masked - m_own_safe), dim=-1, keepdims=True
-                        )
-                        # kernel 语义 (ProcessVec1DnUpdateMxfp8VF L1239-1259):
-                        # P 在 max(本块对齐 max, 段内 running max) 网格上 cast
-                        # fp8, 先做 2 的幂缩放再 cast (小 P 进 subnormal/flush,
-                        # 与 own-grid cast 不同); 分母累加 raw 和
-                        m_run_new = torch.max(mx, m_own)
+                        empty = mask_j.all(dim=-1, keepdim=True)
+                        m_run_new = torch.where(empty, mx, torch.maximum(mx, m_own))
                         upd_old = torch.exp(mx - m_run_new)
                         upd_old = torch.where(
                             mx <= minValue, torch.zeros_like(upd_old), upd_old
                         )
-                        upd_cur = torch.exp(m_own - m_run_new)
-                        p_run = torch.exp(sij_masked - m_own_safe) * upd_cur
+                        # 对齐 ExpSub，避免两次 exp 的舍入误差使 P 跨过 E4M3 舍入中点。
+                        shifted = (sij_masked - m_run_new).masked_fill_(
+                            empty, float("-inf")
+                        )
+                        p_run = torch.exp(shifted)
                         p_drop = p_run.to(FP8_DTYPE).to(torch.float32)
                         # C2: O += P V (npu_quant_matmul), 行数 64 对齐 pad
                         # (同非分段路径的 V BLOCK pad 语义)
@@ -1399,7 +1439,7 @@ def _cpu_mxfp8_golden_sectioned(
                             dv_j.unsqueeze(0).unsqueeze(0),
                         )[0, 0]  # (R, dv)
                         o = o * upd_old + pv
-                        st = st * upd_old + s_blk * upd_cur
+                        st = st * upd_old + p_run.sum(dim=-1, keepdim=True)
                         mx = m_run_new
                     # 分段合并 (FD 语义: max 重标定累加)
                     diag_segments.append((o.clone(), st.clone(), mx.clone()))
@@ -1425,36 +1465,58 @@ def _cpu_mxfp8_golden_sectioned(
                         stats=diag_segments,
                     )
                 )
-                all_masked = (m_g <= minValue).squeeze(-1)
-                # kernel lse minCheckValue EQ 语义: 有效列 max ≤ vreg_min 填充值
-                # (即 softmaxMax 停留在 grid(vreg_min·dScale)) → lse = +inf
-                no_valid_score = m_valid_g <= mask_fill
-                # Experimental native FA normalization followed by FD weights.
                 max_all = torch.stack([item[2] for item in diag_segments]).amax(0)
-                weights_raw = [
-                    item[1] * torch.exp(item[2] - max_all) for item in diag_segments
+                # FD 合并用未归一化的分子/分母:
+                #   res = Σ_i o_i·e^(m_i-M) / Σ_i st_i·e^(m_i-M)
+                # 逐段先算 o/st 再乘 FD 权重的写法在 st==0 的空段(大正 sink 下非
+                # owner 分段 upd_cur 下溢为 0, 整段 P 全为 0)上会产生 0/0=NaN,
+                # 而该段 FD 权重恰为 0, NaN*0 仍是 NaN, 会把整行结果污染成 NaN
+                # (kernel 对空段不做贡献, 输出为有限值)。
+                ratio = [
+                    torch.where(
+                        mx <= minValue,
+                        torch.zeros_like(mx),
+                        torch.exp(mx - max_all),
+                    )
+                    for _, _, mx in diag_segments
                 ]
-                total = torch.stack(weights_raw).sum(0)
-                if len(diag_segments) == 1:
-                    res_rows = diag_segments[0][0] / diag_segments[0][1]
-                else:
-                    res_rows = torch.stack(
-                        [
-                            (item[0] / item[1]) * (weight / total)
-                            for item, weight in zip(diag_segments, weights_raw)
-                        ]
-                    ).sum(0)
-                # Match kernel InvalidRows for RIGHT_DOWN_CAUSAL. Rows
-                # before q_len - kv_len have no valid keys, including those
-                # inside a scheduled tile. Do not clear valid overflow rows.
-                if causal_bound is not None:
-                    res_rows = res_rows.masked_fill(causal_bound < 0, 0.0)
+                numer = torch.stack(
+                    [o * r for (o, _, _), r in zip(diag_segments, ratio)]
+                ).sum(0)
+                denom = torch.stack(
+                    [st * r for (_, st, _), r in zip(diag_segments, ratio)]
+                ).sum(0)
+                # denom==0 只出现在整行既无有效 key 也无 sink 的场景, kernel 由
+                # InvalidRows 写 0, 这里同样给 0 而不是 0/0=NaN。
+                res_rows = numer / denom.clamp_min(torch.finfo(torch.float32).tiny)
+                # Match kernel InvalidRows for RIGHT_DOWN_CAUSAL / band. Rows with
+                # no valid key (causal: s1 + kv_len - q_len < 0; band: 右/左窗口完全
+                # 落在有效列之外, 或窗口为空) 输出清零, 含调度 tile 内全 mask 行。
+                invalid_rows = None
+                if next_bound is not None:
+                    invalid_rows = next_bound < 0
+                if pre_bound is not None:
+                    pre_invalid = pre_bound >= kv_len
+                    if next_bound is not None:
+                        pre_invalid = pre_invalid | (pre_bound > next_bound)
+                    invalid_rows = (
+                        pre_invalid
+                        if invalid_rows is None
+                        else (invalid_rows | pre_invalid)
+                    )
+                if invalid_rows is not None:
+                    res_rows = res_rows.masked_fill(invalid_rows, 0.0)
                 out[bi, head_idx, s1_idx, :] = res_rows
-                lse_rows = torch.where(
-                    all_masked | no_valid_score,
-                    torch.full_like(all_masked, float("inf"), dtype=torch.float32),
-                    (m_g + torch.log(s_g + EPSILON)).squeeze(-1),
-                )
+                no_valid_score = m_valid_g <= mask_fill
+                # 未开 sink 时全遮蔽行保持 +inf 哨兵; 开 sink 时 sink 已计入初值,
+                # LSE = m + log(sum) 自然等于 sink[head]。
+                lse_rows = (m_g + torch.log(s_g)).squeeze(-1)
+                if SINKS is None:
+                    lse_rows = torch.where(
+                        (m_g <= minValue).squeeze(-1) | no_valid_score,
+                        torch.full_like(m_valid_g, float("inf")),
+                        lse_rows,
+                    )
                 lse[bi, head_idx, s1_idx, 0] = lse_rows
     return out.contiguous(), lse.contiguous()
 
@@ -1472,7 +1534,7 @@ def cpu_mxfp8_golden(
     softmax_scale=None,
 ):
     """CPU Flash Attention golden with MXFP8, C1V1C1V1C2V2 流水"""
-    Q_BLOCK_SIZE = 128
+    Q_BLOCK_SIZE = 64 if D == 512 and resolve_q_scale_layout()[0] == "N2TGD" else 128
     if D == 256:
         K_BLOCK_SIZE = 128
         V_BLOCK_SIZE = 256
@@ -1531,6 +1593,14 @@ def cpu_mxfp8_golden(
     o_max = torch.full(q_tensor.shape[:-1], minValue.item(), dtype=torch.float32)[
         ..., None
     ]
+
+    if SINKS is not None:
+        sink = _sink_values_for(torch.arange(n)).view(1, n, 1, 1)
+        ln_ps = math.log(p_scale)
+        sink_max = torch.ceil(sink * 1.4426950216293335) * 0.6931471824645996 - ln_ps
+        sink_max = torch.where(sink.abs() > 2.0e38, sink - ln_ps, sink_max)
+        o_max.copy_(sink_max)
+        o_sum.copy_(torch.exp(sink - sink_max))
 
     TILES_Q = (Sq + Q_BLOCK_SIZE - 1) // Q_BLOCK_SIZE
     TILES_KV = (Skv + K_BLOCK_SIZE - 1) // K_BLOCK_SIZE
@@ -1716,6 +1786,9 @@ def cpu_mxfp8_golden(
         o_max + torch.log(out_sum),
     )
 
+    if SINKS is not None:
+        lse = torch.where(true_padding, sink, lse)
+        true_all_masked = true_padding
     out = torch.where(true_all_masked, torch.zeros_like(out), out)
     logger.info("[CPU Golden] output=%s", out.shape)
     return out, lse
@@ -1860,6 +1933,8 @@ def prepare_npu_inputs(
             layout_out=LAYOUT_OUT,
             block_size=BLOCK_SIZE,
             sparse_mode=SPARSE_MODE,
+            win_left=WIN_LEFT,
+            win_right=WIN_RIGHT,
             out_dtype=out_dtype,
         )
 
@@ -1905,6 +1980,8 @@ def prepare_npu_inputs(
         layout_out=LAYOUT_OUT,
         block_size=0,
         sparse_mode=SPARSE_MODE,
+        win_left=WIN_LEFT,
+        win_right=WIN_RIGHT,
         out_dtype=out_dtype,
     )
 

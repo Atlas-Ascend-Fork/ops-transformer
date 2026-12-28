@@ -243,11 +243,12 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize,
     constexpr int64_t HEAD_DIM_128 = 128;
     constexpr int64_t HEAD_DIM_192 = 192;
     constexpr int64_t HEAD_DIM_256 = 256;
-    static const std::unordered_set<int64_t> headDimSet = {HEAD_DIM_64, HEAD_DIM_72, HEAD_DIM_128, HEAD_DIM_192,
-                                                           HEAD_DIM_256};
+    constexpr int64_t HEAD_DIM_512 = 512;
+    static const std::unordered_set<int64_t> headDimSet = {HEAD_DIM_64,  HEAD_DIM_72,  HEAD_DIM_128,
+                                                           HEAD_DIM_192, HEAD_DIM_256, HEAD_DIM_512};
     CHECK_COND(headDimSet.count(headDim) > 0, ACLNN_ERR_PARAM_INVALID,
-               "headDim only supports %ld, %ld, %ld, %ld, %ld, but got %ld", HEAD_DIM_64, HEAD_DIM_72, HEAD_DIM_128,
-               HEAD_DIM_192, HEAD_DIM_256, headDim);
+               "headDim only supports %ld, %ld, %ld, %ld, %ld, %ld, but got %ld", HEAD_DIM_64, HEAD_DIM_72,
+               HEAD_DIM_128, HEAD_DIM_192, HEAD_DIM_256, HEAD_DIM_512, headDim);
 
     // 校验 headDimV: 仅 (headDim=192, headDimV=128) 允许异值, 其余仍要求 headDimV == headDim
     CHECK_COND((headDim == HEAD_DIM_192 && headDimV == 128) || headDimV == headDim, ACLNN_ERR_PARAM_INVALID,
@@ -261,6 +262,20 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize,
     static const std::unordered_set<std::string> layoutQDescaleSet = {"BSND", "TND", "BNSD", "N2TGD", "NT", "BN2SGD"};
     CHECK_COND(layoutQDescaleSet.count(layoutQDescale) > 0, ACLNN_ERR_PARAM_INVALID,
                "layoutQDescale only supports BSND, TND, BNSD, N2TGD, NT, BN2SGD, but got %s", layoutQDescale);
+
+    // 仅 arch35 MxFP8 的 layout_q=TND 时支持 headDim=512
+    if (headDim == HEAD_DIM_512) {
+        const auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+        CHECK_COND(npuArch == NpuArch::DAV_3510, ACLNN_ERR_PARAM_INVALID,
+                   "D=512 requires arch35 (DAV_3510), got NPU arch %u", static_cast<uint32_t>(npuArch));
+        CHECK_COND(quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32, ACLNN_ERR_PARAM_INVALID,
+                   "D=512 requires MxFP8 quant mode, got %ld", quantMode);
+        CHECK_COND(strcmp(layoutQ, "TND") == 0 && strcmp(layoutOut, "TND") == 0, ACLNN_ERR_PARAM_INVALID,
+                   "MxFP8 D=512 requires TND query and output layouts, got %s and %s", layoutQ, layoutOut);
+        CHECK_COND(strcmp(layoutKv, "TND") == 0 || strcmp(layoutKv, "PA_BBND") == 0 ||
+                       strcmp(layoutKv, "PA_BNBD") == 0 || strcmp(layoutKv, "PA_NZ") == 0,
+                   ACLNN_ERR_PARAM_INVALID, "MxFP8 D=512 requires TND, PA_BBND, PA_BNBD or PA_NZ KV, got %s", layoutKv);
+    }
 
     // 一致性校验: MxFP8 场景下 layout_q_descale 与 layout_q 必须一一匹配, 否则 kernel 会按错误排布解析 scale
     if (quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) {

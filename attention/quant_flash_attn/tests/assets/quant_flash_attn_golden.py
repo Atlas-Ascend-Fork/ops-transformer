@@ -1398,30 +1398,17 @@ def _cpu_mxfp8_golden_sectioned(
                         m_own = torch.ceil(m_blk_j * INV_LN2) * LN2 - ln_p_scale
                         if is_decode:
                             m_own = torch.clamp(m_own, min=neg_min_ln2)
-                        m_own_safe = torch.where(
-                            m_blk_j == float("-inf"),
-                            torch.zeros_like(m_own),
-                            m_own,
-                        )
-                        s_blk = torch.sum(
-                            torch.exp(sij_masked - m_own_safe), dim=-1, keepdims=True
-                        )
-                        # kernel 语义 (ProcessVec1DnUpdateMxfp8VF L1239-1259):
-                        # P 在 max(本块对齐 max, 段内 running max) 网格上 cast
-                        # fp8, 先做 2 的幂缩放再 cast (小 P 进 subnormal/flush,
-                        # 与 own-grid cast 不同); 分母累加 raw 和
-                        m_run_new = torch.max(mx, m_own)
+                        empty = mask_j.all(dim=-1, keepdim=True)
+                        m_run_new = torch.where(empty, mx, torch.maximum(mx, m_own))
                         upd_old = torch.exp(mx - m_run_new)
                         upd_old = torch.where(
                             mx <= minValue, torch.zeros_like(upd_old), upd_old
                         )
-                        upd_cur = torch.exp(m_own - m_run_new)
-                        # 空段(m_own == m_run_new == -inf)时 exp(-inf-(-inf)) 是 NaN,
-                        # 会把段内 running 状态污染成 NaN(0 * NaN 仍 NaN)。空段无贡献, 置 0。
-                        upd_cur = torch.where(
-                            m_own <= minValue, torch.zeros_like(upd_cur), upd_cur
+                        # 对齐 ExpSub，避免两次 exp 的舍入误差使 P 跨过 E4M3 舍入中点。
+                        shifted = (sij_masked - m_run_new).masked_fill_(
+                            empty, float("-inf")
                         )
-                        p_run = torch.exp(sij_masked - m_own_safe) * upd_cur
+                        p_run = torch.exp(shifted)
                         p_drop = p_run.to(FP8_DTYPE).to(torch.float32)
                         if has_tail and lo >= tail_start:
                             p_drop = p_run.to(torch.bfloat16).to(torch.float32)
@@ -1436,7 +1423,7 @@ def _cpu_mxfp8_golden_sectioned(
                         else:
                             pv = torch.matmul(p_drop, vj)
                         o = o * upd_old + pv
-                        st = st * upd_old + s_blk * upd_cur
+                        st = st * upd_old + p_run.sum(dim=-1, keepdim=True)
                         mx = m_run_new
                     # Keep native per-segment normalization: 0/0 must remain
                     # NaN, even when the FD weight for that segment is zero.
@@ -1476,11 +1463,21 @@ def _cpu_mxfp8_golden_sectioned(
                 res_rows = numer / denom.clamp_min(torch.finfo(torch.float32).tiny)
                 # Match kernel InvalidRows for RIGHT_DOWN_CAUSAL / band. Rows with
                 # no valid key (causal: s1 + kv_len - q_len < 0; band: 右/左窗口完全
-                # 落在有效列之外) 输出清零, 含调度 tile 内全 mask 行。
+                # 落在有效列之外, 或窗口为空) 输出清零, 含调度 tile 内全 mask 行。
+                invalid_rows = None
                 if next_bound is not None:
-                    res_rows = res_rows.masked_fill(next_bound < 0, 0.0)
+                    invalid_rows = next_bound < 0
                 if pre_bound is not None:
-                    res_rows = res_rows.masked_fill(pre_bound >= kv_len, 0.0)
+                    pre_invalid = pre_bound >= kv_len
+                    if next_bound is not None:
+                        pre_invalid = pre_invalid | (pre_bound > next_bound)
+                    invalid_rows = (
+                        pre_invalid
+                        if invalid_rows is None
+                        else (invalid_rows | pre_invalid)
+                    )
+                if invalid_rows is not None:
+                    res_rows = res_rows.masked_fill(invalid_rows, 0.0)
                 out[bi, head_idx, s1_idx, :] = res_rows
                 no_valid_score = m_valid_g <= mask_fill
                 # 未开 sink 时全遮蔽行保持 +inf 哨兵; 开 sink 时 sink 已计入初值,
@@ -1498,6 +1495,8 @@ def _cpu_mxfp8_golden_sectioned(
 
 def _resolve_cpu_block_sizes(block_sizes):
     if block_sizes is None:
+        if D == 512 and resolve_q_scale_layout()[0] == "N2TGD":
+            return (64, 256, 512)
         return (128, 128, 256) if D == 256 else (128, 256, 512)
     if len(block_sizes) != 3 or any(
         type(size) is not int or size <= 0 for size in block_sizes
@@ -1982,6 +1981,16 @@ def cpu_mxfp8_bench(
     TILES_Q = (Sq + Q_BLOCK_SIZE - 1) // Q_BLOCK_SIZE
     TILES_KV = (Skv + K_BLOCK_SIZE - 1) // K_BLOCK_SIZE
     ln_p_scale = math.log(p_scale)
+
+    if SINKS is not None:
+        sink = _sink_values_for(torch.arange(n)).double().view(1, n, 1, 1)
+        sink_max = torch.ceil(sink * INV_LN2) * LN2 - ln_p_scale
+        sink_max = torch.where(sink.abs() > 2.0e38, sink - ln_p_scale, sink_max)
+        sink_sum = torch.where(
+            torch.isneginf(sink), torch.zeros_like(sink), torch.exp(sink - sink_max)
+        )
+        o_max.copy_(sink_max)
+        o_sum.copy_(sink_sum)
 
     logger.info(
         "[CPU Bench FP64] TILES_Q=%d, TILES_KV=%d, Sq=%d, Skv=%d",

@@ -46,16 +46,18 @@ struct Arch35VTailCase {
     std::vector<Attr> attrs;
     bool decode;
 
-    explicit Arch35VTailCase(bool isDecode, bool hasTail = true)
+    explicit Arch35VTailCase(bool isDecode, bool hasTail = true, uint32_t headDim = 128U)
         : decode(isDecode)
     {
+        const std::string dim = std::to_string(headDim);
+        const std::string scaleGroups = std::to_string(headDim / 64U);
         inputs = {
-            Tensor("34 4 128", ge::DT_FLOAT8_E4M3FN),    // q
-            Tensor("8 2 128 128", ge::DT_FLOAT8_E4M3FN), // k
-            Tensor("8 2 128 128", ge::DT_FLOAT8_E4M3FN), // v
-            Tensor(isDecode ? "2 34 2 2 2" : "34 4 2 2", ge::DT_FLOAT8_E8M0),
-            Tensor("8 2 128 2 2", ge::DT_FLOAT8_E8M0),
-            Tensor("8 2 2 128 2", ge::DT_FLOAT8_E8M0),
+            Tensor("34 4 " + dim, ge::DT_FLOAT8_E4M3FN),    // q
+            Tensor("8 2 128 " + dim, ge::DT_FLOAT8_E4M3FN), // k
+            Tensor("8 2 128 " + dim, ge::DT_FLOAT8_E4M3FN), // v
+            Tensor((isDecode ? "2 34 2 " : "34 4 ") + scaleGroups + " 2", ge::DT_FLOAT8_E8M0),
+            Tensor("8 2 128 " + scaleGroups + " 2", ge::DT_FLOAT8_E8M0),
+            Tensor("8 2 2 " + dim + " 2", ge::DT_FLOAT8_E8M0),
             Tensor("2 3", ge::DT_INT32), // 主缓存块表
             Tensor("1", ge::DT_FLOAT),   // p_scale
             Tensor("3", ge::DT_INT32),   // cu_seqlens_q
@@ -65,7 +67,7 @@ struct Arch35VTailCase {
             Tensor("", ge::DT_FLOAT),    // sinks
             Tensor("", ge::DT_UINT8),    // mask
             Tensor("1", ge::DT_INT32),   // metadata
-            Tensor(hasTail ? "2 2 128 128" : "", ge::DT_BF16),
+            Tensor(hasTail ? "2 2 128 " + dim : "", ge::DT_BF16),
             Tensor(hasTail ? "2 3" : "", ge::DT_INT32),
             Tensor(hasTail ? "2" : "", ge::DT_INT32),
         };
@@ -77,7 +79,7 @@ struct Arch35VTailCase {
         inputs[11].constValue_ = seqKV.data();
         inputs[17].isConst_ = hasTail;
         inputs[17].constValue_ = hasTail ? tailLengths.data() : nullptr;
-        outputs = {Tensor("34 4 128", ge::DT_BF16), Tensor("", ge::DT_FLOAT)};
+        outputs = {Tensor("34 4 " + dim, ge::DT_BF16), Tensor("", ge::DT_FLOAT)};
         attrs = {
             {"quant_compute_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"softmax_scale", Ops::Transformer::AnyValue::CreateFrom<float>(0.125f)},
@@ -125,6 +127,37 @@ TEST(QuantFlashAttnArch35VTailTiling, VtailTripletEnabledAndDisabledSerializeTai
         EXPECT_EQ(empty.hasVTail, 0);
         EXPECT_EQ(empty.seqUsedKvTailSize, 0U);
         EXPECT_EQ(empty.tailMaxBlockNum, 0U);
+    }
+}
+
+TEST(QuantFlashAttnArch35VTailTiling, MxFp8D512SelectsTilingKeyAndSerializesVTail)
+{
+    for (bool decode : {false, true}) {
+        for (bool hasTail : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "decode=" << decode << ", hasTail=" << hasTail);
+            Arch35VTailCase params(decode, hasTail, 512U);
+            if (hasTail) {
+                params.inputs[15].stride_ = gert::Stride({131072, 65536});
+                params.inputs[15].hasStride_ = true;
+            }
+            ::TilingInfo result;
+            ASSERT_TRUE(ExecuteTiling(params.Context(), result));
+            const auto config = decode ? Config_S1Aligned64_S2Aligned512_DAligned512_DVAligned512 :
+                                         Config_S1Aligned128_S2Aligned512_DAligned512_DVAligned512;
+            const auto mode = decode ? QFA_MXFP8_FP32_DECODE : QFA_MXFP8_FP32_PREFILL;
+            const uint64_t expectedKey = GET_TPL_TILING_KEY(InOutLayoutType_TND_TND, config, mode, false,
+                                                            KvLayoutType_PA_BNBD, true, hasTail, false);
+            EXPECT_EQ(static_cast<uint64_t>(result.tilingKey), expectedKey);
+            optiling::QuantFlashAttnTilingData parsed{};
+            ASSERT_EQ(result.tilingDataSize, sizeof(parsed));
+            std::memcpy(&parsed, result.tilingData.get(), sizeof(parsed));
+            const auto& tail = parsed.baseTiling.quantFlashAttnVTailParams;
+            EXPECT_EQ(tail.hasVTail, hasTail);
+            EXPECT_EQ(tail.seqUsedKvTailSize, hasTail ? 2U : 0U);
+            EXPECT_EQ(tail.tailMaxBlockNum, hasTail ? 3U : 0U);
+            EXPECT_EQ(tail.vTailStrides.bnStride, hasTail ? 131072U : 0U);
+            EXPECT_EQ(tail.vTailStrides.n2Stride, hasTail ? 65536U : 0U);
+        }
     }
 }
 

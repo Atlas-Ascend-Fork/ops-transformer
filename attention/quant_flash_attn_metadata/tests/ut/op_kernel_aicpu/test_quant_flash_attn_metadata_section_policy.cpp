@@ -16,6 +16,7 @@
 #include "gtest/gtest.h"
 
 #include "../../../op_kernel_aicpu/quant_flash_attn_metadata.h"
+#include "../../../../quant_flash_attn/op_host/qfa_adjust_sinner_souter.h"
 
 namespace optiling {
 namespace {
@@ -50,6 +51,21 @@ QfaSectionPolicy Decide(const QfaSectionShape& shape, bool defaultFdOn = true)
 }
 
 // 默认：不关 FD，也不强制单段。
+TEST(QfaSectionPolicy, MxFp8D512UsesVectorRowsForSectionPolicy)
+{
+    for (bool decode : {false, true}) {
+        uint32_t mBase = 0;
+        uint32_t s2Base = 0;
+        quant_flash_attn::qfa_tiling_util::AdjustSinnerAndSouter(512, 128, 16384, -1, -1, 1, mBase, s2Base, decode);
+        EXPECT_EQ(mBase, decode ? 32U : 64U);
+        EXPECT_EQ(s2Base, 512U);
+        const auto shape = MakeShape(true, true, true, true, 1400, 6, 8192, kLargeKv);
+        const auto policy = DecideQfaSectionPolicy(shape, kAic, mBase, kL2, true);
+        EXPECT_EQ(policy.forceSingle, !decode);
+        EXPECT_FALSE(policy.fdOn);
+    }
+}
+
 TEST(QfaSectionPolicy, DefaultKeepsPlannerDecision)
 {
     const auto policy = Decide(MakeShape(false, false, true, true, 200, 4));

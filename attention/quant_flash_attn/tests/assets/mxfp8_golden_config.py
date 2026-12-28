@@ -46,13 +46,15 @@ def resolve_target_arch(platform=None):
 
 def get_block_sizes(arch, q_scale_layout, head_dim):
     """Global/fixed-reference Q/K/V blocks; metadata execution uses only K."""
+    layout = str(q_scale_layout).upper()
     if arch == "arch35":
+        if head_dim == 512 and layout == "N2TGD":
+            return BlockSizes(64, 256, 512)
         return (
             BlockSizes(128, 128, 256) if head_dim == 256 else BlockSizes(128, 256, 512)
         )
     if arch != "arch92":
         raise ValueError(f"Unsupported MXFP8 golden architecture: {arch!r}")
-    layout = str(q_scale_layout).upper()
     if layout == "TND":
         return BlockSizes(64, 128, 256) if head_dim == 256 else BlockSizes(64, 256, 512)
     if layout == "N2TGD":

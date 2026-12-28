@@ -88,7 +88,7 @@
 ### MXFP8规格差异
 
 - <term>Ascend 960DT系列产品</term>：MXFP8（`quant_mode=1`）对应arch92。Q/K和V的头维度必须相同（`D=DV`），取值为64、72、128或256。不支持Attention Sink，`sinks`须为`None`。仅支持`mask_mode=0`和`mask_mode=3`，不支持滑动窗口。
-- <term>Ascend 950PR&950DT系列产品</term>：MXFP8（`quant_mode=1`）对应arch35。支持`D=DV`且取值为64、72、128或256，也支持`D=192`、`DV=128`的非对称组合。`sinks`为可选参数。prefill和decode均支持`mask_mode=0`、`3`和`4`（滑动窗口）。
+- <term>Ascend 950PR&950DT系列产品</term>：MXFP8（`quant_mode=1`）对应arch35。支持`D=DV`且取值为64、72、128、256或512，也支持`D=192`、`DV=128`的非对称组合。`sinks`为可选参数。prefill和decode均支持`mask_mode=0`、`3`和`4`（滑动窗口）。
 
 ## Quick Start
 
@@ -245,7 +245,7 @@ bash build.sh -u --noexec --ophost --soc=ascend950
 
 | 量化模式 | 支持的`layout_kv` |
 |:---------|:-----------------|
-| MXFP8（1） | BSND、BNSD、TND、PA_BBND、PA_BNBD、PA_NZ（D=72时不支持PA_NZ） |
+| MXFP8（1） | BSND、BNSD、TND、PA_BBND、PA_BNBD、PA_NZ（D=72时不支持PA_NZ，D=512时不支持BSND、BNSD） |
 | HIF8（0） | BSND、BNSD、TND（不支持分页） |
 | FP8（6） | PA_BNBD |
 | INT8（12） | BSND、BNSD、TND（dense prefill）与PA_BBND、PA_BNBD、PA_NZ（paged，要求layout_q=TND） |
@@ -376,7 +376,7 @@ arch35模板参数共8个维度，定义于`op_kernel/arch35/quant_flash_attn_te
 | 维度 | 位宽 | 取值 | 说明 |
 |:-----|:-----|:-----|:-----|
 | `InOutLayoutType` | uint8 | BSND、BNSD、TND、NTD | 输入与输出排布 |
-| `Config` | uint10 | S1Aligned128_S2Aligned512_DAligned64、S1Aligned128_S2Aligned512_DAligned128、S1Aligned128_S2Aligned256_DAligned256、S1Aligned128_S2Aligned512_DAligned192_DVAligned128 | 基本块对齐组合，覆盖D=64/128/256与MLA的192/128形态 |
+| `Config` | uint10 | S1Aligned128_S2Aligned512_DAligned64、S1Aligned128_S2Aligned512_DAligned128、S1Aligned128_S2Aligned256_DAligned256、S1Aligned128_S2Aligned512_DAligned192_DVAligned128、S1Aligned128_S2Aligned512_DAligned512_DVAligned512、S1Aligned64_S2Aligned512_DAligned512_DVAligned512 | 基本块对齐组合，覆盖D=64/128/256/512与MLA的192/128形态 |
 | `QuantMode` | uint5 | MXFP8_PREFILL、MXFP8_DECODE、HIF8_FP32、GQA_FP8_FULLQUANT | 量化模式及其prefill/decode档（arch35取值） |
 | `HasAttenMask` | bool | true、false | 是否携带mask |
 | `KvLayoutType` | uint2 | NO_PA、PA_BBND、PA_BNBD、PA_NZ | KV排布 |
@@ -388,10 +388,11 @@ arch35的`ASCENDC_TPL_SEL`按 (QuantMode, InOutLayoutType, KvLayoutType, HasVTai
 
 - `BNSD`仅生成prefill模板（decode不支持BNSD），`BSND`与`TND`在prefill与decode下均生成。
 - `HasVTail=true`的组合仅限PA布局（`PA_BBND`/`PA_BNBD`/`PA_NZ`），且prefill与decode各有一套，不含`NO_PA`。
-- 每个组合再乘以`Config`（4种）、`HasAttenMask`（2种）、`HasSink`（2种）展开为具体kernel实例。
+- 每个组合再乘以`Config`（6种）、`HasAttenMask`（2种）、`HasSink`（2种）展开为具体kernel实例。
 - arch92的模板参数定义于`op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h`，共7个维度（`InOutLayoutType`、`Config`、`QuantMode`、`HasAttenMask`、`KvLayoutType`、`IsFd`、`HasVTail`，无`HasSink`）；`QuantMode`覆盖MXFP8 prefill/decode（`QFA_MXFP8_FP32_PREFILL`/`QFA_MXFP8_FP32_DECODE`）和HiF4 prefill/decode（`QFA_HIFP4_FP16_PREFILL`/`QFA_HIFP4_FP16_DECODE`，另有level1 `QFA_HIF4_LEVEL1_FP16_PREFILL`）。`ASCENDC_TPL_SEL`按MXFP8 DN/ND（`IsFd=1`，可选`HasVTail`）和HiF4 prefill（`BNSD`、`NO_PA`、`IsFd=0`）/decode（`TND`、`PA_NZ`、`IsFd=1`）展开。
 - HiF4与MXFP8一致，由`layout_q_descale`决定prefill/decode模板：`layout_q_descale=N2TGD`时选用decode模板（`QFA_HIFP4_FP16_DECODE`），为`BNSD`时选用prefill模板（`QFA_HIFP4_FP16_PREFILL`）。
 - arch22的INT8模板按`Config`（D128/D96/D64）、`M`、`TASK_MAP`、`LSE`展开。
+- arch35的MXFP8模板在`D=512`时，`InOutLayoutType`仅支持`TND`。
 
 ### 6. kernel入口与模板范围
 

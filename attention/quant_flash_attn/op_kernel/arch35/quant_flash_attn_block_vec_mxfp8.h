@@ -83,6 +83,8 @@ public:
     static constexpr bool HAS_MASK = hasAtten;
     static constexpr bool FLASH_DECODE = isFd;
     static constexpr bool HAS_V_TAIL = hasVTail;
+    static constexpr bool IS_MXFP8_D512 =
+        (static_cast<uint32_t>(dTemplateType) == 512U && static_cast<uint32_t>(dVTemplateType) == 512U);
     static constexpr bool USE_3_P_SLOTS =
         (static_cast<uint32_t>(dTemplateType) == 192U && static_cast<uint32_t>(dVTemplateType) == 128U);
 
@@ -131,23 +133,30 @@ public:
     using OUT_T = OUTPUT_T;
 
     // 静态Tensor尺寸与TPipe版本一致
-    static constexpr uint32_t L1_P_BUFCNT = (HAS_V_TAIL && !USE_3_P_SLOTS) ? 4U : 3U;
+    static constexpr uint32_t L1_P_BUFCNT = (HAS_V_TAIL && !USE_3_P_SLOTS && !IS_MXFP8_D512) ? 4U : 3U;
     static constexpr uint32_t L1_P_BUF_BYTES =
         mBaseSize * s2BaseSize * sizeof(INPUT_T) + mBaseSize * s2BaseSize / MXFP_GROUP_SIZE +
         (HAS_V_TAIL ? mBaseSize * MXFP8_V_TAIL_BOUNDARY * sizeof(bfloat16_t) : 0U);
-    static constexpr uint32_t UB_MM1_RES_BUFCNT = 2U;
+    static constexpr uint32_t UB_MM1_RES_BUFCNT = IS_MXFP8_D512 ? 1U : 2U;
     static constexpr uint32_t UB_MM1_RES_BUF_BYTES = (mBaseSize / CV_RATIO) * s2BaseSize * sizeof(T) / 2U;
+    // D512 的 QK 结果和分两次搬出的 PV 结果分时共用一个 FP32 UB 槽。
+    static constexpr uint32_t BMM2_DV_TILE_SIZE = IS_MXFP8_D512 ? 256U : dTemplateAlign64;
     static constexpr uint32_t UB_MM2_RES_BUF_BYTES =
-        (mBaseSize / CV_RATIO) * static_cast<uint32_t>(dVTemplateType) * sizeof(T);
+        (mBaseSize / CV_RATIO) * (IS_MXFP8_D512 ? BMM2_DV_TILE_SIZE : static_cast<uint32_t>(dVTemplateType)) *
+        sizeof(T);
+    static_assert(!IS_MXFP8_D512 || UB_MM1_RES_BUF_BYTES == UB_MM2_RES_BUF_BYTES,
+                  "D512 QK and PV must use the same UB slot size");
     static constexpr uint32_t UB_SOFTMAX_BUF_BYTES = 256U;
     static constexpr uint32_t UB_COMMON_BUF_BYTES = 512U;
     static constexpr uint32_t UB_BRDCST_BUF_BYTES = 2048U;
     static constexpr uint32_t UB_LSE_BUF_BYTES = (mBaseSize >> 1U) * sizeof(float) * 8U;
     static constexpr uint32_t UB_STAGE1_OUT_BYTES = 16896U;
     static constexpr uint32_t UB_STAGE1_OUT_BUFCNT = 2U;
-    static constexpr uint32_t UB_STAGE2_OUT_ELEM_CNT = 64U * dTemplateAlign64;
-    // ND MaskLine 阈值表由 V 写入和读取，每行一个 int32_t。
-    static constexpr uint32_t UB_MASK_BUF_BYTES = (mBaseSize / CV_RATIO) * sizeof(int32_t);
+    static constexpr uint32_t UB_STAGE2_OUT_ELEM_CNT = (IS_MXFP8_D512 ? mBaseSize / CV_RATIO : 64U) * dTemplateAlign64;
+    // BuildNdMaskLineTableVF 写满一个寄存器，包括补齐行。
+    static constexpr uint32_t UB_MASK_BUF_BYTES =
+        (IS_MXFP8_D512 ? FaVectorApi::floatRepSize : mBaseSize / CV_RATIO) * sizeof(int32_t);
+    static constexpr bool NEED_MASK_BUFFER = HAS_MASK && (!IS_MXFP8_D512 || !USE_DN);
 
     static constexpr uint64_t CROSS_CORE_SYNC_MODE = 4U;
     static constexpr uint32_t CC_MM1_READY_0 = 0U;
@@ -155,7 +164,7 @@ public:
     static constexpr uint32_t CC_L1P_0 = 4U;
     static constexpr uint32_t CC_MM1_FREE_0 = 8U;
     static constexpr uint32_t CC_MM1_FREE_1 = 9U;
-    static constexpr uint32_t CC_MM2_FREE = 10U;
+    static constexpr uint32_t CC_MM2_FREE = IS_MXFP8_D512 ? CC_MM1_FREE_0 : 10U;
     static_assert(CC_L1P_0 + L1_P_BUFCNT <= CC_MM1_FREE_0, "L1 P cross-core flag ids overlap UB free flag ids");
 
     // VECOUT队列展开为显式V<->MTE3事件; stage2 0-1, stage1 2-3, lse 4, broadcast 5-6
@@ -493,9 +502,13 @@ public:
 
     __aicore__ inline void InitCrossCoreSync()
     {
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM2_FREE);
+        if constexpr (!IS_MXFP8_D512) {
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM2_FREE);
+        }
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM1_FREE_0);
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM1_FREE_1);
+        if constexpr (!IS_MXFP8_D512) {
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM1_FREE_1);
+        }
     }
 
     __aicore__ inline void UnInitCrossCoreSync() {}
@@ -1187,37 +1200,47 @@ public:
         // ===================DataCopy to L1 ====================
         SetFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1OffsetTail));
         WaitFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1OffsetTail));
-        uint64_t pScaleL1OffsetTail = mBaseSize * s2BaseSize; // PScale在L1P的偏移量（单位：元素）
-        LocalTensor<fp8_e8m0_t> mm2AScaleL1TensorTail = outputBufTail.ReinterpretCast<fp8_e8m0_t>()[pScaleL1OffsetTail];
-        uint64_t pScaleDataLenTail = actVecMSizeAlign16Tail * s2BaseSizeCurTail / MXFP_GROUP_SIZE;
-        constexpr uint16_t pScaleDstStrideTail = s2BaseSizeCurTail / MXFP_GROUP_SIZE / 2 - 1;
-        uint64_t pScaleSubLoopOffsetTail = pScaleDataLenTail * 2;
-        uint16_t copyCountTail = actVecMSizeAlign16Tail / 16;
-        uint64_t vecOffsetTail = constInfo_.subBlockIdx * pScaleDataLenTail;
-        constexpr uint32_t copyTimesTail = s2BaseSizeCurTail / MXFP_GROUP_SIZE / 2;
-        if ((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) {
-            for (uint16_t i = 0; i < copyTimesTail; i++) {
-                // PScale s2方向block块大小为32，共256/32=8个，L1需满足16x2分形，重复拷贝4次
-                DataCopy(mm2AScaleL1TensorTail[vecOffsetTail + i * 32], pScaleSubLoop0TensorTail,
-                         {copyCountTail, 1, 0, pScaleDstStrideTail});
-                DataCopy(mm2AScaleL1TensorTail[pScaleSubLoopOffsetTail + vecOffsetTail + i * 32],
-                         pScaleSubLoop0TensorTail[128], {copyCountTail, 1, 0, pScaleDstStrideTail});
+        // D512 尾块只消费 BF16 P，无需向 L1 写入 FP8 P 和 PScale。
+        if constexpr (!IS_MXFP8_D512) {
+            uint64_t pScaleL1OffsetTail = mBaseSize * s2BaseSize; // PScale在L1P的偏移量（单位：元素）
+            LocalTensor<fp8_e8m0_t> mm2AScaleL1TensorTail =
+                outputBufTail.ReinterpretCast<fp8_e8m0_t>()[pScaleL1OffsetTail];
+            uint64_t pScaleDataLenTail = actVecMSizeAlign16Tail * s2BaseSizeCurTail / MXFP_GROUP_SIZE;
+            constexpr uint16_t pScaleDstStrideTail = s2BaseSizeCurTail / MXFP_GROUP_SIZE / 2 - 1;
+            uint64_t pScaleSubLoopOffsetTail = pScaleDataLenTail * 2;
+            uint16_t copyCountTail = actVecMSizeAlign16Tail / 16;
+            uint64_t vecOffsetTail = constInfo_.subBlockIdx * pScaleDataLenTail;
+            constexpr uint32_t copyTimesTail = s2BaseSizeCurTail / MXFP_GROUP_SIZE / 2;
+            if ((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) {
+                for (uint16_t i = 0; i < copyTimesTail; i++) {
+                    // PScale s2方向block块大小为32，共256/32=8个，L1需满足16x2分形，重复拷贝4次
+                    DataCopy(mm2AScaleL1TensorTail[vecOffsetTail + i * 32], pScaleSubLoop0TensorTail,
+                             {copyCountTail, 1, 0, pScaleDstStrideTail});
+                    DataCopy(mm2AScaleL1TensorTail[pScaleSubLoopOffsetTail + vecOffsetTail + i * 32],
+                             pScaleSubLoop0TensorTail[128], {copyCountTail, 1, 0, pScaleDstStrideTail});
+                }
+            } else if (unlikely(runInfo.actSingleLoopS2Size <= s2SplitSize)) {
+                for (uint16_t i = 0; i < copyTimesTail; i++) {
+                    DataCopy(mm2AScaleL1TensorTail[vecOffsetTail + i * 32], pScaleSubLoop0TensorTail,
+                             {copyCountTail, 1, 0, pScaleDstStrideTail});
+                }
             }
-        } else if (unlikely(runInfo.actSingleLoopS2Size <= s2SplitSize)) {
-            for (uint16_t i = 0; i < copyTimesTail; i++) {
-                DataCopy(mm2AScaleL1TensorTail[vecOffsetTail + i * 32], pScaleSubLoop0TensorTail,
-                         {copyCountTail, 1, 0, pScaleDstStrideTail});
+
+            LocalTensor<INPUT_T> mm2AL1TensorTail;
+            mm2AL1TensorTail = outputBufTail.ReinterpretCast<INPUT_T>();
+            // 同主路径: 32 为 8bit P 的 C0 宽度, s2BaseSizeCurTail / 32 即沿 S2 方向的 datablock 个数。
+            if (likely(runInfo.actVecMSize != 0)) {
+                int64_t dstOffsetTail =
+                    constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) * actVecMSizeAlign16Tail +
+                    s2BaseSizeCurTail * mBaseSize * subLoop;
+                DataCopy(mm2AL1TensorTail[dstOffsetTail], stage1CastTensorTail,
+                         {s2BaseSizeCurTail / 32, (uint16_t)actVecMSizeAlign16Tail,
+                          (uint16_t)(vec1Srcstride - actVecMSizeAlign16Tail),
+                          (uint16_t)(mBaseSize - actVecMSizeAlign16Tail)});
             }
         }
-
-        LocalTensor<INPUT_T> mm2AL1TensorTail = outputBufTail.ReinterpretCast<INPUT_T>();
-        int64_t dstOffsetTail = constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) * actVecMSizeAlign16Tail +
-                                s2BaseSizeCurTail * mBaseSize * subLoop;
-        DataCopy(mm2AL1TensorTail[dstOffsetTail], stage1CastTensorTail,
-                 {s2BaseSizeCurTail / 32, (uint16_t)actVecMSizeAlign16Tail,
-                  (uint16_t)(vec1Srcstride - actVecMSizeAlign16Tail), (uint16_t)(mBaseSize - actVecMSizeAlign16Tail)});
         if constexpr (HAS_V_TAIL) {
-            if (subLoop == 0 || runInfo.actSingleLoopS2Size <= s2BaseSizeCurTail) {
+            if (IS_MXFP8_D512 || subLoop == 0 || runInfo.actSingleLoopS2Size <= s2BaseSizeCurTail) {
                 // Copy the first four BF16 column chunks, including zero-padded tail columns.
                 constexpr uint64_t pTailL1Offset =
                     (static_cast<uint64_t>(mBaseSize) * s2BaseSize + mBaseSize * s2BaseSize / MXFP_GROUP_SIZE) /
@@ -1244,7 +1267,7 @@ public:
         }
     }
 
-    __aicore__ inline void ProcessVec2OnUb(RunInfoX runInfo)
+    __aicore__ inline void ProcessVec2OnUb(RunInfoX runInfo, uint32_t dvOffset)
     {
         if (unlikely(runInfo.actVecMSize == 0)) {
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM2_FREE);
@@ -1252,10 +1275,12 @@ public:
         }
 
         uint32_t vecMSize = USE_DN ? runInfo.actVecMSize : (runInfo.actMSizeAlign32 / 2);
-        int64_t vec2CalcSize = vecMSize * dTemplateAlign64;
+        int64_t vec2CalcSize = vecMSize * BMM2_DV_TILE_SIZE;
         constexpr float deSCaleVValue = 1.0f;
 
-        LocalTensor<T> vec2ResUb = this->stage2OutBuf_;
+        // D512 的两块历史累加结果按列分开存放，共用同一组 Softmax 更新因子。
+        // dvOffset 表示当前分块在 Dv 轴上的起始位置，D512 两次分别为 0 和 256。
+        LocalTensor<T> vec2ResUb = this->stage2OutBuf_[dvOffset * (mBaseSize / CV_RATIO)];
         LocalTensor<T> mmRes = ubBmm2ResBuf_.template ReinterpretCast<T>();
         WaitFlag<HardEvent::MTE3_V>(MTE3_V_EVENT0);
         if (unlikely(runInfo.isFirstS2Loop)) {
@@ -1266,8 +1291,8 @@ public:
 
             constexpr float deSCalePreVValue = 1.0f;
             if (likely(!runInfo.isLastS2Loop)) {
-                FlashUpdateNew<T, INPUT_T, OUTPUT_T, dTemplateAlign64, false, false>(
-                    vec2ResUb, mmRes, vec2ResUb, expUb, pScaleUb, vecMSize, dTemplateAlign64, 1.0f, 1.0f);
+                FlashUpdateNew<T, INPUT_T, OUTPUT_T, BMM2_DV_TILE_SIZE, false, false>(
+                    vec2ResUb, mmRes, vec2ResUb, expUb, pScaleUb, vecMSize, BMM2_DV_TILE_SIZE, 1.0f, 1.0f);
             } else {
                 LocalTensor<float> sumUb = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)];
                 // 多块 FD 非 owner 分片(sum0=0)在大 sink 下 P 全下溢时, 末尾 running sum 精确为 0,
@@ -1279,8 +1304,8 @@ public:
                         PipeBarrier<PIPE_V>();
                     }
                 }
-                FlashUpdateLastNew<T, INPUT_T, OUTPUT_T, dTemplateAlign64, false, false>(
-                    vec2ResUb, mmRes, vec2ResUb, expUb, pScaleUb, sumUb, vecMSize, dTemplateAlign64, 1.0f, 1.0f);
+                FlashUpdateLastNew<T, INPUT_T, OUTPUT_T, BMM2_DV_TILE_SIZE, false, false>(
+                    vec2ResUb, mmRes, vec2ResUb, expUb, pScaleUb, sumUb, vecMSize, BMM2_DV_TILE_SIZE, 1.0f, 1.0f);
             }
         }
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM2_FREE);
@@ -1297,8 +1322,8 @@ public:
                         PipeBarrier<PIPE_V>();
                     }
                 }
-                LastDivNew<T, INPUT_T, OUTPUT_T, dTemplateAlign64, false>(vec2ResUb, vec2ResUb, sumUb, vecMSize,
-                                                                          (uint16_t)dTemplateAlign64, deSCaleVValue);
+                LastDivNew<T, INPUT_T, OUTPUT_T, BMM2_DV_TILE_SIZE, false>(vec2ResUb, vec2ResUb, sumUb, vecMSize,
+                                                                           (uint16_t)BMM2_DV_TILE_SIZE, deSCaleVValue);
             }
             uint32_t DealRowCount;
             if constexpr (USE_DN) {
@@ -1316,16 +1341,16 @@ public:
                 SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT0);
                 return;
             }
-            CopyOutAttentionOut(runInfo, vec2ResUb, 0, vecMSize, DealRowCount);
+            CopyOutAttentionOut(runInfo, vec2ResUb, 0, vecMSize, DealRowCount, dvOffset);
         }
         SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT0);
     }
 
     __aicore__ inline void Bmm2ResCastAndCopyOut(RunInfoX& runInfo, LocalTensor<T>& vec2ResUb, uint32_t mStartVec,
-                                                 uint32_t mDealSize, uint32_t gmDealRowCount)
+                                                 uint32_t mDealSize, uint32_t gmDealRowCount, uint32_t dvOffset)
     {
         LocalTensor<OUTPUT_T> attenOut;
-        int64_t dSizeAligned64 = (int64_t)dVTemplateType;
+        int64_t dSizeAligned64 = IS_MXFP8_D512 ? BMM2_DV_TILE_SIZE : (int64_t)dVTemplateType;
 
         attenOut.SetAddr(vec2ResUb.address_);
 
@@ -1339,7 +1364,7 @@ public:
         SetFlag<HardEvent::V_MTE3>(V_MTE3_EVENT0);
         WaitFlag<HardEvent::V_MTE3>(V_MTE3_EVENT0);
 
-        Bmm2DataCopyOutTrans(runInfo, attenOut, mStartVec, mDealSize, gmDealRowCount);
+        Bmm2DataCopyOutTrans(runInfo, attenOut, mStartVec, mDealSize, gmDealRowCount, dvOffset);
     }
 
     template <typename VEC2_RES_T>
@@ -1351,20 +1376,20 @@ public:
     }
 
     __aicore__ inline void CopyOutAttentionOut(RunInfoX runInfo, LocalTensor<T>& vec2ResUb, uint32_t mStartVec,
-                                               uint32_t mDealSize, uint32_t gmDealRowCount)
+                                               uint32_t mDealSize, uint32_t gmDealRowCount, uint32_t dvOffset)
     {
         if constexpr (FLASH_DECODE) {
             if (constInfo_.enableFlashDecode) {
                 if (runInfo.isS2SplitCore) {
-                    Bmm2ResForFDCopyOut(runInfo, vec2ResUb, mStartVec, mDealSize);
+                    Bmm2ResForFDCopyOut(runInfo, vec2ResUb, mStartVec, mDealSize, dvOffset);
                 } else {
-                    Bmm2ResCastAndCopyOut(runInfo, vec2ResUb, mStartVec, mDealSize, gmDealRowCount);
+                    Bmm2ResCastAndCopyOut(runInfo, vec2ResUb, mStartVec, mDealSize, gmDealRowCount, dvOffset);
                 }
             } else {
-                Bmm2ResCastAndCopyOut(runInfo, vec2ResUb, mStartVec, mDealSize, gmDealRowCount);
+                Bmm2ResCastAndCopyOut(runInfo, vec2ResUb, mStartVec, mDealSize, gmDealRowCount, dvOffset);
             }
         } else {
-            Bmm2ResCastAndCopyOut(runInfo, vec2ResUb, mStartVec, mDealSize, gmDealRowCount);
+            Bmm2ResCastAndCopyOut(runInfo, vec2ResUb, mStartVec, mDealSize, gmDealRowCount, dvOffset);
         }
     }
 
@@ -1422,7 +1447,8 @@ public:
             if (blockNeedRowInvalid) {
                 LocalTensor<float> maxTensor = softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)][mStartVec];
                 if constexpr (!POST_QUANT) {
-                    RowInvalidUpdateVF<float>(vec2ResUb, maxTensor, mDealSize, constInfo_.dSizeV,
+                    RowInvalidUpdateVF<float>(vec2ResUb, maxTensor, mDealSize,
+                                              IS_MXFP8_D512 ? BMM2_DV_TILE_SIZE : constInfo_.dSizeV,
                                               static_cast<uint32_t>(dSizeAligned64), minValue_);
                 } else {
                     uint32_t dStride =
@@ -1436,38 +1462,41 @@ public:
     }
 
     __aicore__ inline void Bmm2DataCopyOutTrans(const RunInfoX& info, LocalTensor<OUTPUT_T>& attenOutUb,
-                                                uint32_t vecMIdx, uint32_t dealRowCount, uint32_t gmDealRowCount)
+                                                uint32_t vecMIdx, uint32_t dealRowCount, uint32_t gmDealRowCount,
+                                                uint32_t dvOffset)
     {
-        // mxfp8 colCount 只能为64或者128，与dDealSize相等
-        FaUbTensor<OUTPUT_T, !isDAligned> ubTensor{
-            .tensor = attenOutUb, .rowCount = dealRowCount, .colCount = dTemplateAlign64};
+        // D512 每次写出 256 列，GM 行步长仍按完整 Dv 计算。
+        const uint32_t width = IS_MXFP8_D512 ? BMM2_DV_TILE_SIZE : constInfo_.dSizeV;
+        FaUbTensor<OUTPUT_T, !isDAligned || IS_MXFP8_D512> ubTensor{
+            .tensor = attenOutUb, .rowCount = dealRowCount, .colCount = BMM2_DV_TILE_SIZE};
         if constexpr (USE_DN) {
-            // DN分支下realGSize=1，gS1Idx即s1Idx，gIdx恒为0
+            // DN 分支下 realGSize=1，gS1Idx 即 s1Idx，gIdx 恒为 0。
             OutGmCoord gmCoord{.bIdx = info.bIdx,
                                .n2Idx = info.realN2Idx,
                                .gIdx = 0,
                                .s1Idx = info.gS1Idx + info.vecMbaseIdx + vecMIdx,
                                .dIdx = 0,
                                .s1DealSize = gmDealRowCount,
-                               .dDealSize = (uint32_t)constInfo_.dSizeV};
-            CopyAttentionOut(ubTensor, gmCoord);
+                               .dDealSize = width};
+            CopyAttentionOut(ubTensor, gmCoord, dvOffset);
         } else {
             OutGmCoord gmCoord{.bIdx = info.bIdx,
                                .n2Idx = info.realN2Idx,
                                .gS1Idx = info.gS1Idx + info.vecMbaseIdx + vecMIdx,
                                .dIdx = 0,
                                .gS1DealSize = gmDealRowCount,
-                               .dDealSize = (uint32_t)constInfo_.dSizeV};
-            CopyAttentionOut(ubTensor, gmCoord);
+                               .dDealSize = width};
+            CopyAttentionOut(ubTensor, gmCoord, dvOffset);
         }
     }
 
-    __aicore__ inline void CopyAttentionOut(FaUbTensor<OUTPUT_T, !isDAligned>& ubTensor, OutGmCoord& gmCoord)
+    __aicore__ inline void CopyAttentionOut(FaUbTensor<OUTPUT_T, !isDAligned || IS_MXFP8_D512>& ubTensor,
+                                            OutGmCoord& gmCoord, uint32_t dvOffset)
     {
         if constexpr (outLayout == LayOutTypeEnum::LAYOUT_TND) {
             constexpr GmFormat OUT_FORMAT = GmFormat::TNGD;
             FaGmTensor<OUTPUT_T, OUT_FORMAT, int32_t, true> outGmTensor;
-            outGmTensor.gmTensor = attentionOutGm_;
+            outGmTensor.gmTensor = attentionOutGm_[dvOffset];
             outGmTensor.offsetCalculator.Init(constInfo_.realN2Size, constInfo_.realGSize, constInfo_.dSizeV,
                                               *qActSeqLensParser_);
             CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, OUT_UB_FORMAT> copyAttenOutUbToGm;
@@ -1549,9 +1578,9 @@ public:
     }
 
     __aicore__ inline void Bmm2ResForFDCopyOut(const RunInfoX& runInfo, LocalTensor<T>& vec2ResUb, uint32_t mStartVec,
-                                               uint32_t mDealSize)
+                                               uint32_t mDealSize, uint32_t dvOffset)
     {
-        int64_t dSizeAligned64 = (int64_t)dVTemplateType;
+        int64_t dSizeAligned64 = IS_MXFP8_D512 ? BMM2_DV_TILE_SIZE : (int64_t)dVTemplateType;
         SetFlag<HardEvent::V_MTE3>(V_MTE3_EVENT0 + (runInfo.loop % DB));
         WaitFlag<HardEvent::V_MTE3>(V_MTE3_EVENT0 + (runInfo.loop % DB));
         uint64_t gmOffset = runInfo.faTmpOutWsPos * mBaseSize * constInfo_.dSizeV +
@@ -1559,16 +1588,19 @@ public:
 
         DataCopyExtParams dataCopyParams;
         dataCopyParams.blockCount = mDealSize;
-        dataCopyParams.blockLen = constInfo_.dSizeV * sizeof(T);
-        dataCopyParams.srcStride = (dSizeAligned64 - constInfo_.dSizeV) / (BYTE_BLOCK / sizeof(T));
-        dataCopyParams.dstStride = 0;
-        DataCopyPad(accumOutGm_[gmOffset], vec2ResUb, dataCopyParams);
+        const uint32_t width = IS_MXFP8_D512 ? BMM2_DV_TILE_SIZE : constInfo_.dSizeV;
+        dataCopyParams.blockLen = width * sizeof(T);
+        dataCopyParams.srcStride = (dSizeAligned64 - width) / (BYTE_BLOCK / sizeof(T));
+        dataCopyParams.dstStride = (constInfo_.dSizeV - width) * sizeof(T);
+        DataCopyPad(accumOutGm_[gmOffset + dvOffset], vec2ResUb, dataCopyParams);
     }
 
     __aicore__ inline void ProcessVec2(RunInfoX runInfo)
     {
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM2_READY);
-        ProcessVec2OnUb(runInfo);
+        for (uint32_t dvOffset = 0; dvOffset < static_cast<uint32_t>(dVTemplateType); dvOffset += BMM2_DV_TILE_SIZE) {
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM2_READY);
+            ProcessVec2OnUb(runInfo, dvOffset);
+        }
         return;
     }
 
@@ -1576,7 +1608,7 @@ public:
     {
         uint32_t addrUb = 0U;
         ubBmm2ResBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, addrUb, UB_MM2_RES_BUF_BYTES);
-        addrUb += UB_MM2_RES_BUF_BYTES;
+        addrUb += IS_MXFP8_D512 ? 0U : UB_MM2_RES_BUF_BYTES;
         ubBmm1ResBuffers_ = LocalTensor<uint8_t>(TPosition::VECIN, addrUb, UB_MM1_RES_BUFCNT * UB_MM1_RES_BUF_BYTES);
         l1PBuffers_ = LocalTensor<uint8_t>(TPosition::A1, 0U, L1_P_BUFCNT * L1_P_BUF_BYTES);
 
@@ -1659,16 +1691,14 @@ public:
                 LocalTensor<uint8_t>(TPosition::VECCALC, addr, UB_STAGE1_OUT_BYTES).template ReinterpretCast<INPUT_T>();
             addr += UB_STAGE1_OUT_BYTES;
         }
-        if constexpr (HAS_MASK) {
+        if constexpr (NEED_MASK_BUFFER) {
             attenMaskInBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, addr, UB_MASK_BUF_BYTES);
         }
     }
 
     static __aicore__ inline constexpr uint32_t GetMmUbTotalSize()
     {
-        constexpr uint32_t mm1ResultSize = mBaseSize / CV_RATIO * s2BaseSize * sizeof(T) / 2U;
-        constexpr uint32_t mm2ResultSize = mBaseSize / CV_RATIO * static_cast<uint32_t>(dVTemplateType) * sizeof(T);
-        return mm1ResultSize * 2U + mm2ResultSize;
+        return UB_MM1_RES_BUFCNT * UB_MM1_RES_BUF_BYTES + (IS_MXFP8_D512 ? 0U : UB_MM2_RES_BUF_BYTES);
     }
 
     // FA保留区字节数(紧跟跨核bmm结果区之后):
@@ -1689,9 +1719,9 @@ public:
     // GetFdTotalUbSize)须完全落在该区间内, 供static_assert校验
     static __aicore__ inline constexpr uint32_t GetTransientUbSize()
     {
-        constexpr uint32_t stage2Size = 64U * dTemplateAlign64 * sizeof(T);
+        constexpr uint32_t stage2Size = UB_STAGE2_OUT_ELEM_CNT * sizeof(T);
         constexpr uint32_t stage1Size = 2U * 16896U; // 16896: 16640 + 256(pScale)
-        constexpr uint32_t maskSize = HAS_MASK ? UB_MASK_BUF_BYTES : 0U;
+        constexpr uint32_t maskSize = NEED_MASK_BUFFER ? UB_MASK_BUF_BYTES : 0U;
         return stage2Size + stage1Size + maskSize;
     }
 

@@ -143,7 +143,7 @@ void QuantFlashAttnTilingImpl::SplitPolicy()
 {
     qfa_tiling_util::AdjustSinnerAndSouter(qfaInfo_->vHeadDim, qfaInfo_->maxSeqQ, qfaInfo_->maxSeqKv, qfaInfo_->winLeft,
                                            qfaInfo_->winRight, static_cast<uint32_t>(qfaInfo_->quantMode),
-                                           sOuterFactor_, sInnerFactor_);
+                                           sOuterFactor_, sInnerFactor_, decodeS1GMerge_);
     CalcNumBlocks(platformInfo_.aicNum);
     flashDecodeFlag_ = true;
 }
@@ -193,6 +193,10 @@ void QuantFlashAttnTilingImpl::UpdateTilingKeyConfig()
         tilingKeyInfo_.config = Config_S1Aligned128_S2Aligned512_DAligned192_DVAligned128;
     } else if (sOuter == SOUTER_128 && sInner == SINNER_256 && dSize == DSIZE_256 && dVsize == DSIZE_256) {
         tilingKeyInfo_.config = Config_S1Aligned128_S2Aligned256_DAligned256_DVAligned256;
+    } else if (sOuter == SOUTER_128 && sInner == SINNER_512 && dSize == DSIZE_512 && dVsize == DSIZE_512) {
+        tilingKeyInfo_.config = Config_S1Aligned128_S2Aligned512_DAligned512_DVAligned512;
+    } else if (sOuter == SOUTER_64 && sInner == SINNER_512 && dSize == DSIZE_512 && dVsize == DSIZE_512) {
+        tilingKeyInfo_.config = Config_S1Aligned64_S2Aligned512_DAligned512_DVAligned512;
     } else {
         tilingKeyInfo_.config = Config_S1Aligned128_S2Aligned512_DAligned128_DVAligned128;
     }

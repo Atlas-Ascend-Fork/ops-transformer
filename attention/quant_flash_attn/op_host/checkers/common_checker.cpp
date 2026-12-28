@@ -329,20 +329,28 @@ ge::graphStatus CommonChecker::CheckAxis(const QfaTilingInfo& qfaInfo)
 
     std::vector<int64_t> supportedQKHeadDims = {64, 72, 128, 256};
     std::string supportedQKDimsStr = "64/72/128/256";
+    std::vector<int64_t> supportedVHeadDims = {64, 72, 128, 256};
+    std::string supportedVDimsStr = "64/72/128/256";
+
     if (qfaInfo.npuArch == NpuArch::DAV_3510) {
         supportedQKHeadDims = {64, 72, 128, 192, 256};
         supportedQKDimsStr = "64/72/128/192/256";
+        if (qfaInfo.quantMode == QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) {
+            supportedQKHeadDims.push_back(512);
+            supportedQKDimsStr += "/512";
+            supportedVHeadDims.push_back(512);
+            supportedVDimsStr += "/512";
+        }
     }
-    const std::vector<int64_t> supportedVHeadDims = {64, 72, 128, 256};
     OP_CHECK_IF(
         CheckValueSupport(qfaInfo.qkHeadDim, supportedQKHeadDims) != ge::GRAPH_SUCCESS,
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(qfaInfo.opName, "axis D of query and key",
                                                std::to_string(qfaInfo.qkHeadDim).c_str(), supportedQKDimsStr.c_str()),
         return ge::GRAPH_FAILED);
     OP_CHECK_IF(CheckValueSupport(qfaInfo.vHeadDim, supportedVHeadDims) != ge::GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, "axis D of value",
-                                                      std::to_string(qfaInfo.vHeadDim).c_str(),
-                                                      "The value of axis D of value can only be 64/72/128/256"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    qfaInfo.opName, "axis D of value", std::to_string(qfaInfo.vHeadDim).c_str(),
+                    ("The value of axis D of value must be in " + supportedVDimsStr).c_str()),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }

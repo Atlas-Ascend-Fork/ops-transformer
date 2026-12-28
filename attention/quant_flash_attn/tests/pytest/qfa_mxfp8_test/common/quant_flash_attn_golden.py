@@ -1520,9 +1520,7 @@ def _cpu_mxfp8_golden_sectioned(
 
     每个 (bn, m-block) 的各分段 (core chunk) 独立维护 running max, 分段结果按
     FD 语义 (max 重标定) 合并, 与 NPU 一致。
-    P 的 fp8 cast 网格 = max(本块对齐 max, 段内 running max): 先在 own 网格上
-    exp, 再用精确 2 的幂 (e8m0 pScale) 缩放到公共网格后 cast (小 P 进
-    subnormal/flush 区), 分母累加 raw 和。
+    P 在运行最大值对应的网格上直接计算 ExpSub，分母累加量化前的概率。
     bn 语义: prefill bn = b*N_q + query_head (sched_group=1, m 行即 s1);
     decode bn = b*N_kv + kv_head (sched_group=G, m 行 = s1*G + g)。
     """
@@ -1718,30 +1716,17 @@ def _cpu_mxfp8_golden_sectioned(
                         m_own = torch.ceil(m_blk_j * INV_LN2) * LN2 - ln_p_scale
                         if is_decode:
                             m_own = torch.clamp(m_own, min=neg_min_ln2)
-                        m_own_safe = torch.where(
-                            m_blk_j == float("-inf"),
-                            torch.zeros_like(m_own),
-                            m_own,
-                        )
-                        s_blk = torch.sum(
-                            torch.exp(sij_masked - m_own_safe), dim=-1, keepdims=True
-                        )
-                        # kernel 语义 (ProcessVec1DnUpdateMxfp8VF L1239-1259):
-                        # P 在 max(本块对齐 max, 段内 running max) 网格上 cast
-                        # fp8, 先做 2 的幂缩放再 cast (小 P 进 subnormal/flush,
-                        # 与 own-grid cast 不同); 分母累加 raw 和
-                        m_run_new = torch.max(mx, m_own)
+                        empty = mask_j.all(dim=-1, keepdim=True)
+                        m_run_new = torch.where(empty, mx, torch.maximum(mx, m_own))
                         upd_old = torch.exp(mx - m_run_new)
                         upd_old = torch.where(
                             mx <= minValue, torch.zeros_like(upd_old), upd_old
                         )
-                        upd_cur = torch.exp(m_own - m_run_new)
-                        # 空段(m_own == m_run_new == -inf)时 exp(-inf-(-inf)) 是 NaN,
-                        # 会把整行 running 状态污染成 NaN(0 * NaN 仍 NaN)。空段无贡献, 直接置 0。
-                        upd_cur = torch.where(
-                            m_own <= minValue, torch.zeros_like(upd_cur), upd_cur
+                        # 对齐 ExpSub，避免两次 exp 的舍入误差使 P 跨过 E4M3 舍入中点。
+                        shifted = (sij_masked - m_run_new).masked_fill_(
+                            empty, float("-inf")
                         )
-                        p_run = torch.exp(sij_masked - m_own_safe) * upd_cur
+                        p_run = torch.exp(shifted)
                         p_drop = quant_p_direct(p_run)
                         if has_tail and lo >= tail_start:
                             p_drop = p_run.to(torch.bfloat16).to(torch.float32)
@@ -1756,7 +1741,7 @@ def _cpu_mxfp8_golden_sectioned(
                         else:
                             pv = torch.matmul(p_drop, vj)
                         o = o * upd_old + pv
-                        st = st * upd_old + s_blk * upd_cur
+                        st = st * upd_old + p_run.sum(dim=-1, keepdim=True)
                         mx = m_run_new
                     # Keep native per-segment normalization: 0/0 must remain
                     # NaN, even when the FD weight for that segment is zero.
@@ -1841,7 +1826,7 @@ def cpu_mxfp8_golden(
     p_scale = 1.0 if p_scale is None else p_scale
     EPSILON = 1e-20
     LN2 = math.log(2.0)
-    Q_BLOCK_SIZE = 128
+    Q_BLOCK_SIZE = 64 if D == 512 and resolve_q_scale_layout()[0] == "N2TGD" else 128
     if D == 256:
         K_BLOCK_SIZE = 128
         V_BLOCK_SIZE = 256

@@ -8786,3 +8786,33 @@ for _source_name, _win_left, _win_right in _SP4_WINDOWS:
             win_right=_win_right,
         )
     )
+
+# D512 uses TND inputs only. Reuse the original lengths, PA blocks, VTail,
+# Sink and SP4 windows. Leave D_v and softmax_scale at their D-dependent defaults.
+_D512_SOURCES = {
+    "TND_B1_QS704_KVS900_Nq32_Nkv32_D256_SP0_Prefill",
+    "TND_B2_QS900_KVS1500_Nq96_Nkv16_D256_SP3_Prefill",
+    "TND_B1_QS2_KVS640_Nq56_Nkv4_D256_SP0_Decode",
+    "TND_B5_QS60_KVS192_Nq8_Nkv8_D256_SP3_Decode",
+    "TND_B1_QS8_KVS16384_Nq2_Nkv1_D128_SP3_FD_SINK_LSE",
+    "TND_B1_QS600_KVS500_Nq16_Nkv8_D128_SP0",
+    "PA_BBND_B1_QS800_KVS3333_Nq4_Nkv4_D128_SP3",
+    "PA_BBND_B1_QS15_KVS128_Nq20_Nkv4_D128_SP0",
+    "PA_BBND_B2_QS2_KVS1_Nq1_Nkv1_D128_SP3",
+    "PA_BBND_VTAIL_B1_QS1_KVS642_T2_Nq1_Nkv1_D128_SP0",
+    "PA_BNBD_B7_QS455_KVS2048_Nq8_Nkv1_D256_SP3_Prefill",
+    "PA_BNBD_B4_QS2_KVS1536_Nq80_Nkv2_D256_SP0_Prefill",
+    "PA_BNBD_B3_QS64_KVS4544_Nq1_Nkv1_D256_SP0_Decode",
+    "PA_BNBD_B2_QS2_KVS1_Nq1_Nkv1_D256_SP3_Decode",
+    "PA_BNBD_VTAIL_B1_QS8_KVS8223_T31_Nq1_Nkv1_D128_SP0",
+    "PA_NZ_B4_QS150_KVS200_Nq64_Nkv2_D256_SP3_Prefill",
+    "PA_NZ_B5_QS2_KVS128_Nq16_Nkv4_D256_SP0_Prefill",
+    "PA_NZ_B8_QS60_KVS1536_Nq4_Nkv4_D256_SP3_Decode",
+    "PA_NZ_B1_QS3_KVS896_Nq224_Nkv16_D256_SP3_Decode",
+    "PA_NZ_VTAIL_B1_QS8_KVS2079_T31_Nq8_Nkv1_D256_SP0",
+}
+for _case in list(CASES):
+    _name = _case["name"]
+    if _name.split("_SP4_WL", 1)[0] in _D512_SOURCES and _name not in SKIP_CASES:
+        _d512_name = _name.replace(f"D{_case['D']}", "D512", 1)
+        CASES.append(dict(_case, name=_d512_name, D=512))

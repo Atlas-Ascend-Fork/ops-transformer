@@ -393,7 +393,7 @@ The following differences apply to MXFP8 (`quant_mode=1`) during prefill and dec
 <!-- end id29 -->
 
 <!-- npu="950" id30 -->
-- <term>Ascend 950PR&950DT products</term>: `D` and `D_v` can both be 64, 72, 128, or 256. The asymmetric combination `D=192` and `D_v=128` is also supported. `sinks` is optional. Mode 4 is supported.
+- <term>Ascend 950PR&950DT products</term>: `D` and `D_v` can both be 64, 72, 128, 256, or 512. The asymmetric combination `D=192` and `D_v=128` is also supported. `sinks` is optional. Sliding window attention (`mask_mode=4`) is supported.
 <!-- end id30 -->
 
 ### Version Matching Requirements
@@ -520,7 +520,7 @@ For the quantization modes supported by each product, see [Function](#function).
                         <li>65536 > B > 0</li>
                         <li>Q_S > 0; KV_S > 0</li>
                         <li>Q_T > 0, KV_T > 0</li>
-                        <li>D only supports 64, 72, 128, 192, or 256 (for head dimension combinations supported by each product in MXFP8 mode, see <a href="#mxfp8-specification-differences">MXFP8 Specification Differences</a>); the HIF8 use case only supports D=128; the FP8 use case only supports D=128; the HiF4 use case only supports D=128.</li>
+                        <li>D only supports 64, 72, 128, 192, 256, or 512 (for head dimension combinations supported by each product in MXFP8 mode, see <a href="#mxfp8-specification-differences">MXFP8 Specification Differences</a>); the HIF8 use case only supports D=128; the FP8 use case only supports D=128; the HiF4 use case only supports D=128.</li>
                         <li>Q_N % KV_N == 0 and Q_N / KV_N > 0</li>
                         <li>Q_N ≤ 256; KV_N ≤ 256; Q_N / KV_N ≤ 64</li>
                     </ul>
@@ -563,7 +563,7 @@ For the quantization modes supported by each product, see [Function](#function).
     <tr>
         <td>layout_q_descale</td>
         <td>            <ul>
-                <li>MxFP8 use case supports TND/N2TGD/BNSD/BSND/BN2SGD.</li>
+                <li>MxFP8 use case supports TND/N2TGD/BNSD/BSND/BN2SGD. When D=512, only TND and N2TGD are supported.</li>
                 <li>HIF8 use case supports BSND.</li>
                 <li>FP8 use case supports NT.</li>
                 <li>HiF4 use case supports BNSD for prefill and N2TGD for decode.</li>
@@ -573,7 +573,7 @@ For the quantization modes supported by each product, see [Function](#function).
     <tr>
         <td>layout_kv</td>
         <td>            <ul>
-                <li>MxFP8 use case supports TND/BNSD/BSND/PA_BBND/PA_BNBD/PA_NZ (PA_NZ is not supported when D=72).</li>
+                <li>MxFP8 use case supports TND/BNSD/BSND/PA_BBND/PA_BNBD/PA_NZ. PA_NZ is not supported when D=72. BNSD and BSND are not supported when D=512.</li>
                 <li>HIF8 use case supports TND/BSND/BNSD.</li>
                 <li>FP8 use case supports PA_BNBD.</li>
                 <li>HiF4 use case supports BNSD (non-PA) for prefill and only PA_NZ for decode.</li>
@@ -1518,7 +1518,7 @@ The high-precision tail block is supported only in the Paged Attention use case 
             <td rowspan="3">
                 <ul>
                     <li>Only the Paged Attention use case with quant_mode=1 is supported.</li>
-                    <li>The Q/K head dimensions must each belong to <code>{64, 72, 128, 192, 256}</code>, and the V head dimension must belong to <code>{64, 72, 128, 256}</code>, satisfying the dimension matching constraints of the main API. <code>PA_NZ</code> additionally requires that D be divisible by 16, so D=72 is not supported.</li>
+                    <li>The Q/K head dimensions must each belong to <code>{64, 72, 128, 192, 256, 512}</code>, and the V head dimension must belong to <code>{64, 72, 128, 256, 512}</code>, satisfying the dimension matching constraints of the main API. <code>PA_NZ</code> additionally requires that D be divisible by 16, so D=72 is not supported.</li>
                 </ul>
             </td>
         </tr>

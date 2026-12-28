@@ -88,7 +88,7 @@ Some figures and code fields still use S1 and S2, which refer to Q_S and KV_S, r
 ### MXFP8 Specification Differences
 
 - <term>Ascend 960DT products</term>: MXFP8 (`quant_mode=1`) uses arch92. The Q/K and V head dimensions must match (`D=DV`) and be 64, 72, 128, or 256. Attention Sink is unsupported. Set `sinks` to `None`. Only `mask_mode=0` and `mask_mode=3` are supported. Sliding windows are unsupported.
-- <term>Ascend 950PR&950DT products</term>: MXFP8 (`quant_mode=1`) uses arch35. The Q/K and V head dimensions can be equal (`D=DV`) at 64, 72, 128, or 256. The asymmetric combination `D=192` and `DV=128` is also supported. `sinks` is optional. Both prefill and decode support `mask_mode` values `0`, `3`, and `4` (sliding window).
+- <term>Ascend 950PR&950DT products</term>: MXFP8 (`quant_mode=1`) uses arch35. The Q/K and V head dimensions can be equal (`D=DV`) at 64, 72, 128, 256, or 512. The asymmetric combination `D=192` and `DV=128` is also supported. `sinks` is optional. Both prefill and decode support `mask_mode` values `0`, `3`, and `4` (sliding window).
 
 ## Quick Start
 
@@ -245,7 +245,7 @@ Test case definitions:
 
 | Quantization mode | Supported `layout_kv` |
 |:---------|:-----------------|
-| MXFP8 (1) | BSND, BNSD, TND, PA_BBND, PA_BNBD, and PA_NZ (PA_NZ is not supported when D=72) |
+| MXFP8 (1) | BSND, BNSD, TND, PA_BBND, PA_BNBD, and PA_NZ (PA_NZ is not supported when D=72, and BSND and BNSD are not supported when D=512) |
 | HIF8 (0) | BSND, BNSD, and TND (non-paged) |
 | FP8 (6) | PA_BNBD |
 | INT8 (12) | BSND, BNSD, and TND (dense prefill), and PA_BBND, PA_BNBD, and PA_NZ (paged, layout_q must be TND) |
@@ -376,7 +376,7 @@ The arch35 template has eight dimensions, defined in `op_kernel/arch35/quant_fla
 | Dimension | Bit width | Values | Description |
 |:-----|:-----|:-----|:-----|
 | `InOutLayoutType` | uint8 | BSND, BNSD, TND, and NTD | Input and output arrangement |
-| `Config` | uint10 | S1Aligned128_S2Aligned512_DAligned64, S1Aligned128_S2Aligned512_DAligned128, S1Aligned128_S2Aligned256_DAligned256, and S1Aligned128_S2Aligned512_DAligned192_DVAligned128 | Basic block alignment combinations, covering D=64/128/256 and the 192/128 form of MLA |
+| `Config` | uint10 | S1Aligned128_S2Aligned512_DAligned64, S1Aligned128_S2Aligned512_DAligned128, S1Aligned128_S2Aligned256_DAligned256, S1Aligned128_S2Aligned512_DAligned192_DVAligned128, S1Aligned128_S2Aligned512_DAligned512_DVAligned512 and S1Aligned64_S2Aligned512_DAligned512_DVAligned512 | Basic block alignment combinations, covering D=64/128/256/512 and the 192/128 form of MLA |
 | `QuantMode` | uint5 | MXFP8_PREFILL, MXFP8_DECODE, HIF8_FP32, and GQA_FP8_FULLQUANT | Quantization mode and its prefill/decode variant (arch35 values) |
 | `HasAttenMask` | bool | true and false | Whether to carry a mask |
 | `KvLayoutType` | uint2 | NO_PA, PA_BBND, PA_BNBD, and PA_NZ | KV arrangement |
@@ -388,10 +388,11 @@ The `ASCENDC_TPL_SEL` of arch35 expands the valid combinations of (QuantMode, In
 
 - `BNSD` generates prefill templates only (decode does not support BNSD), whereas `BSND` and `TND` generate templates for both prefill and decode.
 - `HasVTail=true` combinations are limited to PA layouts (`PA_BBND`/`PA_BNBD`/`PA_NZ`) and exist separately for prefill and decode, without `NO_PA`.
-- Each combination is further expanded by `Config` (4 values), `HasAttenMask` (2 values), and `HasSink` (2 values) into specific kernel instances.
+- Each combination is further expanded by `Config` (6 values), `HasAttenMask` (2 values), and `HasSink` (2 values) into specific kernel instances.
 - The arch92 template parameters are defined in `op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h` and have seven dimensions (`InOutLayoutType`, `Config`, `QuantMode`, `HasAttenMask`, `KvLayoutType`, `IsFd`, `HasVTail`; no `HasSink`). `QuantMode` covers MXFP8 prefill/decode (`QFA_MXFP8_FP32_PREFILL`/`QFA_MXFP8_FP32_DECODE`) and HiF4 prefill/decode (`QFA_HIFP4_FP16_PREFILL`/`QFA_HIFP4_FP16_DECODE`, plus level1 `QFA_HIF4_LEVEL1_FP16_PREFILL`). `ASCENDC_TPL_SEL` expands MXFP8 DN/ND (`IsFd=1`, optional `HasVTail`) and HiF4 prefill (`BNSD`, `NO_PA`, `IsFd=0`) / decode (`TND`, `PA_NZ`, `IsFd=1`).
 - Like MXFP8, HiF4 uses `layout_q_descale` to select the prefill or decode template: `layout_q_descale=N2TGD` selects the decode template (`QFA_HIFP4_FP16_DECODE`), and `layout_q_descale=BNSD` selects the prefill template (`QFA_HIFP4_FP16_PREFILL`).
 - The INT8 templates of arch22 are expanded by `Config` (D128/D96/D64), `M`, `TASK_MAP`, and `LSE`.
+- The MXFP8 templates of arch35 with `D=512` support only `TND` for `InOutLayoutType`.
 
 ### 6. Kernel Entry and Template Scope
 

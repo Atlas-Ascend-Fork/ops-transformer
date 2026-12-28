@@ -24,6 +24,7 @@ constexpr uint32_t LAYOUT_BSND = 0;
 constexpr uint32_t LAYOUT_BNSD = 1;
 constexpr uint32_t LAYOUT_TND = 2;
 
+constexpr uint32_t SOUTER_32 = 32;
 constexpr uint32_t SOUTER_64 = 64;
 constexpr uint32_t SOUTER_128 = 128;
 constexpr uint32_t SOUTER_256 = 256;
@@ -32,6 +33,7 @@ constexpr uint32_t SINNER_256 = 256;
 constexpr uint32_t SINNER_512 = 512;
 constexpr uint32_t SINNER_1024 = 1024;
 constexpr uint32_t DSIZE_256 = 256;
+constexpr uint32_t DSIZE_512 = 512;
 
 /**
  * @brief 根据算子参数决定 sOuter / sInner 切块大小，纯函数，不依赖任何类。
@@ -44,9 +46,11 @@ constexpr uint32_t DSIZE_256 = 256;
  * @param quantMode  量化模式（0=HIF8, 1=MXFP8 softmax FP32）
  * @param sOuterFactor [out] sOuter 切块大小
  * @param sInnerFactor [out] sInner 切块大小
+ * @param isDecode   是否 decode（true=decode，false=prefill）
  */
 inline void AdjustSinnerAndSouter(uint32_t vHeadDim, int64_t maxSeqQ, int64_t maxSeqKv, int64_t winLeft,
-                                  int64_t winRight, uint32_t quantMode, uint32_t& sOuterFactor, uint32_t& sInnerFactor)
+                                  int64_t winRight, uint32_t quantMode, uint32_t& sOuterFactor, uint32_t& sInnerFactor,
+                                  bool isDecode = false)
 {
     if (maxSeqQ == -1) {
         maxSeqQ = MAX_SEQ_LEN_DEFAULT;
@@ -69,7 +73,8 @@ inline void AdjustSinnerAndSouter(uint32_t vHeadDim, int64_t maxSeqQ, int64_t ma
         sOuterFactor = SOUTER_64;
         sInnerFactor = SINNER_256;
     } else {
-        sOuterFactor = SOUTER_64;
+        // MXFP8 D512 的 Decode 基本块为 64×512（每个 Vector 32 行），Prefill 为 128×512（每个 Vector 64 行）。
+        sOuterFactor = (vHeadDim == DSIZE_512 && quantMode == 1 && isDecode) ? SOUTER_32 : SOUTER_64;
         sInnerFactor = SINNER_512;
     }
 }

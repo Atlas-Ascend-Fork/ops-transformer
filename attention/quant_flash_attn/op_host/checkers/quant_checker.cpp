@@ -1148,6 +1148,12 @@ ge::graphStatus QuantChecker::CheckLayoutConstraint(const QfaTilingInfo& qfaInfo
     // 非 PA 场景 kernel 的 KV 与 scale 排布也按 layout_q 处理, 需拦截混布组合;
     // PA 场景 layout_q 可为 TND/BNSD/BSND (tiling key 已支持全部组合)
     if (qfaInfo.quantMode == QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) {
+        // arch35 MXFP8 D=Dv=512 仅支持 layout_q=TND
+        OP_CHECK_IF(qfaInfo.npuArch == NpuArch::DAV_3510 && qfaInfo.qkHeadDim == DSIZE_512 &&
+                        qfaInfo.vHeadDim == DSIZE_512 && qfaInfo.qLayout != QfaLayout::TND,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, "layout_q", qLayoutStr.c_str(),
+                                                          "In MxFP8 scenario, layout_q must be TND when D=512"),
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF(qfaInfo.outLayout != qfaInfo.qLayout,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         qfaInfo.opName, "layout_out", QfaLayoutToSerialString(qfaInfo.outLayout).c_str(),
@@ -1469,10 +1475,10 @@ ge::graphStatus QuantChecker::CheckVTailFeature(const QfaTilingInfo& qfaInfo) co
     // BF16 PA_NZ requires a head dimension divisible by 16.
     const std::vector<int64_t> supportedVTailDims =
         (qfaInfo.npuArch == NpuArch::DAV_3510) ?
-            std::vector<int64_t>{DSIZE_64, DSIZE_72, DSIZE_128, DSIZE_192, DSIZE_256} :
+            std::vector<int64_t>{DSIZE_64, DSIZE_72, DSIZE_128, DSIZE_192, DSIZE_256, DSIZE_512} :
             std::vector<int64_t>{DSIZE_64, DSIZE_72, DSIZE_128, DSIZE_256};
     const std::string supportedVTailDimsStr =
-        (qfaInfo.npuArch == NpuArch::DAV_3510) ? "{64, 72, 128, 192, 256}" : "{64, 72, 128, 256}";
+        (qfaInfo.npuArch == NpuArch::DAV_3510) ? "{64, 72, 128, 192, 256, 512}" : "{64, 72, 128, 256}";
     auto vtailDimOk = [&qfaInfo, &supportedVTailDims](int64_t d) {
         if (std::find(supportedVTailDims.begin(), supportedVTailDims.end(), d) == supportedVTailDims.end()) {
             return false;

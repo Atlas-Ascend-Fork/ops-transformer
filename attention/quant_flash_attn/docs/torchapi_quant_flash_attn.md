@@ -394,7 +394,7 @@ MXFP8（`quant_mode=1`）支持的头维度组合`(D, D_v)`（对应`head_dim`�
 <!-- end id29 -->
 
 <!-- npu="950" id30 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持`D=D_v`且取值为64、72、128或256，也支持`D=192`、`D_v=128`的非对称组合。`sinks`为可选参数。支持`mask_mode=4`。
+- <term>Ascend 950PR&950DT系列产品</term>：支持`D=D_v`且取值为64、72、128、256或512，也支持`D=192`、`D_v=128`的非对称组合。`sinks`为可选参数。支持`mask_mode=4`。
 <!-- end id30 -->
 
 ### 版本配套要求
@@ -525,7 +525,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
                         <li>65536 > B > 0</li>
                         <li>Q_S > 0；KV_S > 0</li>
                         <li>Q_T > 0、KV_T > 0</li>
-                        <li>D仅支持64、72、128、192或256（MXFP8场景各产品支持的头维度组合见<a href="#mxfp8规格差异">MXFP8规格差异</a>）；HIF8场景仅支持D=128；FP8场景仅支持D=128；HiF4场景仅支持D=128</li>
+                        <li>D仅支持64、72、128、192、256或512（MXFP8场景各产品支持的头维度组合见<a href="#mxfp8规格差异">MXFP8规格差异</a>）；HIF8场景仅支持D=128；FP8场景仅支持D=128；HiF4场景仅支持D=128</li>
                         <li>Q_N % KV_N == 0且Q_N / KV_N > 0</li>
                         <li>Q_N ≤ 256；KV_N ≤ 256；Q_N / KV_N ≤ 64</li>
                     </ul>
@@ -572,7 +572,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
         <td>layout_q_descale</td>
         <td>
             <ul>
-                <li>MxFP8场景支持TND/N2TGD/BNSD/BSND/BN2SGD</li>
+                <li>MxFP8场景支持TND/N2TGD/BNSD/BSND/BN2SGD（D=512时仅支持TND/N2TGD）</li>
                 <li>HIF8场景支持BSND</li>
                 <li>FP8场景支持NT</li>
                 <li>HiF4场景prefill支持BNSD，decode支持N2TGD</li>
@@ -583,7 +583,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
         <td>layout_kv</td>
         <td>
             <ul>
-                <li>MxFP8场景支持TND/BNSD/BSND/PA_BBND/PA_BNBD/PA_NZ（D=72时不支持PA_NZ）</li>
+                <li>MxFP8场景支持TND/BNSD/BSND/PA_BBND/PA_BNBD/PA_NZ（D=72时不支持PA_NZ，D=512时不支持BNSD/BSND）</li>
                 <li>HIF8场景支持TND/BSND/BNSD</li>
                 <li>FP8场景支持PA_BNBD</li>
                 <li>HiF4场景prefill支持BNSD（非PA），decode仅支持PA_NZ</li>
@@ -1560,7 +1560,7 @@ q/k/v/attn_out shape匹配关系表：<a name="qkv_attn_out_shape匹配关系表
             <td rowspan="3">
                 <ul>
                     <li>仅支持quant_mode=1的Paged Attention场景。</li>
-                    <li>Q/K head dimension需分别属于<code>{64, 72, 128, 192, 256}</code>，V head dimension需分别属于<code>{64, 72, 128, 256}</code>，并满足主接口的维度匹配约束；<code>PA_NZ</code>另外要求D能被16整除，因此不支持D=72。</li>
+                    <li>Q/K head dimension需分别属于<code>{64, 72, 128, 192, 256, 512}</code>，V head dimension需分别属于<code>{64, 72, 128, 256, 512}</code>，并满足主接口的维度匹配约束；<code>PA_NZ</code>另外要求D能被16整除，因此不支持D=72。</li>
                 </ul>
             </td>
         </tr>

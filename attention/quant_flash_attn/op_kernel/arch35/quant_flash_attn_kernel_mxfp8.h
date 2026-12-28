@@ -64,13 +64,16 @@ public:
     static constexpr uint32_t dVBaseSize = CubeBlockType::dVBaseSize;
     static constexpr uint32_t s2SplitSize = (dBaseSize == 256) ? 128U : 256U;
 
+    static constexpr bool IS_MXFP8_D512 = (dBaseSize == 512U && dVBaseSize == 512U);
+
     // 跨核bmm1/bmm2结果区占用的UB字节数, 与原InitMMResBuf分配公式一致,
     // 作为FD静态Tensor业务区(FD InitBuffers)的起始基准偏移
     static constexpr uint32_t GetMmUbTotalSize()
     {
         constexpr uint32_t mm1ResultSize = mBaseSize / CV_RATIO * s2BaseSize * sizeof(T) / 2;
         constexpr uint32_t mm2ResultSize = mBaseSize / CV_RATIO * dVBaseSize * sizeof(T);
-        return mm1ResultSize * 2 + mm2ResultSize;
+        // D=512时，BMM1和BMM2结果分时复用同一块UB
+        return IS_MXFP8_D512 ? mm1ResultSize : mm1ResultSize * 2 + mm2ResultSize;
     }
 
     static constexpr bool USE_DN = CubeBlockType::USE_DN;

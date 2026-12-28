@@ -24,6 +24,13 @@ MAIN = ("k", "v", "dequant_scale_k", "v_descale")
 SHAPES = (("PA_BNBD", 64), ("PA_BBND", 72), ("PA_NZ", 128))
 ROUTES = (("TND", 64, 3), ("N2TGD", 1, 0), ("N2TGD", 64, 3))
 CASES = list(product(SHAPES, ROUTES, (0, 1, 17, 32, 63), (0.5, 1.0)))
+CASES.extend(
+    [
+        (("PA_BBND", 512), ("TND", 64, 3), 17, 1.0),
+        (("PA_BNBD", 512), ("N2TGD", 1, 0), 1, 1.0),
+        (("PA_NZ", 512), ("N2TGD", 64, 3), 63, 0.5),
+    ]
+)
 
 
 def strided_copy(tensor, axes):
@@ -65,6 +72,8 @@ def prepare_case(spec, cache_dir):
         kv_cache_layout=layout,
         block_size=128,
         mask_mode=mask,
+        win_left=-1,
+        win_right=-1,
         q_scale_layout=q_layout,
         p_scale=p_scale,
         enable_lse=True,
