@@ -154,9 +154,17 @@ void CheckTiling(uint32_t T, uint32_t N, uint32_t D, int64_t mode, int mutation,
     if (mutation == 4)
         context.inputTensorDesc_[4].shape_ = {{T, 1, N}, {T, 1, N}};
     if (mutation == 5) {
+        // Switch the complete descriptor set from TND to BSD. Every layout
+        // dependent tensor must carry the new [B=2, S=T] dimensions.
+        context.inputTensorDesc_[0].shape_ = {{2, T, N, D}, {2, T, N, D}};
         context.inputTensorDesc_[3].shape_ = {{2, T, D}, {2, T, D}};
         context.inputTensorDesc_[4].shape_ = {{2, T, N}, {2, T, N}};
         context.inputTensorDesc_[5].shape_ = {{2, T, N, N}, {2, T, N, N}};
+        context.inputTensorDesc_[6].shape_ = {{2, T}, {2, T}};
+        context.inputTensorDesc_[7].shape_ = {{2, T, FUSION_SIZE}, {2, T, FUSION_SIZE}};
+        context.inputTensorDesc_[8].shape_ = {{2, T, N}, {2, T, N}};
+        context.inputTensorDesc_[9].shape_ = {{2, T, N}, {2, T, N}};
+        context.outputTensorDesc_[0].shape_ = {{2, T, N, D}, {2, T, N, D}};
     }
     if (mutation == 6) {
         context.inputTensorDesc_[3].shape_ = {{2, T, D}, {2, T, D}};
@@ -175,6 +183,30 @@ void CheckTiling(uint32_t T, uint32_t N, uint32_t D, int64_t mode, int mutation,
         optiling::MhcPreBackwardTilingData schema;
         context.tilingDataSize_ = schema.GetDataSize() - (mutation == 9 ? 1U : 0U);
     }
+    if (mutation == 11)
+        context.inputTensorDesc_[1].shape_ = {{FUSION_SIZE - 1, ND}, {FUSION_SIZE - 1, ND}};
+    if (mutation == 12)
+        context.inputTensorDesc_[1].shape_ = {{FUSION_SIZE, ND - 1}, {FUSION_SIZE, ND - 1}};
+    if (mutation == 13)
+        context.inputTensorDesc_[2].shape_ = {{2}, {2}};
+    if (mutation == 14)
+        context.inputTensorDesc_[7].shape_ = {{T, FUSION_SIZE - 1}, {T, FUSION_SIZE - 1}};
+    if (mutation == 15)
+        context.inputTensorDesc_[8].shape_ = {{T, N - 1}, {T, N - 1}};
+    if (mutation == 16)
+        context.inputTensorDesc_[9].shape_ = {{T, N - 1}, {T, N - 1}};
+    if (mutation == 17)
+        context.inputTensorDesc_[6].shape_ = {{T - 1}, {T - 1}};
+    if (mutation == 18)
+        context.inputTensorDesc_[0].shape_ = {{T, N, D - 1}, {T, N, D - 1}};
+    if (mutation == 19)
+        context.inputTensorDesc_[10].shape_ = {{N - 1, D}, {N - 1, D}};
+    if (mutation == 20)
+        context.outputTensorDesc_[1].shape_ = {{FUSION_SIZE - 1, ND}, {FUSION_SIZE - 1, ND}};
+    if (mutation == 21)
+        context.outputTensorDesc_[3].shape_ = {{FUSION_SIZE - 1}, {FUSION_SIZE - 1}};
+    if (mutation == 22)
+        context.outputTensorDesc_[4].shape_ = {{N - 1, D}, {N - 1, D}};
     if (expected == ge::GRAPH_SUCCESS) {
         ASSERT_NE(expectedKey, UINT64_MAX);
     }
@@ -285,6 +317,56 @@ TEST_F(MhcPreBackwardA5CoverageTilingTest, RejectInvalidDimensionsAndMode)
         SCOPED_TRACE(mutation);
         CheckTiling(8, 4, 64, 0, mutation, ge::GRAPH_FAILED);
     }
+    for (int mutation : {11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}) {
+        SCOPED_TRACE(mutation);
+        CheckTiling(8, 4, 64, 0, mutation, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(MhcPreBackwardA5CoverageTilingTest, RejectInvalidOptionalGradXPostShape)
+{
+    constexpr uint32_t T = 8;
+    constexpr uint32_t ND = N * D;
+    auto compileInfo = MakeA5CompileInfo();
+    gert::TilingContextPara context("MhcPreBackward",
+                                    {
+                                        {{{T, N, D}, {T, N, D}}, ge::DT_BF16, ge::FORMAT_ND},
+                                        {{{FUSION_SIZE, ND}, {FUSION_SIZE, ND}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{3}, {3}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{T, D}, {T, D}}, ge::DT_BF16, ge::FORMAT_ND},
+                                        {{{T, N}, {T, N}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{T, N, N}, {T, N, N}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{T}, {T}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{T, FUSION_SIZE}, {T, FUSION_SIZE}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{T, N}, {T, N}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{T, N}, {T, N}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{N, D}, {N, D}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{T, N, D - 1}, {T, N, D - 1}}, ge::DT_BF16, ge::FORMAT_ND},
+                                    },
+                                    {
+                                        {{{T, N, D}, {T, N, D}}, ge::DT_BF16, ge::FORMAT_ND},
+                                        {{{FUSION_SIZE, ND}, {FUSION_SIZE, ND}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{3}, {3}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{FUSION_SIZE}, {FUSION_SIZE}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{N, D}, {N, D}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                    },
+                                    {{"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(1e-6f)},
+                                     {"inner_precise", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+                                    &compileInfo, "Ascend950");
+    ExecuteTestCase(context, ge::GRAPH_FAILED, UINT64_MAX, "", {}, 0);
+}
+
+TEST_F(MhcPreBackwardA5CoverageTilingTest, RejectAuxiliaryShapeMismatch)
+{
+    for (int mutation : {1, 2, 3, 4, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}) {
+        SCOPED_TRACE(mutation);
+        CheckTiling(8, 4, 64, 0, mutation, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(MhcPreBackwardA5CoverageTilingTest, RejectInvalidGradGammaShape)
+{
+    CheckTiling(8, 4, 64, 0, 22, ge::GRAPH_FAILED);
 }
 
 TEST_F(MhcPreBackwardA5CoverageTilingTest, TilingCapacityAndWorkspaceBoundaries)

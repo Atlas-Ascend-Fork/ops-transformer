@@ -19,6 +19,7 @@
 #include "register/op_def_registry.h"
 #include "platform/platform_infos_def.h"
 #include "err/ops_err.h"
+#include <vector>
 
 namespace optiling {
 
@@ -33,6 +34,20 @@ const constexpr int64_t TNN_DIM_NUM = 3;
 const constexpr uint32_t GRAD_H_IN_INDEX = 3;
 const constexpr uint32_t GRAD_H_POST_INDEX = 4;
 const constexpr uint32_t GRAD_H_RES_INDEX = 5;
+const constexpr uint32_t INPUT_X_INDEX = 0;
+const constexpr uint32_t PHI_INDEX = 1;
+const constexpr uint32_t ALPHA_INDEX = 2;
+const constexpr uint32_t INV_RMS_INDEX = 6;
+const constexpr uint32_t H_MIX_INDEX = 7;
+const constexpr uint32_t H_PRE_INDEX = 8;
+const constexpr uint32_t H_POST_INDEX = 9;
+const constexpr uint32_t GAMMA_INDEX = 10;
+const constexpr uint32_t GRAD_X_POST_INDEX = 11;
+const constexpr uint32_t GRAD_X_INDEX = 0;
+const constexpr uint32_t GRAD_PHI_INDEX = 1;
+const constexpr uint32_t GRAD_ALPHA_INDEX = 2;
+const constexpr uint32_t GRAD_BIAS_INDEX = 3;
+const constexpr uint32_t GRAD_GAMMA_INDEX = 4;
 
 const constexpr int64_t INDEX_B = 0;
 const constexpr int64_t INDEX_S = 1;
@@ -170,34 +185,17 @@ ge::graphStatus MhcPreBackwardTiling::GetInputTensors(const gert::Tensor*& gradH
 ge::graphStatus MhcPreBackwardTiling::ValidateInputDims(int64_t gradHInDims, int64_t gradHPostDims,
                                                         int64_t gradHResDims)
 {
-    if ((gradHInDims != BSD_DIM_NUM && gradHInDims != TD_DIM_NUM) ||
-        (gradHPostDims != BSD_DIM_NUM && gradHPostDims != TN_DIM_NUM) ||
-        (gradHResDims != BSNN_DIM_NUM && gradHResDims != TNN_DIM_NUM)) {
+    // Arch35 implements only dense residual layouts. Keep this check before
+    // the layout parsers, which read layout-specific dimensions.
+    const bool validBSD = gradHInDims == BSD_DIM_NUM && gradHPostDims == BSD_DIM_NUM && gradHResDims == BSNN_DIM_NUM;
+    const bool validTND = gradHInDims == TD_DIM_NUM && gradHPostDims == TN_DIM_NUM && gradHResDims == TNN_DIM_NUM;
+    if (!validBSD && !validTND) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
             context_->GetNodeName(), "grad_h_in/grad_h_post/grad_h_res",
             ("gradHIn=" + std::to_string(gradHInDims) + ", gradHPost=" + std::to_string(gradHPostDims) +
              ", gradHRes=" + std::to_string(gradHResDims))
                 .c_str(),
-            ("grad_h_in dims must be " + std::to_string(BSD_DIM_NUM) + " or " + std::to_string(TD_DIM_NUM) +
-             ", grad_h_post dims must be " + std::to_string(BSD_DIM_NUM) + " or " + std::to_string(TN_DIM_NUM) +
-             ", grad_h_res dims must be " + std::to_string(BSNN_DIM_NUM) + " or " + std::to_string(TNN_DIM_NUM))
-                .c_str());
-        return ge::GRAPH_FAILED;
-    }
-    if (gradHInDims != gradHPostDims) {
-        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-            context_->GetNodeName(), "grad_h_in/grad_h_post",
-            ("grad_h_in=" + std::to_string(gradHInDims) + ", grad_h_post=" + std::to_string(gradHPostDims)).c_str(),
-            "grad_h_in and grad_h_post must have the same dimension count");
-        return ge::GRAPH_FAILED;
-    }
-    if ((gradHInDims == BSD_DIM_NUM && gradHResDims != BSNN_DIM_NUM) ||
-        (gradHInDims == TD_DIM_NUM && gradHResDims != TNN_DIM_NUM)) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-            context_->GetNodeName(), "grad_h_res", std::to_string(gradHResDims).c_str(),
-            ("When grad_h_in has " + std::to_string(gradHInDims) + " dims, grad_h_res must have " +
-             std::to_string(gradHInDims == BSD_DIM_NUM ? BSNN_DIM_NUM : TNN_DIM_NUM) + " dims")
-                .c_str());
+            "arch35 requires BSD dense shapes (3D, 3D, 4D) or TND dense shapes (2D, 2D, 3D)");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -207,8 +205,16 @@ ge::graphStatus MhcPreBackwardTiling::ParseBSDFormat(const gert::Tensor* gradHIn
                                                      const gert::Tensor* gradHPostTensor,
                                                      const gert::Tensor* gradHResTensor)
 {
-    uint64_t batch = gradHInTensor->GetStorageShape().GetDim(INDEX_B);
-    uint64_t sequence = gradHInTensor->GetStorageShape().GetDim(INDEX_S);
+    const auto& gradHInShape = gradHInTensor->GetStorageShape();
+    const int64_t batchDim = gradHInShape.GetDim(INDEX_B);
+    const int64_t sequenceDim = gradHInShape.GetDim(INDEX_S);
+    if (batchDim <= 0 || sequenceDim <= 0) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "grad_h_in", "BSD",
+                                              "batch and sequence must be positive");
+        return ge::GRAPH_FAILED;
+    }
+    uint64_t batch = static_cast<uint64_t>(batchDim);
+    uint64_t sequence = static_cast<uint64_t>(sequenceDim);
     D_ = gradHInTensor->GetStorageShape().GetDim(INDEX_D);
     N_ = gradHPostTensor->GetStorageShape().GetDim(INDEX_D);
 
@@ -247,7 +253,12 @@ ge::graphStatus MhcPreBackwardTiling::ParseTNDFormat(const gert::Tensor* gradHIn
                                                      const gert::Tensor* gradHPostTensor,
                                                      const gert::Tensor* gradHResTensor)
 {
-    uint64_t t = gradHInTensor->GetStorageShape().GetDim(INDEX_T);
+    const int64_t tDim = gradHInTensor->GetStorageShape().GetDim(INDEX_T);
+    if (tDim <= 0) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "grad_h_in", "TND", "T must be positive");
+        return ge::GRAPH_FAILED;
+    }
+    uint64_t t = static_cast<uint64_t>(tDim);
     D_ = gradHInTensor->GetStorageShape().GetDim(INDEX_D_TND);
     N_ = gradHPostTensor->GetStorageShape().GetDim(INDEX_N);
 
@@ -287,6 +298,116 @@ ge::graphStatus MhcPreBackwardTiling::ValidateShapeParams()
             ("D in x shape must be in [" + std::to_string(MIN_D_LENGTH) + ", " + std::to_string(MAX_D_LENGTH) +
              "] and a multiple of " + std::to_string(D_ALIGN))
                 .c_str());
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus MhcPreBackwardTiling::ValidateAllShapes(bool isTND)
+{
+    const uint64_t totalLength = totalLength_;
+    const uint64_t n = N_;
+    const uint64_t d = D_;
+    const uint64_t fusionSize = fusionSize_;
+    const uint64_t nD = n * d;
+
+    auto checkShape = [&](const auto* shapePtr, const std::vector<int64_t>& expected, const char* name,
+                          bool optional) -> bool {
+        if (shapePtr == nullptr) {
+            if (optional) {
+                return true;
+            }
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), name, "shape must not be null");
+            return false;
+        }
+        const auto shape = shapePtr->GetStorageShape();
+        if (shape.GetDimNum() != expected.size()) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), name,
+                                                  std::to_string(shape.GetDimNum()).c_str(),
+                                                  ("expected rank " + std::to_string(expected.size())).c_str());
+            return false;
+        }
+        for (size_t i = 0; i < expected.size(); ++i) {
+            if (shape.GetDim(i) != expected[i]) {
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    context_->GetNodeName(), name, std::to_string(shape.GetDim(i)).c_str(),
+                    ("dimension " + std::to_string(i) + " must be " + std::to_string(expected[i])).c_str());
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // totalLength_ does not retain B and S separately. Read them from grad_h_in for BSND.
+    std::vector<int64_t> expectedX;
+    std::vector<int64_t> expectedGradHIn;
+    std::vector<int64_t> expectedGradHPost;
+    std::vector<int64_t> expectedGradHRes;
+    std::vector<int64_t> expectedInvRms;
+    std::vector<int64_t> expectedHMix;
+    std::vector<int64_t> expectedHPre;
+    if (isTND) {
+        expectedX = {static_cast<int64_t>(totalLength), static_cast<int64_t>(n), static_cast<int64_t>(d)};
+        expectedGradHIn = {static_cast<int64_t>(totalLength), static_cast<int64_t>(d)};
+        expectedGradHPost = {static_cast<int64_t>(totalLength), static_cast<int64_t>(n)};
+        expectedGradHRes = {static_cast<int64_t>(totalLength), static_cast<int64_t>(n), static_cast<int64_t>(n)};
+        expectedInvRms = {static_cast<int64_t>(totalLength)};
+        expectedHMix = {static_cast<int64_t>(totalLength), static_cast<int64_t>(fusionSize)};
+        expectedHPre = {static_cast<int64_t>(totalLength), static_cast<int64_t>(n)};
+    } else {
+        const auto* gradHInShape = context_->GetInputShape(GRAD_H_IN_INDEX);
+        if (gradHInShape == nullptr || gradHInShape->GetStorageShape().GetDimNum() != BSD_DIM_NUM) {
+            OP_LOGE(context_->GetNodeName(), "grad_h_in shape is unavailable for BSND validation");
+            return ge::GRAPH_FAILED;
+        }
+        const uint64_t batch = gradHInShape->GetStorageShape().GetDim(INDEX_B);
+        const uint64_t sequence = gradHInShape->GetStorageShape().GetDim(INDEX_S);
+        expectedX = {static_cast<int64_t>(batch), static_cast<int64_t>(sequence), static_cast<int64_t>(n),
+                     static_cast<int64_t>(d)};
+        expectedGradHIn = {static_cast<int64_t>(batch), static_cast<int64_t>(sequence), static_cast<int64_t>(d)};
+        expectedGradHPost = {static_cast<int64_t>(batch), static_cast<int64_t>(sequence), static_cast<int64_t>(n)};
+        expectedGradHRes = {static_cast<int64_t>(batch), static_cast<int64_t>(sequence), static_cast<int64_t>(n),
+                            static_cast<int64_t>(n)};
+        expectedInvRms = {static_cast<int64_t>(batch), static_cast<int64_t>(sequence)};
+        expectedHMix = {static_cast<int64_t>(batch), static_cast<int64_t>(sequence), static_cast<int64_t>(fusionSize)};
+        expectedHPre = {static_cast<int64_t>(batch), static_cast<int64_t>(sequence), static_cast<int64_t>(n)};
+    }
+
+    if (!checkShape(context_->GetInputShape(INPUT_X_INDEX), expectedX, "x", false) ||
+        !checkShape(context_->GetInputShape(PHI_INDEX), {static_cast<int64_t>(fusionSize), static_cast<int64_t>(nD)},
+                    "phi", false) ||
+        !checkShape(context_->GetInputShape(ALPHA_INDEX), {3}, "alpha", false) ||
+        !checkShape(context_->GetInputShape(GRAD_H_IN_INDEX), expectedGradHIn, "grad_h_in", false) ||
+        !checkShape(context_->GetInputShape(GRAD_H_POST_INDEX), expectedGradHPost, "grad_h_post", false) ||
+        !checkShape(context_->GetInputShape(GRAD_H_RES_INDEX), expectedGradHRes, "grad_h_res", false) ||
+        !checkShape(context_->GetInputShape(INV_RMS_INDEX), expectedInvRms, "inv_rms", false) ||
+        !checkShape(context_->GetInputShape(H_MIX_INDEX), expectedHMix, "h_mix", false) ||
+        !checkShape(context_->GetInputShape(H_PRE_INDEX), expectedHPre, "h_pre", false) ||
+        !checkShape(context_->GetInputShape(H_POST_INDEX), expectedHPre, "h_post", false)) {
+        return ge::GRAPH_FAILED;
+    }
+
+    const auto* gammaShape = context_->GetInputShape(GAMMA_INDEX);
+    const auto* gradXPostShape = context_->GetInputShape(GRAD_X_POST_INDEX);
+    if (!checkShape(gammaShape, {static_cast<int64_t>(n), static_cast<int64_t>(d)}, "gamma", true) ||
+        !checkShape(gradXPostShape, expectedX, "grad_x_post", true)) {
+        return ge::GRAPH_FAILED;
+    }
+
+    if (!checkShape(context_->GetOutputShape(GRAD_X_INDEX), expectedX, "grad_x", false) ||
+        !checkShape(context_->GetOutputShape(GRAD_PHI_INDEX),
+                    {static_cast<int64_t>(fusionSize), static_cast<int64_t>(nD)}, "grad_phi", false) ||
+        !checkShape(context_->GetOutputShape(GRAD_ALPHA_INDEX), {3}, "grad_alpha", false) ||
+        !checkShape(context_->GetOutputShape(GRAD_BIAS_INDEX), {static_cast<int64_t>(fusionSize)}, "grad_bias",
+                    false)) {
+        return ge::GRAPH_FAILED;
+    }
+    const auto* gradGammaShape = context_->GetOutputShape(GRAD_GAMMA_INDEX);
+    if (gammaShape != nullptr &&
+        (gradGammaShape == nullptr ||
+         !checkShape(gradGammaShape, {static_cast<int64_t>(n), static_cast<int64_t>(d)}, "grad_gamma", false))) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "gamma/grad_gamma", "optional",
+                                              "grad_gamma is required with gamma and must have shape [N, D]");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -439,6 +560,10 @@ ge::graphStatus MhcPreBackwardTiling::GetInputShape()
     }
 
     fusionSize_ = (HMIX_LINEAR_TERM * N_) + (N_ * N_);
+    ret = ValidateAllShapes(gradHInDims == TD_DIM_NUM);
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
 
     return ge::GRAPH_SUCCESS;
 }

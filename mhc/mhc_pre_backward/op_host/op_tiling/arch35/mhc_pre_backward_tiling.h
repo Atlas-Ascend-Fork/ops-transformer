@@ -137,6 +137,7 @@ protected:
     ge::graphStatus ParseTNDFormat(const gert::Tensor* gradHInTensor, const gert::Tensor* gradHPostTensor,
                                    const gert::Tensor* gradHResTensor);
     ge::graphStatus ValidateShapeParams();
+    ge::graphStatus ValidateAllShapes(bool isTND);
     void SetMmConfig();
     ge::graphStatus ValidateMmConfig();
     void PrintTilingData();
