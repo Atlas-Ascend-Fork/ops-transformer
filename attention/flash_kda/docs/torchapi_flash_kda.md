@@ -28,7 +28,6 @@
 
 - 接口功能：实现Kimi Delta Attention（KDA）的前向计算，通过逐通道门控衰减和增量更新维护注意力状态，支持训练和推理场景、变长序列、分组查询注意力（Grouped Query Attention，GQA）及融合激活。
   - 调用前先通过`cann_ops_transformer.flash_kda_metadata()`按存储规格、有效序列长度和运行模式生成调度信息，再将结果传入`cann_ops_transformer.flash_kda()`。
-  - `flash_kda`：返回前向输出、可选的最终状态和分块入口状态；训练时支持通过PyTorch自动求导调用配套的[FlashKDAGrad](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md)。
 - 计算公式：以一条序列的一个value head为例，$q_t$、$k_t$、$v_t$分别为查询、键和值。启用`use_qk_l2norm_in_kernel`时，$\bar q_t$、$\bar k_t$为沿最后一维进行L2归一化后的Q/K；否则使用原始Q/K。令$x_t=g_t+dt\_bias$，未提供偏置时取零，单步log gate为：
 
   $$
@@ -131,8 +130,8 @@ cann_ops_transformer.flash_kda(
 | q | Tensor | 必选 | 查询张量，对应$q_t$。 | bfloat16 | ND | 见输入布局表。 |
 | k | Tensor | 必选 | 键张量，对应$k_t$，形状与`q`相同。 | bfloat16 | ND | 与`q`相同。 |
 | v | Tensor | 必选 | 值张量，对应$v_t$。 | bfloat16 | ND | 见输入布局表。 |
-| g | Tensor | 必选 | 启用`use_gate_in_kernel`（即`use_gate_in_kernel=True`）时为激活前输入，支持bfloat16、float32；未启用`use_gate_in_kernel`（即`use_gate_in_kernel=False`）时为单步log gate $\ell_t$，仅支持float32。训练场景参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。 | bfloat16、float32 | ND | 见输入布局表。 |
-| beta | Tensor | 必选 | 启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=True`）时为激活前输入，支持bfloat16、float32；未启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=False`）时为更新系数$b_t$，仅支持float32。训练场景参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。 | bfloat16、float32 | ND | 见输入布局表。 |
+| g | Tensor | 必选 | 启用`use_gate_in_kernel`（即`use_gate_in_kernel=True`）时为激活前输入，支持bfloat16、float32；未启用`use_gate_in_kernel`（即`use_gate_in_kernel=False`）时为单步log gate $\ell_t$，仅支持float32。 | bfloat16、float32 | ND | 见输入布局表。 |
+| beta | Tensor | 必选 | 启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=True`）时为激活前输入，支持bfloat16、float32；未启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=False`）时为更新系数$b_t$，仅支持float32。 | bfloat16、float32 | ND | 见输入布局表。 |
 | metadata | Tensor | 必选 | `flash_kda_metadata`返回的调度信息，执行时不得为`None`。 | int32 | ND | 一维，长度由接口生成。 |
 | initial_state | Tensor | 可选 | 初始状态$H_0$，默认`None`，按零状态计算。 | float32 | ND | `(B,Nv,128,128)` |
 | A_log | Tensor | 可选 | 每个value head的gate参数，默认`None`；`use_gate_in_kernel=True`时必传，`use_gate_in_kernel=False`时不支持传入（传入非`None`值会被校验拦截）。 | float32 | ND | `(Nv,)` |
@@ -190,7 +189,6 @@ cann_ops_transformer.flash_kda(
 - metadata必须与本次调用的布局、存储长度、head数、有效长度、运行模式和设备一致。上述条件变化后重新生成；不得跨设备或跨实现版本复用。定长布局的`seqlens`始终传`S`，TND始终传`T`。
 - 仅当未开启`inference_mode`、梯度记录已开启且`q/k/v/g/beta/initial_state/A_log/dt_bias`中至少一项需要梯度时，`chunk_states`由`disable_recompute`控制。其他情况（包括`torch.no_grad()`）由`return_intermediate_states`控制。
 - 其他缓存仍由`torch.is_inference_mode_enabled()`区分训推。推理使用`torch.inference_mode()`并设置`enable_grad=False`。训练使用`enable_grad=True`，`disable_recompute=False`保存必要缓存并在反向时重计算，取`True`时保存额外缓存。
-- 自动求导使用`flash_kda`：开启梯度记录且至少一个输入需要梯度时，其内部保存反向缓存并调用FlashKDAGrad；不支持二阶梯度。训练场景的反向相关约束请参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。
 - 未启用`use_gate_in_kernel`（即`use_gate_in_kernel=False`）时，`g`必须为`float32`且直接表示单步log gate，不支持传入`A_log`、`dt_bias`或`lower_bound`（传入非`None`值会被校验拦截报错）。未启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=False`）时，`beta`必须为`float32`且直接表示更新系数，此时`allow_neg_eigval`必须为`False`。
 - 输出存储可能包含分块对齐空间；不保证返回张量连续，后续接口如要求连续输入，应显式调用`.contiguous()`。仅消费有效token及有效分块对应的结果，未使用的存储区域无有效值保证。
 

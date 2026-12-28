@@ -27,7 +27,6 @@
 - [flash_attn](../../attention/flash_attn/docs/torchapi_flash_attn_en.md)
 - [flash_attn_grad](../../attention/flash_attn_grad/docs/torchapi_flash_attn_grad_en.md)
 - [flash_kda](../../attention/flash_kda/docs/torchapi_flash_kda_en.md)
-- [flash_kda_grad](../../attention/flash_kda_grad/docs/torchapi_flash_kda_grad_en.md)
 - [fused_causal_conv1d](../../attention/fused_causal_conv1d/docs/torchapi_fused_causal_conv1d_en.md)
 - [fused_causal_conv1d_](../../attention/inplace_fused_causal_conv1d/docs/torchapi_fused_causal_conv1d__en.md)
 - [fused_qkv_proj_norm_rope_cache](../../experimental/attention/fused_qkv_proj_norm_rope_cache/docs/torchapi_fused_qkv_proj_norm_rope_cache_en.md)
