@@ -15,6 +15,7 @@
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 from typing import List
 from parse_changed_files import Module
@@ -31,7 +32,7 @@ class ParserSoc(Parser):
     ] = []  # 保存规则文件(tests/test_soc_config.yaml)内设置的模块列表
 
     @staticmethod
-    def main() -> str:
+    def main():
         # 脚本运行参数注册，包括配置文件和修改文件列表
         ps = argparse.ArgumentParser(
             description="Get socs according to changed files", epilog="End!"
@@ -60,9 +61,9 @@ class ParserSoc(Parser):
         args = ps.parse_args()
         logging.debug(args)
         if not ParserSoc.parse_classify_file(file=Path(args.classify[0])):
-            return ""
+            return None
         if not ParserSoc.parse_changed_file(file=Path(args.file[0])):
-            return ""
+            return None
         ParserSoc.print_details()
         rst_soc = args.func()
         return rst_soc
@@ -112,4 +113,7 @@ if __name__ == "__main__":
         datefmt="%Y-%m-%d %H:%M:%S",
         level=logging.INFO,
     )
-    print(ParserSoc.main())
+    result = ParserSoc.main()
+    if result is None:
+        sys.exit(1)
+    print(result)

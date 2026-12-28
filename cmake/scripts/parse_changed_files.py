@@ -13,6 +13,7 @@
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 import yaml
@@ -100,7 +101,8 @@ class Parser:
         ):
             Parser.print_details()
             return getattr(Parser, args.command)()
-        return ""
+        # Fail closed: parse failure must not look like "this PR selects nothing".
+        return None
 
     @classmethod
     def file_filter(cls, file_path):
@@ -220,4 +222,7 @@ class Parser:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    print(Parser.main())
+    result = Parser.main()
+    if result is None:
+        sys.exit(1)
+    print(result)

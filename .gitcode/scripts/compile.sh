@@ -117,9 +117,12 @@ GET_PR_RELATED_OPS()
     local filtered=""
     local op op_arr
     if [ -f "${WORKSPACE}/pr_filelist.txt" ]; then
-        ops=$(python3 "${WORKSPACE}/cmake/scripts/parse_changed_files.py" \
+        if ! ops=$(python3 "${WORKSPACE}/cmake/scripts/parse_changed_files.py" \
               -c "${WORKSPACE}/tests/test_config.yaml" \
-              -f "${WORKSPACE}/pr_filelist.txt" get_related_examples 2>/dev/null)
+              -f "${WORKSPACE}/pr_filelist.txt" get_related_examples); then
+            echo "parse_changed_files.py failed, aborting instead of building default op" >&2
+            return 1
+        fi
     else
         echo "pr_filelist.txt not found" >&2
     fi
@@ -321,7 +324,10 @@ elif [[ "${task_name}" == "Pre_Compile_kernel_910B" || "${task_name}" == "Pre_Co
 else
     if [ "${GE_ST_RT2}X" == "kirinx90X" ]; then
         if [ "${GIT_TARGET_BRANCH}" = "master" ]; then
-            ops_names=$(GET_PR_RELATED_OPS)
+            if ! ops_names=$(GET_PR_RELATED_OPS); then
+                LOG_ERROR "GET_PR_RELATED_OPS failed for kirinx90, aborting"
+                exit 1
+            fi
             if [ -n "${ops_names}" ]; then
                 LOG_INFO "kirinx90 incremental build for ops: ${ops_names}"
                 LOG_DO bash build.sh --pkg --soc=kirinx90  --PR_PKG ./pr_filelist.txt --cann_3rd_lib_path=${ASCEND_3RD_LIB_PATH} -j16
@@ -343,7 +349,10 @@ else
             chmod +x *.run
             sudo chmod 777 /home/jenkins/Ascend
             yes "y" | sudo bash cann-asc-devkit_linux-x86_64_ubuntu24.run --full --install-path=/home/jenkins/Ascend
-            ops_names=$(GET_PR_RELATED_OPS)
+            if ! ops_names=$(GET_PR_RELATED_OPS); then
+                LOG_ERROR "GET_PR_RELATED_OPS failed for kirin9030, aborting"
+                exit 1
+            fi
             if [ -n "${ops_names}" ]; then
                 LOG_INFO "kirin9030 incremental build for ops: ${ops_names}"
                 LOG_DO bash build.sh --pkg --soc=kirin9030  --PR_PKG ./pr_filelist.txt --cann_3rd_lib_path=${ASCEND_3RD_LIB_PATH} -j16
