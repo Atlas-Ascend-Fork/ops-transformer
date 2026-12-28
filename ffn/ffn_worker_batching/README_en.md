@@ -1,8 +1,6 @@
 # FfnWorkerBatching
 
-English | [简体中文](./README.md)
-
-## Product Support
+## Applicable Products
 
 | Product | Supported |
 | :---------------------------- | :-----------: |
@@ -14,7 +12,7 @@ English | [简体中文](./README.md)
 |<term>Atlas inference products</term>| × |
 |<term>Atlas training products</term>| × |
 
-## Function Description
+## Description
 
 - Operator function: `FfnWorkerBatching` performs token reordering on the FFN worker in scenarios where Attention and FFN are deployed separately. Attention sends tokens to the pre-allocated data area of the corresponding FFN worker based on expert routing. FfnWorkerBatching scans the scheduling information from this data area, aggregates and reorders tokens by expert dimension, and produces the contiguous token data blocks corresponding to each expert.
 
@@ -28,7 +26,7 @@ English | [简体中文](./README.md)
 
     Here $Y = A \times BS \times (topK+1)$, where $A$ is the number of Attention workers, $BS$ is the micro batch size, and $topK+1$ is topK plus the number of shared experts.
 
-## Parameter Description
+## Parameters
 
   <table style="undefined;table-layout: fixed; width: 1080px"><colgroup>
   <col style="width: 200px">
@@ -156,14 +154,14 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-> For the value range, shape, and format constraints of each parameter (attribute/input/output), see the preceding [Parameter Description](#parameter-description) table. This section lists only global constraints across parameters.
+> For the value range, shape, and format constraints of each parameter (attribute/input/output), see the preceding [Parameters](#parameters) table. This section lists only global constraints across parameters.
 
 - This API supports graph mode (GEIR) and single-operator mode (aclnn).
 - The value of parameter M (number of micro batches, taken from schedule_context.common.micro_batch_num) must be ≤ 64 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>.
 - In NORM mode (`need_schedule=0`), the number of valid sessions is specified by schedule_context.ffn.out_num, whose value range is [0, `schedule_context.common.session_num`]: the operator processes only the data of the first out_num sessions, and when out_num is 0 the output is empty and `actual_token_num` is 0; receiving mode (`need_schedule=1`) does not use this field.
 - The upper limit of the number of output tokens is Y = A × BS × (topK+1), where A, BS, and topK+1 are the first, second, and third dimensions of max_out_shape respectively. BS has no independent hard upper limit (limited by memory).
 - On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (`need_schedule=1`) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647.
-- When the operator is called through the aclnn API, output shapes are checked on all supported products, and the API returns a parameter error if they differ from the shapes declared in the [Parameter Description](#parameter-description) table. On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, output shapes must also match the shapes declared in the [Parameter Description](#parameter-description) table; mismatches are rejected at the tiling stage.
+- When the operator is called through the aclnn API, output shapes are checked on all supported products, and the API returns a parameter error if they differ from the shapes declared in the [Parameters](#parameters) table. On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, output shapes must also match the shapes declared in the [Parameters](#parameters) table; mismatches are rejected at the tiling stage.
 - The precision standard is binary consistency (a non-computation operator: integer index sorting plus byte-for-byte data movement, with no floating-point operations).
 - Only the first `actual_token_num` rows of `y`, the index outputs, and the valid `dynamic_scale` are guaranteed to be valid. The remaining capacity does not participate in result comparison.
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, `group_list` writes `[0, 0]` only in the first unused row as the terminator. The contents of rows after the terminator are undefined and callers must not rely on them. If all experts are non-empty (the number of non-empty experts equals expert_num), all rows are valid and no terminator is written; callers must not read more than expert_num rows. On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, all unused rows are filled with `[0, 0]`.

@@ -1,11 +1,10 @@
 # RopeQuantKvcache
 
-English | [简体中文](./README.md)
-
-## Product Support Status
+## Applicable Products
 
 | Product | Supported |
 |:---|:---:|
+| <term>Ascend 960DT products</term> | √ |
 | <term>Ascend 950PR&950DT products</term> | √ |
 | <term>Atlas A3 products</term> | × |
 | <term>Atlas A2 products</term> | √ |
@@ -19,7 +18,7 @@ English | [简体中文](./README.md)
 
 - Operator function: Splits the trailing axis of the input tensor into q, k, and v, and applies rotary positional encoding to q and k. The current kernel writes out q and updates the quantized k and v to kCacheRef and vCacheRef according to indice. The reserved k and v outputs are currently not written.
 
-## Parameter Description
+## Parameters
 
 <table style="table-layout: auto; width: 100%">
   <thead>
@@ -152,7 +151,7 @@ English | [简体中文](./README.md)
 - `size_splits` contains 3 items `[Nq*D, Nkv*D, Nkv*D]`, and the sum of the three items must equal the trailing axis H of `qkv`. Neither `layout` nor `kv_output` is currently consumed by the implementation.
 - Dynamic shape (-1) and dynamic rank (-2) are not supported.
 
-## Calling Description
+## Invocation Description
 
 | Calling Method | Calling Sample | Description |
 |---|---|---|
