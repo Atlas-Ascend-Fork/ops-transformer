@@ -29,9 +29,6 @@ constexpr uint32_t DROP_MASK_SUBVEC_BASE_1 = DROP_MASK_COLUMNS_PER_SUBVEC;
 constexpr uint32_t DROP_MASK_SUBVEC_BASE_2 = DROP_MASK_SUBVEC_BASE_1 * DROP_MASK_PAIR_STRIDE;
 constexpr uint32_t DROP_MASK_SUBVEC_BASE_3 = DROP_MASK_SUBVEC_BASE_2 + DROP_MASK_SUBVEC_BASE_1;
 
-#define VMULSCVT false
-#define DROPOUT false
-
 // One UB vector per store. The main path also emits the original E8M0 unit scale.
 template <uint32_t zeroBytes>
 __simd_callee__ inline void StoreZeroPDn(__ubuf__ float* dst)
@@ -135,7 +132,7 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateVF(__ubuf__ T2* x_exp, __ubuf__ flo
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -536,7 +533,7 @@ __simd_vf__ inline void ProcessVec1DnUpdateVF(
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -950,7 +947,7 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateQfaMxfp8VF(
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -1348,7 +1345,7 @@ __simd_vf__ inline void ProcessVec1DnUpdateQfaMxfp8VF(
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -1821,7 +1818,7 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __ubuf_
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -2123,7 +2120,7 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8VF(
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -2514,7 +2511,7 @@ __simd_vf__ inline void ProcessVec1DnCausalVF(
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -2938,7 +2935,7 @@ __simd_vf__ inline void ProcessVec1DnTailNoUpdateQfaMxfp8VF(
     // can overwrite their causal mask with predicates for different queries.
     uint32_t scoreRowWidth = m;
     MaskReg scoreRowMask = UpdateMask<T>(scoreRowWidth);
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     MaskReg preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -3215,7 +3212,7 @@ __simd_vf__ inline void ProcessVec1DnTailUpdateQfaMxfp8VF(
     // can overwrite their causal mask with predicates for different queries.
     uint32_t scoreRowWidth = m;
     MaskReg scoreRowMask = UpdateMask<T>(scoreRowWidth);
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     MaskReg preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -3589,7 +3586,7 @@ __simd_vf__ inline void ProcessVec1DnNoUpdatePerTokenHeadVF(
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, vreg_local_max;
@@ -3854,7 +3851,7 @@ __simd_vf__ inline void ProcessVec1DnNoUpdatePerTokenHeadTailVF(
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, vreg_local_max;
@@ -4114,7 +4111,7 @@ __simd_vf__ inline void ProcessVec1DnUpdatePerTokenHeadVF(
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, vreg_local_max;
@@ -4388,7 +4385,7 @@ __simd_vf__ inline void ProcessVec1DnUpdatePerTokenHeadTailVF(
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, vreg_local_max;
@@ -4807,7 +4804,7 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;
@@ -5077,7 +5074,7 @@ __simd_vf__ inline void ProcessVec1DnUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__ f
     preg_108 = CreateMask<uint16_t, MaskPattern::ALL>();
     preg_134 = CreateMask<uint8_t, MaskPattern::ALL>();
     preg_135 = CreateMask<T, MaskPattern::ALL>();
-    uint32_t sreg_92 = (uint32_t)128ULL;
+    uint32_t sreg_92 = 128U;
     preg_136 = UpdateMask<uint16_t>(sreg_92);
     RegTensor<float> src0, src1, src2, src3;
     RegTensor<float> max0, max1, max2, max3;

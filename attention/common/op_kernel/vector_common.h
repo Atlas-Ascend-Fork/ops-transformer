@@ -29,7 +29,7 @@ using AscendC::LocalTensor;
 
 namespace fa_base_vector {
 
-constexpr float FLOAT_ZERO = 0;
+constexpr float FLOAT_ZERO = 0.0F;
 
 // BLOCK和REPEAT的字节数
 constexpr uint32_t REPEAT_BLOCK_BYTE = 256U;
@@ -103,7 +103,7 @@ __aicore__ inline void VecMulMat(LocalTensor<float> dstUb, LocalTensor<float> sr
         uint32_t loopCount = actualColumnCount / mask;
         uint32_t remainCount = actualColumnCount % mask;
         uint32_t offset = 0;
-        for (int i = 0; i < loopCount; i++) {
+        for (int32_t i = 0; i < loopCount; i++) {
             // offset = i * mask
             Mul(dstUb[offset], src0Ub[offset], src1Ub[offset], mask, dealRowCount, repeatParams);
             offset += mask;
@@ -114,7 +114,7 @@ __aicore__ inline void VecMulMat(LocalTensor<float> dstUb, LocalTensor<float> sr
         }
     } else {
         uint32_t offset = 0;
-        for (int i = 0; i < dealRowCount; i++) {
+        for (int32_t i = 0; i < dealRowCount; i++) {
             Mul(dstUb[offset], src0Ub, src1Ub[offset], actualColumnCount);
             offset += columnCount;
         }
@@ -157,7 +157,7 @@ __aicore__ inline void MatDivVec(LocalTensor<float> dstUb, LocalTensor<float> sr
         uint32_t loopCount = actualColumnCount / mask;
         uint32_t remainCount = actualColumnCount % mask;
         uint32_t offset = 0;
-        for (int i = 0; i < loopCount; i++) {
+        for (int32_t i = 0; i < loopCount; i++) {
             // offset = i * mask
             Div(dstUb[offset], src0Ub[offset], src1Ub[offset], mask, dealRowCount, repeatParams);
             offset += mask;
@@ -168,7 +168,7 @@ __aicore__ inline void MatDivVec(LocalTensor<float> dstUb, LocalTensor<float> sr
         }
     } else {
         uint32_t offset = 0;
-        for (int i = 0; i < dealRowCount; i++) {
+        for (int32_t i = 0; i < dealRowCount; i++) {
             Div(dstUb[offset], src0Ub[offset], src1Ub, actualColumnCount);
             offset += columnCount;
         }
@@ -240,7 +240,7 @@ __aicore__ inline void VecAddMat(LocalTensor<float> dstUb, LocalTensor<float> sr
         uint32_t remainCount = actualColumnCount % mask;
 
         uint64_t offset = 0;
-        for (int i = 0; i < loopCount; i++) {
+        for (int32_t i = 0; i < loopCount; i++) {
             Add(dstUb[offset], src0Ub[offset], src1Ub[offset], mask, dealRowCount, repeatParams);
             offset += mask;
         }
@@ -249,7 +249,7 @@ __aicore__ inline void VecAddMat(LocalTensor<float> dstUb, LocalTensor<float> sr
         }
     } else {
         uint32_t offset = 0;
-        for (int i = 0; i < dealRowCount; i++) {
+        for (int32_t i = 0; i < dealRowCount; i++) {
             Add(dstUb[offset], src0Ub, src1Ub[offset], actualColumnCount);
             offset += columnCount;
         }
@@ -686,10 +686,6 @@ template <typename T>
 __aicore__ inline void ComputeSoftMaxLse(LocalTensor<T>& softmaxlseUb, LocalTensor<T>& softmaxSumUb,
                                          LocalTensor<T>& softmaxMaxUb, uint32_t dealRowCount)
 {
-    uint32_t blockNum = AttentionCommon::FP32_BLOCK_ELEMENT_NUM;
-    if constexpr (std::is_same<T, half>::value) {
-        blockNum = AttentionCommon::FP32_BLOCK_ELEMENT_NUM * 2;
-    }
     uint64_t dealRowCountAlign = dealRowCount * AttentionCommon::FP32_BLOCK_ELEMENT_NUM;
     Log(softmaxlseUb, softmaxSumUb, dealRowCountAlign);
     AscendC::PipeBarrier<PIPE_V>();

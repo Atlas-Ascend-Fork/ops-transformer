@@ -182,7 +182,7 @@ __aicore__ inline void ProcessVec1UpdateGeneralImpl1024(
     uint32_t pltTailN7 = tailN7;
     uint32_t pltTailN8 = tailN8;
 
-    float divValue = 1.0f / keepProb;
+    float divValue = keepProb > 0.0f ? 1.0f / keepProb : 0.0f;
     uint32_t pltN = s2BaseSize;
 
     __ubuf__ T2* expUb1 = (__ubuf__ T2*)dstTensor.GetPhyAddr();

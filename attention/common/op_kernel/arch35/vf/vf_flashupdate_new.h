@@ -451,12 +451,12 @@ template <typename T, uint32_t srcD>
 __simd_vf__ inline void InvalidLineUpdateVF(__ubuf__ T* dstUb, __ubuf__ T* srcUb, __ubuf__ T* maxUb, const uint16_t m,
                                             const uint16_t d, const T minValue, const T invalidValue)
 {
-    RegTensor<float> vreg_invalid_value;
-    RegTensor<float> vreg_max;
-    RegTensor<float> vreg_input;
-    RegTensor<float> vreg_input_brc;
+    RegTensor<T> vreg_invalid_value;
+    RegTensor<T> vreg_max;
+    RegTensor<T> vreg_input;
+    RegTensor<T> vreg_input_brc;
 
-    MaskReg preg_all = CreateMask<float, MaskPattern::ALL>();
+    MaskReg preg_all = CreateMask<T, MaskPattern::ALL>();
     MaskReg preg_compare;
     const uint16_t dLoops = d >> 6;
 
@@ -481,9 +481,6 @@ __aicore__ inline void InvalidLineUpdate(const LocalTensor<T>& dstTensor, const 
     __ubuf__ T* dstUb = (__ubuf__ T*)dstTensor.GetPhyAddr();
     __ubuf__ T* srcUb = (__ubuf__ T*)srcTensor.GetPhyAddr();
     __ubuf__ T* maxUb = (__ubuf__ T*)maxTensor.GetPhyAddr();
-
-    constexpr uint16_t floatRepSize = 64;
-    uint16_t dLoops = d >> 6;
 
     InvalidLineUpdateVF<T, srcD>(dstUb, srcUb, maxUb, m, d, minValue, invalidValue);
 }

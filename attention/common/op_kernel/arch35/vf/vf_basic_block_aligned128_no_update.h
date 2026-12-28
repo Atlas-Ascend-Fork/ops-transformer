@@ -349,7 +349,7 @@ __aicore__ inline void ProcessVec1NoUpdateImpl128(
     const LocalTensor<T>& queryScaleUb = LocalTensor<T>(), const float deSCaleKValue = 1.0f,
     const float sinkValue = 0.0f)
 {
-    float divValue = 1.0f / keepProb;
+    float divValue = keepProb > 0.0f ? 1.0f / keepProb : 0.0f;
     // 写的时候固定用65或者33的stride去写，因为正向目前使能settail之后mm2的s1方向必须算满128或者64行
     // stride, high 16bits: blockStride (m*16*2/32), low 16bits: repeatStride (1)
     const uint32_t blockStride = (s1BaseSize / ArchInfo::CV_RATIO) | 0x1;
