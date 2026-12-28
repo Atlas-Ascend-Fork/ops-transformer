@@ -79,6 +79,38 @@ public:
                     ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
                     ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND})
             .AutoContiguous();
+        // Keep one six-input signature on every platform. Legacy kernels receive
+        // the two optional inputs as nullptr and do not use them.
+        this->Input("additional_bias")
+            .ParamType(OPTIONAL)
+            .DataType({ge::DT_FLOAT16, ge::DT_FLOAT, ge::DT_BF16,
+                      ge::DT_FLOAT16, ge::DT_FLOAT, ge::DT_BF16,
+                      ge::DT_FLOAT16, ge::DT_FLOAT, ge::DT_BF16,
+                      ge::DT_FLOAT16, ge::DT_FLOAT, ge::DT_BF16})
+            .Format({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND})
+            .AutoContiguous();
+        this->Input("token_mask")
+            .ParamType(OPTIONAL)
+            .DataType({ge::DT_BOOL, ge::DT_BOOL, ge::DT_BOOL,
+                      ge::DT_BOOL, ge::DT_BOOL, ge::DT_BOOL,
+                      ge::DT_BOOL, ge::DT_BOOL, ge::DT_BOOL,
+                      ge::DT_BOOL, ge::DT_BOOL, ge::DT_BOOL})
+            .Format({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,
+                    ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND})
+            .AutoContiguous();
         this->Output("y")
             .ParamType(REQUIRED)
             .DataType({ge::DT_FLOAT16, ge::DT_FLOAT, ge::DT_BF16,

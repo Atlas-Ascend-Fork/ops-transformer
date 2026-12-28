@@ -36,12 +36,13 @@ template <typename T>
 class MoeGatingTopKWithoutGroupRegbase {
 public:
     __aicore__ inline MoeGatingTopKWithoutGroupRegbase(){};
-    __aicore__ inline void Init(GM_ADDR x, GM_ADDR bias, GM_ADDR y, GM_ADDR expertIdx, GM_ADDR out, GM_ADDR workspace,
+    __aicore__ inline void Init(GM_ADDR x, GM_ADDR bias, GM_ADDR additionalBias, GM_ADDR tokenMask, GM_ADDR y,
+                                GM_ADDR expertIdx, GM_ADDR out, GM_ADDR workspace,
                                 const MoeGatingTopKRegbaseTilingData* tilingData, TPipe* tPipe);
     __aicore__ inline void Process();
 
 private:
-    __aicore__ inline void CopyInBias();
+    __aicore__ inline void CopyInBias(LocalTensor<float> biasTensor, GM_ADDR bias);
     __aicore__ inline void CopyInXBatch(int64_t batchIdx, int64_t rowsInBatch);
     __aicore__ inline void ComputeNorm(LocalTensor<float> xInTensor, int64_t rowInBatch);
     __aicore__ inline void ComputeNormSigmoid(__ubuf__ float* xRowAddr, __ubuf__ float* xNormAddr);
@@ -95,7 +96,6 @@ private:
     TBuf<TPosition::VECCALC> indexBuf_;
 
     GlobalTensor<T> xGm_;
-    GlobalTensor<T> biasGm_;
     GlobalTensor<T> yGm_;
     GlobalTensor<int32_t> expertIdxGm_;
     GlobalTensor<float> outGm_;
@@ -110,7 +110,8 @@ private:
     int64_t batchRows_;
     int64_t normType_;
     int64_t renorm_;
-    bool hasBias_;
+    RowBias rowBias_;
+    int64_t biasOffset_ = RowBias::NO_BIAS;
     bool outFlag_;
     bool noNorm_;
     float routedScalingFactor_;
@@ -120,21 +121,19 @@ private:
 };
 
 template <typename T>
-__aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::CopyInBias()
+__aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::CopyInBias(LocalTensor<float> biasTensor, GM_ADDR bias)
 {
-    if (!hasBias_) {
-        return;
-    }
-    LocalTensor<float> biasTensor = biasBuf_.Get<float>();
+    GlobalTensor<T> biasGm;
+    biasGm.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(bias), expertCount_);
     DataCopyExtParams dataCopyParams{1, static_cast<uint32_t>(expertCount_ * sizeof(T)), 0, 0, 0};
     DataCopyPadExtParams dataCopyPadParams{false, 0, 0, static_cast<T>(0)};
     if constexpr (IsSameType<T, float>::value) {
-        DataCopyPad(biasTensor, biasGm_, dataCopyParams, dataCopyPadParams);
+        DataCopyPad(biasTensor, biasGm, dataCopyParams, dataCopyPadParams);
         event_t eventIdMte2ToV = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
         SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
         WaitFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
     } else {
-        DataCopyPad(biasTensor[expertCountAlign_].ReinterpretCast<T>(), biasGm_, dataCopyParams, dataCopyPadParams);
+        DataCopyPad(biasTensor[expertCountAlign_].ReinterpretCast<T>(), biasGm, dataCopyParams, dataCopyPadParams);
         event_t eventIdMte2ToV = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
         SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
         WaitFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
@@ -254,7 +253,7 @@ __aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::ComputeNormSoftMax(_
         // pass 3: 归一化输出
         preg1 = Reg::CreateMask<float>();
         remain = size;
-        if (hasBias_) {
+        if (biasOffset_ != RowBias::NO_BIAS) {
             for (uint16_t i = 0; i < vfLoopNum; i++) {
                 preg0 = Reg::UpdateMask<float>(remain);
                 ops::LoadOneTensorForDtypeT<float>(xRowAddr, vregX, preg0, i * VL_FLOAT_SIZE);
@@ -351,7 +350,7 @@ __aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::ComputeNorm(LocalTen
 {
     LocalTensor<float> xNormTensor = xNormBuf_.Get<float>();
     LocalTensor<float> xNormWithBiasTensor = xNormWithBiasBuf_.Get<float>();
-    LocalTensor<float> biasTensor = biasBuf_.Get<float>();
+    LocalTensor<float> biasTensor = biasBuf_.Get<float>()[biasOffset_ == RowBias::NO_BIAS ? 0 : biasOffset_];
 
     int64_t rowOffset = rowInBatch * expertCountAlign_;
 
@@ -403,7 +402,7 @@ __aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::ApplyBiasAndPad(Loca
                                                                             LocalTensor<float> xNormTensor,
                                                                             LocalTensor<float> biasTensor)
 {
-    if (hasBias_) {
+    if (biasOffset_ != RowBias::NO_BIAS) {
         Add(xNormWithBiasTensor, xNormTensor, biasTensor, expertCountAlign_);
     } else {
         DataCopy(xNormWithBiasTensor, xNormTensor, expertCountAlign_);
@@ -917,7 +916,8 @@ __aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::ProcessSingleExpert(
 }
 
 template <typename T>
-__aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::Init(GM_ADDR x, GM_ADDR bias, GM_ADDR y, GM_ADDR expertIdx,
+__aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::Init(GM_ADDR x, GM_ADDR bias, GM_ADDR additionalBias,
+                                                                 GM_ADDR tokenMask, GM_ADDR y, GM_ADDR expertIdx,
                                                                  GM_ADDR out, GM_ADDR workspace,
                                                                  const MoeGatingTopKRegbaseTilingData* tilingData,
                                                                  TPipe* tPipe)
@@ -932,7 +932,6 @@ __aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::Init(GM_ADDR x, GM_A
         curCoreRowCount_ = tilingData_->perCoreRowCount;
     }
     expertCount_ = tilingData_->expertCount;
-    hasBias_ = (tilingData_->addBias == 1) && (bias != nullptr);
     k_ = tilingData_->k;
     normType_ = tilingData_->normType;
     renorm_ = tilingData_->renorm;
@@ -947,9 +946,6 @@ __aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::Init(GM_ADDR x, GM_A
                static_cast<int64_t>(BLOCK_BYTES) / static_cast<int64_t>(sizeof(T));
 
     xGm_.SetGlobalBuffer((__gm__ T*)x + perCoreRowCount_ * expertCount_ * blockIdx_, expertCount_);
-    if (hasBias_) {
-        biasGm_.SetGlobalBuffer((__gm__ T*)bias, expertCount_);
-    }
     yGm_.SetGlobalBuffer((__gm__ T*)y + perCoreRowCount_ * k_ * blockIdx_, k_);
     expertIdxGm_.SetGlobalBuffer((__gm__ int32_t*)expertIdx + perCoreRowCount_ * k_ * blockIdx_, k_);
     outGm_.SetGlobalBuffer((__gm__ float*)out + perCoreRowCount_ * expertCount_ * blockIdx_, expertCount_);
@@ -970,12 +966,25 @@ __aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::Init(GM_ADDR x, GM_A
     pipe_->InitBuffer(expertIdxOutQueue_, WG_CONSTANT_TWO, batchRows_ * kStride_ * sizeof(int32_t));
     pipe_->InitBuffer(outOutQueue_, WG_CONSTANT_TWO, expertCountAlign_ * sizeof(float));
 
-    pipe_->InitBuffer(biasBuf_, expertCountAlign_ * sizeof(float) * (sizeof(float) / sizeof(T)));
     pipe_->InitBuffer(xNormBuf_, expertCountAlign_ * sizeof(float));
     pipe_->InitBuffer(xNormWithBiasBuf_, expertCountAlign_ * sizeof(float));
     pipe_->InitBuffer(sortedBuf_, expertCountAlign_ * sizeof(float) * WG_CONSTANT_TWO);
     pipe_->InitBuffer(calcTmpBuf_, expertCountAlign_ * sizeof(float) * WG_CONSTANT_TEN);
     pipe_->InitBuffer(indexBuf_, expertCountAlign_ * sizeof(uint32_t));
+
+    const int64_t biasStride = expertCountAlign_ * (sizeof(float) / sizeof(T));
+    const bool hasDefaultBias = tilingData_->addBias == 1 && bias != nullptr;
+    rowBias_.Init(hasDefaultBias, additionalBias, tokenMask, tilingData_->perCoreRowCount * blockIdx_, curCoreRowCount_,
+                  biasStride);
+    const int64_t biasElements = biasStride + (rowBias_.Enabled() ? rowBias_.AdditionalOffset() : 0);
+    pipe_->InitBuffer(biasBuf_, biasElements * sizeof(float));
+    LocalTensor<float> biasTensor = biasBuf_.Get<float>();
+    if (hasDefaultBias) {
+        CopyInBias(biasTensor, bias);
+    }
+    if (rowBias_.Enabled()) {
+        CopyInBias(biasTensor[rowBias_.AdditionalOffset()], additionalBias);
+    }
 }
 
 template <typename T>
@@ -985,8 +994,6 @@ __aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::Process()
         ProcessSingleExpert();
         return;
     }
-
-    CopyInBias();
 
     LocalTensor<int32_t> indexTensor = indexBuf_.Get<int32_t>();
     ArithProgression(indexTensor, static_cast<int32_t>(0), static_cast<int32_t>(1), expertCountAlign_);
@@ -1002,6 +1009,7 @@ __aicore__ inline void MoeGatingTopKWithoutGroupRegbase<T>::Process()
         LocalTensor<int32_t> expertIdxOut = expertIdxOutQueue_.AllocTensor<int32_t>();
         for (int64_t r = 0; r < rowsInBatch; r++) {
             int64_t globalRow = batch * batchRows_ + r;
+            biasOffset_ = rowBias_.Select(globalRow);
             ComputeNorm(xInTensor, r);
             if (outFlag_) {
                 CopyOutXNorm(globalRow);

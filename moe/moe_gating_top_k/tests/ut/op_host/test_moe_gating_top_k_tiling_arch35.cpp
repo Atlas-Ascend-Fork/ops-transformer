@@ -14,6 +14,7 @@
  */
 
 #include <iostream>
+#include <cstring>
 #include <gtest/gtest.h>
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
@@ -35,6 +36,90 @@ protected:
         std::cout << "MoeGatingTopKTilingArch35 TearDown" << std::endl;
     }
 };
+
+TEST_F(MoeGatingTopKTilingArch35, moe_gating_top_k_tiling_arch35_dual_bias_mask_batch_rows)
+{
+    optiling::MoeGatingTopKCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopK",
+        {
+            {{{1024, 2048}, {1024, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2048}, {2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1024}, {1024}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{1024}, {1024}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{2048}, {2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1024}, {1024}}, ge::DT_BOOL, ge::FORMAT_ND},
+        },
+        {
+            {{{1024, 8}, {1024, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1024, 8}, {1024, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{1024, 2048}, {1024, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"k_group", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"group_count", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"group_select_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"norm_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"out_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+            {"routed_scaling_factor", Ops::Transformer::AnyValue::CreateFrom<float>(1)},
+            {"eps", Ops::Transformer::AnyValue::CreateFrom<float>(1e-20f)},
+        },
+        {1, 1, 1, 1, 1, 1}, {1, 1, 1}, &compileInfo, "Ascend950", 64, 253952);
+
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    ASSERT_GE(tilingInfo.tilingDataSize, sizeof(int64_t));
+    const auto* tilingBytes = tilingInfo.tilingData.get();
+    int64_t batchRows = 0;
+    std::memcpy(&batchRows, tilingBytes + tilingInfo.tilingDataSize - sizeof(int64_t), sizeof(batchRows));
+    EXPECT_EQ(batchRows, 5);
+}
+
+TEST_F(MoeGatingTopKTilingArch35, moe_gating_top_k_tiling_arch35_invalid_additional_bias_dtype)
+{
+    optiling::MoeGatingTopKCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("MoeGatingTopK",
+                                              {
+                                                  {{{16, 256}, {16, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{256}, {256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{256}, {256}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{16}, {16}}, ge::DT_BOOL, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{16, 8}, {16, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{16, 8}, {16, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{16, 256}, {16, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {{"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)}},
+                                              {1, 1, 0, 0, 1, 1}, {1, 1, 1}, &compileInfo, "Ascend950");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+TEST_F(MoeGatingTopKTilingArch35, moe_gating_top_k_tiling_arch35_invalid_token_mask_dtype)
+{
+    optiling::MoeGatingTopKCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("MoeGatingTopK",
+                                              {
+                                                  {{{16, 256}, {16, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{256}, {256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{256}, {256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{16}, {16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{16, 8}, {16, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{16, 8}, {16, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{16, 256}, {16, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {{"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)}},
+                                              {1, 1, 0, 0, 1, 1}, {1, 1, 1}, &compileInfo, "Ascend950");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
 
 static string TilingData2Str(const gert::TilingData* tiling_data)
 {

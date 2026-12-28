@@ -1203,9 +1203,10 @@ moe:
       - moe/moe_gating_top_k/docs
       - moe/moe_gating_top_k/README.md
     ut_cov_exclude:
-      - moe/moe_gating_top_k/op_api
+      - moe/moe_gating_top_k/op_host/op_api
       - moe/moe_gating_top_k/op_graph
       - moe/moe_gating_top_k/op_kernel
+      - moe/moe_gating_top_k/torch_extension/csrc
     options:
       - moe_gating_top_k
 

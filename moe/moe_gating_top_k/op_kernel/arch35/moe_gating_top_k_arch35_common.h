@@ -25,6 +25,7 @@ using Reg::RegTensor;
 constexpr int32_t MIN_FP32 = 0xFF800000;
 constexpr int64_t ONE_REPEAT_SORT_NUM = 32;
 constexpr int64_t BLOCK_BYTES = 32;
+constexpr int64_t MASK_CHUNK_BYTES = 256; // Keep in sync with the UB budget in SplitRows.
 constexpr uint32_t VL_FLOAT_SIZE = VECTOR_REG_WIDTH / sizeof(float);
 
 constexpr int64_t MERGE_LIST_TWO = 2;
@@ -43,6 +44,82 @@ constexpr int64_t NORM_TYPE_SOFTMAX = 0;
 constexpr int64_t NORM_TYPE_SIGMOID = 1;
 constexpr int64_t NORM_TYPE_SOFTPLUS = 2;
 constexpr int64_t NORM_TYPE_SIGMOID_OPTIONAL_RENORM = 3;
+
+template <typename T>
+__aicore__ inline T Min(T a, T b)
+{
+    return a > b ? b : a;
+}
+
+// Both biases stay in UB. The mask selects a slot for each token.
+class RowBias {
+public:
+    static constexpr int64_t NO_BIAS = -1;
+
+    __aicore__ inline void Init(bool hasDefaultBias, GM_ADDR additionalBias, GM_ADDR mask, int64_t firstRow,
+                                int64_t rowCount, int64_t biasStride)
+    {
+        hasDefaultBias_ = hasDefaultBias;
+        enabled_ = additionalBias != nullptr && mask != nullptr;
+        additionalOffset_ = hasDefaultBias ? biasStride : 0;
+        if (enabled_) {
+            rowCount_ = rowCount;
+            maskGm_.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(mask) + firstRow, rowCount);
+            GetTPipePtr()->InitBuffer(maskBuf_, MASK_CHUNK_BYTES);
+        }
+    }
+
+    __aicore__ inline bool Enabled() const
+    {
+        return enabled_;
+    }
+
+    __aicore__ inline int64_t AdditionalOffset() const
+    {
+        return additionalOffset_;
+    }
+
+    __aicore__ inline int64_t Select(int64_t row)
+    {
+        if (enabled_) {
+            // All three kernels visit core-local rows in order, including the final row.
+            const int64_t offset = row % MASK_CHUNK_BYTES;
+            auto mask = maskBuf_.Get<uint8_t>();
+            if (offset == 0) {
+                CopyMask(mask, row);
+            }
+            if (mask.GetValue(offset) != 0) {
+                return additionalOffset_;
+            }
+        }
+        return hasDefaultBias_ ? 0 : NO_BIAS;
+    }
+
+private:
+    __aicore__ inline void CopyMask(LocalTensor<uint8_t> mask, int64_t row)
+    {
+        if (row != 0) {
+            // Finish scalar reads before MTE2 reuses the same UB storage.
+            auto event = static_cast<MutexID>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE2));
+            Mutex::Lock<PIPE_MTE2>(event);
+            Mutex::Unlock<PIPE_MTE2>(event);
+        }
+        const uint32_t bytes = static_cast<uint32_t>(Min(rowCount_ - row, MASK_CHUNK_BYTES));
+        DataCopyExtParams params{1, bytes, 0, 0, 0};
+        DataCopyPadExtParams<uint8_t> pad{false, 0, 0, 0};
+        DataCopyPad(mask, maskGm_[row], params, pad);
+        auto event = static_cast<MutexID>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
+        Mutex::Lock<PIPE_S>(event);
+        Mutex::Unlock<PIPE_S>(event);
+    }
+
+    bool hasDefaultBias_;
+    bool enabled_;
+    int64_t additionalOffset_;
+    int64_t rowCount_;
+    GlobalTensor<uint8_t> maskGm_;
+    TBuf<TPosition::VECCALC> maskBuf_;
+};
 
 __aicore__ inline bool IsSigmoidNormType(int64_t normType)
 {
@@ -91,12 +168,6 @@ template <typename T>
 __aicore__ inline T Max(T a, T b)
 {
     return a < b ? b : a;
-}
-
-template <typename T>
-__aicore__ inline T Min(T a, T b)
-{
-    return a > b ? b : a;
 }
 
 template <typename T1, typename T2>

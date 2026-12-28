@@ -997,3 +997,26 @@ TEST_F(MoeGatingTopKTiling, moe_gating_top_k_tiling_arch35_missing_x_input_rejec
         &compileInfo, "Ascend950");
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
+
+TEST_F(MoeGatingTopKTiling, moe_gating_top_k_tiling_optional_bias_mask_validation)
+{
+    optiling::MoeGatingTopKCompileInfo compileInfo = {};
+    gert::TilingContextPara para("MoeGatingTopK",
+                                 {
+                                     {{{16, 256}, {16, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                     {{{256}, {256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                     {{{256}, {256}}, ge::DT_INT32, ge::FORMAT_ND},
+                                     {{{256}, {256}}, ge::DT_INT32, ge::FORMAT_ND},
+                                     {{{256}, {256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                     {{{16}, {16}}, ge::DT_BOOL, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{16, 8}, {16, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                     {{{16, 8}, {16, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                     {{{16, 256}, {16, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                 },
+                                 {{"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)}}, {1, 1, 1, 1, 1, 1},
+                                 {1, 1, 1}, &compileInfo, "Ascend950");
+    TilingInfo info;
+    ASSERT_FALSE(ExecuteTiling(para, info));
+}

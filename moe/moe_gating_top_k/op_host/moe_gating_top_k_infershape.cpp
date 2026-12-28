@@ -23,7 +23,8 @@ static constexpr size_t DIM_ONE = 1;
 static constexpr size_t DIM_TWO = 2;
 static constexpr int64_t NEG_ONE = -1;
 static constexpr int64_t X_INDEX = 0;
-static constexpr int64_t BIAS_INDEX = 1;
+static constexpr size_t ADDITIONAL_BIAS_INDEX = 4;
+static constexpr size_t TOKEN_MASK_INDEX = 5;
 static constexpr int64_t Y_INDEX = 0;
 static constexpr int64_t EXPERT_IDX_INDEX = 1;
 static constexpr int64_t OUT_INDEX = 2;
@@ -59,6 +60,28 @@ static ge::graphStatus CheckInputDimsAndAttr(gert::InferShapeContext* context, c
         return ge::GRAPH_FAILED;
     }
 
+    return ge::GRAPH_SUCCESS;
+}
+
+static ge::graphStatus CheckAdditionalInputShape(gert::InferShapeContext* context, size_t index, const char* name,
+                                                 int64_t expectedLength)
+{
+    const auto* shape = context->GetOptionalInputShape(index);
+    if (shape == nullptr || (shape->GetDimNum() == DIM_ONE && shape->GetDim(0) == ge::UNKNOWN_DIM_NUM)) {
+        return ge::GRAPH_SUCCESS;
+    }
+
+    if (shape->GetDimNum() != DIM_ONE) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), name, std::to_string(shape->GetDimNum()), "1 or dynamic");
+        return ge::GRAPH_FAILED;
+    }
+
+    const int64_t length = shape->GetDim(0);
+    if (length < NEG_ONE || (length >= 0 && expectedLength >= 0 && length != expectedLength)) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), name, Ops::Base::ToString(*shape),
+                                              "length must match the corresponding dimension of x");
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -110,6 +133,11 @@ static ge::graphStatus InferShape4MoeGatingTopK(gert::InferShapeContext* context
     int64_t rows = xShape->GetDimNum() == 1U ? NEG_ONE : xShape->GetDim(0);
     int64_t expertNum = xShape->GetDimNum() == 1U ? NEG_ONE : xShape->GetDim(1);
 
+    if (CheckAdditionalInputShape(context, ADDITIONAL_BIAS_INDEX, "additional_bias", expertNum) != ge::GRAPH_SUCCESS ||
+        CheckAdditionalInputShape(context, TOKEN_MASK_INDEX, "token_mask", rows) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
     yShape->SetDimNum(DIM_TWO);
     yShape->SetDim(0U, rows);
     yShape->SetDim(1U, k);
@@ -131,6 +159,21 @@ static ge::graphStatus InferDataType4MoeGatingTopK(gert::InferDataTypeContext* c
 {
     OP_LOGD(context, "Begin to do MoeGatingTopKInferDataType.");
     auto xDtype = context->GetInputDataType(0);
+    auto additionalBiasDtype = context->GetOptionalInputDataType(ADDITIONAL_BIAS_INDEX);
+    if (additionalBiasDtype != ge::DT_UNDEFINED && xDtype != ge::DT_UNDEFINED && additionalBiasDtype != xDtype) {
+        OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "additional_bias",
+                                  Ops::Base::ToString(additionalBiasDtype).c_str(),
+                                  Ops::Base::ToString(xDtype).c_str());
+        return ge::GRAPH_FAILED;
+    }
+
+    auto tokenMaskDtype = context->GetOptionalInputDataType(TOKEN_MASK_INDEX);
+    if (tokenMaskDtype != ge::DT_UNDEFINED && tokenMaskDtype != ge::DT_BOOL) {
+        OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "token_mask", Ops::Base::ToString(tokenMaskDtype).c_str(),
+                                  "bool");
+        return ge::GRAPH_FAILED;
+    }
+
     context->SetOutputDataType(Y_INDEX, xDtype);
     context->SetOutputDataType(EXPERT_IDX_INDEX, ge::DT_INT32);
     context->SetOutputDataType(OUT_INDEX, ge::DT_FLOAT);

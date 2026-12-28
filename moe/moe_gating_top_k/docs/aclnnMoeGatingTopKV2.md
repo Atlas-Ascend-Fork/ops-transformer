@@ -118,7 +118,7 @@
 
     **Step 6: 可选输出**
 
-    若outFlag为True，第三个输出为normOut；否则为空。
+    若outFlag为True，第三个输出为normOut；当outFlag为False时，第三个输出仍为与x同形的占位张量，但其内容无效。
 
     **Hash模式：**
 

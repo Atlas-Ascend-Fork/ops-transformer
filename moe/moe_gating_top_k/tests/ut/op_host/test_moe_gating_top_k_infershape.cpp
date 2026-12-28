@@ -217,6 +217,123 @@ TEST_F(MoeGatingTopK, moe_gating_top_k_infer_shape_fail_04)
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED, {});
 }
 
+TEST_F(MoeGatingTopK, moe_gating_top_k_infer_shape_optional_inputs)
+{
+    gert::InfershapeContextPara infershapeContextPara("MoeGatingTopK",
+                                                      {
+                                                          {{{16, 256}, {16, 256}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{256}, {256}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                          {{{256}, {256}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{16}, {16}}, ge::DT_BOOL, ge::FORMAT_ND},
+                                                      },
+                                                      {
+                                                          {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      },
+                                                      {{"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)}});
+    std::vector<std::vector<int64_t>> expectOutputShape = {{16, 8}, {16, 8}, {16, 256}};
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(MoeGatingTopK, moe_gating_top_k_infer_shape_optional_input_invalid)
+{
+    gert::InfershapeContextPara infershapeContextPara("MoeGatingTopK",
+                                                      {
+                                                          {{{16, 256}, {16, 256}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{256}, {256}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                          {{{16, 256}, {16, 256}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{16}, {16}}, ge::DT_BOOL, ge::FORMAT_ND},
+                                                      },
+                                                      {
+                                                          {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      },
+                                                      {{"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)}});
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED, {});
+}
+
+TEST_F(MoeGatingTopK, moe_gating_top_k_infer_shape_optional_input_length_mismatch)
+{
+    gert::InfershapeContextPara infershapeContextPara("MoeGatingTopK",
+                                                      {
+                                                          {{{16, 256}, {16, 256}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{256}, {256}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                          {{{128}, {128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{16}, {16}}, ge::DT_BOOL, ge::FORMAT_ND},
+                                                      },
+                                                      {
+                                                          {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                          {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      },
+                                                      {{"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)}});
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED, {});
+}
+
+TEST_F(MoeGatingTopK, moe_gating_top_k_infer_datatype_optional_input_invalid)
+{
+    ge::DataType xType = ge::DT_FLOAT16;
+    ge::DataType additionalBiasType = ge::DT_FLOAT;
+    ge::DataType tokenMaskType = ge::DT_BOOL;
+    ge::DataType yType = ge::DT_UNDEFINED;
+    ge::DataType expertType = ge::DT_UNDEFINED;
+    ge::DataType outType = ge::DT_UNDEFINED;
+
+    auto contextHolder = gert::InferDataTypeContextFaker()
+                             .NodeIoNum(6, 3)
+                             .NodeInputTd(0, ge::DT_FLOAT16, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(4, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(5, ge::DT_BOOL, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(2, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .InputDataTypes({&xType, nullptr, nullptr, nullptr, &additionalBiasType, &tokenMaskType})
+                             .OutputDataTypes({&yType, &expertType, &outType})
+                             .Build();
+
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto inferDtypeFunc = spaceRegistry->GetOpImpl("MoeGatingTopK")->infer_datatype;
+    ASSERT_NE(inferDtypeFunc, nullptr);
+    EXPECT_EQ(inferDtypeFunc(contextHolder.GetContext<gert::InferDataTypeContext>()), ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeGatingTopK, moe_gating_top_k_infer_datatype_token_mask_invalid)
+{
+    ge::DataType xType = ge::DT_FLOAT16;
+    ge::DataType additionalBiasType = ge::DT_FLOAT16;
+    ge::DataType tokenMaskType = ge::DT_FLOAT;
+    ge::DataType yType = ge::DT_UNDEFINED;
+    ge::DataType expertType = ge::DT_UNDEFINED;
+    ge::DataType outType = ge::DT_UNDEFINED;
+
+    auto contextHolder = gert::InferDataTypeContextFaker()
+                             .NodeIoNum(6, 3)
+                             .NodeInputTd(0, ge::DT_FLOAT16, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(4, ge::DT_FLOAT16, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(5, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(2, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .InputDataTypes({&xType, nullptr, nullptr, nullptr, &additionalBiasType, &tokenMaskType})
+                             .OutputDataTypes({&yType, &expertType, &outType})
+                             .Build();
+
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto inferDtypeFunc = spaceRegistry->GetOpImpl("MoeGatingTopK")->infer_datatype;
+    ASSERT_NE(inferDtypeFunc, nullptr);
+    EXPECT_EQ(inferDtypeFunc(contextHolder.GetContext<gert::InferDataTypeContext>()), ge::GRAPH_FAILED);
+}
+
 TEST_F(MoeGatingTopK, moe_gating_top_k_infer_datatype_00)
 {
     ge::DataType xType = ge::DT_FLOAT16;

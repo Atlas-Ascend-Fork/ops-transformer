@@ -31,7 +31,6 @@ public:
     __aicore__ inline void Process();
 
 private:
-    using MoeGatingTopKRegbase<T>::CopyInBias;
     using MoeGatingTopKRegbase<T>::CopyInX;
     using MoeGatingTopKRegbase<T>::ComputeX;
     using MoeGatingTopKRegbase<T>::CopyOutXNorm;
@@ -206,7 +205,7 @@ __aicore__ inline void MoeGatingTopKHashRegbase<T, U1, U2>::Init(GM_ADDR x, GM_A
                                                                  const MoeGatingTopKRegbaseTilingData* tilingData,
                                                                  TPipe* tPipe)
 {
-    MoeGatingTopKRegbase<T>::Init(x, bias, y, expertIdx, out, workspace, tilingData, tPipe);
+    MoeGatingTopKRegbase<T>::Init(x, bias, nullptr, nullptr, y, expertIdx, out, workspace, tilingData, tPipe);
     inputIdsGm_.SetGlobalBuffer((__gm__ U1*)inputIds);
     tid2eidGm_.SetGlobalBuffer((__gm__ U2*)tid2eid);
 }
@@ -214,7 +213,6 @@ __aicore__ inline void MoeGatingTopKHashRegbase<T, U1, U2>::Init(GM_ADDR x, GM_A
 template <typename T, typename U1, typename U2>
 __aicore__ inline void MoeGatingTopKHashRegbase<T, U1, U2>::Process()
 {
-    CopyInBias();
     CopyInX(0);
     for (int64_t row = 1; row < curCoreRowCount_; row++) {
         ComputeX();

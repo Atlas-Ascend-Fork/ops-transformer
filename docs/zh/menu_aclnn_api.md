@@ -190,6 +190,7 @@
 - [aclnnMoeGatingTopKSoftmax](../../moe/moe_gating_top_k_softmax/docs/aclnnMoeGatingTopKSoftmax.md)
 - [aclnnMoeGatingTopKSoftmaxV2](../../moe/moe_gating_top_k_softmax_v2/docs/aclnnMoeGatingTopKSoftmaxV2.md)
 - [aclnnMoeGatingTopKV2](../../moe/moe_gating_top_k/docs/aclnnMoeGatingTopKV2.md)
+- [aclnnMoeGatingTopKV3](../../moe/moe_gating_top_k/docs/aclnnMoeGatingTopKV3.md)
 - [aclnnMoeInitRouting](../../moe/moe_init_routing/docs/aclnnMoeInitRouting.md)
 - [aclnnMoeInitRoutingQuant](../../moe/moe_init_routing_quant/docs/aclnnMoeInitRoutingQuant.md)
 - [aclnnMoeInitRoutingQuantV2](../../moe/moe_init_routing_quant_v2/docs/aclnnMoeInitRoutingQuantV2.md)

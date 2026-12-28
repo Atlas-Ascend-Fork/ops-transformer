@@ -18,6 +18,7 @@
 #include <cmath>
 #include "common.h"
 #include "kernel_operator.h"
+#include "moe_gating_top_k_arch35_common.h"
 #include "op_kernel/math_util.h"
 #include "op_kernel/load_store_utils.h"
 
@@ -29,12 +30,13 @@ template <typename T>
 class MoeGatingTopKEKFullloadRegbase {
 public:
     __aicore__ inline MoeGatingTopKEKFullloadRegbase(){};
-    __aicore__ inline void Init(GM_ADDR x, GM_ADDR bias, GM_ADDR y, GM_ADDR expertIdx, GM_ADDR out, GM_ADDR workspace,
+    __aicore__ inline void Init(GM_ADDR x, GM_ADDR bias, GM_ADDR additionalBias, GM_ADDR tokenMask, GM_ADDR y,
+                                GM_ADDR expertIdx, GM_ADDR out, GM_ADDR workspace,
                                 const MoeGatingTopKRegbaseTilingData* tilingData, TPipe* tPipe);
     __aicore__ inline void Process();
 
 private:
-    __aicore__ inline void CopyInBias();
+    __aicore__ inline void CopyInBias(LocalTensor<T> biasTensor, GM_ADDR bias);
     __aicore__ inline void CopyInX(int64_t progress);
     __aicore__ inline void ComputeX();
     __aicore__ inline void SortInGroup();
@@ -56,6 +58,8 @@ private:
     TQue<QuePosition::VECOUT, 1> expertIdxOutQueue_;
 
     TBuf<TPosition::VECCALC> biasBuf_;
+    RowBias rowBias_;
+    int64_t biasOffset_ = 0;
     TBuf<QuePosition::VECCALC> xBiasBuf_;
     TBuf<QuePosition::VECCALC> xSigmoidBuf_;
     TBuf<QuePosition::VECCALC> groupBuf_;
@@ -65,7 +69,6 @@ private:
     TBuf<TPosition::VECCALC> finalSortBuffer_;
 
     GlobalTensor<T> xGm_;
-    GlobalTensor<T> biasGm_;
     GlobalTensor<T> yGm_;
     GlobalTensor<int32_t> expertIdxGm_;
 
@@ -89,10 +92,10 @@ private:
 };
 
 template <typename T>
-__aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::CopyInBias()
+__aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::CopyInBias(LocalTensor<T> biasTensor, GM_ADDR bias)
 {
-    LocalTensor<T> biasTensor = biasBuf_.Get<T>();
-
+    GlobalTensor<T> biasGm;
+    biasGm.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(bias), expertCount_);
     DataCopyExtParams dataCopyParams;
     dataCopyParams.blockCount = groupCount_;
     dataCopyParams.blockLen = perGroupExpertCount_ * sizeof(T);
@@ -100,7 +103,7 @@ __aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::CopyInBias()
     dataCopyParams.dstStride = (perGroupExpertCountAlign_ - perGroupExpertCount_) * sizeof(T) / BLOCK_BYTES;
     DataCopyPadExtParams dataCopyPadParams{false, 0, 0, static_cast<T>(0)};
 
-    DataCopyPad(biasTensor, biasGm_, dataCopyParams, dataCopyPadParams);
+    DataCopyPad(biasTensor, biasGm, dataCopyParams, dataCopyPadParams);
     event_t eventIdMte2ToV = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
     SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
     WaitFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
@@ -131,7 +134,7 @@ __aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::ComputeX()
 
     uint32_t size = perGroupExpertCountAlign_ * groupCount_;
     uint16_t vfLoopNum = static_cast<uint16_t>(CeilDiv(size, VL_FLOAT_SIZE));
-    LocalTensor<T> biasTensor = biasBuf_.Get<T>();
+    LocalTensor<T> biasTensor = biasBuf_.Get<T>()[biasOffset_];
 
     __ubuf__ T* inputAddr = (__ubuf__ T*)xInLocalTensor.GetPhyAddr();
     __ubuf__ float* sigmoidOutAddr = (__ubuf__ float*)xSigmoidTensor.GetPhyAddr();
@@ -357,7 +360,8 @@ __aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::CopyOut(int64_t row)
 }
 
 template <typename T>
-__aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::Init(GM_ADDR x, GM_ADDR bias, GM_ADDR y, GM_ADDR expertIdx,
+__aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::Init(GM_ADDR x, GM_ADDR bias, GM_ADDR additionalBias,
+                                                               GM_ADDR tokenMask, GM_ADDR y, GM_ADDR expertIdx,
                                                                GM_ADDR out, GM_ADDR workspace,
                                                                const MoeGatingTopKRegbaseTilingData* tilingData,
                                                                TPipe* tPipe)
@@ -380,7 +384,6 @@ __aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::Init(GM_ADDR x, GM_ADD
     eps_ = tilingData_->eps;
 
     xGm_.SetGlobalBuffer((__gm__ T*)x + tilingData_->perCoreRowCount * expertCount_ * blockIdx_, expertCount_);
-    biasGm_.SetGlobalBuffer((__gm__ T*)bias, expertCount_);
     yGm_.SetGlobalBuffer((__gm__ T*)y + tilingData_->perCoreRowCount * k_ * blockIdx_, k_);
     expertIdxGm_.SetGlobalBuffer((__gm__ int32_t*)expertIdx + tilingData_->perCoreRowCount * k_ * blockIdx_, k_);
 
@@ -390,7 +393,6 @@ __aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::Init(GM_ADDR x, GM_ADD
     pipe_->InitBuffer(yOutQueue_, CONSTANT_TWO, AlignBytes(k_, sizeof(T)));
     pipe_->InitBuffer(expertIdxOutQueue_, CONSTANT_TWO, AlignBytes(k_, sizeof(int32_t)));
 
-    pipe_->InitBuffer(biasBuf_, expertGroupAlign * sizeof(T));
     pipe_->InitBuffer(xSigmoidBuf_, expertGroupAlign * sizeof(float));
     pipe_->InitBuffer(xBiasBuf_, expertGroupAlign * sizeof(float));
     pipe_->InitBuffer(indexBuffer_, expertGroupAlign * sizeof(int32_t));
@@ -398,13 +400,25 @@ __aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::Init(GM_ADDR x, GM_ADD
     pipe_->InitBuffer(finalSortBuffer_, expertGroupAlign * sizeof(float) * CONSTANT_TWO);
     pipe_->InitBuffer(groupBuf_, groupAlign * sizeof(float));
     pipe_->InitBuffer(sortedGroupBuf_, groupAlign * sizeof(float) * CONSTANT_TWO);
+
+    const int64_t biasStride = groupCount_ * perGroupExpertCountAlign_;
+    // The full-load tiling key requires a default bias.
+    rowBias_.Init(true, additionalBias, tokenMask, tilingData_->perCoreRowCount * blockIdx_, curCoreRowCount_,
+                  biasStride);
+    const int64_t biasElements = biasStride + (rowBias_.Enabled() ? rowBias_.AdditionalOffset() : 0);
+    pipe_->InitBuffer(biasBuf_, biasElements * sizeof(T));
+    LocalTensor<T> biasTensor = biasBuf_.Get<T>();
+    CopyInBias(biasTensor, bias);
+    if (rowBias_.Enabled()) {
+        CopyInBias(biasTensor[rowBias_.AdditionalOffset()], additionalBias);
+    }
 }
 
 template <typename T>
 __aicore__ inline void MoeGatingTopKEKFullloadRegbase<T>::Process()
 {
-    CopyInBias();
     for (int64_t row = 0; row < curCoreRowCount_; row++) {
+        biasOffset_ = rowBias_.Select(row);
         CopyInX(row);
         ComputeX();
         SortInGroup();

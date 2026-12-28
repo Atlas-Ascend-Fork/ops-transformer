@@ -37,6 +37,10 @@ namespace ge {
  *  of attribute k, format supports ND, and data type must be int32 or int64. It is only required when hash mode is
  *  enabled, that is, both input_ids and tid2eid are provided.
  *
+ * @li additional_bias: Optional expert bias of shape (E), with the same dtype as x.
+ * @li token_mask: Optional bool vector of shape (B*S). When both inputs are supplied,
+ *  true rows rank experts with additional_bias and false rows use bias.
+ *
  * @par Outputs:
  * @li y: A 2D tensor which is the topk value result of moe gating topk, format supports ND, and data type must be
  *  the same as that of x.
@@ -76,6 +80,8 @@ REG_OP(MoeGatingTopK)
     .OPTIONAL_INPUT(bias, TensorType({DT_FLOAT, DT_FLOAT16, DT_BF16}))
     .OPTIONAL_INPUT(input_ids, TensorType({DT_INT32, DT_INT64}))
     .OPTIONAL_INPUT(tid2eid, TensorType({DT_INT32, DT_INT64}))
+    .OPTIONAL_INPUT(additional_bias, TensorType({DT_FLOAT, DT_FLOAT16, DT_BF16}))
+    .OPTIONAL_INPUT(token_mask, TensorType({DT_BOOL}))
     .OUTPUT(y, TensorType({DT_FLOAT, DT_FLOAT16, DT_BF16}))
     .OUTPUT(expert_idx, TensorType({DT_INT32}))
     .OUTPUT(out, TensorType({DT_FLOAT}))

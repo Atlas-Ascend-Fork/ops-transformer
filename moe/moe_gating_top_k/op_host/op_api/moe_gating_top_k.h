@@ -16,6 +16,7 @@
 #ifndef OP_API_INC_LEVEL0_MOE_GATING_TOP_K_H_
 #define OP_API_INC_LEVEL0_MOE_GATING_TOP_K_H_
 
+#include "aclnn/aclnn_base.h"
 #include "opdev/op_executor.h"
 
 namespace l0op {
@@ -29,6 +30,7 @@ MoeGatingTopKResult MoeGatingTopK(const aclTensor* x, const aclTensor* bias, con
                                   const aclTensor* tid2eid, int64_t k, int64_t k_group, int64_t group_count,
                                   int64_t group_select_mode, int64_t renorm, int64_t norm_type, bool out_flag,
                                   double routed_scaling_factor, double eps, const aclTensor* y_out,
-                                  const aclTensor* expert_idx_out, const aclTensor* out_out, aclOpExecutor* executor);
+                                  const aclTensor* expert_idx_out, const aclTensor* out_out, aclOpExecutor* executor,
+                                  const aclTensor* additionalBias = nullptr, const aclTensor* tokenMask = nullptr);
 } // namespace l0op
 #endif // OP_API_INC_LEVEL0_MOE_GATING_TOP_K_H_

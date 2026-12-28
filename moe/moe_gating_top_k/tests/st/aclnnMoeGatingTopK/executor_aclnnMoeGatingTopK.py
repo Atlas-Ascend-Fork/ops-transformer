@@ -51,6 +51,8 @@ class MoeGatingTopKMethod(BaseApi):
         y2_flag,
         routed_scaling_factor,
         eps,
+        additional_bias=None,
+        token_mask=None,
     ):
         dtype = x.dtype
         # Convert to float32 if needed
@@ -58,11 +60,17 @@ class MoeGatingTopKMethod(BaseApi):
             x = x.to(torch.float32)
             if bias is not None:
                 bias = bias.to(torch.float32)
+        if additional_bias is not None:
+            additional_bias = additional_bias.to(torch.float32)
 
         # Convert to numpy and process
         x = x.numpy()
         if bias is not None:
             bias = bias.numpy()
+        if additional_bias is not None:
+            additional_bias = additional_bias.numpy()
+        if token_mask is not None:
+            token_mask = token_mask.numpy().astype(bool)
 
         # Activation processing
         if norm_type == 0:
@@ -73,26 +81,33 @@ class MoeGatingTopKMethod(BaseApi):
             x = np.sqrt(np.logaddexp(0, x))
 
         original_x = x
+        selection_x = x
         if bias is not None:
-            x = x + bias
+            selection_x = selection_x + bias
+        if additional_bias is not None and token_mask is not None:
+            if bias is None:
+                bias = np.zeros_like(additional_bias)
+            selection_x = x + np.where(token_mask[:, None], additional_bias, bias)
 
         # group count processing
         if group_count > 1:
-            x = x.reshape(x.shape[0], group_count, -1)
+            selection_x = selection_x.reshape(selection_x.shape[0], group_count, -1)
             if group_select_mode == 0:
-                group_x = np.amax(x, axis=-1)
+                group_x = np.amax(selection_x, axis=-1)
             else:
-                group_x = np.partition(x, -2, axis=-1)[..., -2:].sum(axis=-1)
+                group_x = np.partition(selection_x, -2, axis=-1)[..., -2:].sum(axis=-1)
 
             indices = np.argsort(-group_x, axis=-1, kind="stable")[:, :k_group]
 
             mask = np.ones((x.shape[0], group_count), dtype=bool)
             mask[np.arange(x.shape[0])[:, None], indices] = False
-            x = np.where(mask[..., None], float("-inf"), x).reshape(x.shape[0], -1)
+            selection_x = np.where(mask[..., None], float("-inf"), selection_x).reshape(
+                selection_x.shape[0], -1
+            )
 
         # Topk indices and gather
         _, indices = torch.sort(
-            torch.from_numpy(x), dim=-1, stable=True, descending=True
+            torch.from_numpy(selection_x), dim=-1, stable=True, descending=True
         )
         indices = np.asarray(indices[:, :k]).astype(np.int32)
 
@@ -130,6 +145,8 @@ class MoeGatingTopKMethod(BaseApi):
                 input_data.kwargs["out_flag"],
                 input_data.kwargs["routed_scaling_factor"],
                 input_data.kwargs["eps"],
+                input_data.kwargs.get("additional_bias"),
+                input_data.kwargs.get("token_mask"),
             )
             return output
 
@@ -149,3 +166,13 @@ class MoeGatingTopKAclnnApi(AclnnBaseApi):
             output.append(self.acl_tensor_to_torch(output_pack))
 
         return output
+
+
+@register("function_MoeGatingTopKV3")
+class MoeGatingTopKV3Method(MoeGatingTopKMethod):
+    pass
+
+
+@register("function_aclnnMoeGatingTopKV3")
+class MoeGatingTopKV3AclnnApi(MoeGatingTopKAclnnApi):
+    pass

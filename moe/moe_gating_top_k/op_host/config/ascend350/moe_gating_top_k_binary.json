@@ -47,6 +47,28 @@
               -2
             ],
             "format_match_mode": "FormatAgnostic"
+          },
+          {
+            "name": "additional_bias",
+            "index": 4,
+            "dtype": "float32",
+            "format": "ND",
+            "paramType": "optional",
+            "shape": [
+              -2
+            ],
+            "format_match_mode": "FormatAgnostic"
+          },
+          {
+            "name": "token_mask",
+            "index": 5,
+            "dtype": "bool",
+            "format": "ND",
+            "paramType": "optional",
+            "shape": [
+              -2
+            ],
+            "format_match_mode": "FormatAgnostic"
           }
         ],
         "outputs": [
@@ -178,6 +200,28 @@
               -2
             ],
             "format_match_mode": "FormatAgnostic"
+          },
+          {
+            "name": "additional_bias",
+            "index": 4,
+            "dtype": "float16",
+            "format": "ND",
+            "paramType": "optional",
+            "shape": [
+              -2
+            ],
+            "format_match_mode": "FormatAgnostic"
+          },
+          {
+            "name": "token_mask",
+            "index": 5,
+            "dtype": "bool",
+            "format": "ND",
+            "paramType": "optional",
+            "shape": [
+              -2
+            ],
+            "format_match_mode": "FormatAgnostic"
           }
         ],
         "outputs": [
@@ -303,6 +347,28 @@
             "name": "tid2eid",
             "index": 3,
             "dtype": "int32",
+            "format": "ND",
+            "paramType": "optional",
+            "shape": [
+              -2
+            ],
+            "format_match_mode": "FormatAgnostic"
+          },
+          {
+            "name": "additional_bias",
+            "index": 4,
+            "dtype": "bfloat16",
+            "format": "ND",
+            "paramType": "optional",
+            "shape": [
+              -2
+            ],
+            "format_match_mode": "FormatAgnostic"
+          },
+          {
+            "name": "token_mask",
+            "index": 5,
+            "dtype": "bool",
             "format": "ND",
             "paramType": "optional",
             "shape": [

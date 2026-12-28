@@ -17,6 +17,8 @@ __spec__ = {
     "moe_gating_top_k": "MoeGatingTopKTestSpec",
     "aclnnMoeGatingTopK": "AclnnMoeGatingTopKTestSpec",
     "aclnnMoeGatingTopKV2": "AclnnMoeGatingTopKV2TestSpec",
+    "aclnnMoeGatingTopKV3": "AclnnMoeGatingTopKV3TestSpec",
+    "torch.ops.cann_ops_transformer.moe_gating_top_k": "E2eMoeGatingTopKTestSpec",
     "torch_npu.npu_moe_gating_top_k": "E2eMoeGatingTopKTestSpec",
     "moe_gating_top_k_bitwise": "MoeGatingTopKBitwiseTestSpec",
 }
@@ -92,6 +94,8 @@ class _KernelTorchImpl:
         bias,
         input_ids,
         tid2eid,
+        additional_bias=None,
+        token_mask=None,
         *,
         k,
         k_group=1,
@@ -104,6 +108,12 @@ class _KernelTorchImpl:
         eps=1e-20,
         **kwargs,
     ):
+        if additional_bias is not None and token_mask is not None:
+            bias = torch.where(
+                token_mask[:, None],
+                additional_bias,
+                bias if bias is not None else 0.0,
+            )
         return _torch_cross_check(
             x,
             bias,
@@ -240,13 +250,12 @@ def _softmax_torch(x, axis=-1):
 
 
 def _pre_compare_topk(*arrays):
-    """topk 输出顺序对排序键(normValue)ULP 级差异敏感: 相邻键不可区分时, kernel 与
-    golden 的浮点路径微差会使相邻元素交换; 并列值(输入量化/下溢产生完全相同的键)时
-    选取的专家集合也可能不同, 属于实现自由度。比对前逐行按 (值降序, 索引升序) 规范
-    化; golden 侧值完全相同的并列段(长度>=2 且输出侧同段值也完全一致)内, 以及值差
-    在输出精度 4 ULP 内的位置, 索引替换为输出侧索引——不可区分值下任意等值选取均
-    合法, 值本身的精度由 out0 的 cross_check/L2 保证，不会掩盖真实
-    值错误)。normOut 为按位置对齐的全量输出, 不做处理。kernel 通路输出为 numpy,
+    """按值降序、索引升序规范化 topk 输出顺序，同时保留 golden 专家索引。
+
+    kernel 与 golden 的浮点路径存在 ULP 级差异时，相邻元素可能交换。相同的输出
+    权重不能证明选择了相同的专家，因为 bias 分支选择错误时两个专家也可能拥有
+    相同的未加偏置权重。因此这里不把 golden 索引替换成 kernel 索引，索引差异必须
+    继续暴露。normOut 为按位置对齐的全量输出，不做处理。kernel 通路输出为 numpy，
     aclnn/e2e 通路为 torch。"""
 
     def _as_numpy(a):
@@ -286,18 +295,6 @@ def _pre_compare_topk(*arrays):
     idx_gold = _as_numpy(arrays[half + 1]).copy()
     if idx_out.shape != idx_gold.shape or idx_out.ndim != 2:
         return
-    # 输出精度下的不可区分容差(4 ULP): 覆盖 kernel 与 golden 浮点路径微差引起的
-    # 相邻交换与 k 边界并列；out0 仍由 cross_check/L2 判定真实值误差
-    # (bfloat16 无原生 numpy finfo, eps 固定为 2^-7; 需在 bf16->fp32 转换前判断)
-    y_raw = arrays[0]
-    y_dtype_str = str(
-        y_raw.dtype if torch.is_tensor(y_raw) else numpy.asarray(y_raw).dtype
-    )
-    if "bfloat16" in y_dtype_str:
-        ulp_tol = 4.0 * (2.0**-7)
-    else:
-        ulp_tol = 4.0 * numpy.finfo(y_out.dtype).eps
-
     for r in range(y_out.shape[0]):
         yo = y_out[r].astype(numpy.float64)
         io = idx_out[r]
@@ -308,21 +305,10 @@ def _pre_compare_topk(*arrays):
         og = numpy.lexsort((ig, -yg))
         yg, ig = yg[og], ig[og]
         k = yo.shape[0]
-        j = 0
-        while j < k:
-            j2 = j + 1
-            while j2 < k and yg[j2] == yg[j]:
-                j2 += 1
-            if j2 > j + 1 and numpy.all(yo[j:j2] == yo[j]):
-                ig[j:j2] = io[j:j2]
-            j = j2
-        # k 边界并列/相邻交换: 值在输出精度(4 ULP)内不可区分, 或绝对差低于
-        # 1e-7（如 exp 下溢 denormal 被 FTZ 为 0 的场景）时，
-        # 被选专家视为等价——与 out0 的值判定口径保持一致
-        scale = numpy.maximum(numpy.maximum(numpy.abs(yg), numpy.abs(yo)), 1e-30)
-        diff = numpy.abs(yo - yg)
-        tie = (ig != io) & ((diff <= ulp_tol * scale) | (diff <= 1e-7))
-        ig[tie] = io[tie]
+        # Keep expert indices from the golden result. Equal output weights do not
+        # prove that the same bias branch was selected. In particular, a routing
+        # error can produce the same gathered value while selecting a different
+        # expert, so index mismatches must remain visible to the comparison.
         y_out[r] = yo
         idx_out[r] = io
         y_gold[r] = yg
@@ -545,6 +531,100 @@ class AclnnMoeGatingTopKV2TestSpec:
     pre_compare = _pre_compare_topk
 
 
+class AclnnMoeGatingTopKV3TestSpec:
+    """Reference implementation for V3's token-dependent additional bias."""
+
+    third_party = {"torch": _AclnnV2TorchImpl}
+    tolerance = _TOLERANCE
+
+    @staticmethod
+    def golden(
+        x,
+        biasOptional,
+        inputIdsOptional=None,
+        tid2eidOptional=None,
+        additionalBias=None,
+        tokenMask=None,
+        k=1,
+        kGroup=1,
+        groupCount=1,
+        groupSelectMode=0,
+        renorm=0,
+        normType=0,
+        outFlag=False,
+        routedScalingFactor=1.0,
+        eps=1e-20,
+        yOut=None,
+        expertIdxOut=None,
+        outOut=None,
+        *args,
+        **kwargs,
+    ):
+        ori_dtype = x.dtype
+        x = x.to(torch.float32)
+        bias = biasOptional.to(torch.float32) if biasOptional is not None else None
+        additional = (
+            additionalBias.to(torch.float32) if additionalBias is not None else None
+        )
+
+        if normType == 0:
+            x = _softmax_torch(x, -1)
+        elif normType in (1, 3):
+            x = 1 / (1 + torch.exp(-x))
+        elif normType == 2:
+            x = torch.sqrt(torch.nn.functional.softplus(x))
+
+        original_x = x
+        selection_x = x
+        if bias is not None:
+            selection_x = selection_x + bias
+        # additionalBias replaces bias only when both optional inputs are present
+        # and the corresponding token mask is true.
+        if additional is not None and tokenMask is not None:
+            default_bias = bias if bias is not None else torch.zeros_like(additional)
+            selection_x = x + torch.where(
+                tokenMask.to(torch.bool).unsqueeze(-1), additional, default_bias
+            )
+
+        hashFlag = inputIdsOptional is not None and tid2eidOptional is not None
+        if hashFlag:
+            _check_hash_indices(inputIdsOptional, tid2eidOptional, x.shape[-1])
+            indices = tid2eidOptional[inputIdsOptional].to(torch.int64)
+        else:
+            if groupCount > 1:
+                x_reshaped = selection_x.reshape(selection_x.shape[0], groupCount, -1)
+                if groupSelectMode == 0:
+                    group_x = torch.amax(x_reshaped, dim=-1)
+                else:
+                    top2 = torch.topk(x_reshaped, 2, dim=-1).values
+                    group_x = top2.sum(dim=-1)
+                _, group_indices = torch.sort(
+                    group_x, dim=-1, descending=True, stable=True
+                )
+                group_indices = group_indices[:, :kGroup]
+                group_mask = torch.ones(
+                    (x_reshaped.shape[0], groupCount), dtype=torch.bool
+                )
+                group_mask[
+                    torch.arange(x_reshaped.shape[0])[:, None], group_indices
+                ] = False
+                selection_x = torch.where(
+                    group_mask.unsqueeze(-1), float("-inf"), x_reshaped
+                ).reshape(selection_x.shape[0], -1)
+
+            _, indices = torch.sort(selection_x, dim=-1, stable=True, descending=True)
+            indices = indices[:, :k].to(torch.int64)
+
+        y = torch.gather(original_x, 1, indices)
+        if _should_renormalize(normType, renorm):
+            y = y / (y.sum(dim=-1, keepdim=True) + eps)
+        y = y * routedScalingFactor
+        out = original_x if outFlag else None
+        return [y.to(ori_dtype), None, out]
+
+    pre_compare = _pre_compare_topk
+
+
 class MoeGatingTopKTestSpec:
     third_party = {"torch": _KernelTorchImpl}
     tolerance = _TOLERANCE
@@ -555,6 +635,8 @@ class MoeGatingTopKTestSpec:
         bias,
         input_ids,
         tid2eid,
+        additional_bias=None,
+        token_mask=None,
         *,
         k,
         k_group=1,
@@ -583,6 +665,12 @@ class MoeGatingTopKTestSpec:
             )
 
         original_x = x
+        if additional_bias is not None and token_mask is not None:
+            bias = numpy.where(
+                token_mask[:, None],
+                additional_bias.astype(numpy.float32),
+                bias if bias is not None else 0.0,
+            )
         if bias is not None:
             x = x + bias
 
@@ -620,7 +708,12 @@ class MoeGatingTopKTestSpec:
         else:
             out = None
 
-        return [y.astype(ori_dtype), None, out]
+        check_indices = additional_bias is not None or token_mask is not None
+        return [
+            y.astype(ori_dtype),
+            indices.astype(numpy.int32) if check_indices else None,
+            out,
+        ]
 
     pre_compare = _pre_compare_topk
 
@@ -645,6 +738,8 @@ class E2eMoeGatingTopKTestSpec:
         bias=None,
         input_ids=None,
         tid2eid=None,
+        additional_bias=None,
+        token_mask=None,
         k_group=1,
         group_count=1,
         group_select_mode=0,
@@ -659,6 +754,8 @@ class E2eMoeGatingTopKTestSpec:
         x = x.to(torch.float32)
         if bias is not None:
             bias = bias.to(torch.float32)
+        if additional_bias is not None:
+            additional_bias = additional_bias.to(torch.float32)
 
         if norm_type == 0:
             x = _softmax_torch(x, -1)
@@ -668,7 +765,14 @@ class E2eMoeGatingTopKTestSpec:
             x = torch.sqrt(torch.nn.functional.softplus(x))
 
         original_x = x
-        if bias is not None:
+        if additional_bias is not None and token_mask is not None:
+            default_bias = (
+                bias if bias is not None else torch.zeros_like(additional_bias)
+            )
+            x = x + torch.where(
+                token_mask.to(torch.bool).unsqueeze(-1), additional_bias, default_bias
+            )
+        elif bias is not None:
             x = x + bias
 
         hash_flag = input_ids is not None and tid2eid is not None

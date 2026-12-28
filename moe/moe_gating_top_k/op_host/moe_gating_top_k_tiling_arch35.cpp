@@ -24,6 +24,9 @@
 #include <string>
 
 namespace optiling {
+constexpr size_t ADDITIONAL_BIAS_INPUT_INDEX = 4;
+constexpr size_t TOKEN_MASK_INPUT_INDEX = 5;
+
 const static uint64_t MOE_GATING_TOP_K_REGBASE_TILING_KEY = 10000;
 const static uint64_t MOE_GATING_TOP_K_WITHOUT_GROUP_REGBASE_TILING_KEY = 10005;
 const static uint64_t MOE_GATING_TOP_K_E_K_FULLLOAD_REGBASE_TILING_KEY = 10010;
@@ -74,6 +77,7 @@ const static int64_t EPS_ATTR_INDEX = 8;
 const static int64_t DEFAULT_WORKSPACE_SIZE = 0;
 const static int64_t DEFAULT_BATCH_ROWS = 4;
 const static int64_t MAX_BATCH_ROWS = 128;
+constexpr int64_t MASK_CHUNK_BYTES = 256; // Matches the RowBias mask buffer in the arch35 kernel.
 const static int64_t MAX_SINGLE_EXPERT_BATCH_ROWS = 4096;
 const static int64_t USABLE_UB_PERCENT = 80; // reserve 20% UB for pipe/event overhead
 const static int64_t PERCENT_BASE = 100;     // percentage denominator
@@ -198,6 +202,23 @@ ge::graphStatus MoeGatingTopKTilingRegbase::CheckInputShape()
     // 通过输入获取rows 和 expertCount
     rows_ = xShape_->GetDim(0);
     expertCount_ = xShape_->GetDim(1);
+    for (auto index : {ADDITIONAL_BIAS_INPUT_INDEX, TOKEN_MASK_INPUT_INDEX}) {
+        auto shape = context_->GetOptionalInputShape(index);
+        if (shape == nullptr) {
+            continue;
+        }
+        const auto& dims = shape->GetStorageShape();
+        const bool isBias = index == ADDITIONAL_BIAS_INPUT_INDEX;
+        const char* name = isBias ? "additional_bias" : "token_mask";
+        const int64_t expected = isBias ? expertCount_ : rows_;
+        OP_CHECK_IF(dims.GetDimNum() != 1,
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), name, std::to_string(dims.GetDimNum()), "1"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(dims.GetDim(0) != expected,
+                    OP_LOGE_FOR_INVALID_SHAPE(context_->GetNodeName(), name, Ops::Base::ToString(dims),
+                                              "[" + std::to_string(expected) + "]"),
+                    return ge::GRAPH_FAILED);
+    }
     moeGatingTopKTilingData_.set_rowCount(rows_);
     moeGatingTopKTilingData_.set_expertCount(expertCount_);
     OP_CHECK_IF(expertCount_ > MAX_EXPERT_COUNT,
@@ -398,6 +419,21 @@ ge::graphStatus MoeGatingTopKTilingRegbase::CheckDtypes()
         OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "x", Ops::Base::ToString(xDtype).c_str(),
                                   "float32, half, bf16"),
         return ge::GRAPH_FAILED);
+
+    for (auto index : {ADDITIONAL_BIAS_INPUT_INDEX, TOKEN_MASK_INPUT_INDEX}) {
+        if (context_->GetOptionalInputShape(index) == nullptr) {
+            continue;
+        }
+        auto desc = context_->GetOptionalInputDesc(index);
+        OP_CHECK_NULL_WITH_CONTEXT(context_, desc);
+        const bool isBias = index == ADDITIONAL_BIAS_INPUT_INDEX;
+        const auto expected = isBias ? xDtype : ge::DT_BOOL;
+        OP_CHECK_IF(desc->GetDataType() != expected,
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), isBias ? "additional_bias" : "token_mask",
+                                              Ops::Base::ToString(desc->GetDataType()).c_str(),
+                                              Ops::Base::ToString(expected).c_str()),
+                    return ge::GRAPH_FAILED);
+    }
 
     if (biasShape_ != nullptr) {
         auto biasDtype = context_->GetOptionalInputDesc(BIAS_INPUT_INDEX)->GetDataType();
@@ -680,7 +716,14 @@ void MoeGatingTopKTilingRegbase::SplitRows()
             int64_t blockElements = 32 / inputDtypeSize_;
             int64_t kStride = Ops::Base::CeilAlign(k_, blockElements);
             // fixed: outOutQueue + biasBuf + xNormBuf + xNormWithBiasBuf + sortedBuf + calcTmpBuf + indexBuf
-            int64_t fixedUb = expertCountAlign * sizeof(float) * (16 + dtypeRatio);
+            int64_t fixedUb = expertCountAlign * sizeof(float) * (17 + dtypeRatio);
+            if (context_->GetOptionalInputShape(ADDITIONAL_BIAS_INPUT_INDEX) != nullptr &&
+                context_->GetOptionalInputShape(TOKEN_MASK_INPUT_INDEX) != nullptr) {
+                fixedUb += MASK_CHUNK_BYTES;
+                if (addBias_) {
+                    fixedUb += expertCountAlign * sizeof(float) * dtypeRatio;
+                }
+            }
             // per-row: xInQueue + yOutQueue + expertIdxOutQueue (all double buffered)
             int64_t perRowUb =
                 (expertCountAlign * sizeof(float) * dtypeRatio + kStride * sizeof(float) + kStride * sizeof(int32_t)) *

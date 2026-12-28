@@ -36,22 +36,26 @@ normOut =
 \end{cases}
 $$
 
-  **Step 2: 加偏置**
+  **Step 2: 按token选择排序偏置**
 
-  若bias不为空，加偏置得到用于选择的值：
+  设输入x的形状为 [T, E]，t为token索引，e为专家索引。同时传入 `additional_bias` 和 `token_mask` 时，按下式计算专家排序分数。
 
   $$
-  normValue = normOut + bias
+  \mathrm{normValue}[t,e] =
+  \begin{cases}
+      \mathrm{normOut}[t,e] + \mathrm{additional\_bias}[e], & \mathrm{token\_mask}[t] = \mathrm{true} \\
+      \mathrm{normOut}[t,e] + \mathrm{bias}[e], & \mathrm{token\_mask}[t] = \mathrm{false}
+  \end{cases}
   $$
 
-  否则 $normValue = normOut$。
+  掩码为true时，`additional_bias` 替代默认偏置 `bias`。若两个新增输入中任意一个未传入，所有token均按false分支计算。若未传入 `bias`，偏置按零处理。Hash模式跳过排序，直接从 `tid2eid` 获取专家索引。
 
-  **Step 3: 分组筛选**（仅groupCount > 1 时执行）
+  **Step 3: 分组筛选**（仅groupCount > 1时执行）
 
   将normValue按groupCount分组，根据groupSelectMode计算每组得分：
 
   $$
-  groupedValue = Reshape(normValue,\ [batch,\ groupCount,\ -1])
+  groupedValue = Reshape(normValue,\ [T,\ groupCount,\ -1])
   $$
 
   $$
@@ -68,7 +72,7 @@ $$
   $$
 
   $$
-  normValue = Mask(groupedValue,\ groupIdx,\ fillValue=-\infty)
+  normValue = Reshape(Mask(groupedValue,\ groupIdx,\ fillValue=-\infty),\ [T,E])
   $$
 
   **Step 4: topK专家选择**
@@ -76,15 +80,15 @@ $$
   对normValue取topK得到专家索引，这里只需要expertIdxOut：
 
   $$
-  y, expertIdxOut = TopK(normValue[groupIdx, :],\ k=k)
+  \mathrm{expertIdxOut}[t,:] = \mathrm{TopK}(\mathrm{normValue}[t,:],\ k=k).\mathrm{indices}
   $$
 
   **Step 5: Renorm与缩放**
 
-  根据expertIdxOut从normOut中取出对应的k个专家得分：
+  对第t个token的第j个入选专家，从加偏置前的normOut中取出得分：
 
   $$
-  gathered = normOut[\text{expertIdxOut}]
+  \mathrm{gathered}[t,j] = \mathrm{normOut}[t,\mathrm{expertIdxOut}[t,j]]
   $$
 
   normType=1或2时始终做归一化；normType=0或3时由renorm控制是否归一化：
@@ -105,9 +109,11 @@ $$
   yOut = yOut \times routedScalingFactor
   $$
 
+  例如，设 `groupCount=1`、`k=1`、`normType=0`、`renorm=0`、`routedScalingFactor=1`，且 `normOut[t]=[0.6, 0.4]`、`bias=[0.1, 0]`、`additional_bias=[0, 0.3]`。掩码为true时，排序分数为 `[0.6, 0.7]`，选中专家1，输出权重为0.4。掩码为false时，排序分数为 `[0.7, 0.4]`，选中专家0，输出权重为0.6。
+
   **Step 6: 可选输出**
 
-  若outFlag为True，第三个输出为normOut；否则为空。
+  若outFlag为True，第三个输出为normOut；当outFlag为False时，第三个输出仍为与x同形的占位张量，但其内容无效。
 
   **Hash模式：**
 
@@ -134,7 +140,7 @@ $$
   expertIdxOut = tid2eid[inputIds, :]
   $$
 
-  其中tid2eid的shape为[numKeys, k]，inputIds的shape为[batch]，每个inputIds值对应一行k个专家索引。
+  其中T为token数，tid2eid的shape为[numKeys, k]，inputIds的shape为[T]，每个inputIds值对应一行k个专家索引。
 
   **Step 3: Gather与缩放**
 
@@ -197,7 +203,7 @@ $$
       <tr>
         <td>inputIdsOptional</td>
         <td>输入</td>
-        <td>Hash模式的输入索引，用于从tid2eid中查找专家索引。对应公式中的`inputIds`。shape为[batch]，与x的第一维相等。仅在Hash模式时需要。</td>
+        <td>Hash模式的输入索引，用于从tid2eid中查找专家索引。对应公式中的`inputIds`。shape为[T]，与x的第一维相等。仅在Hash模式时需要。</td>
         <td>INT32、INT64</td>
         <td>ND</td>
       </tr>
@@ -206,6 +212,20 @@ $$
         <td>输入</td>
         <td>Hash映射表，存储预计算的专家索引。对应公式中的`tid2eid`。shape为[numKeys, k]，其中numKeys为映射表行数，k与参数k相等。仅在Hash模式时需要。</td>
         <td>INT32、INT64</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>additional_bias (additionalBias)</td>
+        <td>可选输入</td>
+        <td>token_mask为true的token使用该专家偏置进行排序，shape为[E]，与x的最后一维相等，数据类型与x相同。</td>
+        <td>FLOAT16、BFLOAT16、FLOAT32</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>token_mask (tokenMask)</td>
+        <td>可选输入</td>
+        <td>选择专家排序偏置的掩码，shape为[T]，与x的第一维相等，每个布尔值对应x的一行。</td>
+        <td>BOOL</td>
         <td>ND</td>
       </tr>
       <tr>
@@ -308,15 +328,15 @@ $$
       * groupSelectMode取值0和1，0表示使用最大值对group进行排序，1表示使用topK2的sum值对group进行排序。
       * normType取值0、1和2时，0表示使用Softmax函数，1表示使用Sigmoid函数并做renorm，2表示使用SqrtSoftplus函数并做renorm。
       * 仅Ascend 950PR&950DT系列产品、Ascend 960DT系列产品额外支持normType=3，表示使用Sigmoid函数且由renorm参数控制是否归一化。
-      * 在Atlas A2/A3系列产品上，normType仅支持0、1和2；取值为2时要求groupCount为1（Ascend 950PR&950DT系列产品、Ascend 960DT系列产品无此groupCount限制）。
+      * 在Atlas A2系列产品和Atlas A3系列产品上，normType仅支持0、1和2；取值为2时要求groupCount为1（Ascend 950PR&950DT系列产品、Ascend 960DT系列产品无此groupCount限制）。
       * normType取值为0或3时renorm参数生效，0表示不做renorm，1表示做renorm；normType取值为1或2时renorm参数无效，并始终做renorm。
-      * outFlag取值true和false，true表示输出，false表示不输出。
+      * outFlag取值true和false。true表示输出有效结果，false表示不输出有效结果，第三个输出为与x同形的占位张量，内容无效。
   * **Hash模式限制**：
       * Hash模式需同时提供inputIdsOptional和tid2eidOptional，否则为topK模式。
       * Hash模式仅支持简化路径（kGroup == groupCount或groupCount == expertCount）。
       * Hash模式下k要求不大于64。
       * tid2eid的shape必须为[numKeys, k]，其中numKeys为映射表总行数，k与参数k相等。
-      * inputIds的shape必须为[batch]，与x的第一维相等。
+      * inputIds的shape必须为[T]，与x的第一维相等。
       * inputIds中的每个值应在[0, numKeys-1]范围内。
       * inputIdsOptional和tid2eidOptional的数据类型支持INT32和INT64的组合。
 
@@ -326,4 +346,6 @@ $$
 | ---------------- | --------------------------- | --------------------------------------------------- |
 | aclnn接口  | [test_aclnn_moe_gating_top_k](examples/test_aclnn_moe_gating_top_k.cpp) | 通过[aclnnMoeGatingTopK](docs/aclnnMoeGatingTopK.md)接口方式调用MoeGatingTopK算子。 |
 | aclnn接口  | [test_aclnn_moe_gating_top_k_v2](examples/test_aclnn_moe_gating_top_k_v2.cpp) | 通过[aclnnMoeGatingTopKV2](docs/aclnnMoeGatingTopKV2.md)接口方式调用MoeGatingTopKV2算子（支持Hash模式）。 |
+| aclnn接口 | - | 详见[aclnnMoeGatingTopKV3](docs/aclnnMoeGatingTopKV3.md)，在Ascend 950PR&950DT和Ascend 960DT系列产品上按token选择专家排序偏置。 |
+| PyTorch API | - | 详见[torchapi_moe_gating_top_k](docs/torchapi_moe_gating_top_k.md)，通过PyTorch Extension调用MoeGatingTopK。 |
 | 图模式 | [test_geir_moe_gating_top_k](examples/test_geir_moe_gating_top_k.cpp)  | 通过[算子IR](op_graph/moe_gating_top_k_proto.h)构图方式调用MoeGatingTopK算子。         |

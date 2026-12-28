@@ -34,12 +34,13 @@ template <typename T>
 class MoeGatingTopKRegbase {
 public:
     __aicore__ inline MoeGatingTopKRegbase(){};
-    __aicore__ inline void Init(GM_ADDR x, GM_ADDR bias, GM_ADDR y, GM_ADDR expertIdx, GM_ADDR out, GM_ADDR workspace,
+    __aicore__ inline void Init(GM_ADDR x, GM_ADDR bias, GM_ADDR additionalBias, GM_ADDR tokenMask, GM_ADDR y,
+                                GM_ADDR expertIdx, GM_ADDR out, GM_ADDR workspace,
                                 const MoeGatingTopKRegbaseTilingData* tilingData, TPipe* tPipe);
     __aicore__ inline void Process();
 
 protected:
-    __aicore__ inline void CopyInBias();
+    __aicore__ inline void CopyInBias(LocalTensor<T> biasTensor, GM_ADDR bias);
     __aicore__ inline void CopyInX(int64_t progress);
     __aicore__ inline void ComputeX();
     __aicore__ inline void PadWithMinFp32(__ubuf__ float* addBiasOutAddr, uint16_t groupCount0,
@@ -147,7 +148,6 @@ protected:
     TBuf<TPosition::VECCALC> finalSortBuffer_;
 
     GlobalTensor<T> xGm_;
-    GlobalTensor<T> biasGm_;
     GlobalTensor<T> yGm_;
     GlobalTensor<int32_t> expertIdxGm_;
     GlobalTensor<float> outGm_;
@@ -165,7 +165,8 @@ protected:
     int64_t groupCount_;
     float routedScalingFactor_;
     float eps_;
-    bool hasBias_ = false;
+    RowBias rowBias_;
+    int64_t biasOffset_ = RowBias::NO_BIAS;
     bool noNorm_ = false;
 
     int64_t perGroupExpertCount_;
@@ -176,13 +177,10 @@ protected:
 };
 
 template <typename T>
-__aicore__ inline void MoeGatingTopKRegbase<T>::CopyInBias()
+__aicore__ inline void MoeGatingTopKRegbase<T>::CopyInBias(LocalTensor<T> biasTensor, GM_ADDR bias)
 {
-    if (!hasBias_) {
-        return;
-    }
-    LocalTensor<T> biasTensor = biasBuf_.Get<T>();
-
+    GlobalTensor<T> biasGm;
+    biasGm.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(bias), expertCount_);
     DataCopyExtParams dataCopyParams;
     dataCopyParams.blockCount = groupCount_;
     dataCopyParams.blockLen = perGroupExpertCount_ * sizeof(T);
@@ -190,7 +188,7 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::CopyInBias()
     dataCopyParams.dstStride = (perGroupExpertCountAlign_ - perGroupExpertCount_) * sizeof(T) / BLOCK_BYTES;
     DataCopyPadExtParams dataCopyPadParams{false, 0, 0, static_cast<T>(0)};
 
-    DataCopyPad(biasTensor, biasGm_, dataCopyParams, dataCopyPadParams);
+    DataCopyPad(biasTensor, biasGm, dataCopyParams, dataCopyPadParams);
     event_t eventIdMte2ToV = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
     SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
     WaitFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
@@ -263,7 +261,7 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::SoftMaxWithBias(LocalTensor<floa
 {
     uint32_t size = perGroupExpertCountAlign_ * groupCount_;
     uint16_t vfLoopNum = static_cast<uint16_t>(CeilDiv(size, VL_FLOAT_SIZE));
-    LocalTensor<T> biasTensor = biasBuf_.Get<T>();
+    LocalTensor<T> biasTensor = biasBuf_.Get<T>()[biasOffset_];
 
     __ubuf__ float* sigmoidOutAddr = (__ubuf__ float*)xSigmoidTensor.GetPhyAddr();
     __ubuf__ int32_t* indexOutAddr = (__ubuf__ int32_t*)indexTensor.GetPhyAddr();
@@ -341,7 +339,7 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::ComputeWithSoftMax(LocalTensor<f
     softmaxShapeInfo.oriSrcK = groupCount_ * perGroupExpertCountAlign_;
     SoftMax<float, true, false>(xSigmoidTensor, xInLocalTensor, tilingData_->softmaxTilingData, softmaxShapeInfo);
 
-    if (hasBias_) {
+    if (biasOffset_ != RowBias::NO_BIAS) {
         SoftMaxWithBias(xSigmoidTensor, xBiasTensor, indexTensor);
     } else {
         SoftMaxWithoutBias(xSigmoidTensor, xBiasTensor, indexTensor);
@@ -356,7 +354,7 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::SigmoidWithBias(LocalTensor<T> x
 {
     uint32_t size = perGroupExpertCountAlign_ * groupCount_;
     uint16_t vfLoopNum = static_cast<uint16_t>(CeilDiv(size, VL_FLOAT_SIZE));
-    LocalTensor<T> biasTensor = biasBuf_.Get<T>();
+    LocalTensor<T> biasTensor = biasBuf_.Get<T>()[biasOffset_];
 
     __ubuf__ T* inputAddr = (__ubuf__ T*)xInLocalTensor.GetPhyAddr();
     __ubuf__ float* sigmoidOutAddr = (__ubuf__ float*)xSigmoidTensor.GetPhyAddr();
@@ -448,7 +446,7 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::ComputeWithSigmoid(LocalTensor<T
                                                                    LocalTensor<float> xBiasTensor,
                                                                    LocalTensor<uint32_t> indexTensor)
 {
-    if (hasBias_) {
+    if (biasOffset_ != RowBias::NO_BIAS) {
         SigmoidWithBias(xInLocalTensor, xSigmoidTensor, xBiasTensor, indexTensor);
     } else {
         SigmoidWithoutBias(xInLocalTensor, xSigmoidTensor, xBiasTensor, indexTensor);
@@ -463,7 +461,7 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::SoftplusWithBias(LocalTensor<T> 
 {
     uint32_t size = perGroupExpertCountAlign_ * groupCount_;
     uint16_t vfLoopNum = static_cast<uint16_t>(CeilDiv(size, VL_FLOAT_SIZE));
-    LocalTensor<T> biasTensor = biasBuf_.Get<T>();
+    LocalTensor<T> biasTensor = biasBuf_.Get<T>()[biasOffset_];
 
     __ubuf__ T* inputAddr = (__ubuf__ T*)xInLocalTensor.GetPhyAddr();
     __ubuf__ float* softplusOutAddr = (__ubuf__ float*)xSigmoidTensor.GetPhyAddr();
@@ -591,7 +589,7 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::ComputeWithSoftplus(LocalTensor<
                                                                     LocalTensor<float> xBiasTensor,
                                                                     LocalTensor<uint32_t> indexTensor)
 {
-    if (hasBias_) {
+    if (biasOffset_ != RowBias::NO_BIAS) {
         SoftplusWithBias(xInLocalTensor, xSigmoidTensor, xBiasTensor, indexTensor);
     } else {
         SoftplusWithoutBias(xInLocalTensor, xSigmoidTensor, xBiasTensor, indexTensor);
@@ -1259,8 +1257,8 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::SelectTopKGroupIndex()
 }
 
 template <typename T>
-__aicore__ inline void MoeGatingTopKRegbase<T>::Init(GM_ADDR x, GM_ADDR bias, GM_ADDR y, GM_ADDR expertIdx, GM_ADDR out,
-                                                     GM_ADDR workspace,
+__aicore__ inline void MoeGatingTopKRegbase<T>::Init(GM_ADDR x, GM_ADDR bias, GM_ADDR additionalBias, GM_ADDR tokenMask,
+                                                     GM_ADDR y, GM_ADDR expertIdx, GM_ADDR out, GM_ADDR workspace,
                                                      const MoeGatingTopKRegbaseTilingData* tilingData, TPipe* tPipe)
 {
     tilingData_ = tilingData;
@@ -1284,10 +1282,6 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::Init(GM_ADDR x, GM_ADDR bias, GM
     noNorm_ = !ShouldRenormalize(tilingData_->normType, tilingData_->renorm);
 
     xGm_.SetGlobalBuffer((__gm__ T*)x + tilingData_->perCoreRowCount * expertCount_ * blockIdx_, expertCount_);
-    if (bias != nullptr) {
-        hasBias_ = true;
-        biasGm_.SetGlobalBuffer((__gm__ T*)bias, expertCount_);
-    }
     yGm_.SetGlobalBuffer((__gm__ T*)y + tilingData_->perCoreRowCount * k_ * blockIdx_, k_);
     expertIdxGm_.SetGlobalBuffer((__gm__ int32_t*)expertIdx + tilingData_->perCoreRowCount * k_ * blockIdx_, k_);
     outGm_.SetGlobalBuffer((__gm__ float*)out + tilingData_->perCoreRowCount * expertCount_ * blockIdx_, expertCount_);
@@ -1299,7 +1293,6 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::Init(GM_ADDR x, GM_ADDR bias, GM
     pipe_->InitBuffer(expertIdxOutQueue_, CONSTANT_TWO, AlignBytes(k_, sizeof(int32_t)));
     pipe_->InitBuffer(outOutQueue_, CONSTANT_TWO, expertGroupAlign * sizeof(float));
 
-    pipe_->InitBuffer(biasBuf_, expertGroupAlign * sizeof(T));
     pipe_->InitBuffer(xSigmoidBuf_, expertGroupAlign * sizeof(float));
     pipe_->InitBuffer(xBiasBuf_, expertGroupAlign * sizeof(float));
     pipe_->InitBuffer(indexBuffer_, expertGroupAlign * sizeof(int32_t));
@@ -1307,22 +1300,38 @@ __aicore__ inline void MoeGatingTopKRegbase<T>::Init(GM_ADDR x, GM_ADDR bias, GM
     pipe_->InitBuffer(finalSortBuffer_, expertGroupAlign * sizeof(float) * 2);
     pipe_->InitBuffer(groupBuf_, groupAlign * sizeof(float));
     pipe_->InitBuffer(sortedGroupBuf_, groupAlign * sizeof(float) * 2);
+
+    const int64_t biasStride = groupCount_ * perGroupExpertCountAlign_;
+    const bool hasDefaultBias = bias != nullptr;
+    rowBias_.Init(hasDefaultBias, additionalBias, tokenMask, tilingData_->perCoreRowCount * blockIdx_, curCoreRowCount_,
+                  biasStride);
+    const int64_t biasElements = biasStride + (rowBias_.Enabled() ? rowBias_.AdditionalOffset() : 0);
+    pipe_->InitBuffer(biasBuf_, biasElements * sizeof(T));
+    LocalTensor<T> biasTensor = biasBuf_.Get<T>();
+    if (hasDefaultBias) {
+        CopyInBias(biasTensor, bias);
+        biasOffset_ = 0;
+    }
+    if (rowBias_.Enabled()) {
+        CopyInBias(biasTensor[rowBias_.AdditionalOffset()], additionalBias);
+    }
 }
 
 template <typename T>
 __aicore__ inline void MoeGatingTopKRegbase<T>::Process()
 {
-    CopyInBias();
     // 非hash的简化路径(kGroup==groupCount或groupCount==expertCount)由tiling路由到
     // MoeGatingTopKWithoutGroupRegbase(tiling key 10005), hash模式路由到MoeGatingTopKHashRegbase(tiling key
     // 10001~10004)
     CopyInX(0);
+    biasOffset_ = rowBias_.Select(0);
     for (int64_t row = 1; row < curCoreRowCount_; row++) {
         ComputeX();
         CopyOutXNorm(row - 1);
         SortInGroup();
         SelectTopKGroupIndex();
         CopyInX(row);
+        biasOffset_ = rowBias_.Select(row);
         FinalSortByKGroup();
         FinalSortAfterKGroup();
         SelectTopKExpertScore();

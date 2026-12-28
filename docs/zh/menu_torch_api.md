@@ -57,6 +57,7 @@
 - [mla_prolog_v2](../../attention/mla_prolog_v4/docs/torchapi_mla_prolog_v2.md)
 - [moe_finalize_routing](../../moe/moe_finalize_routing_v2/docs/torchapi_moe_finalize_routing.md)
 - [moe_finalize_routing_grad](../../moe/moe_finalize_routing_v2_grad/docs/torchapi_moe_finalize_routing_grad.md)
+- [moe_gating_top_k](../../moe/moe_gating_top_k/docs/torchapi_moe_gating_top_k.md)
 - [moe_init_routing](../../moe/moe_init_routing_v4/docs/torchapi_moe_init_routing.md)
 - [moe_init_routing_grad](../../moe/moe_init_routing_v2_grad/docs/torchapi_moe_init_routing_grad.md)
 - [moe_re_routing](../../moe/moe_re_routing_v2/docs/torchapi_moe_re_routing.md)
