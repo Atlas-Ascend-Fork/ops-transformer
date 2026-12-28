@@ -542,7 +542,7 @@ When block_table is not empty, Paged Attention is enabled
             <td>                <ul>
                     <li>tensor_type supports only INT32</li>
                     <li>tensor_shape is (b, max_num_blocks_per_seq)</li>
-                    <li>The value can only be a positive integer</li>
+                    <li>The value can only be a non-negative integer</li>
                 </ul>
             </td>
             <td>Optional parameter</td>

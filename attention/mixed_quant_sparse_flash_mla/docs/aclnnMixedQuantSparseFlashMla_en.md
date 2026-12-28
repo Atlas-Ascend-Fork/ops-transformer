@@ -1291,7 +1291,7 @@ PagedAttention is enabled when layoutKv is PA_BBND.
             <td>                <ul>
                     <li>dtype only supports INT32.</li>
                     <li>The shape is (b, Ceil(oriKvSMax/oriKvBlockSize)).</li>
-                    <li>The value must be a positive integer.</li>
+                    <li>The value must be a non-negative integer.</li>
                 </ul>
             </td>
             <td>Optional; for quantMode=3, it must be passed in.</td>
@@ -1307,7 +1307,7 @@ PagedAttention is enabled when layoutKv is PA_BBND.
             <td>                <ul>
                     <li>dtype only supports INT32.</li>
                     <li>shape is (b, Ceil(cmpKvSMax/cmpKvBlockSize)).</li>
-                    <li>The value can only be a positive integer.</li>
+                    <li>The value can only be a non-negative integer.</li>
                 </ul>
             </td>
             <td>                <ul>

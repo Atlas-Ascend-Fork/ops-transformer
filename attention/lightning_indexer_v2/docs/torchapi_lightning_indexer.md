@@ -568,7 +568,7 @@ mask_mode参数解释
                 <ul>
                     <li>tensor_type仅支持INT32</li>
                     <li>tensor_shape为(b, max_num_blocks_per_seq)</li>
-                    <li>值只能为正整数</li>
+                    <li>值只能为非负整数</li>
                 </ul>
             </td>
             <td>可选参数</td>

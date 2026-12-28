@@ -897,7 +897,7 @@ PagedAttention is enabled when layout_kv is PA_BBND.
             <td>                <ul>
                     <li>Supports only the int32 data type.</li>
                     <li>Shape is (b, ceil(ori_kv_s_max/ori_kv_block_size)).</li>
-                    <li>Values must be positive integers.</li>
+                    <li>Values must be non-negative integers.</li>
                 </ul>
             </td>
             <td>Optional</td>
@@ -913,7 +913,7 @@ PagedAttention is enabled when layout_kv is PA_BBND.
             <td>                <ul>
                     <li>The data type must be int32.</li>
                     <li>The shape is (b, ceil(cmp_kv_s_max/cmp_kv_block_size)).</li>
-                    <li>Values must be positive integers.</li>
+                    <li>Values must be non-negative integers.</li>
                 </ul>
             </td>
             <td>                <ul>

@@ -444,8 +444,8 @@ Layout matching relationship table:
 
 | Parameter | Single-Parameter Check | Existence Check | Consistency Check | Feature Cross-Check |
 | :--- | :--- | :--- | :--- | :--- |
-| ori_block_table | `int32`, ND, shape (b, max_num_blocks_per_seq); values can only be positive integers. | Must be passed in when `layout_kv="PA_BBND"`; must not be passed in for other layouts. | b must be consistent with `q`, `ori_kv`, `seqused_ori_kv`, and metadata. | When ori_block_table exists, `seqused_ori_kv` must be passed in; when PagedAttention is enabled, `ori_block_table` must not be empty. |
-| cmp_block_table | `int32`, ND, shape (b, max_num_blocks_per_seq); values can only be positive integers. | Must be passed in when `layout_kv="PA_BBND"` and `cmp_kv` is not empty; must not be passed in for other cases. | b must be consistent with `q`, `cmp_kv`, `seqused_cmp_kv` (if passed in), and metadata. | When cmp_block_table exists, `seqused_cmp_kv` must be passed in; when PagedAttention is enabled, `cmp_block_table` must not be empty. |
+| ori_block_table | `int32`, ND, shape (b, max_num_blocks_per_seq); values can only be non-negative integers. | Must be passed in when `layout_kv="PA_BBND"`; must not be passed in for other layouts. | b must be consistent with `q`, `ori_kv`, `seqused_ori_kv`, and metadata. | When ori_block_table exists, `seqused_ori_kv` must be passed in; when PagedAttention is enabled, `ori_block_table` must not be empty. |
+| cmp_block_table | `int32`, ND, shape (b, max_num_blocks_per_seq); values can only be non-negative integers. | Must be passed in when `layout_kv="PA_BBND"` and `cmp_kv` is not empty; must not be passed in for other cases. | b must be consistent with `q`, `cmp_kv`, `seqused_cmp_kv` (if passed in), and metadata. | When cmp_block_table exists, `seqused_cmp_kv` must be passed in; when PagedAttention is enabled, `cmp_block_table` must not be empty. |
 
 #### Sinks Parameter Group
 

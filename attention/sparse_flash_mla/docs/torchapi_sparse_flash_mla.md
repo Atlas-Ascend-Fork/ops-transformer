@@ -440,8 +440,8 @@ layout匹配关系表：
 
 | 参数 | 单参数校验 | 存在性拦截 | 一致性拦截 | 特性交叉拦截 |
 | :--- | :--- | :--- | :--- | :--- |
-| ori_block_table | `int32`、ND、shape为(b, max_num_blocks_per_seq)；值只能为正整数。 | `layout_kv="PA_BBND"`时必传；其他布局必须不传。 | b必须与`q`、`ori_kv`、`seqused_ori_kv`和metadata一致。 | ori_block_table存在时，必须传入`seqused_ori_kv`；PagedAttention开启情况下，`ori_block_table`必须不为空。 |
-| cmp_block_table | `int32`、ND、shape为(b, max_num_blocks_per_seq)；值只能为正整数。 | `layout_kv="PA_BBND"`且`cmp_kv`非空时必传；其他情况必须不传。 | b必须与`q`、`cmp_kv`、`seqused_cmp_kv`（若传入）和metadata一致。 | `cmp_block_table`存在时，必须传入`seqused_cmp_kv`；PagedAttention开启情况下，`cmp_block_table`必须不为空。 |
+| ori_block_table | `int32`、ND、shape为(b, max_num_blocks_per_seq)；值只能为非负整数。 | `layout_kv="PA_BBND"`时必传；其他布局必须不传。 | b必须与`q`、`ori_kv`、`seqused_ori_kv`和metadata一致。 | ori_block_table存在时，必须传入`seqused_ori_kv`；PagedAttention开启情况下，`ori_block_table`必须不为空。 |
+| cmp_block_table | `int32`、ND、shape为(b, max_num_blocks_per_seq)；值只能为非负整数。 | `layout_kv="PA_BBND"`且`cmp_kv`非空时必传；其他情况必须不传。 | b必须与`q`、`cmp_kv`、`seqused_cmp_kv`（若传入）和metadata一致。 | `cmp_block_table`存在时，必须传入`seqused_cmp_kv`；PagedAttention开启情况下，`cmp_block_table`必须不为空。 |
 
 #### Sinks参数组
 

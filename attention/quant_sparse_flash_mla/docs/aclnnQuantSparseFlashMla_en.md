@@ -1280,7 +1280,7 @@ Paged Attention is enabled when layoutKv is PA_BBND.
             <td>                <ul>
                     <li>dtype supports only INT32.</li>
                     <li>The shape is (b, Ceil(oriKvSMax/oriKvBlockSize)).</li>
-                    <li>The value must be a positive integer.</li>
+                    <li>The value must be a non-negative integer.</li>
                 </ul>
             </td>
             <td>Optional</td>
@@ -1296,7 +1296,7 @@ Paged Attention is enabled when layoutKv is PA_BBND.
             <td>                <ul>
                     <li>Only INT32 is supported for dtype.</li>
                     <li>The shape is (b, cmpKvSMax/cmpKvBlockSize).</li>
-                    <li>Values must be positive integers.</li>
+                    <li>Values must be non-negative integers.</li>
                 </ul>
             </td>
             <td>                <ul>

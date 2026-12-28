@@ -1355,7 +1355,7 @@ metadataOptional校验：
                 <ul>
                     <li>dtype仅支持INT32</li>
                     <li>shape为(b, Ceil(oriKvSMax/oriKvBlockSize))</li>
-                    <li>值只能为正整数</li>
+                    <li>值只能为非负整数</li>
                 </ul>
             </td>
             <td>可选；quantMode=3时必传</td>
@@ -1373,7 +1373,7 @@ metadataOptional校验：
                 <ul>
                     <li>dtype仅支持INT32</li>
                     <li>shape为(b, Ceil(cmpKvSMax/cmpKvBlockSize))</li>
-                    <li>值只能为正整数</li>
+                    <li>值只能为非负整数</li>
                 </ul>
             </td>
             <td>

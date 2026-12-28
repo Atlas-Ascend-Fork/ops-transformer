@@ -949,7 +949,7 @@ metadata校验：
                 <ul>
                     <li>dtype仅支持INT32</li>
                     <li>shape为(b, ceil(ori_kv_s_max/ori_kv_block_size))</li>
-                    <li>值只能为正整数</li>
+                    <li>值只能为非负整数</li>
                 </ul>
             </td>
             <td>可选</td>
@@ -967,7 +967,7 @@ metadata校验：
                 <ul>
                     <li>dtype仅支持INT32</li>
                     <li>shape为(b, ceil(cmp_kv_s_max/cmp_kv_block_size))</li>
-                    <li>值只能为正整数</li>
+                    <li>值只能为非负整数</li>
                 </ul>
             </td>
             <td>
