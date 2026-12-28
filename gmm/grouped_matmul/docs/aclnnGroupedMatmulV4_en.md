@@ -6,6 +6,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id15 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id15 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -48,6 +51,10 @@
       - Supports inputs with fake-quantized weights of INT4, FLOAT8_E5M2, FLOAT8_E4M3FN, or HIFLOAT8 in use cases without activation. The perchannel and pergroup modes are supported (INT4 supports perchannel and pergroup, and other weight types support only perchannel).
 
     <!-- end id8 -->
+    <!-- npu="960" id17 -->
+    - <term>Ascend 960DT products</term>:
+      - Supports static quantization (T-C and T-T), dynamic quantization (K-C, K-T, T-T, T-C, MX, G-B and HIFLOAT4) and per-channel weight quantization with INT4, INT8, FLOAT8_E5M2, FLOAT8_E4M3FN or HIFLOAT8 weights.
+    <!-- end id17 -->
 
 **NOTE**
 
@@ -165,7 +172,7 @@ aclnnStatus aclnnGroupedMatmulV4(
       <td>Input</td>
       <td>Input x in the formula.</td>
       <td>tensorList length support: [1, 128] or [1, 1024].</td>
-      <td>FLOAT16, BFLOAT16, FLOAT32, INT8, INT4, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1</td>
+      <td>FLOAT16, BFLOAT16, FLOAT32, INT8, INT4<sup>1,3</sup>, FLOAT8_E4M3FN<sup>2</sup>, FLOAT8_E5M2<sup>2</sup>, HIFLOAT8<sup>2</sup>, FLOAT4_E2M1<sup>2</sup>, HIFLOAT4<sup>1,2</sup></td>
       <td>ND</td>
       <td>-</td>
       <td>-</td>
@@ -175,7 +182,7 @@ aclnnStatus aclnnGroupedMatmulV4(
       <td>Input</td>
       <td>Input weight in the formula.</td>
       <td>tensorList length support: [1, 128] or [1, 1024].</td>
-      <td>FLOAT16, BFLOAT16, FLOAT32, INT8, INT4, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1</td>
+      <td>FLOAT16, BFLOAT16, FLOAT32, INT8, INT4, FLOAT8_E4M3FN<sup>2</sup>, FLOAT8_E5M2<sup>2</sup>, HIFLOAT8<sup>2</sup>, FLOAT4_E2M1<sup>2</sup>, HIFLOAT4<sup>1,2</sup></td>
       <td>ND, FRACTAL_NZ</td>
       <td>-</td>
       <td>-</td>
@@ -185,7 +192,7 @@ aclnnStatus aclnnGroupedMatmulV4(
       <td>Input</td>
       <td>The bias in the formula.</td>
       <td>The length is the same as that of weight.</td>
-      <td>INT32, BFLOAT16, FLOAT16, FLOAT32</td>
+      <td>INT32, BFLOAT16<sup>2</sup>, FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>-</td>
       <td>-</td>
@@ -195,7 +202,7 @@ aclnnStatus aclnnGroupedMatmulV4(
       <td>Input</td>
       <td>Represents the scale factor in the quantization parameters.</td>
       <td>Generally, the length is the same as that of weight.</td>
-      <td>UINT64, INT64, BFLOAT16, FLOAT32, FLOAT8_E8M0</td>
+      <td>UINT64, INT64<sup>2</sup>, BFLOAT16, FLOAT32, FLOAT8_E8M0<sup>2</sup>, HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
       <td>-</td>
       <td>-</td>
@@ -235,7 +242,7 @@ aclnnStatus aclnnGroupedMatmulV4(
       <td>Input</td>
       <td>Represents the scaling factor introduced by x quantization in the quantization parameters.</td>
       <td>Supported only when x, weight, and out are all single tensors.</td>
-      <td>FLOAT32, FLOAT8_E8M0</td>
+      <td>FLOAT32, FLOAT8_E8M0<sup>2</sup>, HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
       <td>-</td>
       <td>-</td>
@@ -380,6 +387,7 @@ aclnnStatus aclnnGroupedMatmulV4(
 
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
+    - Superscript "2" in the Data Type column of the preceding table indicates data types not supported by this series.
     - x supports FLOAT16, BFLOAT16, FLOAT32, INT8, and INT4.
     - weight supports FLOAT16, BFLOAT16, FLOAT32, INT8, and INT4, and supports the ND and FRACTAL_NZ formats.
     - biasOptional supports FLOAT16, FLOAT32, and INT32.
@@ -392,6 +400,7 @@ aclnnStatus aclnnGroupedMatmulV4(
   <!-- end id9 -->
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT products</term>:
+    - Superscript "1" in the Data Type column of the preceding table indicates data types not supported by this series.
     - x supports FLOAT8_E4M3FN, FLOAT8_E5M2, INT8, HIFLOAT8, FLOAT16, BFLOAT16, FLOAT32, and FLOAT4_E2M1.
     - weight supports FLOAT8_E4M3FN, FLOAT8_E5M2, INT8, INT4, HIFLOAT8, FLOAT16, BFLOAT16, FLOAT32, and FLOAT4_E2M1, and only the ND format is supported.
     - biasOptional supports INT32, BFLOAT16, FLOAT16, and FLOAT32. When input x is INT8, FLOAT16, BFLOAT16, or FLOAT32, INT32, BFLOAT16, FLOAT16, and FLOAT32 are supported. When input x is FLOAT4_E2M1, only FLOAT32 is supported. For other input types, a null pointer must be passed.
@@ -405,6 +414,14 @@ aclnnStatus aclnnGroupedMatmulV4(
     - The `out` TensorList does not support non-contiguous tensors.
 
   <!-- end id10 -->
+  <!-- npu="960" id18 -->
+  - <term>Ascend 960DT products</term>:
+    - Superscript "3" in the Data Type column of the preceding table indicates data types not supported by this series.
+    - x supports FLOAT16, BFLOAT16, FLOAT32, INT8, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1 and HIFLOAT4. weight also supports INT4. Use ND weights. For weight quantization with INT8, FLOAT8_E4M3FN, FLOAT8_E5M2 or HIFLOAT8 weights, three-dimensional NCL weights are also supported.
+    - biasOptional supports INT32, BFLOAT16, FLOAT16 and FLOAT32. Pass `nullptr` for HIFLOAT4.
+    - scaleOptional supports UINT64, INT64, BFLOAT16, FLOAT32, FLOAT8_E8M0 and HIFLOAT4_SCALE. perTokenScaleOptional supports FLOAT32, FLOAT8_E8M0 and HIFLOAT4_SCALE.
+    - Pass `nullptr` for offsetOptional. Each tensor in out must be contiguous. See [Constraints](#ascend960dt) for groupType, groupListType, actType and tensor counts.
+  <!-- end id18 -->
 
 - **Return value**
 
@@ -521,6 +538,11 @@ aclnnStatus aclnnGroupedMatmulV4(
 
     For details, see [Ascend 950PR&950DT products](#ascend_950pr_ascend950dt)
   <!-- end id12 -->
+  <!-- npu="960" id19 -->
+  - <term>Ascend 960DT products</term>:
+
+      For details, see [Ascend 960DT products](#ascend960dt)
+  <!-- end id19 -->
 
 <a id="formula"></a>
 
@@ -1027,6 +1049,224 @@ aclnnStatus aclnnGroupedMatmulV4(
 </details>
 <!-- end id14 -->
 
+<!-- npu="960" id16 -->
+<a id="ascend960dt"></a>
+<details>
+<summary><term>Ascend 960DT products</term></summary>
+
+**Common constraints**
+
+- groupType supports no grouping (-1), M-axis grouping (0) and K-axis grouping (2). For weight quantization, only INT4 weights support no grouping. K-axis grouping applies only to non-quantized and fully quantized inputs.
+- groupListType supports 0, 1 and 2. Let E be the number of groups.
+  - 0 specifies cumulative group sizes in non-decreasing order. All values must be non-negative.
+  - 1 specifies individual non-negative group sizes.
+  - 2 applies only to M-axis grouping with non-quantized or fully quantized inputs. Each row of groupListOptional, of shape `[E,2]`, contains a group index and a group size. List non-empty groups before empty groups and sort each part by group index.
+- The following restrictions apply to actType:
+  - For non-quantized inputs, values 0, 1 and 2 are supported when x, weight and out are all FLOAT16 or all BFLOAT16 and groupType is -1 or 0.
+  - For static T-C or dynamic K-C quantization with INT8 x and weight, FLOAT16 or BFLOAT16 out and FLOAT32 or BFLOAT16 scaleOptional, values 0, 1, 2, 4 and 5 are supported.
+  - All other scenarios require 0.
+- The maximum number of tensors in each of x, weight and out is 1024 for non-quantized inputs, 128 for weight quantization and 1 for full quantization. Additional restrictions apply as described below.
+
+<details>
+<summary>Constraints on the static quantization scenario</summary>
+
+- The following input parameters are empty: offsetOptional, antiquantScaleOptional, antiquantOffsetOptional, perTokenScaleOptional and activationInputOptional.
+- The data type combinations supported by non-empty parameters must meet the following requirements:
+
+| groupType | x | weight | biasOptional | scaleOptional | out |
+|:---:|:---:|:---:|:---|:---|:---|
+| 0 | INT8 | INT8 | INT32/null | UINT64/INT64 | BFLOAT16/FLOAT16 |
+| 0 | INT8 | INT8 | INT32/null | null/UINT64/INT64 | INT32 |
+| 0 | INT8 | INT8 | INT32/BFLOAT16/FLOAT32/null | BFLOAT16/FLOAT32 | BFLOAT16 |
+| 0 | INT8 | INT8 | INT32/FLOAT16/FLOAT32/null | FLOAT32 | FLOAT16 |
+| 0 | HIFLOAT8 | HIFLOAT8 | null | UINT64/INT64 | BFLOAT16/FLOAT16/FLOAT32 |
+| 0/2 | HIFLOAT8 | HIFLOAT8 | null | FLOAT32 | BFLOAT16/FLOAT16/FLOAT32 |
+| 0 | FLOAT8_E5M2/FLOAT8_E4M3FN | FLOAT8_E5M2/FLOAT8_E4M3FN | null | UINT64/INT64 | BFLOAT16/FLOAT16/FLOAT32 |
+| 0/2 | FLOAT8_E5M2/FLOAT8_E4M3FN | FLOAT8_E5M2/FLOAT8_E4M3FN | null | FLOAT32 | BFLOAT16/FLOAT16/FLOAT32 |
+
+- scaleOptional shape ($g$=Number of groups):
+
+| groupType | Sub-scenario| shape |
+|:---:|:---|:---|
+| 0/2 | <abbr title="C quantization for short: The quantization object is the right matrix. Each channel uses separate quantization parameters.">perchannel</abbr>| (g, N) |
+| 0/2 | <abbr title="Tensor quantization (T-quantization for short). Each tensor shares the same quantization parameters.">pertensor</abbr>| (g, 1) or (g,)|
+
+</details>
+
+<details>
+<summary>Dynamic quantization (T-T/T-C/K-T/K-C) scene constraint</summary>
+
+- The following input parameters are empty: offsetOptional, antiquantScaleOptional, antiquantOffsetOptional and activationInputOptional.
+- The data type combinations supported by non-empty parameters must meet the following requirements:
+
+| groupType | x | weight | biasOptional | scaleOptional | perTokenScaleOptional | out |
+|:---:|:---:|:---:|:---|:---|:---|:---|
+| 0 | INT8 | INT8 | INT32/BFLOAT16/FLOAT32/null | BFLOAT16/FLOAT32 | FLOAT32 | BFLOAT16 |
+| 0 | INT8 | INT8 | INT32/FLOAT16/FLOAT32/null | FLOAT32 | FLOAT32 | FLOAT16 |
+| 0/2 | HIFLOAT8 | HIFLOAT8 | null | FLOAT32 | FLOAT32 | BFLOAT16/FLOAT16/FLOAT32 |
+| 0/2 | FLOAT8_E5M2/FLOAT8_E4M3FN | FLOAT8_E5M2/FLOAT8_E4M3FN | null | FLOAT32 | FLOAT32 | BFLOAT16/FLOAT16/FLOAT32 |
+
+- scaleOptional shape ($g$ = number of groups). It is recommended that (g,) be used for the shape in the pertensor scenario to avoid confusion with the G-B quantization mode.
+
+  | groupType | Sub-scenario| shape |
+  |:---:|:---|:---|
+  | 0/2 | <abbr title="C quantization for short. The quantization object is the right matrix. Each channel uses separate quantization parameters">perchannel</abbr>| (g, N) |
+  | 0/2 | <abbr title="Tensor quantization (T-quantization for short). Each tensor shares the same quantization parameters.">pertensor</abbr>| (g, 1) or (g,)|
+
+- perTokenScaleOptional shape:
+
+| groupType | Sub-scenario| shape |
+|:---:|:---|:---|
+| 0 | <abbr title="Per-token quantization (K quantization for short): The quantization object is the left matrix. Each token uses separate quantization parameters.">pertoken</abbr>| (M,) |
+| 0 | pertensor | (g, 1) or (g,). When the input is INT8, the pertensor scenario is not supported.|
+| 2 | pertoken | (g, M)|
+| 2 | pertensor | (g, 1) or (g,)|
+
+</details>
+
+<details>
+<summary>Dynamic quantization (MX) scene constraint</summary>
+
+- The following input parameters are empty: offsetOptional, antiquantScaleOptional, antiquantOffsetOptional and activationInputOptional.
+- In the formula, the block size is quantized as follows: gsM=gsN=1, gsK=32. MX quantization is a special pergroup quantization.
+- The data type combinations supported by non-empty parameters must meet the following requirements:
+
+| groupType | x | weight | biasOptional | scaleOptional | perTokenScaleOptional | out |
+|:---:|:---:|:---:|:---:|:---:|:---|:---|
+| 0/2 | FLOAT8_E5M2/FLOAT8_E4M3FN | FLOAT8_E5M2/FLOAT8_E4M3FN | null | FLOAT8_E8M0 | FLOAT8_E8M0 | BFLOAT16/FLOAT16/FLOAT32 |
+| 0 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT32/null | FLOAT8_E8M0 | FLOAT8_E8M0 | BFLOAT16/FLOAT16/FLOAT32 |
+| 2 | FLOAT4_E2M1 | FLOAT4_E2M1 | null | FLOAT8_E8M0 | FLOAT8_E8M0 | BFLOAT16/FLOAT16/FLOAT32 |
+
+- scaleOptional shape:
+
+| groupType | shape |
+|:---:|:---|
+| 0 | (g, N, ceil(K/64), 2) (weight transposed) / (g, ceil(K/64), N, 2) (weight not transposed)|
+| 2 | (K/64 + g, N, 2), scale_i start address offset is `((K_0 + K_1 +... + K_{i-1}) / 64 + g_i) * N * 2` ($g_i$ indicates the ith group, and the subscript starts from 0). That is, scale_0 offset is 0, scale_1 offset is `(K_0 / 64 + 1) * N * 2`, scale_2 offset is `((K_0 + K_1) / 64 + 2) * N * 2`, and so on.|
+
+- perTokenScaleOptional shape:
+
+| groupType | shape |
+|:---:|:---|
+| 0 | (M, ceil(K/64), 2) |
+| 2 | (K/64 + g, M, 2). The start address offset is the same as that of scale.|
+
+- When x is FLOAT4_E2M1: for groupType=0, K must be an even number and K ≠ 2; for groupType=2, the M axis of x must be an even number, and when K=1, neither M nor N can be 2. When weight is not transposed, N must be an even number.
+
+</details>
+
+<details>
+<summary>Dynamic quantization with HIFLOAT4</summary>
+
+- The following input and output data type combinations are supported:
+
+| groupType | x | weight | biasOptional | scaleOptional | perTokenScaleOptional | out |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0, 2 | HIFLOAT4 | HIFLOAT4 | null | HIFLOAT4_SCALE | HIFLOAT4_SCALE | FLOAT16 / BFLOAT16 |
+
+- Both x and weight use ND format. The transpose settings of scaleOptional and perTokenScaleOptional must match those of weight and x, respectively.
+- Provide one tensor each for x, weight and out. Set splitItem to 2 or 3. Let E be the number of groups, `Q=ceil(K/64)` and `R=floor(K/64)+E`. The table lists logical view shapes.
+
+| groupType | x | weight | scaleOptional | perTokenScaleOptional | out |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `[M,K]` | `[E,K,N]` | `[E,Q,N,1]` | `[M,Q,1]` | `[M,N]` |
+| 2 | `[M,K]` | `[K,N]` | `[R,N,1]` | `[M,R,1]` | `[E,M,N]` |
+
+- For M-axis grouping, keep x untransposed. K must be even and cannot be 2. If weight is not transposed, N must be even. If weight is transposed, store weight and scaleOptional as `[E,N,K]` and `[E,N,Q,1]`, respectively.
+- For K-axis grouping, transpose x and keep weight untransposed. M and N must be even. Store x and perTokenScaleOptional as `[K,M]` and `[R,M,1]`, respectively.
+
+</details>
+
+<details>
+<summary>Dynamic quantization (G-B) scene constraint</summary>
+
+- The following input parameters are empty: biasOptional, offsetOptional, antiquantScaleOptional, antiquantOffsetOptional and activationInputOptional.
+- The block size is calculated as follows: Currently, only gsM=1 and gsN=gsK=128 are supported.
+- The data type combinations supported by non-empty parameters must meet the following requirements:
+
+| groupType | x | weight | scaleOptional | perTokenScaleOptional | out |
+|:---:|:---:|:---:|:---|:---|:---|
+| 0/2 | HIFLOAT8 | HIFLOAT8 | FLOAT32 | FLOAT32 | BFLOAT16/FLOAT16/FLOAT32 |
+| 0/2 | FLOAT8_E5M2/FLOAT8_E4M3FN | FLOAT8_E5M2/FLOAT8_E4M3FN | FLOAT32 | FLOAT32 | BFLOAT16/FLOAT16/FLOAT32 |
+
+- scaleOptional shape ($g$=Number of groups):
+
+| groupType | shape |
+|:---:|:---|
+| 0 | (g, ceil(N/gsN), ceil(K/gsK)) (weight transposed) / (g, ceil(K/gsK), ceil(N/gsN)) (weight not transposed)|
+| 2 | (K/gsK + g, ceil(N/gsN)), scale_i address offset is `((K_0 + K_1 +... + K_{i-1}) / gsK + g_i) * ceil(N / gsN)` ($g_i$ is the ith group, and the subscript starts from 0). That is, the scale_0 offset is 0, the scale_1 offset is `(K_0 / gsK + 1) * ceil(N / gsN)`, the scale_2 offset is `((K_0 + K_1) / gsK + 2) * ceil(N / gsN)`, and so on.|
+
+- perTokenScaleOptional shape:
+
+| groupType | shape |
+|:---:|:---|
+| 0 | (M, ceil(K/gsK)) |
+| 2 | (K/gsK + g, M), per_token_scale_i address offset is `((K_0 + K_1 +... + K_{i-1}) / gsK + g_i) * M` ($g_i$ indicates the ith group, and the subscript starts from 0). That is, the offset of per_token_scale_0 is 0, the offset of per_token_scale_1 is `(K_0 / gsK + 1) * M`, the offset of per_token_scale_2 is `((K_0 + K_1) / gsK + 2) * M`, and so on.|
+
+- Special scenarios of dynamic quantization::
+  - In the M-group or K-group dynamic quantization scenario, when N is equal to 1 and the shape of scaleOptional is (g, 1), the weight can be pertensor quantization or perchannel quantization. In this case, the pertensor quantization mode is preferred.
+  - In the dynamic quantization scenario where M is grouped, if g = M and the shape of perTokenScaleOptional is (g,), the pertoken quantization mode is selected for x. If g = M, K ≤ 128, and the shape of perTokenScaleOptional is (g, 1), the quantization mode of x is selected based on the quantization mode of weight. If weight is quantized in perchannel or pertensor mode, x is quantized in pertensor mode. If weight is quantized in <abbr title="Quantization B, which divides data into blocks on all axes and uses independent quantization parameters">perblock</abbr> for each block, x is quantized in <abbr title="Quantization G, which groups data on the reduce axis and uses independent quantization parameters">pergroup</abbr> for each group.
+  - In the dynamic quantization scenario, if K is less than 128, N is less than or equal to 128, and the shape of scaleOptional is (g, 1), the quantization mode can be non-pergroup quantization or G-B quantization according to the existing quantization mode differentiation rule, in this scenario, G-B quantization is performed.
+  - In the dynamic quantization scenario, if M is 1, shape of perTokenScaleOptional is (g, 1), and x can be quantized by pertoken or pertensor, the pertensor quantization mode is preferred.
+  - In the dynamic quantization scenario, if K is less than 128, M is 1, shape of perTokenScaleOptional is (g, 1), and N is less than or equal to 128, pergroup quantization is selected for x. If N is greater than 128, select the x quantization mode based on the weight quantization mode. (If the weight is perchannel or pertensor quantization, select pertensor quantization for x. If the weight is perblock quantization, select pergroup quantization for x.)
+  - In the dynamic quantization scenario, if K is less than 128, M is not 1, and N is less than or equal to 128, pergroup quantization is selected for x. If N is greater than 128, select the quantization mode of x based on the quantization mode of the weight. (If the weight is perchannel or pertensor quantization, select pertoken quantization for x. If the weight is perblock quantization, select pergroup quantization for x.)
+
+</details>
+
+<details>
+<summary>Constraints for non-quantized inputs</summary>
+
+  - The following input parameters are empty: scaleOptional, offsetOptional, antiquantScaleOptional, antiquantOffsetOptional, perTokenScaleOptional, activationInputOptional, activationQuantScaleOptional, activationQuantOffsetOptional and activationFeatureOutOptional.
+  - The data type combinations supported by non-empty parameters must meet the following requirements:
+
+  | groupType | x | weight | biasOptional | out |
+  |:---:|:---:|:---:|:---|:---|
+  | -1/0/2 | BFLOAT16 | BFLOAT16 | BFLOAT16/FLOAT32/null | BFLOAT16 |
+  | -1/0/2 | FLOAT16 | FLOAT16 | FLOAT16/FLOAT32/null | FLOAT16 |
+  | -1/0/2 | FLOAT32 | FLOAT32 | FLOAT32/null | FLOAT32 |
+
+</details>
+
+<details>
+<summary>Weight quantization constraints</summary>
+
+- Pass `nullptr` for scaleOptional, offsetOptional and perTokenScaleOptional. Provide one antiquantScaleOptional value per output channel, with the same data type as x. Set actType to 0.
+
+| groupType | x | weight | biasOptional | antiquantOffsetOptional | out |
+| --- | --- | --- | --- | --- | --- |
+| -1/0 | FLOAT16 | INT4 | FLOAT16/null | FLOAT16/null | FLOAT16 |
+| -1/0 | BFLOAT16 | INT4 | BFLOAT16/FLOAT32/null | BFLOAT16/null | BFLOAT16 |
+| 0 | FLOAT16 | INT8 | FLOAT16/null | FLOAT16/null | FLOAT16 |
+| 0 | BFLOAT16 | INT8 | BFLOAT16/FLOAT32/null | BFLOAT16/null | BFLOAT16 |
+| 0 | FLOAT16 | FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8 | FLOAT16/null | null | FLOAT16 |
+| 0 | BFLOAT16 | FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8 | BFLOAT16/FLOAT32/null | null | BFLOAT16 |
+
+- Without grouping, only INT4 weights are supported. For group i, antiquantScaleOptional and any supplied antiquantOffsetOptional and biasOptional have shape `[N_i]`. The ranks of x and out must match and range from 2 to 6.
+- For M-axis grouping, provide one tensor each for x, weight and out. Set splitItem to 2 or 3 and keep x untransposed. With E groups, the logical weight shape is `[E,K,N]`. The shape of antiquantScaleOptional and any supplied antiquantOffsetOptional and biasOptional is `[E,N]`.
+- INT4 weights support only per-channel quantization. The innermost storage dimension must be even (N for untransposed weights or K for transposed weights).
+- For INT8, FLOAT8_E4M3FN, FLOAT8_E5M2 and HIFLOAT8 weights, set groupListType to 0 or 1. Supply groupListOptional as a one-dimensional INT64 device tensor of length E. Three-dimensional weights may use ND or NCL. Transpose FLOAT8_E4M3FN, FLOAT8_E5M2 and HIFLOAT8 weights.
+
+</details>
+
+<details>
+<summary>Constraints for different groupTypes</summary>
+
+> The inputs x, weight, and y are of the aclTensorList type. "single" = single-element TensorList, "multiple" = multi-element TensorList.
+
+| groupType | x | weight | y | splitItem | groupListOptional | Transposition| Other Constraints|
+|:---:|:---:|:---:|:---:|:---:|:---|:---|:---|
+| -1 | Multiple| Multiple| Multiple| 0/1 | Must be empty.| x is not transposed, and weight can be transposed (unified).| 1) For non-quantized x, the out tensor must be 2-dimensional, with shapes of ($m_i$, $k_i$) and ($m_i$, $n_i$). In the fake-quantization scenario, the tensor in x must have the same dimension (2-6 dimensions). The tensor in y must have the same dimension as x. The tensor in weight must have two dimensions and the shape must be ($n_i$, $k_i$) or ($k_i$, $n_i$). The tensor in bias must have one dimension and the shape must be ($n_i$).<br>2) Only non-quantization and INT4 weight quantization are supported.<br>3) Only ND-in and ND-out are supported.|
+| 0 | Single| Single| Single| 2/3 | Mandatory. groupListType=0 Last value ≤ x First dimension; groupListType=1 Sum ≤ x First dimension; groupListType=2 Sum of the second column ≤ x First dimension. A maximum of 1024 groups are supported.| x is not transposed, and weight can be transposed.| (1) The tensor in the weight must be 3D, and the shape must be ($g$, $N$, $K$) or ($g$, $K$, $N$). The tensor in x and out must be 2-dimensional, with shapes of ($M$, $K$) and ($M$, $N$), respectively. The tensor in bias must be 2-dimensional, with shape of ($g$, $N$).<br>2) Use ND for x and out. See the parameter description for weight formats.|
+| 0 | Single| Multiple| Single| 2/3 | Mandatory. groupListType=0 Last value ≤ x First dimension; groupListType=1 Sum ≤ x First dimension; groupListType=2 Sum of the second column ≤ x First dimension; A maximum of 128 groups are supported.| x is not transposed, and weight can be transposed (unified).| (1) The tensor in x and out must be 2-dimensional, with shapes of ($M$, $K$) and ($M$, $N$), respectively. The tensor in weight must be 2-dimensional, with shape of ($N$, $K$) or ($K$, $N$); The tensor in the bias must be 1-dimensional, and the shape must be ($N$).<br>(2) The N axis of each tensor in the weight must be the same.<br>3) Only non-quantization is supported.<br>4) Only ND-in and ND-out are supported.|
+| 0 | Multiple| Multiple| Single| 2 | Optional. If this parameter is transferred, the following conditions must be met: The group sizes must match the first dimensions of the corresponding x tensors. Up to 128 groups are supported.| x is not transposed, and weight can be transposed (unified).| (1) The tensor in x and out must be 2-dimensional, with shapes of ($M$, $K$) and ($M$, $N$), respectively. The tensor in weight must be 2-dimensional, with shape of ($N$, $K$) or ($K$, $N$); The tensor in the bias must be 1-dimensional, and the shape must be ($N$).<br>(2) The N axis of each tensor in the weight must be the same.<br>3) Only non-quantization is supported.<br>4) Only ND-in and ND-out are supported.|
+| 2 | Single| Single| Single| 2/3 | Mandatory; groupListType=0; last value ≤ x first dimension; groupListType=1; sum ≤ x first dimension; a maximum of 1024 groups| x must be transposed, and weight is not transposed.| (1) The tensor in x and weight must be 2-dimensional, with shapes of ($K$, $M$) and ($K$, $N$), respectively. The tensor in out must be 3-dimensional, with shape of ($g$, $M$, $N$).<br>2) Only non-quantization and quantization are supported.<br>3) Bias is not supported.<br>4) Only ND-in and ND-out are supported.|
+| 2 | Single| Multiple| Multiple| 0/1 | Optional. If this parameter is transferred, the following conditions must be met: groupListType=0 Last value ≤ x First dimension; groupListType=1 Sum ≤ x First dimension; A maximum of 128 groups are supported.| x must be transposed, and weight is not transposed.| (1) The tensor in x and weight must be 2-dimensional, with shapes of ($K$, $M$) and ($K$, $N$), respectively. The tensor in y must be 2-dimensional, with shape of ($M$, $N$).<br>2) Only ND-in and ND-out are supported.<br>3) Bias is not supported.<br>4) Only non-quantization is supported.|
+
+</details>
+
+</details>
+<!-- end id16 -->
+
 ## Example
 
 The sample code is as follows, for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
@@ -1223,3 +1463,7 @@ int main() {
     return 0;
 }
   ```
+
+<!-- npu="960" id20 -->
+For <term>Ascend 960DT products</term>, see the [HIFLOAT4 × HIFLOAT4 (split-M)](../examples/arch92/test_aclnn_grouped_matmul_v4_hif4_hif4_split_m.cpp) and [HIFLOAT4 × HIFLOAT4 (split-K)](../examples/arch92/test_aclnn_grouped_matmul_v4_hif4_hif4_split_k.cpp) examples.
+<!-- end id20 -->

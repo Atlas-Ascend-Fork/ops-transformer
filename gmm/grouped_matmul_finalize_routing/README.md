@@ -4,6 +4,7 @@
 
 |产品      | 是否支持 |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT系列产品</term>|      √     |
 |<term>Ascend 950PR&950DT系列产品</term>|      √     |
 |<term>Atlas A3系列产品</term>|      √     |
 |<term>Atlas A2系列产品</term>|      √     |
@@ -16,8 +17,6 @@
 - 算子功能：GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作
 
 ## 参数说明
-
-> 数据类型列中的角标说明：<sup>1</sup> 表示仅 <term>Ascend 950PR&950DT系列产品</term> 支持的数据类型；<sup>2</sup> 表示仅 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term> 支持的数据类型。无角标表示全系列产品均支持。各产品详细的参数约束请参见对应的 [aclnn 接口文档](#调用说明)。
 
   <table style="undefined;table-layout: fixed; width: 1494px"><colgroup>
   <col style="width: 146px">
@@ -42,21 +41,21 @@
       <td>x1</td>
       <td>输入</td>
       <td>输入x(左矩阵)。</td>
-      <td>INT8、FLOAT8_E5M2<sup>1</sup>、FLOAT8_E4M3FN<sup>1</sup>、HIFLOAT8<sup>1</sup>、FLOAT4_E2M1<sup>1</sup></td>
+      <td>INT8、FLOAT8_E5M2<sup>1</sup>、FLOAT8_E4M3FN<sup>1</sup>、HIFLOAT8<sup>1</sup>、FLOAT4_E2M1<sup>1</sup>、HIFLOAT4<sup>1,2</sup></td>
       <td>ND</td>
     </tr>
     <tr>
       <td>x2</td>
       <td>输入</td>
       <td>输入weight(右矩阵)</td>
-      <td>INT4<sup>2</sup>、INT8、INT32<sup>2</sup>、FLOAT8_E5M2<sup>1</sup>、FLOAT8_E4M3FN<sup>1</sup>、HIFLOAT8<sup>1</sup>、FLOAT4_E2M1<sup>1</sup></td>
+      <td>INT4<sup>2,3</sup>、INT8、INT32<sup>2,3</sup>、FLOAT8_E5M2<sup>1</sup>、FLOAT8_E4M3FN<sup>1</sup>、HIFLOAT8<sup>1</sup>、FLOAT4_E2M1<sup>1</sup>、HIFLOAT4<sup>1,2</sup></td>
       <td>ND、NZ</td>
     </tr>
     <tr>
       <td>scaleOptional</td>
       <td>输入</td>
       <td>量化参数中的缩放因子，perchannel量化参数</td>
-      <td>INT64<sup>2</sup>、BFLOAT16、FLOAT32、FLOAT8_E8M0<sup>1</sup></td>
+      <td>INT64<sup>2,3</sup>、BFLOAT16、FLOAT32、FLOAT8_E8M0<sup>1</sup>、HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
     </tr>
     <tr>
@@ -91,7 +90,7 @@
       <td>pertokenScaleOptional</td>
       <td>输入</td>
       <td>矩阵计算的反量化参数</td>
-      <td>FLOAT32、FLOAT8_E8M0<sup>1</sup></td>
+      <td>FLOAT32、FLOAT8_E8M0<sup>1</sup>、HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
     </tr>
     <tr>
@@ -153,7 +152,7 @@
     <tr>
       <td>transposeW</td>
       <td>属性</td>
-      <td>右矩阵是否转置。<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持false；<term>Ascend 950PR&950DT系列产品</term>支持true或false。</td>
+      <td>右矩阵是否转置，取值为true或false。</td>
       <td>BOOL</td>
       <td></td>
     </tr>
@@ -195,7 +194,15 @@
   </tbody>
   </table>
 
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：上表数据类型列中的角标“1”代表该系列不支持的数据类型。
+- <term>Ascend 950PR&950DT系列产品</term>：上表数据类型列中的角标“2”代表该系列不支持的数据类型。
+- <term>Ascend 960DT系列产品</term>：上表数据类型列中的角标“3”代表该系列不支持的数据类型。
+
+各产品详细的参数约束请参见对应的 [aclnn 接口文档](#调用说明)。
+
 ## 约束说明
+
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的`transposeW`仅支持`false`。<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>支持`true`和`false`。
 
 <details>
 <summary><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term></summary>
@@ -244,11 +251,42 @@
 
 </details>
 
+<details>
+<summary><term>Ascend 960DT系列产品</term></summary>
+
+**ND格式（aclnnGroupedMatmulFinalizeRoutingV3）支持的数据类型组合：**
+
+| 量化场景 | x1 | x2 | scaleOptional | biasOptional | pertokenScaleOptional | groupListOptional | sharedInputOptional | logitOptional | rowIndexOptional | out |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| MXFP8 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+| MXFP4 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+| HIFLOAT4 × HIFLOAT4 | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | BFLOAT16 / null | HIFLOAT4_SCALE | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+
+- `scaleOptional`的转置属性须与`x2`一致。
+
+**NZ格式（aclnnGroupedMatmulFinalizeRoutingWeightNzV2）的数据类型组合：**
+
+| 量化场景 | x1 | x2 | scale | bias | pertokenScaleOptional | groupList | sharedInput | logit | rowIndex | out |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 全量化 | INT8 | INT8 | FLOAT / BFLOAT16 | BFLOAT16 / null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 / INT32 | FLOAT |
+| 全量化 | FLOAT8_E4M3FN | FLOAT8_E4M3FN | FLOAT / BFLOAT16 | BFLOAT16 / null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT |
+| 全量化 | HIFLOAT8 | HIFLOAT8 | FLOAT / BFLOAT16 | BFLOAT16 / null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT |
+| MX A8W4 | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT |
+| A8HIF4（示例配置） | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE | null | FLOAT8_E8M0 | INT64 | BFLOAT16 | FLOAT | INT64 | FLOAT |
+
+- A8HIF4行仅列出直调示例的参数。算子包须将`scale`注册为HIFLOAT4_SCALE，将`pertokenScaleOptional`注册为FLOAT8_E8M0。
+
+- MX A8W4场景下，`transposeX1`为false，`transposeX2`为true，K和N均为32的倍数。
+
+</details>
+
 ## 调用说明
 
-| 调用方式      | 调用样例                 | 说明                                                         |
+| 调用方式      | 样例代码                 | 说明                                                         |
 |--------------|-------------------------|--------------------------------------------------------------|
 | aclnn调用 | [test_aclnn_grouped_matmul_finalize_routing_v3](examples/test_aclnn_grouped_matmul_finalize_routing_v3.cpp) | 通过[aclnnGroupedMatmulFinalizeRoutingV3](docs/aclnnGroupedMatmulFinalizeRoutingV3.md)接口方式调用GroupedMatmulFinalizeRouting算子。 |
 | aclnn调用 | [test_aclnn_grouped_matmul_finalize_routing_weight_nz](examples/arch35/test_aclnn_grouped_matmul_finalize_routing_weightnz.cpp) | 通过[aclnnGroupedMatmulFinalizeRoutingWeightNzV2](docs/aclnnGroupedMatmulFinalizeRoutingWeightNzV2.md)接口方式调用GroupedMatmulFinalizeRoutingWeightNz算子。 |
 | aclnn调用 | [test_aclnn_grouped_matmul_finalize_routing_v3_mx](examples/arch35/test_aclnn_grouped_matmul_finalize_routing_v3_mx.cpp) | <term>Ascend 950PR&950DT系列产品</term>下通过[aclnnGroupedMatmulFinalizeRoutingV3](docs/aclnnGroupedMatmulFinalizeRoutingV3.md)接口方式调用GroupedMatmulFinalizeRouting算子（MX量化场景）。 |
 | aclnn调用 | [test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_mxa8w4](examples/arch35/test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_mxa8w4.cpp) | <term>Ascend 950PR&950DT系列产品</term>下通过[aclnnGroupedMatmulFinalizeRoutingWeightNzV2](docs/aclnnGroupedMatmulFinalizeRoutingWeightNzV2.md)接口方式调用GroupedMatmulFinalizeRoutingWeightNz算子（MxA8W4量化场景）。 |
+| aclnn调用 | [test_aclnn_grouped_matmul_finalize_routing_v3_hif4_hif4](examples/arch92/test_aclnn_grouped_matmul_finalize_routing_v3_hif4_hif4.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnGroupedMatmulFinalizeRoutingV3](docs/aclnnGroupedMatmulFinalizeRoutingV3.md)调用HIFLOAT4 × HIFLOAT4场景。 |
+| aclnn调用 | [test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_a8_hif4](examples/arch92/test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_a8_hif4.cpp) | 在<term>Ascend 960DT系列产品</term>上验证[aclnnGroupedMatmulFinalizeRoutingWeightNzV2](docs/aclnnGroupedMatmulFinalizeRoutingWeightNzV2.md)的FLOAT8_E4M3FN × HIFLOAT4直调。算子包须将`scale`注册为HIFLOAT4_SCALE，将`pertokenScaleOptional`注册为FLOAT8_E8M0。 |

@@ -23,25 +23,25 @@ namespace ge {
 * @brief Function GroupedMatmul. This op computes groups of matmuls.
 
 * @par Inputs:
-* @li x: A Tensor List. Format supports ND. The type support float16, bfloat16, int8, float32, int4, hifloat8, float8_e5m2, float8_e4m3fn, float4_e2m1, float4_e1m2(only weight NZ supported).
+* @li x: A Tensor List. Format supports ND. The type support float16, bfloat16, int8, float32, int4, hifloat8, float8_e5m2, float8_e4m3fn, float4_e2m1, float4_e1m2(only weight NZ supported), hifloat4 (Ascend 960DT products).
 * Maximum length of x is 128.
-* @li weight: A Tensor List of weight. Format supports ND/NZ. The type support float16, bfloat16, int8, float32, int4, int32, hifloat8, float8_e5m2, float8_e4m3fn, float4_e2m1, float4_e1m2(only weight NZ supported).
+* @li weight: A Tensor List of weight. Format supports ND/NZ. The type support float16, bfloat16, int8, float32, int4, int32, hifloat8, float8_e5m2, float8_e4m3fn, float4_e2m1, float4_e1m2(only weight NZ supported), hifloat4 (Ascend 960DT products).
 * Maximum length of weight is 128. When type is float32/int32 in fake-quantization modes which only supported in Ascend950PR/Ascend950DT, the input is float4_e2m1/int4-packed data.
 * @li bias: A Tensor List of bias. Format supports ND. The type support float16, float32, int32, bfloat16.
 * Length of bias must be the same as weight.
 * @li scale: A Tensor List of scale. Indicating scaling factor of quantization parameter.
-* Format supports ND. The type support uint64, int64, bfloat16, float32, float8_e8m0. Length of scale must be the same as weight.
+* Format supports ND. The type support uint64, int64, bfloat16, float32, float8_e8m0, hifloat4_scale (Ascend 960DT products). Length of scale must be the same as weight.
 * @li offset: A Tensor List of offset. Indicating the offset of the quantization parameter.
 * Format supports ND. The type support float32. Length of offset must be the same as weight.
 * @li antiquant_scale: A Tensor List of antiquant_scale. Indicating the scaling factor of the fake-quantization parameter.
-* Format supports ND. The type support float16, bfloat16, float8_e8m0. Length of antiquant_scale must be the same as weight.
+* Format supports ND. The type support float16, bfloat16, float8_e8m0, hifloat4_scale (Ascend 960DT products). Length of antiquant_scale must be the same as weight.
 * @li antiquant_offset: A Tensor List of antiquant_offset. Indicating the offset of the fake-quantization parameter.
 * Format supports ND. The type support float16, bfloat16. Length of antiquant_offset must be the same as weight.
 * @li group_list: a Tensor. Indicating the matmul size distribution along separated dimension.
 * Format supports ND. The type support int64.
 * @li per_token_scale: A Tensor of per_token_scale.
 * Indicating the scaling factor of the quantization parameter, introduced by x quantization.
-* Format supports ND. The type support float32, float8_e8m0.
+* Format supports ND. The type support float32, float8_e8m0, hifloat4_scale (Ascend 960DT products).
 
 * @par Attributes:
 * @li split_item: An int. Indicate whether required separated y. Default: 0.
@@ -97,7 +97,7 @@ namespace ge {
 | Data Type | float16 | float16   | float16 | uint64  | float32 | float16 | float16 |    -    | float16 |
 *\n
 *\n
-* - The following are the supported data formats and data types (for Ascend950PR/Ascend950DT):
+* - The following are the supported data formats and data types (for Ascend 950PR/950DT and Ascend 960DT products):
 *\n
 | Tensor    | x                         | weight                                  | bias                   | scale            | offset  | antiquant_scale | antiquant_offset | per_token_scale | y   |
 | :-------: | :-----------------------: | :-------------------------------------: | :--------------------: | :--------------: | :-----: | :---------: | :-----: | :---------: | :----------------------: |
@@ -119,6 +119,7 @@ namespace ge {
 |           | float16                   | int4                                    | float16                | uint64           | float32 | float16     | float16 |      -      | float16                  |
 |           | bfloat16                  | int4                                    | bfloat16/float32       | uint64           | float32 | bfloat16    | bfloat16|      -      | bfloat16                 |
 |           | int4                      | int4                                    | -                      | uint64           | -       | -           | -       | float32     | float16/bfloat16         |
+|           | hifloat4                  | hifloat4                                | -                      | hifloat4_scale   | -       | -           | -       | hifloat4_scale | float16/bfloat16         |
 | Format2   | ND                        | FRACTAL_NZ                              | ND                     | ND               | ND      | ND          | ND      | ND          | ND                       |
 | Data Type | int8                      | int8                                    | int32                  | uint64/int64     | float32 | float16     | float16 |      -      | float16/bfloat16         |
 |           | int8                      | int8                                    | int32/float16/float32  | float32          | float32 | float16     | float16 | -/float32   | float16                  |
@@ -131,6 +132,8 @@ namespace ge {
 |           | float8_e4m3fn             | float4_e2m1/float4_e1m2/float32         | bfloat16               | uint64           | float32 | float8_e8m0 | bfloat16| float8_e8m0 | bfloat16                 |
 |           | float8_e4m3fn             | float8_e4m3fn                           | -                      | float8_e8m0      | -       | -           | -       | float8_e8m0 | float16/bfloat16/float32 |
 |           | float4_e2m1/float4_e1m2   | float4_e2m1/float4_e1m2                 | float32                | float8_e8m0      | float32 | float8_e8m0 | float16 | float8_e8m0 | float16/bfloat16/float32 |
+|           | float16/bfloat16          | hifloat4                                | -/float16/bfloat16     | -                | -       | hifloat4_scale | -       | -           | float16/bfloat16         |
+|           | float8_e4m3fn             | hifloat4                                | -/float16/bfloat16     | -                | -       | hifloat4_scale | -       | float8_e8m0 | float16/bfloat16         |
 | Format3   | ND                        | FRACTAL_NZ_C0_16                        | ND                     | ND               | ND      | ND          | ND      | ND          | ND                       |
 | Data Type | float16                   | float4_e2m1                             | float16                | uint64           | float32 | float8_e8m0 | float16 |      -      | float16                  |
 |           | bfloat16                  | float4_e2m1                             | bfloat16/float32       | uint64           | float32 | float8_e8m0 | float16 |      -      | bfloat16                 |
@@ -139,14 +142,14 @@ namespace ge {
 |           | float8_e4m3fn             | float4_e2m1/float4_e1m2                 | bfloat16               | uint64           | float32 | float8_e8m0 | bfloat16| float8_e8m0 | bfloat16                 |
 |           | int8                      | int32                                   | float32                | float32          | float32 | float16     | float16 | float32     | bfloat16/float16                |
 *\n
-* - The following are the supported data types and no quantization modes(for Ascend950PR/Ascend950DT):
+* - The following are the supported data types and non-quantization modes (for Ascend 950PR/950DT and Ascend 960DT products):
 | x                         | weight                    | bias                   |   y                      | group_type |
 | :-----------------------: | :-----------------------: | :--------------------: | :----------------------: | :--------: |
 | float16                   | float16                   | float16/float32        | float16                  |-1/0/2      |
 | bfloat16                  | bfloat16                  | bfloat16/float32       | bfloat16                 |-1/0/2      |
 | float32                   | float32                   | float32/float32        | float32                  |-1/0/2      |
 *\n
-* - The following are the supported data types and quantization modes(for Ascend950PR/Ascend950DT):
+* - The following are the supported data types and quantization modes (for Ascend 950PR/950DT and Ascend 960DT products):
 *\n
 pertensor-perchannel && pertensor-pertensor:
 *\n
@@ -211,7 +214,7 @@ mx fake-quant(group_size_k = 32)：
 * with shape (N,K), the SMS scenario is supported; the tensor list lengths of antiquant_scale,
 * antiquant_offset, and bias must be the same as that of weight.
 *\n
-* - The following are the supported quantization modes, data types and shapes(for Ascend950PR/Ascend950DT):
+* - The following are the supported quantization modes, data types and shapes (for Ascend 950PR/950DT and Ascend 960DT products):
 *\n
 | quantization         | group_type | x type                             | scale type                      | x shape   | weight shape        | y shape   | scale shape                               | per_token_scale shape | bias shape |
 |----------------------|------------|------------------------------------|-------------------------------  |-----------|---------------------|-----------|-------------------------------------------|-----------------------|------------|
@@ -239,6 +242,8 @@ mx fake-quant(group_size_k = 32)：
 | mx                   | 0          | float4_e2m1                        | float8_e8m0                     | [(M,K)]   | [(B,N,K)]/[(B,K,N)] | [(M,N)]   | [(B,N,ceil(K/64),2)]/[(B,ceil(K/64),N,2)] | (M,ceil(K/64),2)      | -/[(B,N)]  |
 | mx                 | 0     | float4_e2m1/float4_e1m2 | float8_e8m0 | [(M,K)] | [(B,ceil(K/64),ceil(N/16),16,64)]/[(B,ceil(N/64),ceil(K/16),16,64)] | [(M,N)] | [(B,N,ceil(K/64),2)]/[(B,ceil(K/64),N,2)] | (M,ceil(K/64),2) | -/[(B,N)] |
 | mx                   | 2          | float4_e2m1                        | float8_e8m0                     | [(K,M)]   | [(K,N)]             | [(B,M,N)] | [(K/64+B,N,2)]                            |  (K/64+B,M,2)         | -          |
+| hifloat4             | 0          | hifloat4                           | hifloat4_scale                  | [(M,K)]   | [(B,N,K)]/[(B,K,N)] | [(M,N)]   | [(B,N,ceil(K/64),1)]/[(B,ceil(K/64),N,1)] | (M,ceil(K/64),1)      | -          |
+| hifloat4             | 2          | hifloat4                           | hifloat4_scale                  | [(K,M)]   | [(K,N)]             | [(B,M,N)] | [(floor(K/64)+B,N,1)]                     | (floor(K/64)+B,M,1)   | -          |
 
 | quantization                      | group_type | x type        | weight type                        | per_token_scale type | scale type | antiquant_scale type | antiquant_offset type | x shape | weight shape                      | y shape | per_token_scale shape | scale shape | antiquant_scale shape       | antiquant_offset shape |
 |---------------------------------- |------------|---------------|------------------------------------|----------------------|------------|----------------------|-----------------------|---------------------------------------------|---------|-----------------------|-------------|-----------------------------|------------------------|------------------------|
@@ -269,7 +274,7 @@ mx fake-quant(group_size_k = 32)：
 * @li multi-tensor: for tensor list type of input and output, tensors for different groups are separated, and multi separated tensors in the tensor list.
 * @li If group_list is passed, when group_list_type is 0, it must be a non-negative monotone non-decreasing array; when group_list_type is 1, it must be a non-negative array; when group_list_type is 2, it must be non-negative (group_idx, size) pairs, with non-zero groups placed first and zero groups placed last.
 * @li Quantization and fake-quantization are supported only when group_type is set to -1 or 0 for Atlas A2 Training Series Product/Atlas 800I A2 Inference Product/A200I A2 Box Heterogeneous Component and Atlas Inference Series Product.
-* Quantization is supported only when group_type is set to 0 or 2 for Ascend950PR/Ascend950DT.
+* Quantization is supported only when group_type is set to 0 or 2 for Ascend 950PR/950DT and Ascend 960DT products.
 * @li Quantization with y data type bfloat16 or float16 or float32 is only supported in single-tensor x, single-tensor weight, single-tensor y cases.
 * @li Each axis for tensors in x and weight for each group of matmul should be less or equal to 2147483647 (maximum of data type int32) after aligning to 32 byte.
 * @li When the dtype of the weight is int4, the K axis size should be even if the weight is transposed, otherwise, the N axis size should be even.
@@ -287,7 +292,7 @@ mx fake-quant(group_size_k = 32)：
 | 0          |        MMS         | [(M1,K1),(M2,K2),...] | [(K1,N),(K2,N),...] | [(M,N)] | [(N),(N),...] | (B) | not support |1) K1,K2,... < 65536.<br>2) N < 65536.<br>3) B <= 128.|
 *\n
 *\n
-* The following are the supported shapes and constrains for different scenarios(for Ascend950PR/Ascend950DT):
+* The following are the supported shapes and constraints for different scenarios (for Ascend 950PR/950DT and Ascend 960DT products):
 *\n
 | group_type | supported scenario | x shape | weight shape | y shape | optional-dynamic inputs shape if needed | group_list shape if passed | per_token_scale shape if passed |    constrains    |
 | :--------: | :----------------: | :-----: | :----------: | :-----: | :-------------------------------------: | :------------------------: | :-----------------------------: | :--------------: |
@@ -297,11 +302,14 @@ mx fake-quant(group_size_k = 32)：
 | 0          |        MMS         | [(M1,K1),(M2,K2),...] | [(K1,N),(K2,N),...] | [(M,N)] | [(N),(N),...] | (B) | not support |1) B <= 128.|
 | 2          |        SSS         | [(K,M)] | [(K,N)] | [(B,M,N)] | See the constrains below | (B) | See the constrains below |1) B <= 1024.|
 *\n
-* The constrains of inputs' shape in quantization(for Ascend950PR/Ascend950DT) can be found in the table "The following are the supported quantization modes, data types and shapes(for Ascend950PR/Ascend950DT)" above.
+* For quantized input shapes on Ascend 950PR/950DT and Ascend 960DT products, see the quantization modes and shapes table above.
 * @li Shape of offset and not needed optional-dynamic inputs is [(0)].
 * @li Shape of weight indicated in above table corresponds to data format ND. Weight with format NZ supports the single-tensor x, single-tensor weight, single-tensor y case and, in MX quantization, the single-tensor x, multi-tensor weight, single-tensor y case.
 * @li When weight has format NZ, N axis should align to 32 bytes, i.e. if weight has data type int8 , N axis align to 32; if weight has data type float16 , N axis align to 16.
 * @li In the MXFP4 scenario, the constraint that k must be even and not equal 2. Under non-transposed weight, n must also be even.
+* @li The HIFLOAT4 rows are specific to Ascend 960DT products. ACLNN V4 and V5 use ND weights for HIFLOAT4 x HIFLOAT4.
+* WeightNz uses transposed FRACTAL_NZ HIFLOAT4 weights with float16, bfloat16 or float8_e4m3fn activations.
+* For float16 and bfloat16 activations, y has the same type as x.
 *\n
 *\n
 * @li The following are the supported group_type and constrains for different scenarios:

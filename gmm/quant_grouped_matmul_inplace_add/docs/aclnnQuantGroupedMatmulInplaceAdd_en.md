@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id8 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id8 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -30,8 +33,11 @@
     Compared with the [aclnnGroupedMatmulV4](../../grouped_matmul/docs/aclnnGroupedMatmulV4_en.md) API, **the changes of this API are as follows:**
     - Both input and output parameters are of the aclTensor type.
     - An InplaceAdd computation is added after the GroupedMatMul computation.
-    - Only quantization use cases are supported (1. mx quantization; 2. T-C quantization; 3. T-T quantization). For details about the quantization modes, see [Quantization](../../../docs/en/context/quant_mode_introduction.md).
-    - Only x1 and x2 inputs of the FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8 or FLOAT4_E2M1 type are supported.
+    - Only quantization use cases are supported (MX, T-C, T-T, and HIFLOAT4 quantization). For details about the quantization modes, see [Quantization](../../../docs/en/context/quant_mode_introduction.md).
+    - The data types of `x1` and `x2` must form a pair listed in the tables under [Constraints](#constraints) for the selected quantization mode.
+    <!-- npu="960" id51 -->
+    - <term>Ascend 960DT products</term>: When `x2` is HIFLOAT4, `x1` must be FLOAT8_E4M3FN or HIFLOAT4.
+    <!-- end id51 -->
 
 - Formula:
     - **mx quantization:**
@@ -46,6 +52,16 @@
     $$
      y_i=(x1_i\times x2_i) * scale2_i * scale1_i + y_i
     $$
+
+    <!-- npu="960" id50 -->
+    - **HIFLOAT4 quantization (<term>Ascend 960DT products</term>):**
+
+    Along K, each block of 64 HIFLOAT4 elements has one HIFLOAT4_SCALE word, and each block of 32 FLOAT8_E4M3FN elements shares one FLOAT8_E8M0 scale. Decode or broadcast the scales to obtain $S1_i$ and $S2_i$ with the same shapes as the corresponding inputs. Accumulate the product of each pair of dequantized matrices in place.
+
+    $$
+     y_i=(x1_i\odot S1_i)\times(x2_i\odot S2_i)+y_i
+    $$
+    <!-- end id50 -->
 
 ## Function Prototype
 
@@ -104,7 +120,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
       <td>Input</td>
       <td>aclTensor on the device, input x1 in the formula.</td>
       <td>-</td>
-      <td>FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1</td>
+      <td>FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4<sup>1</sup></td>
       <td>ND</td>
       <td>2(K, M) (the transposed input view has shape (M, K))</td>
       <td>√</td>
@@ -114,7 +130,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
       <td>Input</td>
       <td>aclTensor on the device, input x2 in the formula.</td>
       <td>-</td>
-      <td>FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1</td>
+      <td>FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4<sup>1</sup></td>
       <td>ND</td>
       <td>2(K, N)</td>
       <td>√</td>
@@ -127,7 +143,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
           <li>For overall constraints, see <a href="#constraints" target="_blank">Constraints</a>.</li>
         </ul>
       </td>
-      <td>FLOAT32, FLOAT8_E8M0</td>
+      <td>FLOAT32, FLOAT8_E8M0, HIFLOAT4_SCALE<sup>1</sup></td>
       <td>ND</td>
       <td>1-3</td>
       <td>√</td>
@@ -140,7 +156,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
           <li>For comprehensive constraints, see <a href="#constraints" target="_blank">Constraints</a>.</li>
         </ul>
       </td>
-      <td>FLOAT32, FLOAT8_E8M0</td>
+      <td>FLOAT32, FLOAT8_E8M0, HIFLOAT4_SCALE<sup>1</sup></td>
       <td>ND</td>
       <td>1-3</td>
       <td>√</td>
@@ -220,8 +236,14 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
   </tbody></table>
 
   <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: `yRef` does not support non-contiguous tensors.
+  - <term>Ascend 950PR&950DT products</term>:
+    - Superscript "1" in the Data Type column of the preceding table indicates data types not supported by this series.
+    - `yRef` does not support non-contiguous tensors.
   <!-- end id7 -->
+  <!-- npu="960" id12 -->
+  - <term>Ascend 960DT products</term>:
+    - `yRef` does not support non-contiguous tensors.
+  <!-- end id12 -->
 
 - **Return Value**
 
@@ -290,15 +312,18 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
         |scale1Optional| 2D tensor or 1D tensor, with shape (g, 1) or (g,)|
         |scale2| per-tensor use case: 2D tensor or 1D tensor, with shape (g, 1) or (g,); per-channel use case: 2D tensor, with shape (g, N).|
 
-    - Data types supported in the dynamic quantization (MX quantization) scenario:
+    - Data types supported in the dynamic quantization (MX and HIFLOAT4 quantization) scenario:
       - The data type combinations must meet the following table:
 
         | x1       | x2  |  scale2  | scale1Optional |yRef     |
         |:-------:|:-------:| :-------    | :------   | :------ |
         |FLOAT8_E5M2/FLOAT8_E4M3FN  |FLOAT8_E5M2/FLOAT8_E4M3FN| FLOAT8_E8M0   | FLOAT8_E8M0    | FLOAT32 |
         |FLOAT4_E2M1  |FLOAT4_E2M1| FLOAT8_E8M0   | FLOAT8_E8M0    | FLOAT32 |
+        | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32 |
+        | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE | FLOAT8_E8M0 | FLOAT32 |
+        | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | HIFLOAT4_SCALE | FLOAT32 |
 
-      - scale1Optional/scale2 must satisfy the following constraints (where g is the number of matmul groups, i.e., the group count, and g_i is the i-th group (index starting from 0)):
+      - For two MXFP8 or two MXFP4 inputs, scale1Optional/scale2 must satisfy the following constraints (where g is the number of matmul groups, i.e., the group count, and g_i is the i-th group (index starting from 0)):
 
         | Parameter | Shape Constraint |
         |:---------:| :------ |
@@ -310,7 +335,19 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
 
         For example, let `M = 16`, `K = 256`, `N = 64`, and `g = 3`. With `groupListType = 0`, pass cumulative group lengths as `groupList = [64, 128, 256]`. The starting offsets are `[0, 64, 128]` for `scale1Optional` and `[0, 256, 512]` for `scale2`.
 
-      - In mxfp4, x1/x2 must both be FLOAT4_E2M1 and scale1/scale2 must both be FLOAT8_E8M0; the M axis of x1 and the N axis of x2 must be even; K \* M != 2 and K \* N != 2.
+      - For two MXFP4 inputs, x1/x2 must both be FLOAT4_E2M1 and scale1/scale2 must both be FLOAT8_E8M0; the M axis of x1 and the N axis of x2 must be even; K \* M != 2 and K \* N != 2.
+      <!-- npu="960" id9 -->
+      - The following input combinations apply only to <term>Ascend 960DT products</term>. Let `R=floor(K/64)+g`, where g is the number of groups.
+
+        | x1 | x2 | scale1Optional logical shape | scale1Optional storage shape | scale2 shape |
+        | --- | --- | --- | --- | --- |
+        | FLOAT8_E4M3FN | FLOAT4_E2M1 | `[M,R,2]` | `[R,M,2]` | `[R,N,2]` |
+        | FLOAT8_E4M3FN | HIFLOAT4 | `[M,R,2]` | `[R,M,2]` | `[R,N,1]` |
+        | HIFLOAT4 | HIFLOAT4 | `[R,M,1]` | `[R,M,1]` | `[R,N,1]` |
+
+      - When x1 uses FLOAT8_E4M3FN and x2 uses a 4-bit floating-point type, N must be a multiple of 64 and the strides of `scale1Optional` must be `[2,M*2,1]`.
+      - Let `r_i=floor(sum(K_j, j<i)/64)+i` for zero-based group i. In storage elements, the group offsets of `scale1Optional` and `scale2` are `r_i*M*lastDim1` and `r_i*N*lastDim2`. FLOAT8_E8M0 has a last dimension of 2 and uses 1 byte per element. HIFLOAT4_SCALE has a last dimension of 1 and uses 4 bytes per element. Multiply the element offset by the element size for a byte offset.
+      <!-- end id9 -->
 
   - The first dimension of groupList supports a maximum of 1024, i.e., a maximum of 1024 groups.
 
@@ -512,3 +549,7 @@ int main()
     return 0;
 }
 ```
+
+<!-- npu="960" id22 -->
+For <term>Ascend 960DT products</term>, see the [HIFLOAT4 × HIFLOAT4](../examples/arch92/test_aclnn_quant_grouped_matmul_inplace_add_hif4_hif4.cpp) and [FLOAT8_E4M3FN × HIFLOAT4](../examples/arch92/test_aclnn_quant_grouped_matmul_inplace_add_a8_hif4.cpp) examples.
+<!-- end id22 -->

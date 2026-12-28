@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      ×     |
 |<term>Atlas A2 products</term>|      ×     |
@@ -20,8 +21,8 @@ English | [简体中文](./README.md)
     Compared with the [GroupedMatmulV4](../grouped_matmul/docs/aclnnGroupedMatmulV4_en.md) API, **the changes of this API are:**
     - The input and output parameters are all of the aclTensor type.
     - The InplaceAdd computation is added after the GroupedMatMul computation.
-    - Only quantization scenarios are supported (1. mx quantization; 2. T-C quantization; 3. T-T quantization). For quantization methods, refer to [Quantization Introduction](../../docs/en/context/quant_mode_introduction.md).
-    - Only inputs where x1 and x2 are FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8 or FLOAT4_E2M1 are supported.
+    - Only quantization scenarios are supported (MX, T-C, T-T, and HIFLOAT4 quantization). For quantization methods, refer to [Quantization Introduction](../../docs/en/context/quant_mode_introduction.md).
+    - The data types of `x1` and `x2` must form a pair listed in the tables under [Constraints](#constraints) for the selected quantization mode. For example, when `x2` is HIFLOAT4, `x1` must be FLOAT8_E4M3FN or HIFLOAT4. These two pairs apply only to <term>Ascend 960DT products</term>.
 
 - Computation formula:
     - **mx quantization:**
@@ -36,6 +37,16 @@ English | [简体中文](./README.md)
     $$
      y_i=(x1_i\times x2_i) * scale2_i * scale1_i + y_i
     $$
+
+    <!-- npu="960" id50 -->
+    - **HIFLOAT4 quantization (<term>Ascend 960DT products</term>):**
+
+    Along K, each block of 64 HIFLOAT4 elements has one HIFLOAT4_SCALE word, and each block of 32 FLOAT8_E4M3FN elements shares one FLOAT8_E8M0 scale. Decode or broadcast the scales to obtain $S1_i$ and $S2_i$ with the same shapes as the corresponding inputs. Accumulate the product of each pair of dequantized matrices in place.
+
+    $$
+     y_i=(x1_i\odot S1_i)\times(x2_i\odot S2_i)+y_i
+    $$
+    <!-- end id50 -->
 
 ## Parameter Description
 
@@ -63,28 +74,28 @@ English | [简体中文](./README.md)
     <td>x1</td>
     <td rowspan="1">Input</td>
     <td>Input x1 in the formula, indicating the input matrix (left matrix).</td>
-    <td>FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1</td>
+    <td>FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>x2</td>
     <td rowspan="1">Input</td>
     <td>Input x2 in the formula, indicating the weight matrix (right matrix).</td>
-    <td>FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1</td>
+    <td>FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>scale1</td>
     <td rowspan="1">Optional input</td>
     <td>Scaling factor introduced by x1 quantization in the quantization parameters. For comprehensive constraints, see <a href="#constraints">Constraints</a>.</td>
-    <td>FLOAT32, FLOAT8_E8M0</td>
+    <td>FLOAT32, FLOAT8_E8M0, HIFLOAT4_SCALE<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>scale2</td>
     <td rowspan="1">Input</td>
     <td>Scaling factor introduced by x2 quantization in the quantization parameters. For comprehensive constraints, see <a href="#constraints">Constraints</a>.</td>
-    <td>FLOAT32, FLOAT8_E8M0</td>
+    <td>FLOAT32, FLOAT8_E8M0, HIFLOAT4_SCALE<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
@@ -118,6 +129,10 @@ English | [简体中文](./README.md)
 </tbody>
 </table>
 
+<!-- npu="950" id4 -->
+- <term>Ascend 950PR&950DT products</term>: Superscript "1" in the Data Type column of the preceding table indicates data types not supported by this series.
+<!-- end id4 -->
+
 ## Constraints
 
   - After 32-byte alignment, each dimension of x1 and x2 must be smaller than the maximum int32 value 2147483647, and the inner-axis size must be smaller than 2097152.
@@ -135,24 +150,41 @@ English | [简体中文](./README.md)
         |scale1| A 2D tensor or a 1D tensor, with shape (g, 1) or (g,)|
         |scale2| In the pertensor scenario: a 2D tensor or a 1D tensor, with shape (g, 1) or (g,); in the perchannel scenario: a 2D tensor, with shape (g, N)|
 
-    - The data types supported in the dynamic quantization (mx quantization) scenario are:
+    - The data types supported in the dynamic quantization (MX and HIFLOAT4 quantization) scenario are:
       - The data type combinations must satisfy the following table:
 
         | x1       | x2  |  scale2  | scale1 |y     |
         |:-------:|:-------:| :-------    | :------   | :------ |
         |FLOAT8_E5M2/FLOAT8_E4M3FN  |FLOAT8_E5M2/FLOAT8_E4M3FN| FLOAT8_E8M0   | FLOAT8_E8M0    | FLOAT32 |
+        |FLOAT4_E2M1  |FLOAT4_E2M1| FLOAT8_E8M0   | FLOAT8_E8M0    | FLOAT32 |
+        | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32 |
+        | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE | FLOAT8_E8M0 | FLOAT32 |
+        | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | HIFLOAT4_SCALE | FLOAT32 |
 
-      - scale1/scale2 must satisfy the following constraints (where g is the number of matmul groups, that is, the number of groups, and g\_i is the i-th group, with the subscript starting from 0):
+      - For two MXFP8 or two MXFP4 inputs, scale1/scale2 must satisfy the following constraints (where g is the number of matmul groups, that is, the number of groups, and g\_i is the i-th group, with the subscript starting from 0):
 
         | Parameter | Shape Restriction |
         |:---------:| :------ |
         |scale1| A 3D tensor with shape ((K / 64) + g, M, 2). The start address offset of scale\_i is ((K\_0 + K\_1 + ...+ K\_{i-1})/ 64 + g\_i) \* M \* 2, that is, the start address offset of scale_0 is 0, the start address offset of scale_1 is (K\_0 / 64 + 1) \* M \* 2, the start address offset of scale_2 is ((K\_0 + K\_1) / 64 + 2) \* M \* 2, and so on|
         |scale2| A 3D tensor with shape ((K / 64) + g, N, 2). The start address offset is determined in the same way as scale1|
 
-      - In mxfp4, x1/x2 must both be FLOAT4_E2M1 and scale1/scale2 must both be FLOAT8_E8M0; the M axis of x1 and the N axis of x2 must be even; K \* M != 2 and K \* N != 2.
+      - For two MXFP4 inputs, x1/x2 must both be FLOAT4_E2M1 and scale1/scale2 must both be FLOAT8_E8M0; the M axis of x1 and the N axis of x2 must be even; K \* M != 2 and K \* N != 2.
+      <!-- npu="960" id3 -->
+      - The following input combinations apply only to <term>Ascend 960DT products</term>. Let `R=floor(K/64)+g`, where g is the number of groups.
+
+        | x1 | x2 | scale1 logical shape | scale1 storage shape | scale2 shape |
+        | --- | --- | --- | --- | --- |
+        | FLOAT8_E4M3FN | FLOAT4_E2M1 | `[M,R,2]` | `[R,M,2]` | `[R,N,2]` |
+        | FLOAT8_E4M3FN | HIFLOAT4 | `[M,R,2]` | `[R,M,2]` | `[R,N,1]` |
+        | HIFLOAT4 | HIFLOAT4 | `[R,M,1]` | `[R,M,1]` | `[R,N,1]` |
+
+      - When x1 uses FLOAT8_E4M3FN and x2 uses a 4-bit floating-point type, N must be a multiple of 64 and the strides of `scale1` must be `[2,M*2,1]`.
+      <!-- end id3 -->
 
 ## Invocation Description
 
-| Invocation Method | Invocation Sample         | Description                                                  |
+| Invocation Method | Sample Code         | Description                                                  |
 |--------------|-------------------------|--------------------------------------------------------------|
 | aclnn invocation | [test_aclnn_quant_grouped_matmul_inplace_add](examples/arch35/test_aclnn_quant_grouped_matmul_inplace_add.cpp) | Calls the [QuantGroupedMatmulInplaceAdd](docs/aclnnQuantGroupedMatmulInplaceAdd_en.md) operator through the API. |
+| aclnn invocation | [test_aclnn_quant_grouped_matmul_inplace_add_hif4_hif4](examples/arch92/test_aclnn_quant_grouped_matmul_inplace_add_hif4_hif4.cpp) | Calls [aclnnQuantGroupedMatmulInplaceAdd](docs/aclnnQuantGroupedMatmulInplaceAdd_en.md) for HIFLOAT4 × HIFLOAT4 on <term>Ascend 960DT products</term>. |
+| aclnn invocation | [test_aclnn_quant_grouped_matmul_inplace_add_a8_hif4](examples/arch92/test_aclnn_quant_grouped_matmul_inplace_add_a8_hif4.cpp) | Calls [aclnnQuantGroupedMatmulInplaceAdd](docs/aclnnQuantGroupedMatmulInplaceAdd_en.md) for FLOAT8_E4M3FN × HIFLOAT4 on <term>Ascend 960DT products</term>. |

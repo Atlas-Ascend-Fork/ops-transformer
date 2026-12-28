@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id8 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id8 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -28,8 +31,11 @@
     相较于[aclnnGroupedMatmulV4](../../grouped_matmul/docs/aclnnGroupedMatmulV4.md)接口，**此接口变化：**
     - 输入输出参数类型均为aclTensor。
     - 在GroupedMatMul计算结束后增加了InplaceAdd计算。
-    - 仅支持量化场景（1.mx量化；2.T-C量化；3.T-T量化）。量化方式请参见[量化介绍](../../../docs/zh/context/quant_mode_introduction.md)。
-    - 仅支持x1、x2是FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1的输入。
+    - 仅支持量化场景（MX量化、T-C量化、T-T量化和HIFLOAT4量化）。量化方式请参见[量化介绍](../../../docs/zh/context/quant_mode_introduction.md)。
+    - `x1`和`x2`的数据类型须按量化场景配对，具体组合见[约束说明](#约束说明)中的数据类型表。
+    <!-- npu="960" id51 -->
+    - <term>Ascend 960DT系列产品</term>：当`x2`为HIFLOAT4时，`x1`只能为FLOAT8_E4M3FN或HIFLOAT4。
+    <!-- end id51 -->
 
 - 计算公式：
     - **mx量化：**
@@ -44,6 +50,16 @@
     $$
      y_i=(x1_i\times x2_i) * scale2_i * scale1_i + y_i
     $$
+
+    <!-- npu="960" id50 -->
+    - **HIFLOAT4量化（<term>Ascend 960DT系列产品</term>）：**
+
+    沿K轴，HIFLOAT4输入每64个元素对应一个HIFLOAT4_SCALE复合量化因子，FLOAT8_E4M3FN输入每32个元素共享一个FLOAT8_E8M0缩放因子。将两侧的缩放因子解码或广播为与输入形状相同的$S1_i$和$S2_i$，对各组反量化后的矩阵乘积进行原地累加。
+
+    $$
+     y_i=(x1_i\odot S1_i)\times(x2_i\odot S2_i)+y_i
+    $$
+    <!-- end id50 -->
 
 ## 函数原型
 
@@ -102,7 +118,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
       <td>输入</td>
       <td>Device侧的aclTensor，公式中的输入x1。</td>
       <td>-</td>
-      <td>FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1</td>
+      <td>FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1、HIFLOAT4<sup>1</sup></td>
       <td>ND</td>
       <td>2(K，M)（转置后入参视图为 (M, K)）</td>
       <td>√</td>
@@ -112,7 +128,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
       <td>输入</td>
       <td>Device侧的aclTensor，公式中的输入x2。</td>
       <td>-</td>
-      <td>FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1</td>
+      <td>FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1、HIFLOAT4<sup>1</sup></td>
       <td>ND</td>
       <td>2(K，N)</td>
       <td>√</td>
@@ -126,7 +142,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
           <li>综合约束请参见<a href="#约束说明" target="_blank">约束说明</a>。</li>
         </ul>
       </td>
-      <td>FLOAT32、FLOAT8_E8M0</td>
+      <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE<sup>1</sup></td>
       <td>ND</td>
       <td>1-3</td>
       <td>√</td>
@@ -140,7 +156,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
           <li>综合约束请参见<a href="#约束说明" target="_blank">约束说明</a>。</li>
         </ul>
       </td>
-      <td>FLOAT32、FLOAT8_E8M0</td>
+      <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE<sup>1</sup></td>
       <td>ND</td>
       <td>1-3</td>
       <td>√</td>
@@ -223,8 +239,14 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
   </tbody></table>
 
   <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：`yRef`不支持非连续Tensor。
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - 上表数据类型列中的角标“1”代表该系列不支持的数据类型。
+    - `yRef`不支持非连续Tensor。
   <!-- end id7 -->
+  <!-- npu="960" id12 -->
+  - <term>Ascend 960DT系列产品</term>：
+    - `yRef`不支持非连续Tensor。
+  <!-- end id12 -->
 
 - **返回值**
 
@@ -297,15 +319,18 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
         |scale1Optional| 2维Tensor或1维Tensor，shape为(g, 1)或(g,)|
         |scale2| per-tensor场景：2维tensor或1维tensor，shape为(g, 1)或(g,)；per-channel场景：2维tensor，shape为(g, N)|
 
-    - 动态量化（mx量化）场景支持的数据类型为：
+    - 动态量化（MX和HIFLOAT4量化）场景支持的数据类型为：
       - 数据类型组合要满足下表：
 
         | x1       | x2  |  scale2  | scale1Optional |yRef     |
         |:-------:|:-------:| :-------    | :------   | :------ |
         |FLOAT8_E5M2/FLOAT8_E4M3FN  |FLOAT8_E5M2/FLOAT8_E4M3FN| FLOAT8_E8M0   | FLOAT8_E8M0    | FLOAT32 |
         |FLOAT4_E2M1  |FLOAT4_E2M1| FLOAT8_E8M0   | FLOAT8_E8M0    | FLOAT32 |
+        | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32 |
+        | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE | FLOAT8_E8M0 | FLOAT32 |
+        | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | HIFLOAT4_SCALE | FLOAT32 |
 
-      - scale1Optional/scale2要满足以下约束（其中g为matmul组数即分组数，g\_i为第i个分组（下标从0开始））：
+      - 两个输入均为MXFP8或均为MXFP4时，scale1Optional/scale2要满足以下约束（其中g为matmul组数即分组数，g\_i为第i个分组（下标从0开始））：
 
         | 参数 | shape限制 |
         |:---------:| :------ |
@@ -317,7 +342,19 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
 
         例如，`M = 16`、`K = 256`、`N = 64`、`g = 3`，用 `groupListType = 0` 传入累计分组 `groupList = [64, 128, 256]`。`scale1Optional` 的起始偏移为 `[0, 64, 128]`，`scale2` 的起始偏移为 `[0, 256, 512]`。
 
-      - 在mx量化场景下：x1和x2的数据类型必须同时为FLOAT4_E2M1，且scale1Optional和scale2必须同时为FLOAT8_E8M0；x1的M轴、x2的N轴必须为偶数；K\*M不等于2、K\*N不等于2。
+      - 在双输入均为MXFP4的场景下，x1和x2的数据类型必须同时为FLOAT4_E2M1，且scale1Optional和scale2必须同时为FLOAT8_E8M0；x1的M轴、x2的N轴必须为偶数；K\*M不等于2、K\*N不等于2。
+      <!-- npu="960" id9 -->
+      - 下表中的输入组合仅适用于<term>Ascend 960DT系列产品</term>。设`R=floor(K/64)+g`，g为分组数。
+
+        | x1 | x2 | scale1Optional逻辑形状 | scale1Optional存储形状 | scale2形状 |
+        | --- | --- | --- | --- | --- |
+        | FLOAT8_E4M3FN | FLOAT4_E2M1 | `[M,R,2]` | `[R,M,2]` | `[R,N,2]` |
+        | FLOAT8_E4M3FN | HIFLOAT4 | `[M,R,2]` | `[R,M,2]` | `[R,N,1]` |
+        | HIFLOAT4 | HIFLOAT4 | `[R,M,1]` | `[R,M,1]` | `[R,N,1]` |
+
+      - 当x1为FLOAT8_E4M3FN且x2为4位浮点类型时，N须为64的倍数，`scale1Optional`的步长为`[2,M*2,1]`。
+      - 第 i 组从 0 编号，设 `r_i=floor(sum(K_j, j<i)/64)+i`。按底层存储的元素计，`scale1Optional` 和 `scale2` 的组起点分别为 `r_i*M*lastDim1` 和 `r_i*N*lastDim2`。FLOAT8_E8M0 末维为 2，每元素占 1 字节。HIFLOAT4_SCALE 末维为 1，每元素占 4 字节。元素偏移乘对应元素字节数即为字节偏移。
+      <!-- end id9 -->
 
   - groupList第1维最大支持1024，即最多支持1024个group。
 
@@ -519,3 +556,7 @@ int main()
     return 0;
 }
 ```
+
+<!-- npu="960" id22 -->
+<term>Ascend 960DT系列产品</term>的[HIFLOAT4 × HIFLOAT4](../examples/arch92/test_aclnn_quant_grouped_matmul_inplace_add_hif4_hif4.cpp)和[FLOAT8_E4M3FN × HIFLOAT4](../examples/arch92/test_aclnn_quant_grouped_matmul_inplace_add_a8_hif4.cpp)调用示例见对应源码。
+<!-- end id22 -->

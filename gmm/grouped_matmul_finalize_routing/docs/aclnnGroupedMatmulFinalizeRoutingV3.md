@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id17 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id17 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -34,6 +37,9 @@
     <!-- npu="950" id8 -->
     - <term>Ascend 950PR&950DT系列产品</term>：新增了MX量化场景，相关信息参考[量化介绍](../../../docs/zh/context/quant_mode_introduction.md)。
     <!-- end id8 -->
+    <!-- npu="960" id50 -->
+    - <term>Ascend 960DT系列产品</term>：支持MXFP8、MXFP4和HIFLOAT4 × HIFLOAT4量化场景。HIFLOAT4 × HIFLOAT4场景使用ND格式的权重，`scaleOptional`和`pertokenScaleOptional`均使用HIFLOAT4_SCALE。
+    <!-- end id50 -->
 
 - 计算公式：
 
@@ -134,7 +140,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>输入</td>
       <td>输入x（左矩阵）。</td>
       <td>-</td>
-      <td>INT8，FLOAT8_E5M2，FLOAT8_E4M3FN，FLOAT4_E2M1</td>
+      <td>INT8<sup>2,3</sup>，FLOAT8_E5M2<sup>1</sup>，FLOAT8_E4M3FN<sup>1</sup>，FLOAT4_E2M1<sup>1</sup>，HIFLOAT4<sup>1,2</sup></td>
       <td>ND</td>
       <td>(m, k)</td>
       <td>√</td>
@@ -144,7 +150,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>输入</td>
       <td>输入weight（右矩阵）。</td>
       <td>-</td>
-      <td>INT4，FLOAT8_E5M2，FLOAT8_E4M3FN，FLOAT4_E2M1</td>
+      <td>INT4<sup>2,3</sup>，FLOAT8_E5M2<sup>1</sup>，FLOAT8_E4M3FN<sup>1</sup>，FLOAT4_E2M1<sup>1</sup>，HIFLOAT4<sup>1,2</sup></td>
       <td>ND</td>
       <td>支持三维</td>
       <td>√</td>
@@ -154,7 +160,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>输入</td>
       <td>量化参数中的缩放因子，per-channel量化参数。</td>
       <td>必选参数，不支持空指针。</td>
-      <td>INT64，FLOAT8_E8M0</td>
+      <td>INT64<sup>2,3</sup>，FLOAT8_E8M0<sup>1</sup>，HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
       <td>-</td>
       <td>√</td>
@@ -164,7 +170,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>输入</td>
       <td>矩阵的偏移。</td>
       <td>可选性取决于产品，具体请参见约束说明。</td>
-      <td>FLOAT32，BFLOAT16</td>
+      <td>FLOAT32<sup>2,3</sup>，BFLOAT16<sup>1</sup></td>
       <td>ND</td>
       <td>支持二维，维度为(e, n)</td>
       <td>√</td>
@@ -204,7 +210,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>输入</td>
       <td>矩阵计算的反量化参数。</td>
       <td>必选参数，不支持空指针。</td>
-      <td>FLOAT32，FLOAT8_E8M0</td>
+      <td>FLOAT32<sup>2,3</sup>，FLOAT8_E8M0<sup>1</sup>，HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
       <td>-</td>
       <td>√</td>
@@ -244,7 +250,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>输入</td>
       <td>MoE专家输出按照该rowIndex进行combine，其中的值即为combine做scatter add的索引。</td>
       <td>必选参数，不支持空指针。</td>
-      <td>INT64，INT32</td>
+      <td>INT64，INT32<sup>2,3</sup></td>
       <td>ND</td>
       <td>shape支持一维，维度为(m)</td>
       <td>√</td>
@@ -354,6 +360,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
 
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    - 上表数据类型列中的角标“1”代表该系列不支持的数据类型。
 
     - x1仅支持INT8。维度为(m, k)，维度m的取值范围为[1,16\*1024\*8]，k支持2048。
     - x2仅支持INT4。当输入为INT32时维度为(e, k, n / 8)，输入转为INT4时维度为(e, k, n)，e取值范围[1,256]，k支持2048，n支持7168。仅支持非转置，即transposeX2必须为false。
@@ -370,21 +377,30 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
   <!-- end id9 -->
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
+    - 上表数据类型列中的角标“2”代表该系列不支持的数据类型。
     - x1不支持INT8。
     - x2不支持INT4。维度为(e,k,n)，转置情况下维度为(e,n,k)，e取值范围[1,1024]。
     - scaleOptional支持FLOAT8_E8M0。shape支持四维。x2非转置时维度为(e,Ceil(k/64),n,2)，x2转置时维度为(e,n,Ceil(k/64),2)。数据类型只支持FLOAT8_E8M0，转置属性必须和x2保持一致。
+    - pertokenScaleOptional支持FLOAT8_E8M0。shape支持三维，维度为(m,Ceil(k/64),2)。
+    - x1支持M为0，x2支持N为0；其他空Tensor场景不支持。当M为0或N为0时，其余入参仍须满足上述参数、shape及属性约束，否则第一段接口返回ACLNN_ERR_PARAM_INVALID。
+
+  <!-- end id10 -->
+  <!-- npu="960" id20 -->
+  - <term>Ascend 960DT系列产品</term>：
+    - 上表数据类型列中的角标“3”代表该系列不支持的数据类型。
+    - x1不支持INT8，x2不支持INT4；HIFLOAT4 × HIFLOAT4场景下，`scaleOptional`和`pertokenScaleOptional`均使用HIFLOAT4_SCALE，且`scaleOptional`的转置属性须与`x2`一致。
+  <!-- end id20 -->
+  <!-- npu="950,960" id41 -->
+  - 两种产品共用的参数约束
     - biasOptional支持BFLOAT16。
     - sharedInputOptional支持二维，维度为(bsdp,n)，bsdp代表batchSize / dataParallelSize，必须小于等于out的第一维batch。
-    - pertokenScaleOptional支持FLOAT8_E8M0。shape支持三维，维度为(m,Ceil(k/64),2)。
     - rowIndexOptional仅支持INT64。
     - x1、x2、scaleOptional、pertokenScaleOptional、groupListOptional、logitOptional、rowIndexOptional是必选参数，biasOptional、sharedInputOptional是可选参数。目前暂不支持offsetOptional参数。
     - 当groupListType为0时，groupListOptional须为非负单调非递减数列（累积和），且最后一个值不大于x1中tensor的第一维；当groupListType为1时，groupListOptional须为非负数组（各组大小），且数值的总和不大于x1中tensor的第一维。
     - out的第一维batch必须在[0, m]范围内。sharedInputOffset必须在[0, batch]范围内；共享输入为空时也须满足该约束。
     - 当sharedInputOptional不为空时，其第一维长度为sharedInputLen。sharedInputOffset、sharedInputLen以及两者之和均需小于等于out的第一维batch。
-    - x1支持M为0，x2支持N为0；其他空Tensor场景不支持。当M为0或N为0时，其余入参仍须满足上述参数、shape及属性约束，否则第一段接口返回ACLNN_ERR_PARAM_INVALID。
     - `out`不支持非连续Tensor。
-
-  <!-- end id10 -->
+  <!-- end id41 -->
 
 - **返回值**
 
@@ -476,6 +492,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
 
 - 确定性计算：
 
+
   <!-- npu="A3,910b" id11 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：aclnnGroupedMatmulFinalizeRoutingV3默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
   <!-- end id11 -->
@@ -483,6 +500,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
   - <term>Ascend 950PR&950DT系列产品</term>：aclnnGroupedMatmulFinalizeRoutingV3默认非确定性实现，不支持通过aclrtSetSysParamOpt开启确定性。
 
   <!-- end id12 -->
+  <!-- npu="960" id40 -->
+  - <term>Ascend 960DT系列产品</term>：默认非确定性实现，当前 V3 支持的输入组合不能通过 `aclrtSetSysParamOpt` 开启确定性。
+  <!-- end id40 -->
 
 <!-- npu="A3,910b" id13 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：仅支持伪量化场景。
@@ -517,6 +537,22 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
   - 在MXFP4场景中，k不能为2。
 
 <!-- end id14 -->
+
+<!-- npu="960" id18 -->
+- <term>Ascend 960DT系列产品</term>：
+
+  - 输入和输出支持以下数据类型组合：
+
+    | 量化场景 | x1 | x2 | scaleOptional | biasOptional | pertokenScaleOptional | groupListOptional | sharedInputOptional | logitOptional | rowIndexOptional | out |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | MXFP8 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+    | MXFP4 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+    | HIFLOAT4 × HIFLOAT4 | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | BFLOAT16 / null | HIFLOAT4_SCALE | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+
+  - `x2`使用ND格式，`scaleOptional`的转置属性须与`x2`一致。`offsetOptional`、`antiquantScaleOptional`和`antiquantOffsetOptional`均须传入空指针。
+  - 专家数E不超过1024。MXFP4和HIFLOAT4 × HIFLOAT4场景下，K须为偶数且不能为2。`transposeX2=false`时，N须为偶数。
+  - HIFLOAT4 × HIFLOAT4场景下，设`Q=ceil(K/64)`。`pertokenScaleOptional`的形状为`[M,Q,1]`。`transposeX2=false`时，`scaleOptional`的形状为`[E,Q,N,1]`。`transposeX2=true`时，形状为`[E,N,Q,1]`。
+<!-- end id18 -->
 
 ## 调用示例
 
@@ -1150,3 +1186,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
   ```
 
 <!-- end id16 -->
+
+<!-- npu="960" id30 -->
+- <term>Ascend 960DT系列产品</term>：
+  - [HIFLOAT4 × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_finalize_routing_v3_hif4_hif4.cpp)
+<!-- end id30 -->

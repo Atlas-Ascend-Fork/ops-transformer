@@ -23,15 +23,15 @@ namespace ge {
  * @brief GroupedMatmulSwigluQuantV2 operator interface implementation.
  *
  * @par Inputs:
- * @li x: A tensor. The format supports ND. The type supports int8, int4, float8_e5m2, float8_e4m3fn, float4_e2m1, hifloat8 and float4_e1m2.
+ * @li x: A tensor. The format supports ND. The type supports int8, int4, float8_e5m2, float8_e4m3fn, float4_e2m1, hifloat8, float4_e1m2 and hifloat4 (Ascend 960DT products).
  * INT4 is retained for the existing integer A4W4 path; it is distinct from the floating-point FP4 types.
  * float4_e1m2 is supported only in MXFP4 scenarios where weight uses FRACTAL_NZ; x remains ND and its logical K must be even.
- * @li x_scale: A tensor. Scales for x for each token. The format supports ND. The type supports float32, float8_e8m0.
+ * @li x_scale: A tensor. Scales for x for each token. The format supports ND. The type supports float32, float8_e8m0 and hifloat4_scale (Ascend 960DT products).
  * @li group_list: A tensor. Indicates the matmul size distribution along separated dimension.
  * The format supports ND. The type supports int64. The first dimension of group_list should not be greater than 1024, meaning it supports up to 1024 groups.
- * @li weight: A tensor List. The format supports ND/NZ. The type supports int8, int4, float8_e5m2, float8_e4m3fn, float4_e2m1, hifloat8 and float4_e1m2.
+ * @li weight: A tensor List. The format supports ND/NZ. The type supports int8, int4, float8_e5m2, float8_e4m3fn, float4_e2m1, hifloat8, float4_e1m2 and hifloat4 (Ascend 960DT products).
  * INT4 is retained for the existing integer A8W4 MSD and A4W4 paths. float4_e1m2 requires FRACTAL_NZ weight format.
- * @li weight_scale: A tensor List. Format supports ND. The type supports float32, float8_e8m0, bfloat16, float16 and uint64.
+ * @li weight_scale: A tensor List. Format supports ND. The type supports float32, float8_e8m0, bfloat16, float16, uint64 and hifloat4_scale (Ascend 960DT products).
  * uint64 is the packed dequantization-scale representation used by the existing integer INT4-weight A8W4 MSD/A4W4 paths,
  * not a numeric uint64 scale for MX quantization; MX scales use float8_e8m0.
  * The registered dtype sets cover multiple platforms and modes; valid combinations are checked by the operator.
@@ -40,9 +40,9 @@ namespace ge {
  * @li smooth_scale: A tensor. The format supports ND. The type supports float32.
  *
  * @par Attributes:
- * @li dequant_mode: Optional. Indicates the mode of dequant. dtype: Int64. Default: 0. Reserved parameter.
+ * @li dequant_mode: Optional. Indicates the mode of dequant. dtype: Int64. Default: 0. See the platform-specific modes above.
  * @li dequant_dtype: Optional. Indicates the dtype of dequant. dtype: Int64. Default: 0. Reserved parameter.
- * @li quant_mode: Optional. Indicates the mode of quant. dtype: Int64. Default: 0. Reserved parameter.
+ * @li quant_mode: Optional. Indicates the mode of quant. dtype: Int64. Default: 0. See the platform-specific modes above.
  * @li quant_dtype: Optional. Indicates the quantized output dtype. dtype: Int64. Default: 0.
  * Supported output types and input/output combinations depend on the platform and quantization mode.
  * @li transpose_weight: A bool. Default: false. When true, the operator interprets weight with transposed K/N axes.
@@ -70,12 +70,12 @@ namespace ge {
  * @li dst_type_max: Optional. A float. Default: 0.0. Only 0.0 is supported in the mode 2 MX weight NZ scenario.
  *
  * @par Output:
- * @li y: A tensor. The type supports int8, float8_e5m2, float8_e4m3fn, float4_e2m1, float4_e1m2, hifloat8. The format supports ND.
- * @li y_scale: A tensor. The type supports float32, float8_e8m0. The format supports ND.
+ * @li y: A tensor. The type supports int8, float8_e5m2, float8_e4m3fn, float4_e2m1, float4_e1m2, hifloat8 and hifloat4 (Ascend 960DT products). The format supports ND.
+ * @li y_scale: A tensor. The type supports float32, float8_e8m0 and hifloat4_scale (Ascend 960DT products). The format supports ND.
 
 *\n
 *\n
-* - The following are the supported format, data types and shapes(for Ascend 950 AI Processor):
+* - The following are the supported format, data types and shapes (for Ascend 950 and Ascend 960DT products, HIFLOAT4 on Ascend 960DT only):
 *\n
 | Tensor    | x                         | x_scale             | group_list | weight                                            | weight_scale                                    | y                                                    | y_scale                  |
 | :-------: | :-----------------------: | :-----------------: | :--------: | :------------------------------------------------:| :---------------------------------------------: | :--------------------------------------------------: |:-----------------------: |
@@ -90,6 +90,8 @@ namespace ge {
 | Shape     | (M,K)                     | (M,)                | (B,)       | [(B,K,N)]/[(B,N,K)]                               | (B,N,2)                                         | (M,N/2)                                              | (M,)                     |
 | Dtype     | hifloat8                  | float32             | int64      | hifloat8                                          | bf16/float32                                    | hifloat8                                             | float32                  |
 | Shape     | (M,K)                     | (M,)                | (B,)       | [(B,K,N)]/[(B,N,K)]                               | (B,N,2)                                         | (M,N/2)                                              | (M,)                     |
+| Dtype     | hifloat4                  | hifloat4_scale      | int64      | hifloat4                                          | hifloat4_scale                                  | hifloat4                                             | hifloat4_scale           |
+| Shape     | (M,K)                     | (M,ceil(K/64),1)    | (B,)       | [(B,K,N)]/[(B,N,K)]                               | [(B,ceil(K/64),N,1)]/[(B,N,ceil(K/64),1)]       | (M,N/2)                                              | (M,ceil((N/2)/64),1)     |
 | Format2   | ND                        | ND                  | ND         | FRACTAL_NZ                                        | ND                                              | ND                                                   | ND                       |
 | Dtype     | float8_e4m3fn             | float8_e8m0         | int64      | float8_e4m3fn                                     | float8_e8m0                                     | float8_e4m3fn                                        | float8_e8m0              |
 | Shape     | (M,K)                     | (M,ceil(K/64),2)    | (B,)       | [(B,N/32,K/16,16,32)]/[(B,K/32,N/16,16,32)]       | [(B,ceil(K/64),N,2)]/[(B,N,ceil(K/64),2)]       | (M,N/2)                                              | (M,ceil((N/2)/64),2)     |
@@ -101,15 +103,20 @@ namespace ge {
 | Shape     | (M,K)                     | (M,ceil(K/64),2)    | (B,)       | [(B,N/64,K/16,16,64)]/[(B,K/64,N/16,16,64)]       | [(B,ceil(K/64),N,2)]/[(B,N,ceil(K/64),2)]       | (M,N/2)                                              | (M,ceil((N/2)/64),2)     |
 | Dtype     | float4_e1m2               | float8_e8m0         | int64      | float4_e1m2                                       | float8_e8m0                                     | float4_e2m1                                          | float8_e8m0              |
 | Shape     | (M,K)                     | (M,ceil(K/64),2)    | (B,)       | [(B,N/64,K/16,16,64)]/[(B,K/64,N/16,16,64)]       | [(B,ceil(K/64),N,2)]/[(B,N,ceil(K/64),2)]       | (M,N/2)                                              | (M,ceil((N/2)/64),2)     |
+| Dtype     | float8_e4m3fn             | float8_e8m0         | int64      | hifloat4                                          | hifloat4_scale                                  | float8_e4m3fn                                        | float8_e8m0              |
+| Shape     | (M,K)                     | (M,ceil(K/64),2)    | (B,)       | [(B,ceil(K/64),ceil(N/16),16,64)]                 | [(B,N,ceil(K/64),1)]                            | (M,N/2)                                              | (M,ceil((N/2)/64),2)     |
 *\n
 *\n
 * @attention Constraints:
- * @li On Ascend 950, N must be 128 aligned for the original SwiGLU computation (swiglu_mode 0).
+ * @li On Ascend 950 and Ascend 960DT products, N must be 128 aligned for the original SwiGLU computation (swiglu_mode 0).
  * For mode 2 MX A8W8 weight NZ, N must be positive and 64 aligned; weight supports both transpose and non-transpose.
  * For mode 2 MX A8W4, K/N must be positive multiples of 128; only transposed weight and its matching scale are supported.
  * Only MX A8W4 supports optional float32 smooth_scale with shape (E, N/2), applied before output quantization.
 * @li When group_list_type is 0, group_list must be a non-negative monotone non-decreasing array. The last value in group_list must be no greater than the first dimension of tensor x;
 * When group_list_type is 1, it must be a non-negative array. Sum of values in group_list must be no greater than the first dimension of tensor x. \n
+ * @li For ACLNN V2 on Ascend 960DT products, HIFLOAT4 x HIFLOAT4 uses ND weights, dequant_mode = quant_mode = 3,
+ * even K > 2 and positive N aligned to 128. FLOAT8_E4M3FN x HIFLOAT4 uses transposed FRACTAL_NZ weights,
+ * dequant_mode = quant_mode = 2, M > 0, K >= 32 aligned to 32 and N >= 128 aligned to 128.
 */
 // clang-format on
 REG_OP(GroupedMatmulSwigluQuantV2)

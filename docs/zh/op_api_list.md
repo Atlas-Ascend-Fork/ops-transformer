@@ -103,7 +103,7 @@
 |[aclnnGenericBlockSparseAttentionGrad](../../attention/generic_block_sparse_attention_grad/docs/aclnnGenericBlockSparseAttentionGrad.md)|根据`sparseBlockIdx`和`sparseBlockCount`计算块稀疏注意力的梯度。仅`layoutSparsePattern=1`时需先调用`aclnnGenericBlockSparseAttentionGradMetadata`。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|-|
 |[aclnnGenericBlockSparseAttentionGradMetadata](../../attention/generic_block_sparse_attention_grad_metadata/docs/aclnnGenericBlockSparseAttentionGradMetadata.md)|仅在`layoutSparsePattern=1`时为`aclnnGenericBlockSparseAttentionGrad`生成分核与负载均衡信息。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnGenericBlockSparseAttentionMetadata](../../attention/generic_block_sparse_attention_metadata/docs/aclnnGenericBlockSparseAttentionMetadata.md)|aclnnGenericBlockSparseAttention接口的前置接口，用于计算aclnnGenericBlockSparseAttention的负载均衡。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnGroupedMatmulV5](../../gmm/grouped_matmul/docs/aclnnGroupedMatmulV5.md)|实现分组矩阵乘计算，每组矩阵乘的维度大小可以不同。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnGroupedMatmulV5](../../gmm/grouped_matmul/docs/aclnnGroupedMatmulV5.md)|实现分组矩阵乘计算，每组矩阵乘的维度大小可以不同。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnGroupedMatmulAdd](../../gmm/grouped_matmul_add/docs/aclnnGroupedMatmulAdd.md)|实现分组矩阵乘计算，每组矩阵乘的维度大小可以不同。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnGroupedMatmulAddV2](../../gmm/grouped_matmul_add/docs/aclnnGroupedMatmulAddV2.md)|实现分组矩阵乘计算后原地累加，每组矩阵乘的维度大小可以不同。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnGroupedMatmulActivation](../../gmm/grouped_matmul_activation/docs/aclnnGroupedMatmulActivation.md)|融合非量化分组矩阵乘与SwiGLU激活，支持ND格式的FP16和BF16输入，输出与输入数据类型一致。|-|-|默认确定性实现|-|
@@ -115,15 +115,15 @@
 |[aclnnQuantGroupedMatMulAlltoAllvV2](../../mc2/quant_grouped_mat_mul_allto_allv/docs/aclnnQuantGroupedMatMulAlltoAllvV2.md)|兼容[aclnnQuantGroupedMatMulAlltoAllv](../../mc2/quant_grouped_mat_mul_allto_allv/docs/aclnnQuantGroupedMatMulAlltoAllv.md)支持的功能，在此基础上新增commMode参数，供用户指定通信引擎参数。|-|-|默认确定性实现|默认确定性实现|
 |[aclnnGroupedMatmulFinalizeRouting](../../gmm/grouped_matmul_finalize_routing/docs/aclnnGroupedMatmulFinalizeRouting.md)|GroupedMatMul和MoeFinalizeRouting的融合算子。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|-|-|
 |[aclnnGroupedMatmulFinalizeRoutingV2](../../gmm/grouped_matmul_finalize_routing/docs/aclnnGroupedMatmulFinalizeRoutingV2.md)|GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|-|-|
-|[aclnnGroupedMatmulFinalizeRoutingV3](../../gmm/grouped_matmul_finalize_routing/docs/aclnnGroupedMatmulFinalizeRoutingV3.md)|GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认确定性实现|-|
+|[aclnnGroupedMatmulFinalizeRoutingV3](../../gmm/grouped_matmul_finalize_routing/docs/aclnnGroupedMatmulFinalizeRoutingV3.md)|GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认确定性实现|默认非确定性实现，不支持配置开启|
 |[aclnnGroupedMatmulFinalizeRoutingWeightNz](../../gmm/grouped_matmul_finalize_routing/docs/aclnnGroupedMatmulFinalizeRoutingWeightNz.md)|GroupedMatMul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作，支持输入Weight为AI处理器亲和数据排布格式（NZ）。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|-|-|
-|[aclnnGroupedMatmulFinalizeRoutingWeightNzV2](../../gmm/grouped_matmul_finalize_routing/docs/aclnnGroupedMatmulFinalizeRoutingWeightNzV2.md)|GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作，支持输入Weight为AI处理器亲和数据排布格式（NZ）。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认确定性实现|-|
+|[aclnnGroupedMatmulFinalizeRoutingWeightNzV2](../../gmm/grouped_matmul_finalize_routing/docs/aclnnGroupedMatmulFinalizeRoutingWeightNzV2.md)|GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作，支持输入Weight为AI处理器亲和数据排布格式（NZ）。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认确定性实现|默认非确定性实现，仅当x1和x2均为INT8时支持配置开启|
 |[aclnnGroupedMatmulSwigluQuant](../../gmm/grouped_matmul_swiglu_quant/docs/aclnnGroupedMatmulSwigluQuant.md)|融合GroupedMatMul、Dequant、SwiGLU和Quant。|默认确定性实现|默认确定性实现|-|-|
-|[aclnnGroupedMatmulSwigluQuantV2](../../gmm/grouped_matmul_swiglu_quant_v2/docs/aclnnGroupedMatmulSwigluQuantV2.md)|融合GroupedMatMul、Dequant、SwiGLU和Quant。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnGroupedMatmulSwigluQuantV2](../../gmm/grouped_matmul_swiglu_quant_v2/docs/aclnnGroupedMatmulSwigluQuantV2.md)|融合GroupedMatMul、Dequant、SwiGLU和Quant。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnGroupedMatmulSwigluQuantWeightNZ](../../gmm/grouped_matmul_swiglu_quant/docs/aclnnGroupedMatmulSwigluQuantWeightNZ.md)|融合GroupedMatMul、Dequant、SwiGLU和Quant，输入权重Weight会被强制视为NZ格式。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnGroupedMatmulSwigluQuantWeightNzV2](../../gmm/grouped_matmul_swiglu_quant_v2/docs/aclnnGroupedMatmulSwigluQuantWeightNzV2.md)|融合GroupedMatMul、Dequant、SwiGLU和Quant，输入权重Weight会被强制视为NZ格式。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnGroupedMatmulSwigluQuantWeightNzV2](../../gmm/grouped_matmul_swiglu_quant_v2/docs/aclnnGroupedMatmulSwigluQuantWeightNzV2.md)|融合GroupedMatMul、Dequant、SwiGLU和Quant，输入权重Weight会被强制视为NZ格式。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnGroupedMatmulSwigluQuantWeightNzV3](../../gmm/grouped_matmul_swiglu_quant_v2/docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md)|融合GroupedMatmul、Dequant、SwiGLU和Quant，支持FRACTAL_NZ权重的MX量化及HIFLOAT4量化场景，支持量化前按专家乘smoothScale。|-|-|默认确定性实现|默认确定性实现|
-|[aclnnGroupedMatmulWeightNz](../../gmm/grouped_matmul/docs/aclnnGroupedMatmulWeightNz.md)|实现分组矩阵乘计算，每组矩阵乘的维度大小可以不同，输入权重Weight会被强制视为NZ格式。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnGroupedMatmulWeightNz](../../gmm/grouped_matmul/docs/aclnnGroupedMatmulWeightNz.md)|实现分组矩阵乘计算，每组矩阵乘的维度大小可以不同，输入权重Weight会被强制视为NZ格式。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnIncreFlashAttentionV4](../../attention/incre_flash_attention/docs/aclnnIncreFlashAttentionV4.md)|在全量推理场景的FlashAttention算子的基础上实现增量推理。|默认确定性实现|默认确定性实现|-|-|
 |[aclnnIndexerQuantCache](../../attention/indexer_quant_cache/docs/aclnnIndexerQuantCache.md)|在Indexer注意力机制的Epilog阶段，对KV Cache进行原地逐块动态量化压缩更新，支持MX-FP8、Normal、HiFloat8、MX-FP4四种量化模式。|-|-|默认确定性实现| 默认确定性实现 |
 |[aclnnIndexerQuantCacheV2](../../attention/indexer_quant_cache/docs/aclnnIndexerQuantCacheV2.md)|在Indexer注意力机制的Epilog阶段，对KV Cache进行原地逐块动态量化压缩更新，在aclnnIndexerQuantCache基础上新增scaleAlg参数，支持MX-FP4 E2M1的FP32量化算法。|-|-|默认确定性实现|-|
@@ -239,7 +239,7 @@
 |[aclnnQuantCompressor](../../attention/quant_compressor/docs/aclnnQuantCompressor.md)|Compressor的量化版本，将每4或128个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。|-|-|默认确定性实现|默认确定性实现|
 |[aclnnQuantGroupedMatmulDequantWeightNZ](../../gmm/quant_grouped_matmul_dequant/docs/aclnnQuantGroupedMatmulDequantWeightNZ.md)|对输入x进行量化，分组矩阵乘以及反量化，输入权重Weight会被强制视为NZ格式。|-|-|-|-|
 |[aclnnQuantLightningIndexer](../../attention/quant_lightning_indexer/docs/aclnnQuantLightningIndexer.md)|QuantLightningIndexer在LightningIndexer的基础上支持了Per-Token-Head量化输入。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnQuantGroupedMatmulInplaceAdd](../../gmm/quant_grouped_matmul_inplace_add/docs/aclnnQuantGroupedMatmulInplaceAdd.md)|实现分组矩阵乘计算和加法计算，基本功能为矩阵乘和加法的组合。|-|-|默认确定性实现|-|
+|[aclnnQuantGroupedMatmulInplaceAdd](../../gmm/quant_grouped_matmul_inplace_add/docs/aclnnQuantGroupedMatmulInplaceAdd.md)|实现分组矩阵乘计算和加法计算，基本功能为矩阵乘和加法的组合。|-|-|默认确定性实现|默认确定性实现|
 |[aclnnQuantLightningIndexerV2](../../attention/quant_lightning_indexer_v2/docs/aclnnQuantLightningIndexerV2.md)|稀疏attention前处理的计算，选出关键的稀疏token，支持KV压缩和量化输入。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnQuantLightningIndexerV3](../../attention/quant_lightning_indexer_v2/docs/aclnnQuantLightningIndexerV3.md)|基于量化输入选择TopK位置，并输出候选逻辑块及每行有效候选数；支持DCP（cpWorld>1）两输出。|默认确定性实现|默认确定性实现|-|-|
 |[aclnnQuantLightningIndexerV2Metadata](../../attention/quant_lightning_indexer_v2_metadata/docs/aclnnQuantLightningIndexerV2Metadata.md)|aclnnQuantLightningIndexerV2接口的前置接口，用于计算aclnnQuantLightningIndexerV2的负载均衡。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|

@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id16 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id16 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -35,6 +38,9 @@
       <!-- npu="950" id7 -->
       - <term>Ascend 950PR&950DT系列产品</term>：支持quantGroupSize参数，综合约束请参见<a href="#约束说明">约束说明</a>。
       <!-- end id7 -->
+      <!-- npu="960" id20 -->
+      - <term>Ascend 960DT系列产品</term>：支持quantGroupSize参数，具体取值见[约束说明](#ascend960dt-weightnz)。
+      <!-- end id20 -->
 
   - **计算公式**：
 
@@ -193,7 +199,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
     <td>输入</td>
     <td>公式中的输入<code>x</code>。</td>
     <td>tensorList长度支持[1, 128]或者[1, 1024]。</td>
-    <td>FLOAT16、BFLOAT16、INT8、INT4、INT32<sup>1</sup>、FLOAT8_E4M3FN<sup>2</sup>、FLOAT4_E2M1<sup>2</sup>、FLOAT4_E1M2<sup>2</sup></td>
+    <td>FLOAT16、BFLOAT16、INT8、INT4、INT32<sup>1,3</sup>、FLOAT8_E4M3FN<sup>2</sup>、FLOAT4_E2M1<sup>2</sup>、FLOAT4_E1M2<sup>2</sup></td>
     <td>ND</td>
     <td>-</td>
     <td>-</td>
@@ -204,7 +210,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
     <td>公式中的<code>weight</code>。</td>
     <td>tensorList长度支持[1, 128]或者[1, 1024]。接口会将该参数按昇腾亲和数据排布格式（FRACTAL_NZ）解析。</td>
     <td>FLOAT16、BFLOAT16、INT8、INT4、INT32、FLOAT32、FLOAT4_E2M1<sup>2</sup>、FLOAT4_E1M2<sup>2</sup>、
-    FLOAT8_E4M3FN<sup>2</sup></td>
+    FLOAT8_E4M3FN<sup>2</sup>、HIFLOAT4<sup>1,2</sup></td>
     <td>FRACTAL_NZ</td>
     <td>-</td>
     <td>-</td>
@@ -244,7 +250,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
     <td>可选输入</td>
     <td>公式中的<code>antiquant_scale</code>，代表伪量化参数中的缩放因子。</td>
     <td>长度与weight相同。综合约束请参见<a href="#约束说明">约束说明</a>。</td>
-    <td>FLOAT16、BFLOAT16<sup>1</sup>、FLOAT8_E8M0<sup>2</sup></td>
+    <td>FLOAT16、BFLOAT16<sup>1,3</sup>、FLOAT8_E8M0<sup>2</sup>、HIFLOAT4_SCALE<sup>1,2</sup></td>
     <td>ND</td>
     <td>-</td>
     <td>-</td>
@@ -439,6 +445,14 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
       - 输入参数`x`、`weight`，输出参数`out`在非量化场景支持最多1024个tensor，在伪量化场景支持最多128个tensor。在全量化场景下，输入参数`x`、输出参数`out`最多支持1个tensor；动态量化（mx量化）场景下，输入参数`weight`支持多tensor，最多支持1024个tensor。
       - `out` TensorList中的每个Tensor均须连续。
     <!-- end id8 -->
+    <!-- npu="960" id19 -->
+    - <term>Ascend 960DT系列产品</term>：
+      - 上表数据类型列中的角标“3”代表该系列不支持的数据类型。
+      - weight使用FRACTAL_NZ格式。FLOAT4_E2M1、FLOAT4_E1M2和HIFLOAT4权重使用对应的4位数据类型。scaleOptional使用ND格式。
+      - 仅S8S4按通道量化场景支持offsetOptional。antiquantOffsetOptional传入空指针。
+      - groupType支持M轴分组。仅非量化支持不分组。out中的每个Tensor均须连续。
+      - quantGroupSize、actType及各TensorList的长度限制见[约束说明](#ascend960dt-weightnz)。
+    <!-- end id19 -->
 
     <!-- npu="A3,910b" id9 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
@@ -824,6 +838,136 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
 
 </details>
 <!-- end id11 -->
+
+<!-- npu="960" id18 -->
+<a id="ascend960dt-weightnz"></a>
+<details>
+<summary><term>Ascend 960DT系列产品</term></summary>
+
+  - 公共约束
+    - tuningConfigOptional控制的weight特殊格式适用于S8S4场景，具体限制见[S8S4场景约束](#ascend960dt-weightnz-s8s4场景约束)。
+    - groupListType：支持取值0、1、2。
+      - 当groupListType为0时，groupListOptional必须为非负单调非递减数列。
+      - 当groupListType为1时，groupListOptional必须为非负数列。
+      - 仅全量化、非量化或伪量化FLOAT8_E4M3FN × FLOAT4_E2M1或FLOAT8_E4M3FN × HIFLOAT4，且groupType为0场景下支持groupListType为2，此时要求groupListOptional中数值为非负数列，shape为[E, 2]，E表示Group大小，数据排布为[[groupIdx0, groupSize0], [groupIdx1, groupSize1], ...]，其中groupSize为分组轴上每组大小，必须为非负数。所有groupSize非0的分组按groupIdx有序排列在前，所有groupSize为0的分组按groupIdx有序排列在后，确保非零组前置、零值组后置，且组内有序。调用方须保证上述顺序。接口不校验设备侧分组表的排序，违反顺序约束时输出结果未定义，返回成功也不代表分组表有效。
+    - x和weight中每一组tensor的每一维大小在32字节对齐后都应小于INT32的最大值2147483647。
+    - 非量化场景下actType支持0、1、2，其他场景仅支持0。
+    - weight使用FRACTAL_NZ格式。仅支持不分组或M轴分组。
+
+  - 非量化场景支持的数据类型为：
+    - 输入weight矩阵的n轴与k轴需要满足32字节对齐。
+    - 以下入参为空：scaleOptional、offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、perTokenScaleOptional、activationInputOptional、activationQuantScaleOptional、activationQuantOffsetOptional、activationFeatureOutOptional。
+    - 不为空的参数支持的数据类型组合要满足下表：
+
+      |groupType| x       | weight  | biasOptional | out     |
+      |:-------:|:-------:|:-------:| :------      |:------ |
+      |-1/0   |BFLOAT16     |BFLOAT16     |BFLOAT16/FLOAT32/null    | BFLOAT16|
+      |-1/0   |FLOAT16     |FLOAT16     |FLOAT16/FLOAT32/null    | FLOAT16|
+
+  - 伪量化场景支持的数据类型为：
+
+    <a id="ascend960dt-weightnz-s8s4场景约束"></a>
+
+    **S8S4场景：**
+
+    - 以下入参为空：antiquantScaleOptional、antiquantOffsetOptional、activationInputOptional、activationQuantScaleOptional、activationQuantOffsetOptional、activationFeatureOutOptional。
+    - 不为空的参数支持的数据类型组合要满足下表：
+
+    | groupType | x | weight | biasOptional | scaleOptional | offsetOptional | perTokenScaleOptional | groupListOptional | out |
+    |:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+    | 0 | INT8 | INT4 | FLOAT | UINT64 | null | FLOAT | INT64 | BFLOAT16 |
+    | 0 | INT8 | INT4 | FLOAT | UINT64 | FLOAT/null | FLOAT | INT64 | FLOAT16 |
+
+    - **scaleOptional与offsetOptional shape**（$E$=组数）：
+
+    | offsetOptional | 子场景 | scaleOptional shape | offsetOptional shape |
+    |:---:|:---|:---|:---|
+    | null | 普通模板：pergroup与perchannel离线融合 | `[E, K/256, N]` | - |
+    | null | 特殊ENK-NZ模板：perchannel | `[E, 1, N]` | - |
+    | 非空 | <abbr title="简称C量化，量化对象是右矩阵，每个channel分别使用独立的量化参数">perchannel</abbr> | `[E, 1, N]` | `[E, 1, N]`（FLOAT32） |
+
+    - **约束说明**：
+
+      除公共约束外，S8S4场景其余约束如下：
+
+      | groupType | splitItem | actType | groupListType |
+      |:---:|:---:|:---:|:---|
+      | 0（M轴分组） | 2/3 | 0 | 1（count） |
+
+      - 当前仅支持x、weight、biasOptional、scaleOptional、perTokenScaleOptional和out均为长度为1的TensorList；offsetOptional非空时，其TensorList长度须为1（下表中省略该要求）。
+
+      | 输入输出 | 子场景 | shape限制 |
+      |:---:|:---|:---|
+      | x | 单Tensor | 2维，shape为`[M,K]`，不支持转置 |
+      | weight | 单Tensor | 3维，默认逻辑shape为`[E,K,N]`，须为NZ格式，不支持转置 |
+      | biasOptional | 必选输入 | 2维，shape为`[E,N]` |
+      | perTokenScaleOptional | 单Tensor | 1维，shape为`[M]` |
+      | out | 单Tensor | - |
+
+      - biasOptional为必选输入，是INT4权重离线转换的校正量，按`8 × weight × scale`沿K轴规约得到。
+      - 当weight传入数据类型为INT32时，会将每个INT32视为8个INT4。
+      - 普通模板的offsetOptional为空时，K不大于18432且必须是256的整数倍；特殊ENK-NZ模板使用perchannel，scale为`[E,1,N]`、quantGroupSize为0。
+
+    - tuningConfigOptional：可选调优参数。如不使用，传入nullptr即可。
+      - 第一个元素（下标0）：支持0和正整数，取值范围为`[0, min(M, UINT32_MAX)]`，其中M为输入x的行数。0表示不指定预期值，正整数表示各个专家处理的token数的预期值，例如128表示预期每个专家处理128个token（要求M不小于128）。当前S8S4实现仅校验并保存该值，暂不参与实际调优计算。
+      - 第二个元素（下标1）：仅支持0或1，其他值不支持。设为0或不提供该元素时，不开启weight特殊格式，weight按常规`[E,K,N]`逻辑布局解析；设为1时，开启weight特殊格式，仅支持offsetOptional为nullptr的perchannel场景；offset非空时不支持开启第二位，weight的物理数据须按`[E,N,K]`排布后转换为NZ，输入tensor的逻辑shape仍为`[E,K,N]`，且weight TensorList长度为1。
+      - 例如，传入`[0, 1]`表示不指定预期token数，并开启weight特殊格式。详见[S8S4场景约束](#ascend960dt-weightnz-s8s4场景约束)。
+    - 普通模板中，offsetOptional为空时quantGroupSize取256，非空时取0。
+
+    **浮点伪量化场景：**
+
+    - groupType为0，splitItem为2或3。x为`[M,K]`，不转置。weight为转置的FRACTAL_NZ权重，逻辑形状为`[E,K,N]`。out为`[M,N]`。E为组数，`Q=ceil(K/64)`。
+    - scaleOptional、offsetOptional和antiquantOffsetOptional传入空指针。antiquantScaleOptional与weight转置方向一致。下表给出单个三维权重对应的逻辑视图。
+
+    | x | weight | antiquantScaleOptional | perTokenScaleOptional | out |
+    | --- | --- | --- | --- | --- |
+    | FLOAT16/BFLOAT16 | FLOAT4_E2M1 | FLOAT8_E8M0 `[E,K/32,N]` | null | FLOAT16/BFLOAT16 |
+    | FLOAT16/BFLOAT16 | HIFLOAT4 | HIFLOAT4_SCALE `[E,K/64,N]` | null | FLOAT16/BFLOAT16 |
+    | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 `[E,Q,N,2]` | FLOAT8_E8M0 `[M,Q,2]` | FLOAT16/BFLOAT16 |
+    | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE `[E,Q,N,1]` | FLOAT8_E8M0 `[M,Q,2]` | FLOAT16/BFLOAT16 |
+
+    - x为FLOAT16或BFLOAT16时，out与x类型一致。K和N均须为64的倍数。FLOAT4_E2M1和HIFLOAT4权重的分组大小分别为32和64。设G为K除以分组大小，antiquantScaleOptional的步长为`[N*G,1,G]`。biasOptional可为空，非空时与out类型一致。
+    - x为FLOAT8_E4M3FN时，K须为偶数，K为2时N不能为1。FLOAT4_E2M1和HIFLOAT4权重对应的antiquantScaleOptional步长分别为`[N*Q*2,2,Q*2,1]`和`[N*Q,1,Q,1]`。非空的biasOptional与out类型一致。
+    - FLOAT8_E4M3FN搭配FLOAT4_E2M1时还支持多个二维权重。每个weight的逻辑形状为`[K,N]`，对应的antiquantScaleOptional形状为`[Q,N,2]`。antiquantScaleOptional和非空的biasOptional的Tensor数量与weight一致。
+
+  - 动态量化（mx量化）场景支持的输入类型与shape为：
+    - 以下入参为空：offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、activationInputOptional、activationQuantScaleOptional、activationQuantOffsetOptional、activationFeatureOutOptional。
+    - 不为空的参数支持的数据类型组合要满足下表：
+
+        |groupType| x       | weight  | biasOptional | scaleOptional |  perTokenScaleOptional |out     |
+        |:-------:|:-------:|:-------:|:-------:|:-------:| :-------    | :------ |
+        |0|FLOAT8_E4M3FN  |FLOAT8_E4M3FN| null|   FLOAT8_E8M0    | FLOAT8_E8M0    | BFLOAT16/FLOAT16/FLOAT32 |
+        |0|FLOAT4_E2M1/FLOAT4_E1M2 |FLOAT4_E2M1/FLOAT4_E1M2 | FLOAT32/null |   FLOAT8_E8M0    | FLOAT8_E8M0    | BFLOAT16/FLOAT16/FLOAT32 |
+
+    - 动态量化（mx量化）场景支持x为单tensor、weight为多tensor、out为单tensor，当前仅支持（x和weight均为FLOAT8_E4M3FN）和（x和weight均为FLOAT4_E2M1/FLOAT4_E1M2类型）场景。此时，不支持传入bias。
+    - scaleOptional要满足下表（其中g为matmul组数即分组数，g\_i为第i个分组（下标从0开始））：
+
+        |groupType| 使用场景 | shape限制 |
+        |:---------:|:---------:| :------ |
+        |0|weight单tensor|每个tensor 4维，当weight转置时，shape为(g, N, ceil(K / 64), 2)；当weight不转置时，shape为(g, ceil(K / 64), N, 2)|
+        |0|weight多tensor|每个tensor 3维，当weight转置时，shape为(N, ceil(K / 64), 2)；当weight不转置时，shape为(ceil(K / 64), N, 2)|
+
+    - scaleOptional使用ND格式。
+
+    - perTokenScaleOptional要满足下表：
+
+        |groupType| 使用场景 | shape限制 |
+        |:---------:|:---------:| :------ |
+        |0|x单tensor|每个tensor 3维，shape为（M, ceil(K / 64), 2）|
+
+  - 不同groupType支持场景：
+
+    - 支持场景中单表示单tensor，多表示多tensor，表示顺序为x、weight、out，例如单多单表示支持x为单tensor，weight多tensor，out单tensor的场景。
+
+      | groupType | 支持场景 | 场景限制 |
+      |:---------:|:-------:| :------ |
+      | -1 | 多多多 |1）仅支持splitItem为0/1<br>2）x、out中tensor需为2维，shape分别为（$m_i$, $k_i$）和（$m_i$, $n_i$）；weight中tensor需为2维，shape为（$n_i$, $k_i$）或（$k_i$, $n_i$）；bias中tensor需为1维，shape为（$n_i$）<br>3）groupListOptional必须传空<br>4）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一<br>5）x不支持转置<br>6）仅支持非量化|
+      | 0 | 单单单 |1）仅支持splitItem为2/3<br>2）weight中tensor需为3维，shape为（E, N, K）或（E, K, N）；x、out中tensor需为2维，shape分别为（M, K）和（M, N）；bias中tensor需为2维，shape为（E, N）<br>3）必须传groupListOptional，且当groupListType为0时，最后一个值不大于x中tensor的第一维，当groupListType为1时，数值的总和不大于x中tensor的第一维，当groupListType为2时，第二列数值的总和不大于x中tensor的第一维<br>4）groupListOptional第1维最大支持1024，即最多支持1024个group<br>5）支持x不转置，weight转置、不转置均支持|
+      | 0 | 单多单 |1）仅支持splitItem为2/3<br>2）必须传groupListOptional，且当groupListType为0时，最后一个值与x中tensor的第一维相等，当groupListType为1时，数值的总和与x中tensor的第一维相等，长度最大为1024，当groupListType为2时，第二列数值的总和不大于x中tensor的第一维<br>3）x，out中tensor需为2维，shape分别为（M, K）和（M, N）；weight中tensor需为2维，shape为（N, K）或（K, N）<br>4）weight中每个tensor的K轴和N轴必须分别相等，动态量化（mx量化）场景下weight的tensor数必须与groupListOptional中的group数一致<br>5）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一<br>6）x不支持转置<br>7）仅支持MX量化和FLOAT8_E4M3FN × FLOAT4_E2M1伪量化。MX量化时biasOptional传空，scaleOptional与weight的Tensor数量相同。|
+      | 0 | 多多单 |1）仅支持splitItem为2/3<br>2）x、out中tensor需为2维，shape分别为（M, K）和（M, N）；weight中tensor需为2维，shape为（N, K）或（K, N）；bias中tensor需为1维，shape为（N）<br>3）weight中每个tensor的N轴必须相等<br>4）若传入groupListOptional，当groupListType为0时，groupListOptional的差值需与x中tensor的第一维一一对应，当groupListType为1时，groupListOptional的数值需与x中tensor的第一维一一对应，且长度最大为1024<br>5）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一<br>6）x不支持转置<br>7）仅支持非量化|
+
+</details>
+<!-- end id18 -->
 
 ## 调用示例
 
@@ -2210,3 +2354,10 @@ int main()
 }
 ```
 <!-- end id13 -->
+
+<!-- npu="960" id29 -->
+- <term>Ascend 960DT系列产品</term>：
+  - [FLOAT8_E4M3FN × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_weight_nz_fp8_hif4.cpp)
+  - [FLOAT16 × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_weight_nz_fp16_hif4.cpp)
+  - [BFLOAT16 × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_weight_nz_bf16_hif4.cpp)
+<!-- end id29 -->

@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id17 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id17 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -36,6 +39,9 @@
     <!-- npu="950" id8 -->
     - <term>Ascend 950PR&950DT products</term>: Adds the MX quantization scenario. For details, see [Quant Mode Introduction](../../../docs/en/context/quant_mode_introduction.md).
     <!-- end id8 -->
+    <!-- npu="960" id50 -->
+    - <term>Ascend 960DT products</term>: MXFP8, MXFP4, and HIFLOAT4 × HIFLOAT4 quantization are supported. For HIFLOAT4 × HIFLOAT4, the weight uses the ND format, and both `scaleOptional` and `pertokenScaleOptional` use HIFLOAT4_SCALE.
+    <!-- end id50 -->
 
 - Formula:
 
@@ -139,7 +145,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>Input</td>
       <td>Input x (left matrix).</td>
       <td>-</td>
-      <td>INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
+      <td>INT8<sup>2,3</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT8_E4M3FN<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, HIFLOAT4<sup>1,2</sup></td>
       <td>ND</td>
       <td>(m, k)</td>
       <td>√</td>
@@ -149,7 +155,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>Input</td>
       <td>Input weight (right matrix).</td>
       <td>-</td>
-      <td>INT4, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
+      <td>INT4<sup>2,3</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT8_E4M3FN<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, HIFLOAT4<sup>1,2</sup></td>
       <td>ND</td>
       <td>Supports three dimensions</td>
       <td>√</td>
@@ -159,7 +165,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>Input</td>
       <td>Scale factor in quantization parameters, per-channel quantization parameter.</td>
       <td>-</td>
-      <td>INT64, FLOAT8_E8M0</td>
+      <td>INT64<sup>2,3</sup>, FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
       <td>-</td>
       <td>√</td>
@@ -169,7 +175,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>Input</td>
       <td>Bias of the matrix.</td>
       <td>-</td>
-      <td>FLOAT32, BF16</td>
+      <td>FLOAT32<sup>2,3</sup>, BF16<sup>1</sup></td>
       <td>ND</td>
       <td>Supports two dimensions, and the dimension is (e, n)</td>
       <td>√</td>
@@ -209,7 +215,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>Input</td>
       <td>Dequantization parameter for matrix computation.</td>
       <td></td>
-      <td>FLOAT32, FLOAT8_E8M0</td>
+      <td>FLOAT32<sup>2,3</sup>, FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
       <td>-</td>
       <td>√</td>
@@ -249,7 +255,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>Input</td>
       <td>The MoE expert output is combined according to this rowIndex. The values serve as the indices for scatter add in the combine operation.</td>
       <td></td>
-      <td>INT64, INT32</td>
+      <td>INT64, INT32<sup>2,3</sup></td>
       <td>ND</td>
       <td>Shape supports one dimension, and the dimension is (m)</td>
       <td>√</td>
@@ -359,6 +365,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
 
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
+    - Superscript "1" in the Data Type column of the preceding table indicates data types not supported by this series.
 
     - x1 only supports INT8. Its dimension is (m, k), where m ranges from [1, 16\*1024\*8] and k supports 2048.
     - x2 only supports INT4. When the input is INT32, the dimension is (e, k, n / 8); when the input is converted to INT4, the dimension is (e, k, n). The value range of e is [1,256], k supports 2048, and n supports 7168. Only non-transposition is supported, that is, transposeX2 must be false.
@@ -375,21 +382,30 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
   <!-- end id9 -->
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT products</term>:
+    - Superscript "2" in the Data Type column of the preceding table indicates data types not supported by this series.
     - x1 does not support INT8.
     - x2 does not support INT4. The dimension is (e, k, n), or (e, n, k) in the transposed case, where e ranges from [1, 1024].
     - scaleOptional supports FLOAT8_E8M0. The shape supports four dimensions. When x2 is not transposed, the dimension is (e,Ceil(k/64),n,2); when x2 is transposed, the dimension is (e,n,Ceil(k/64),2). Only the FLOAT8_E8M0 data type is supported, and the transpose attribute must be consistent with that of x2.
+    - perTokenScaleOptional supports FLOAT8_E8M0. The shape supports 3D with a dimension of (m, Ceil(k/64), 2).
+    - x1 supports M being 0, and x2 supports N being 0. Other empty tensor use cases are not supported. When M or N is 0, all other input parameters must still satisfy the parameter, shape, and attribute constraints above; otherwise, the first-stage API returns ACLNN_ERR_PARAM_INVALID.
+
+  <!-- end id10 -->
+  <!-- npu="960" id20 -->
+  - <term>Ascend 960DT products</term>:
+    - Superscript "3" in the Data Type column of the preceding table indicates data types not supported by this series.
+    - x1 does not support INT8, and x2 does not support INT4. In the HIFLOAT4 × HIFLOAT4 scenario, both `scaleOptional` and `pertokenScaleOptional` use HIFLOAT4_SCALE, and the transposition of `scaleOptional` must match `x2`.
+  <!-- end id20 -->
+  <!-- npu="950,960" id41 -->
+  - Parameter constraints shared by both products
     - biasOptional supports BF16.
     - sharedInputOptional supports 2D with a dimension of (bsdp, n), where bsdp represents batchSize / dataParallelSize.
-    - perTokenScaleOptional supports FLOAT8_E8M0. The shape supports 3D with a dimension of (m, Ceil(k/64), 2).
     - rowIndexOptional only supports INT64.
     - x1, x2, scaleOptional, pertokenScaleOptional, groupListOptional, logitOptional, and rowIndexOptional are mandatory parameters; biasOptional and sharedInputOptional are optional parameters. The offsetOptional parameter is currently not supported.
     - When groupListType is 0, groupListOptional must be a non-negative, monotonically non-decreasing sequence (cumulative sum), and the last value must not be greater than the first dimension of the tensor in x1; when groupListType is 1, groupListOptional must be a non-negative array (size of each group), and the sum of the values must not be greater than the first dimension of the tensor in x1.
     - The first dimension batch of out must be in [0, m]. sharedInputOffset must be in [0, batch], including when the shared input is null.
     - When sharedInputOptional is not empty, the length of its first dimension is sharedInputLen. sharedInputOffset, sharedInputLen, and their sum must be less than or equal to batch, the first dimension of out.
-    - x1 supports M being 0, and x2 supports N being 0. Other empty tensor use cases are not supported. When M or N is 0, all other input parameters must still satisfy the parameter, shape, and attribute constraints above; otherwise, the first-stage API returns ACLNN_ERR_PARAM_INVALID.
     - `out` does not support non-contiguous tensors.
-
-  <!-- end id10 -->
+  <!-- end id41 -->
 
 - **Return Value**
 
@@ -488,6 +504,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
   - <term>Ascend 950PR&950DT products</term>: aclnnGroupedMatmulFinalizeRoutingV3 defaults to a non-deterministic implementation. Deterministic computation cannot be enabled through aclrtSetSysParamOpt.
 
   <!-- end id12 -->
+  <!-- npu="960" id40 -->
+  - <term>Ascend 960DT products</term>: The default implementation is non-deterministic. The supported input combinations cannot enable deterministic execution through `aclrtSetSysParamOpt`.
+  <!-- end id40 -->
 
 <!-- npu="A3,910b" id13 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Only pseudo-quantization scenarios are supported.
@@ -522,6 +541,22 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
   - In the MXFP4 scenario, k cannot be 2.
 
 <!-- end id14 -->
+
+<!-- npu="960" id18 -->
+- <term>Ascend 960DT products</term>:
+
+  - The following input and output data type combinations are supported:
+
+    | Quantization Scenario | x1 | x2 | scaleOptional | biasOptional | pertokenScaleOptional | groupListOptional | sharedInputOptional | logitOptional | rowIndexOptional | out |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | MXFP8 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+    | MXFP4 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+    | HIFLOAT4 × HIFLOAT4 | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | BFLOAT16 / null | HIFLOAT4_SCALE | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+
+  - Use ND format for `x2`. The transpose setting of `scaleOptional` must match that of `x2`. Pass `nullptr` for `offsetOptional`, `antiquantScaleOptional`, and `antiquantOffsetOptional`.
+  - The number of experts E cannot exceed 1024. For MXFP4 and HIFLOAT4 × HIFLOAT4, K must be even and cannot be 2. N must be even when `transposeX2=false`.
+  - For HIFLOAT4 × HIFLOAT4, let `Q=ceil(K/64)`. The shape of `pertokenScaleOptional` is `[M,Q,1]`. The shape of `scaleOptional` is `[E,Q,N,1]` when `transposeX2=false` and `[E,N,Q,1]` when `transposeX2=true`.
+<!-- end id18 -->
 
 ## Example
 
@@ -1155,3 +1190,8 @@ The following is sample code for reference only. For details about how to compil
   ```
 
 <!-- end id16 -->
+
+<!-- npu="960" id30 -->
+- <term>Ascend 960DT products</term>:
+  - [HIFLOAT4 × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_finalize_routing_v3_hif4_hif4.cpp)
+<!-- end id30 -->

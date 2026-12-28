@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id15 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id15 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -207,8 +210,8 @@
           $Q_{i} = \left\lfloor \frac{S_{i}}{Q\_scale_{i}} \right\rceil$
     </details>
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
     <details>
     <summary>A8W8 Pertoken quantization:</summary>
 
@@ -291,7 +294,9 @@
 
           - $blocksize$: The number of elements quantized each time. Only 32 is supported.
     </details>
-
+  <!-- end id8 -->
+  <!-- npu="950" id52 -->
+  - <term>Ascend 950PR&950DT products</term>:
     <details>
     <summary>Integer A8W4 quantization scenario (A is INT8 and W is INT4):</summary>
 
@@ -327,8 +332,25 @@
       - When the SwiGLU result of a token is all zeros, the corresponding Q and Q_scale are both 0. For a nonzero row, Q is normalized by the original max(|S_i|), and a very small Q_scale may underflow to 0.
       - weightAssistMatrix and bias do not participate in computation in this mode. smoothScale must be a null pointer.
     </details>
+  <!-- end id52 -->
+  <!-- npu="960" id51 -->
+  - <term>Ascend 960DT products</term>:
+    <details>
+    <summary>FLOAT8_E4M3FN × HIFLOAT4 quantization:</summary>
 
-  <!-- end id8 -->
+      - For FLOAT8_E4M3FN input `x`, each block of 32 elements along K shares one FLOAT8_E8M0 scale. The HIFLOAT4 weight uses transposed FRACTAL_NZ format with one HIFLOAT4_SCALE word per 64 elements along K. Broadcast `xScale` and decode `weightScale` to obtain element-wise scale factors.
+      - Dequantize the inputs and weights for each group before matrix multiplication.
+
+        $C_i=(X_i\odot S_i^X)\cdot(W_i\odot S_i^W)$
+
+      - Split $C_i$ into two equal parts along N and apply SwiGLU.
+
+        $A_i,B_i=split(C_i),\quad Y_i=Swish(A_i)\odot B_i$
+
+      - Dynamically quantize each block of 32 elements along the last output dimension to obtain FLOAT8_E4M3FN values and FLOAT8_E8M0 scales.
+
+    </details>
+  <!-- end id51 -->
 
 ## Function Prototype
 
@@ -394,7 +416,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         <td rowspan="1">Input</td>
         <td>Represents the left matrix, corresponding to X in the formula.</td>
         <td>-</td>
-        <td>INT8, INT4<sup>2</sup>, INT32<sup>2</sup>, FLOAT8_E4M3FN<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT8<sup>1</sup></td>
+        <td>INT8, INT4<sup>2,3</sup>, INT32<sup>2,3</sup>, FLOAT8_E4M3FN<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT8<sup>1</sup></td>
         <td>ND</td>
         <td>2</td>
         <td>√</td>
@@ -404,7 +426,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         <td rowspan="1">Input</td>
         <td>Represents the weight matrix, corresponding to W in the formula.</td>
         <td>The weight of this API is forced to be treated as the FRACTAL_NZ format.</td>
-        <td>INT8, INT4<sup>2</sup>, INT32<sup>2</sup>, FLOAT8_E4M3FN<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT8<sup>1</sup></td>
+        <td>INT8, INT4<sup>3</sup>, INT32<sup>3</sup>, FLOAT8_E4M3FN<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT8<sup>1</sup>, HIFLOAT4<sup>1,2</sup></td>
         <td>FRACTAL_NZ</td>
         <td>4, 5</td>
         <td>√</td>
@@ -413,8 +435,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         <td>weightScale</td>
         <td rowspan="1">Input</td>
         <td>Represents the quantization factor of the right matrix, which is wScale in the formula.</td>
-        <td>The first axis length must be equal to the first axis dimension of weight, and the tail axis length must be the same as the tail axis of weight restored to the ND format.</td>
-        <td>UINT64<sup>2</sup>, FLOAT, FLOAT16, BFLOAT16, FLOAT8_E8M0<sup>1</sup></td>
+        <td>The shape depends on the quantization mode and weight layout. See <a href="#constraints">Constraints</a>.</td>
+        <td>UINT64<sup>3</sup>, INT64<sup>1,3</sup>, FLOAT, FLOAT16, BFLOAT16, FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup></td>
         <td>ND</td>
         <td>1, 2, 3, 4</td>
         <td>√</td>
@@ -547,7 +569,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         <td rowspan="1">output</td>
         <td>Represents the quantized output, Q in the formula.</td>
         <td>-</td>
-        <td>INT8, FLOAT8_E4M3FN<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup></td>
+        <td>INT8, FLOAT8_E4M3FN<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, HIFLOAT8<sup>1</sup></td>
         <td>ND</td>
         <td>2</td>
         <td>√</td>
@@ -588,7 +610,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
     <!-- npu="A3,910b" id9 -->
     - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
       - <strong>weight is forcibly treated as FRACTAL_NZ format.</strong>
-      - The superscript "1" in the data type column of the table above indicates data types not supported by this series.
+      - Superscript "1" in the Data Type column of the preceding table indicates data types not supported by this series.
       - weight supports transposition in the A4W4 scenario, while other inputs support only the non-transposed format. INT32 is used for adaptation in A8W4 and A4W4 scenarios, where one INT32 is interpreted as eight INT4 data values in practice. The A8W8 scenario does not support the ND data format.
       - The dequantMode parameter is supported: values 0 and 1 are supported in A8W4 and A4W4 scenarios, while only value 0 is supported in the A8W8 scenario.
       - The dequantDtype and quantMode parameters are not supported.
@@ -599,7 +621,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
     <!-- npu="950" id10 -->
     - <term>Ascend 950PR&950DT products</term>:
       - <strong>weight is forcibly treated as FRACTAL_NZ format.</strong>
-      - The superscript "2" in the data type column of the table above indicates data types not supported by this series, except for weight (INT4 and INT32) and weightScale (UINT64 and INT64) in the integer A8W4 scenario. INT4 and INT32 for weight and UINT64 and INT64 for weightScale are used only in the integer A8W4 scenario. x does not support INT4 or INT32.
+      - Superscript "2" in the Data Type column of the preceding table indicates data types not supported by this series.
+      - Only in the integer A8W4 scenario can `weight` use INT4 or INT32 and `weightScale` use UINT64 or INT64.
       - In the integer A8W4 scenario, weight also supports 2D and 3D logical shapes. See Constraints.
       - In the integer A8W4 scenario, weightScale is exempt from the first and tail axis length requirements in the table above; its shapes must meet the integer A8W4 requirements in Constraints.
       - For the data types of weightScale in the integer A8W4 scenario, see the data type table in Constraints.
@@ -619,6 +642,13 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       - `output` does not support non-contiguous tensors.
 
     <!-- end id10 -->
+    <!-- npu="960" id18 -->
+    - <term>Ascend 960DT products</term>:
+      - <strong>weight is forcibly treated as FRACTAL_NZ format.</strong>
+      - Superscript "3" in the Data Type column of the preceding table indicates data types not supported by this series.
+      - Integer A8W4 is not supported. MX A8W4 uses FLOAT8_E4M3FN activations and FLOAT4_E2M1 weights.
+      - For `FLOAT8_E4M3FN × HIFLOAT4`, `weightScale` uses HIFLOAT4_SCALE and `dequantMode` and `quantMode` are set to 2.
+    <!-- end id18 -->
 
   - **Return Value**
 
@@ -1049,6 +1079,29 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
           - In the multi-tensor case, the length of groupList must be equal to the number of tensors in weight/weightScale.
 
   <!-- end id12 -->
+
+  <!-- npu="960" id16 -->
+  - <term>Ascend 960DT products</term>:
+    - The following data type combinations are supported for FRACTAL_NZ weights:
+
+      | Quantization Scenario | x | weight | weightScale | xScale | output | outputScale |
+      | --- | --- | --- | --- | --- | --- | --- |
+      | Per-token (INT8) | INT8 | INT8 | FLOAT / FLOAT16 / BFLOAT16 | FLOAT | INT8 | FLOAT |
+      | Per-token (HIFLOAT8) | HIFLOAT8 | HIFLOAT8 | FLOAT / BFLOAT16 | FLOAT | HIFLOAT8 | FLOAT |
+      | Per-token (FP8) | FLOAT8_E4M3FN | FLOAT8_E4M3FN | FLOAT / BFLOAT16 | FLOAT | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT |
+      | MXFP8 | FLOAT8_E4M3FN | FLOAT8_E4M3FN | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT8_E4M3FN | FLOAT8_E8M0 |
+      | MXFP4 | FLOAT4_E2M1 / FLOAT4_E1M2 | FLOAT4_E2M1 / FLOAT4_E1M2 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT4_E2M1 / FLOAT4_E1M2 / FLOAT8_E4M3FN | FLOAT8_E8M0 |
+      | MX A8W4 | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT8_E4M3FN | FLOAT8_E8M0 |
+      | A8HIF4 | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE | FLOAT8_E8M0 | FLOAT8_E4M3FN | FLOAT8_E8M0 |
+
+    - For MX quantization, the number of columns N before SwiGLU must be a multiple of 128.
+    - For A8HIF4, transpose `weight` and set both `dequantMode` and `quantMode` to 2. M must be positive. K and N before SwiGLU must be positive multiples of 32 and 128, respectively.
+    - For A8HIF4, let E be the number of groups and `Q=ceil(K/64)`. With transposed weights, the strides of `weightScale` are `[N*Q,1,Q,1]`. The following table lists the logical view shapes:
+
+      | x | weight | weightScale | xScale | output | outputScale |
+      | --- | --- | --- | --- | --- | --- |
+      | `[M,K]` | `[E,K,N]` | `[E,Q,N,1]` | `[M,Q,2]` | `[M,N/2]` | `[M,ceil(N/128),2]` |
+  <!-- end id16 -->
 
 ## Examples
 
@@ -1596,3 +1649,8 @@ The sample code is as follows and is for reference only. For details about compi
     ```
 
   <!-- end id14 -->
+
+  <!-- npu="960" id28 -->
+  - <term>Ascend 960DT products</term>:
+    - [FLOAT8_E4M3FN × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v2_a8_hif4.cpp)
+  <!-- end id28 -->

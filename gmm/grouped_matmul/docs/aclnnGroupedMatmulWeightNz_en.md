@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id13 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -37,6 +40,9 @@
       <!-- npu="950" id7 -->
       - <term>Ascend 950PR&950DT products</term>: Supports the quantGroupSize parameter. For comprehensive constraints, see <a href="#constraints">Constraints</a>.
       <!-- end id7 -->
+      <!-- npu="960" id20 -->
+      - <term>Ascend 960DT products</term>: See [Constraints](#ascend960dt-weightnz) for supported quantGroupSize values.
+      <!-- end id20 -->
 
   - **Formula**:
 
@@ -195,7 +201,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
     <td>Input</td>
     <td>The input <code>x</code> in the formula.</td>
     <td>The tensorList length supports [1, 128] or [1, 1024].</td>
-    <td>FLOAT16, BFLOAT16, INT8, INT4, INT32<sup>1</sup>, FLOAT8_E4M3FN<sup>2</sup>, FLOAT4_E2M1<sup>2</sup>, FLOAT4_E1M2<sup>2</sup></td>
+    <td>FLOAT16, BFLOAT16, INT8, INT4, INT32<sup>1,3</sup>, FLOAT8_E4M3FN<sup>2</sup>, FLOAT4_E2M1<sup>2</sup>, FLOAT4_E1M2<sup>2</sup></td>
     <td>ND</td>
     <td>-</td>
     <td>-</td>
@@ -206,7 +212,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
     <td>The <code>weight</code> in the formula.</td>
     <td>The length of tensorList supports [1, 128] or [1, 1024]. The API parses this parameter in the Ascend-affine data layout format (FRACTAL_NZ).</td>
     <td>FLOAT16, BFLOAT16, INT8, INT4, INT32, FLOAT32, FLOAT4_E2M1<sup>2</sup>, FLOAT4_E1M2<sup>2</sup>,
-    FLOAT8_E4M3FN<sup>2</sup></td>
+    FLOAT8_E4M3FN<sup>2</sup>, HIFLOAT4<sup>1,2</sup></td>
     <td>FRACTAL_NZ</td>
     <td>-</td>
     <td>-</td>
@@ -246,7 +252,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
     <td>Optional input</td>
     <td><code>antiquant_scale</code> in the formula, representing the scaling factor in the pseudo-quantization parameters.</td>
     <td>The length is the same as that of weight. For comprehensive constraints, see <a href="#constraints">Constraints</a>.</td>
-    <td>FLOAT16, BFLOAT16<sup>1</sup>, FLOAT8_E8M0<sup>2</sup></td>
+    <td>FLOAT16, BFLOAT16<sup>1,3</sup>, FLOAT8_E8M0<sup>2</sup>, HIFLOAT4_SCALE<sup>1,2</sup></td>
     <td>ND</td>
     <td>-</td>
     <td>-</td>
@@ -432,7 +438,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
 
     <!-- npu="950" id8 -->
     - <term>Ascend 950PR&950DT products</term>:
-      - The superscript "1" in the data type column of the preceding table represents data types not supported by the series.
+      - Superscript "1" in the Data Type column of the preceding table indicates data types not supported by this series.
       - `weight` supports the FRACTAL_NZ format. When either of the last two axes is 1 (that is, n=1 or k=1), the private format is not supported and this API cannot be called. You can call the aclnnNpuFormatCast API to convert the input format from ND to the AI processor-preferred data layout format (NZ). If the original weight is transposed and you want to use the higher-performance non-transposed path for computation, you can call the aclnnPermute API to convert weight to the non-transposed state before calling the aclnnNpuFormatCast API. In non-full quantization scenarios, when the data type is FLOAT4_E2M1, you also need to call the aclnnCast API after calling aclnnNpuFormatCast to convert FLOAT4_E2M1 represented by FLOAT32 to the correct type. However, if the type is INT4, you need to use the aclnnConvertWeightToInt4Pack API to convert the data format from ND to NZ and the data type from INT32 to INT4. When FLOAT32 or INT32 is passed in, the API internally identifies each FLOAT32/INT32 as 8 FLOAT4_E2M1/INT4 values.
       - `offsetOptional` is supported, while `antiquantOffsetOptional` is not supported yet. For comprehensive constraints, see <a href="#constraints">Constraints</a>.
       - `groupType` supports m-axis grouping. No grouping is supported only in the non-quantized scenario.
@@ -441,10 +447,18 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
       - In non-quantized scenarios, input parameters `x` and `weight` and output parameter `out` support up to 1024 tensors; in pseudo-quantization scenarios, up to 128 tensors. In full quantization scenarios, input parameter `x` and output parameter `out` support up to 1 tensor. In dynamic quantization (mx quantization) scenarios, input parameter `weight` supports multiple tensors, up to 1024 tensors.
       - The `out` TensorList does not support non-contiguous tensors.
     <!-- end id8 -->
+    <!-- npu="960" id16 -->
+    - <term>Ascend 960DT products</term>:
+      - Superscript "3" in the Data Type column of the preceding table indicates data types not supported by this series.
+      - Use FRACTAL_NZ for weight. Supply FLOAT4_E2M1, FLOAT4_E1M2 and HIFLOAT4 weights in their respective 4-bit types. Use ND for scaleOptional.
+      - Only per-channel S8S4 quantization supports offsetOptional. Pass `nullptr` for antiquantOffsetOptional.
+      - groupType supports M-axis grouping. Only non-quantized inputs support no grouping. Each tensor in out must be contiguous.
+      - See [Constraints](#ascend960dt-weightnz) for quantGroupSize, actType and TensorList lengths.
+    <!-- end id16 -->
 
     <!-- npu="A3,910b" id9 -->
     - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
-      - The superscript "2" in the data type column of the preceding table represents data types not supported by the series.
+      - Superscript "2" in the Data Type column of the preceding table indicates data types not supported by this series.
       - `weight` is parsed by the API in FRACTAL_NZ format. When INT32 is passed in, the API internally recognizes each INT32 as 8 INT4 values.
       - The input parameters `x` and `weight`, and the output parameter `out` support up to 128 tensors.
     <!-- end id9 -->
@@ -825,6 +839,135 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
 
 </details>
 <!-- end id11 -->
+
+<!-- npu="960" id14 -->
+<a id="ascend960dt-weightnz"></a>
+<details>
+<summary><term>Ascend 960DT products</term></summary>
+
+  - General Constraints
+    - The weight special format controlled by tuningConfigOptional applies to the S8S4 use case. For details, see [S8S4 use case constraints](#ascend960dt-weightnz-s8s4-scenario-constraints).
+    - groupListType: The value can be 0, 1, or 2.
+      - If groupListType is 0, groupListOptional must be a monotonically non-decreasing sequence of non-negative numbers;
+      - If groupListType is 1, groupListOptional must be a sequence of non-negative numbers.
+      - groupListType 2 is supported only when full quantization, non-quantization, or weight quantization with FLOAT8_E4M3FN × FLOAT4_E2M1 or FLOAT8_E4M3FN × HIFLOAT4 is used and groupType is 0. In this case, groupListOptional must be a sequence of non-negative numbers with a shape of [E, 2], where E indicates the group size. The data layout is [[groupIdx0, groupSize0], [groupIdx1, groupSize1], ...], where groupSize indicates the size of each group on the grouping axis and must be non-negative. All groups with a non-zero groupSize are arranged in ascending order by groupIdx at the front, and all groups with a groupSize of 0 are arranged in ascending order by groupIdx at the end, ensuring that non-zero groups come first, zero groups come last, and the order within each part is maintained. The caller must ensure this ordering. The API does not validate the order of the device-side group list. If the ordering constraint is violated, the output is undefined and a success status does not indicate that the group list is valid.
+    - The size of each dimension of each group of tensors in x and weight, after 32-byte alignment, must be less than the maximum int32 value 2147483647.
+    - For non-quantized inputs, actType supports 0, 1 and 2. All other scenarios require 0.
+    - Use FRACTAL_NZ weights with no grouping or M-axis grouping.
+
+  - The data types supported in non-quantized scenarios are:
+    - The n and k dimensions of the input weight matrix must satisfy 32-byte alignment.
+    - The following input parameters are empty: scaleOptional, offsetOptional, antiquantScaleOptional, antiquantOffsetOptional, perTokenScaleOptional, activationInputOptional, activationQuantScaleOptional, activationQuantOffsetOptional, activationFeatureOutOptional.
+    - The supported data type combinations for non-empty parameters must satisfy the following table.
+
+      |groupType| x       | weight  | biasOptional | out     |
+      |:-------:|:-------:|:-------:| :------      |:------ |
+      |-1/0   |BFLOAT16     |BFLOAT16     |BFLOAT16/FLOAT32/null    | BFLOAT16|
+      |-1/0   |FLOAT16     |FLOAT16     |FLOAT16/FLOAT32/null    | FLOAT16|
+
+  - The data types supported in the pseudo-quantized scenario are:
+    <a id="ascend960dt-weightnz-s8s4-scenario-constraints"></a>
+
+    **S8S4 use case:**
+
+    - The following input parameters are empty: antiquantScaleOptional, antiquantOffsetOptional, activationInputOptional, activationQuantScaleOptional, activationQuantOffsetOptional, and activationFeatureOutOptional
+    - The supported data type combinations for non-empty parameters must satisfy the following table:
+
+      |groupType| x | weight | biasOptional | scaleOptional | offsetOptional | perTokenScaleOptional | groupListOptional | out |
+      |:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+      |0|INT8|INT4|FLOAT|UINT64|null|FLOAT|INT64|BFLOAT16|
+      |0|INT8|INT4|FLOAT|UINT64|FLOAT/null|FLOAT|INT64|FLOAT16|
+
+    - scaleOptional and offsetOptional shapes (where E is the number of groups):
+
+      | offsetOptional | Sub-Scenario | scaleOptional shape | offsetOptional shape |
+      |:---:|:---|:---|:---|
+      | null | Ordinary template: offline fusion of per-group and per-channel quantization | `[E, K/256, N]` | - |
+      | null | Special ENK-NZ template: per-channel quantization | `[E, 1, N]` | - |
+      | Non-empty | Per-channel quantization | `[E, 1, N]` | `[E, 1, N]` (FLOAT32) |
+
+    - Constraints:
+
+      In addition to the common constraints, the other constraints of the S8S4 use case are as follows:
+
+      | groupType | splitItem | actType | groupListType |
+      |:---:|:---:|:---:|:---|
+      | 0 (grouping along the M axis) | 2/3 | 0 | 1 (count) |
+
+      - Currently, x, weight, biasOptional, scaleOptional, perTokenScaleOptional, and out must all be TensorLists of length 1. If offsetOptional is non-empty, its TensorList must also have length 1 (this requirement is omitted from the following table).
+
+      | Input/Output | Sub-Scenario | Shape Constraint |
+      |:---:|:---|:---|
+      | x | single Tensor | 2D, shape `[M,K]`; does not support transposition. |
+      | weight | single Tensor | 3D, default logical shape `[E,K,N]`; must be in NZ format; does not support transposition. |
+      | biasOptional | Required input | 2D, shape `[E,N]`. |
+      | perTokenScaleOptional | single Tensor | 1D, shape `[M]`. |
+      | out | single Tensor | - |
+
+      - biasOptional is a required input and is the correction value for offline conversion of INT4 weights. It is obtained by reducing `8 × weight × scale` along the K axis.
+      - When weight is passed as INT32, each INT32 is interpreted as eight INT4 values.
+      - For the ordinary template with an empty offsetOptional, K must not be greater than 18432 and must be an integer multiple of 256. The special ENK-NZ template uses per-channel quantization, with scale shape `[E,1,N]` and quantGroupSize set to 0.
+
+    - tuningConfigOptional: Optional tuning parameters. Pass nullptr if not used.
+      - First element (index 0): Supports 0 and positive integers in the range `[0, min(M, UINT32_MAX)]`, where M is the number of rows in input x. A value of 0 means that no expected token count is specified. A positive value specifies the expected number of tokens processed by each expert. For example, 128 means that each expert is expected to process 128 tokens (M must be at least 128). The current S8S4 implementation only validates and stores this value; it does not yet use it for actual tuning.
+      - Second element (index 1): Only 0 and 1 are supported. If set to 0 or omitted, the special weight format is disabled, and weight is interpreted using the ordinary logical layout `[E,K,N]`. If set to 1, the special weight format is enabled only for per-channel scenarios where offsetOptional is nullptr. This element cannot be enabled when offset is non-empty. The physical weight data must be laid out as `[E,N,K]` and converted to NZ, while the input tensor retains logical shape `[E,K,N]`. The weight TensorList must have length 1.
+      - For example, `[0, 1]` specifies no expected token count and enables the special weight format. For details, see [S8S4 use case constraints](#ascend960dt-weightnz-s8s4-scenario-constraints).
+    - For the standard layout, set quantGroupSize to 256 if offsetOptional is null and to 0 otherwise.
+
+    **Floating-point weight quantization:**
+
+    - Set groupType to 0 and splitItem to 2 or 3. Use untransposed x of shape `[M,K]` and transposed FRACTAL_NZ weights with logical shape `[E,K,N]`. The shape of out is `[M,N]`. E is the number of groups and `Q=ceil(K/64)`.
+    - Pass `nullptr` for scaleOptional, offsetOptional and antiquantOffsetOptional. Match the transposition of antiquantScaleOptional to weight. The table shows logical views for a single three-dimensional weight tensor.
+
+    | x | weight | antiquantScaleOptional | perTokenScaleOptional | out |
+    | --- | --- | --- | --- | --- |
+    | FLOAT16/BFLOAT16 | FLOAT4_E2M1 | FLOAT8_E8M0 `[E,K/32,N]` | null | FLOAT16/BFLOAT16 |
+    | FLOAT16/BFLOAT16 | HIFLOAT4 | HIFLOAT4_SCALE `[E,K/64,N]` | null | FLOAT16/BFLOAT16 |
+    | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 `[E,Q,N,2]` | FLOAT8_E8M0 `[M,Q,2]` | FLOAT16/BFLOAT16 |
+    | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE `[E,Q,N,1]` | FLOAT8_E8M0 `[M,Q,2]` | FLOAT16/BFLOAT16 |
+
+    - For FLOAT16 or BFLOAT16 x, out has the same type as x. Both K and N must be multiples of 64. The group sizes for FLOAT4_E2M1 and HIFLOAT4 weights are 32 and 64, respectively. Let G be K divided by the group size. The strides of antiquantScaleOptional are `[N*G,1,G]`. If supplied, biasOptional has the same type as out.
+    - For FLOAT8_E4M3FN x, K must be even. If K is 2, N cannot be 1. The strides of antiquantScaleOptional are `[N*Q*2,2,Q*2,1]` for FLOAT4_E2M1 weights and `[N*Q,1,Q,1]` for HIFLOAT4 weights. If supplied, biasOptional has the same type as out.
+    - FLOAT8_E4M3FN x with FLOAT4_E2M1 weights also supports multiple two-dimensional weights. For each logical weight of shape `[K,N]`, supply an antiquantScaleOptional tensor of shape `[Q,N,2]`. The tensor counts of antiquantScaleOptional and any supplied biasOptional must match weight.
+
+  - The dynamic quantization (mx quantization) use case supports the following input data types and shapes:
+    - The following input parameters are empty: offsetOptional, antiquantScaleOptional, antiquantOffsetOptional, activationInputOptional, activationQuantScaleOptional, activationQuantOffsetOptional, activationFeatureOutOptional.
+    - The supported data type combinations for non-empty parameters must satisfy the following table:
+
+        |groupType| x       | weight  | biasOptional | scaleOptional |  perTokenScaleOptional |out     |
+        |:-------:|:-------:|:-------:|:-------:|:-------:| :-------    | :------ |
+        |0|FLOAT8_E4M3FN  |FLOAT8_E4M3FN| null|   FLOAT8_E8M0    | FLOAT8_E8M0    | BFLOAT16/FLOAT16/FLOAT32 |
+        |0|FLOAT4_E2M1/FLOAT4_E1M2 |FLOAT4_E2M1/FLOAT4_E1M2 | FLOAT32/null |   FLOAT8_E8M0    | FLOAT8_E8M0    | BFLOAT16/FLOAT16/FLOAT32 |
+
+    - MX quantization also supports a single x tensor, multiple weight tensors and a single out tensor. Currently, only the use cases where both x and weight are of the FLOAT8_E4M3FN type and where both x and weight are of the FLOAT4_E2M1/FLOAT4_E1M2 type are supported. In this case, passing in bias is not supported.
+    - scaleOptional must satisfy the following table (where g is the number of matmul groups, that is, the number of groups, and g\_i is the i-th group (the subscript starts from 0)):
+
+        |groupType| usage scenario | Shape Constraint |
+        |:---------:|:---------:| :------ |
+        |0|Single weight tensor|Each tensor is 4-dimensional. When weight is transposed, the shape is (g, N, ceil(K / 64), 2); when weight is not transposed, the shape is (g, ceil(K / 64), N, 2).|
+        |0|Weight multi-tensor|Each tensor is 3-dimensional. When weight is transposed, the shape is (N, ceil(K / 64), 2); when not transposed, the shape is (ceil(K / 64), N, 2).|
+
+    - Use ND for scaleOptional.
+
+    - perTokenScaleOptional must meet the following table:
+
+        |groupType| usage scenario | Shape Constraint |
+        |:---------:|:---------:| :------ |
+        |0|x single tensor|Each tensor is 3-dimensional with shape (M, ceil(K / 64), 2).|
+
+  - Supported scenarios for different groupType values:
+
+    - In the supported scenarios, "single" indicates a single tensor and "multiple" indicates multiple tensors. The order is x, weight, out. For example, "single-multiple-single" indicates that x is a single tensor, weight uses multiple tensors, and out is a single tensor.
+
+      | groupType | Supported Scenarios | scenario restriction |
+      |:---------:|:-------:| :------ |
+      | -1 | multiple-multiple-multiple |1) Only splitItem 0/1 is supported.<br>2) Tensors in x and out must be 2D, with shapes ($m_i$, $k_i$) and ($m_i$, $n_i$) respectively; tensors in weight must be 2D, with shape ($n_i$, $k_i$) or ($k_i$, $n_i$); tensors in bias must be 1D, with shape ($n_i$).<br>3) groupListOptional must be passed as empty.<br>4) Weight transpose is supported, but whether to transpose must be consistent across all tensors in the weight tensorList.<br>5) x does not support transpose.<br>6) Only the non-quantized scenario is supported.|
+      | 0 | single-single-single |1) Only splitItem 2/3 is supported.<br>2) Tensors in weight must be 3D with shape (E, N, K) or (E, K, N); tensors in x and out must be 2D, with shapes (M, K) and (M, N), respectively; tensors in bias must be 2D with shape (E, N).<br>3) groupListOptional is mandatory. When groupListType is 0, the last value must not be greater than the first dimension of tensors in x; when groupListType is 1, the sum of the values must not be greater than the first dimension of tensors in x; when groupListType is 2, the sum of the values in the second column must not be greater than the first dimension of tensors in x.<br>4) The first dimension of groupListOptional supports up to 1024, that is, at most 1024 groups.<br>5) Non-transposed x is supported; weight can be transposed or non-transposed.|
+      | 0 | single-multiple-single |1) Only splitItem 2/3 is supported.<br>2) groupListOptional is mandatory. When groupListType is 0, the last value must equal the first dimension of the tensor in x; when groupListType is 1, the sum of the values must equal the first dimension of the tensor in x, and the maximum length is 1024; when groupListType is 2, the sum of the values in the second column must not be greater than the first dimension of the tensor in x.<br>3) Tensors in x and out must be 2D, with shapes (M, K) and (M, N), respectively; tensors in weight must be 2D, with shape (N, K) or (K, N).<br>4) The K axis and N axis of each tensor in weight must be equal separately. In the dynamic quantization (mx quantization) use case, the number of weight tensors must be consistent with the number of groups in groupListOptional.<br>5) Weight transposition is supported, but whether each tensor in the weight tensorList is transposed must be consistent.<br>6) x does not support transposition.<br>7) Only MX quantization and FLOAT8_E4M3FN × FLOAT4_E2M1 weight quantization support this layout. For MX quantization, omit biasOptional and supply one scaleOptional tensor per weight tensor.|
+      | 0 | multiple-multiple-single |1) Only splitItem 2/3 is supported.<br>2) Tensors in x and out must be 2D, with shapes (M, K) and (M, N), respectively; tensors in weight must be 2D, with shape (N, K) or (K, N); tensors in bias must be 1D, with shape (N).<br>3) The N axis of each tensor in weight must be equal.<br>4) If groupListOptional is passed, when groupListType is 0, the differences of groupListOptional must correspond one-to-one with the first dimension of the tensors in x; when groupListType is 1, the values of groupListOptional must correspond one-to-one with the first dimension of the tensors in x, and the maximum length is 1024.<br>5) Weight transposition is supported, but whether each tensor in the weight tensorList is transposed must be consistent.<br>6) x does not support transposition.<br>7) Only the non-quantized use case is supported.|
+
+</details>
+<!-- end id14 -->
 
 ## Example
 
@@ -2209,3 +2352,10 @@ int main()
     return 0;
 }
 ```
+
+<!-- npu="960" id26 -->
+- <term>Ascend 960DT products</term>:
+  - [FLOAT8_E4M3FN × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_weight_nz_fp8_hif4.cpp)
+  - [FLOAT16 × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_weight_nz_fp16_hif4.cpp)
+  - [BFLOAT16 × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_weight_nz_bf16_hif4.cpp)
+<!-- end id26 -->

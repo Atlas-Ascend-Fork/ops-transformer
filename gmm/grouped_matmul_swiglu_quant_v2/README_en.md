@@ -372,21 +372,21 @@ English | [简体中文](./README.md)
     <td>x</td>
     <td rowspan="1">Input</td>
     <td>Represents the left matrix, corresponding to X in the formula.</td>
-    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1,3</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT4<sup>1,2</sup>, INT8<sup>3</sup>, INT4<sup>2,3</sup>, INT32<sup>2,3</sup>, HIFLOAT8<sup>1,3</sup></td>
+    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT4<sup>1,2</sup>, INT8, INT4<sup>2,3</sup>, INT32<sup>2,3</sup>, HIFLOAT8<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>weight</td>
     <td rowspan="1">Input</td>
     <td>Represents the weight matrix, corresponding to W in the formula.</td>
-    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1,3</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT4<sup>1,2</sup>, INT8<sup>3</sup>, INT4<sup>2,3</sup>, INT32<sup>2,3</sup>, HIFLOAT8<sup>1,3</sup></td>
+    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT4<sup>1,2</sup>, INT8, INT4<sup>3</sup>, INT32<sup>3</sup>, HIFLOAT8<sup>1</sup></td>
     <td>ND, FRACTAL_NZ</td>
   </tr>
   <tr>
     <td>weightScale</td>
     <td rowspan="1">Input</td>
     <td>Represents the quantization factor of the right matrix, corresponding to wScale in the formula.</td>
-    <td>FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup>, UINT64<sup>2,3</sup>, FLOAT<sup>3</sup>, FLOAT16<sup>3</sup>, BFLOAT16<sup>3</sup></td>
+    <td>FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup>, UINT64<sup>3</sup>, INT64<sup>1,3</sup>, FLOAT, FLOAT16, BFLOAT16</td>
     <td>ND</td>
   </tr>
   <tr>
@@ -407,7 +407,7 @@ English | [简体中文](./README.md)
     <td>xScale</td>
     <td rowspan="1">Input</td>
     <td>Represents the quantization factor of the left matrix, corresponding to xScale in the formula.</td>
-    <td>FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup>, FLOAT<sup>3</sup></td>
+    <td>FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup>, FLOAT</td>
     <td>ND</td>
   </tr>
   <tr>
@@ -463,14 +463,14 @@ English | [简体中文](./README.md)
     <td>output</td>
     <td rowspan="1">Output</td>
     <td>Represents the quantized output result, corresponding to Q in the formula.</td>
-    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1,3</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT4<sup>1,2</sup>, INT8<sup>3</sup>, HIFLOAT8<sup>1,3</sup></td>
+    <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, FLOAT4_E1M2<sup>1</sup>, HIFLOAT4<sup>1,2</sup>, INT8, HIFLOAT8<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>outputScale</td>
     <td rowspan="1">Output</td>
     <td>Represents the quantization factor of the output, corresponding to QScale in the formula.</td>
-    <td>FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup>, FLOAT<sup>3</sup></td>
+    <td>FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup>, FLOAT</td>
     <td>ND</td>
   </tr>
   <tr>
@@ -506,8 +506,8 @@ English | [简体中文](./README.md)
 - For <term>Ascend 950PR&950DT products</term>:
     - The superscript <sup>2</sup> in the Data Type column of the preceding table indicates data types not supported by this series.
     - Does not support the A8HIF4 and HIF4HIF4 scenarios.
-    - x and weight do not support the INT4 or INT32 data types. The transposed weight is supported.
-    - weightScale does not support the UINT64 data type. In the MX single-tensor scenario, the non-transposed shape is (E, ceil(K / 64), N, 2), and the transposed shape is (E, N, ceil(K / 64), 2). For the shapes in the per-token and WeightNzV2 multi-tensor scenarios, see the corresponding API documents.
+    - `x` does not support INT4 or INT32. INT4 and INT32 weights and UINT64 and INT64 weight scales apply only to integer A8W4 in `aclnnGroupedMatmulSwigluQuantWeightNzV2`.
+    - In the MX single-tensor scenario, the non-transposed shape of weightScale is (E, ceil(K / 64), N, 2), and the transposed shape is (E, N, ceil(K / 64), 2). For the shapes in the per-token and WeightNzV2 multi-tensor scenarios, see the corresponding API documents.
     - xScale supports the FLOAT8_E8M0 and FLOAT data types. In the MX quantization scenario, the shape is (M, ceil(K / 64), 2); in the per-token quantization scenario, the shape is (M,).
     - The dequantMode parameter is supported: the value is 2 in the MX quantization scenario and 0 in the per-token quantization scenario.
     - The dequantDtype parameter is supported: only 0 (FLOAT) is supported in the MX quantization scenario; 0 (FLOAT), 1 (FLOAT16), and 27 (BFLOAT16) are supported in the per-token quantization scenario.
@@ -516,10 +516,10 @@ English | [简体中文](./README.md)
     - outputScale supports the FLOAT8_E8M0 and FLOAT data types. In the MX quantization scenario, the shape is (M, ceil((N / 2) / 64), 2); in the per-token quantization scenario, the shape is (M,).
 - For <term>Ascend 960DT products</term>:
     - The superscript <sup>3</sup> in the Data Type column of the preceding table indicates data types not supported by this series.
-    - `x` and `weight` support FLOAT8_E4M3FN, FLOAT4_E2M1, FLOAT4_E1M2, and HIFLOAT4, covering MX A8W8, MX A8W4, MX A4W4, A8HIF4 (E4M3FN × HIFLOAT4), and HIF4HIF4 (HIFLOAT4 × HIFLOAT4) quantization scenarios with transposed weights.
-    - `weightScale`, `xScale`, and `outputScale` support FLOAT8_E8M0 and HIFLOAT4_SCALE. Standard MX scenarios use FLOAT8_E8M0; A8HIF4 uses HIFLOAT4_SCALE for `weightScale` and FLOAT8_E8M0 for `xScale`/`outputScale`; HIF4HIF4 uses HIFLOAT4_SCALE for all scales.
-    - `dequantMode` and `quantMode`: 2 for standard MX and A8HIF4 scenarios, and 3 for HIF4HIF4 scenarios.
-    - `output` supports FLOAT8_E4M3FN, FLOAT4_E2M1, FLOAT4_E1M2, and HIFLOAT4, with shape (M, N / 2).
+    - `x` and `weight` support INT8, HIFLOAT8, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, FLOAT4_E1M2, and HIFLOAT4. The valid combinations depend on the API and weight format.
+    - For per-token quantization, `xScale` and `outputScale` use FLOAT, and `weightScale` supports FLOAT, FLOAT16, and BFLOAT16. MX uses FLOAT8_E8M0. A8HIF4 uses HIFLOAT4_SCALE for `weightScale` and FLOAT8_E8M0 for `xScale` and `outputScale`. HIF4HIF4 uses HIFLOAT4_SCALE for all three scales.
+    - Set `dequantMode` and `quantMode` to 0 for per-token quantization, 2 for MX and A8HIF4, and 3 for HIF4HIF4.
+    - `output` supports INT8, HIFLOAT8, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, FLOAT4_E1M2, and HIFLOAT4. Its shape is (M, N / 2).
 
 ## Constraints
 
@@ -617,7 +617,14 @@ English | [简体中文](./README.md)
     - For FRACTAL_NZ MX A8W8, MX A8W4, and MX A4W4 quantization scenarios, clamp activation and dynamic quantized output are supported; only MX A8W4 supports optional FLOAT `smoothScale` with shape (E, N / 2). For complete API-level parameter and shape constraints, see the corresponding API documentation.
 
   - For <term>Ascend 960DT products</term>:
-    - The following constraints must be met in the MX and HIFLOAT4 quantization scenarios:
+    - The V2 APIs support the following data type combinations for HIFLOAT4 quantization:
+
+      | API | Quantization scenario | Weight format | x | weight | weightScale | xScale | output | outputScale |
+      | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+      | `aclnnGroupedMatmulSwigluQuantV2` | HIF4HIF4 | ND | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | HIFLOAT4_SCALE | HIFLOAT4 | HIFLOAT4_SCALE |
+      | `aclnnGroupedMatmulSwigluQuantWeightNzV2` | A8HIF4 | FRACTAL_NZ (transposed) | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE | FLOAT8_E8M0 | FLOAT8_E4M3FN | FLOAT8_E8M0 |
+
+    - The following constraints apply to MX and HIFLOAT4 quantization in `aclnnGroupedMatmulSwigluQuantWeightNzV3`:
         - The data types must comply with the following table:
         <table style="undefined;table-layout: fixed; width: 1134px"><colgroup>
         <col style="width: 120px">
@@ -697,6 +704,8 @@ English | [简体中文](./README.md)
 | Invocation Method | Sample Code | Description |
 | --- | --- | --- |
 | aclnn API | [test_aclnn_quant_grouped_matmul_swiglu_quant_V2](examples/test_aclnn_grouped_matmul_swiglu_quant_v2_a8w8.cpp) | Invokes the GroupedMatmulSwigluQuantV2 operator through [aclnnGroupedMatmulSwigluQuantV2](docs/aclnnGroupedMatmulSwigluQuantV2_en.md). |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_v2_hif4_hif4](examples/arch92/test_aclnn_grouped_matmul_swiglu_quant_v2_hif4_hif4.cpp) | Invokes [aclnnGroupedMatmulSwigluQuantV2](docs/aclnnGroupedMatmulSwigluQuantV2_en.md) for HIFLOAT4 × HIFLOAT4 with ND weights and both `dequantMode` and `quantMode` set to 3. |
+| aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v2_a8_hif4](examples/arch92/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v2_a8_hif4.cpp) | Invokes [aclnnGroupedMatmulSwigluQuantWeightNzV2](docs/aclnnGroupedMatmulSwigluQuantWeightNzV2_en.md) for FLOAT8_E4M3FN × HIFLOAT4 with FRACTAL_NZ weights and both `dequantMode` and `quantMode` set to 2. |
 | aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3.cpp) | Invokes the FRACTAL_NZ MX A8W8 scenario through [aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md). |
 | aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a4w4](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a4w4.cpp) | Invokes the FRACTAL_NZ MX A4W4 quantized output scenario through [aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md). |
 | aclnn API | [test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4](examples/arch35/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v3_a8w4.cpp) | Invokes the FRACTAL_NZ MX A8W4 scenario with optional `smoothScale` through [aclnnGroupedMatmulSwigluQuantWeightNzV3](docs/aclnnGroupedMatmulSwigluQuantWeightNzV3.md); see [Build and Run](examples/arch35/README_v3_a8w4_en.md). |

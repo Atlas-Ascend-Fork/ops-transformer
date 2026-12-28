@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id15 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id15 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -205,8 +208,8 @@
           $Q_{i} = \left\lfloor \frac{S_{i}}{Q\_scale_{i}} \right\rceil$
     </details>
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
     <details>
     <summary>A8W8 Pertoken量化场景：</summary>
 
@@ -289,7 +292,9 @@
 
           - $blocksize$：指每次量化的元素个数，仅支持32。
     </details>
-
+  <!-- end id8 -->
+  <!-- npu="950" id52 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
     <details>
     <summary>整数A8W4量化场景（A为INT8，W为INT4）：</summary>
 
@@ -325,8 +330,25 @@
       - 当一个token的SwiGLU结果全为0时，对应的Q和Q_scale均为0；非零行的Q按原始max(|S_i|)归一化，极小的Q_scale可能下溢为0。
       - weightAssistMatrix和bias不参与该模式计算，smoothScale需传空指针。
     </details>
+  <!-- end id52 -->
+  <!-- npu="960" id51 -->
+  - <term>Ascend 960DT系列产品</term>：
+    <details>
+    <summary>FLOAT8_E4M3FN × HIFLOAT4量化场景：</summary>
 
-  <!-- end id8 -->
+      - `x`为FLOAT8_E4M3FN，沿K轴每32个元素共享一个FLOAT8_E8M0缩放因子。`weight`为转置的FRACTAL_NZ格式的HIFLOAT4，沿K轴每64个元素对应一个HIFLOAT4_SCALE复合量化因子。将`xScale`广播、`weightScale`解码为逐元素缩放因子。
+      - 对每组输入和权重分别反量化，再进行矩阵乘法。
+
+        $C_i=(X_i\odot S_i^X)\cdot(W_i\odot S_i^W)$
+
+      - 沿N轴将$C_i$等分为两部分，计算SwiGLU。
+
+        $A_i,B_i=split(C_i),\quad Y_i=Swish(A_i)\odot B_i$
+
+      - 沿输出的最后一维每32个元素进行一次动态量化，输出FLOAT8_E4M3FN和FLOAT8_E8M0。
+
+    </details>
+  <!-- end id51 -->
 
 ## 函数原型
 
@@ -392,7 +414,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         <td rowspan="1">输入</td>
         <td>表示左矩阵，对应公式中的X。</td>
         <td>-</td>
-        <td>INT8、INT4<sup>2</sup>、INT32<sup>2</sup>、FLOAT8_E4M3FN<sup>1</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、HIFLOAT8<sup>1</sup></td>
+        <td>INT8、INT4<sup>2,3</sup>、INT32<sup>2,3</sup>、FLOAT8_E4M3FN<sup>1</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、HIFLOAT8<sup>1</sup></td>
         <td>ND</td>
         <td>2</td>
         <td>√</td>
@@ -402,7 +424,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         <td rowspan="1">输入</td>
         <td>表示权重矩阵，对应公式中的W。</td>
         <td>此接口weight强制视为FRACTAL_NZ格式。</td>
-        <td>INT8、INT4<sup>2</sup>、INT32<sup>2</sup>、FLOAT8_E4M3FN<sup>1</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、HIFLOAT8<sup>1</sup></td>
+        <td>INT8、INT4<sup>3</sup>、INT32<sup>3</sup>、FLOAT8_E4M3FN<sup>1</sup>、FLOAT4_E2M1<sup>1</sup>、FLOAT4_E1M2<sup>1</sup>、HIFLOAT8<sup>1</sup>、HIFLOAT4<sup>1,2</sup></td>
         <td>FRACTAL_NZ</td>
         <td>4、5</td>
         <td>√</td>
@@ -411,8 +433,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         <td>weightScale</td>
         <td rowspan="1">输入</td>
         <td>表示右矩阵的量化因子，公式中的wScale。</td>
-        <td>首轴长度需与weight的首轴维度相等，尾轴长度需要与weight还原为ND格式的尾轴相同。</td>
-        <td>UINT64<sup>2</sup>、FLOAT、FLOAT16、BFLOAT16、FLOAT8_E8M0<sup>1</sup></td>
+        <td>形状按量化方式和权重布局确定，详见<a href="#约束说明">约束说明</a>。</td>
+        <td>UINT64<sup>3</sup>、INT64<sup>1,3</sup>、FLOAT、FLOAT16、BFLOAT16、FLOAT8_E8M0<sup>1</sup>、HIFLOAT4_SCALE<sup>1,2</sup></td>
         <td>ND</td>
         <td>1、2、3、4</td>
         <td>√</td>
@@ -598,7 +620,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
     <!-- npu="950" id10 -->
     - <term>Ascend 950PR&950DT系列产品</term>：
       - <strong>weight强制视为FRACTAL_NZ格式。</strong>
-      - 上表数据类型列中的角标“2”代表该系列不支持的数据类型，整数A8W4场景的weight（INT4、INT32）和weightScale（UINT64、INT64）除外。weight的INT4、INT32和weightScale的UINT64、INT64仅用于整数A8W4场景，x不支持INT4和INT32。
+      - 上表数据类型列中的角标“2”代表该系列不支持的数据类型。
+      - 整数A8W4场景下，`weight`支持INT4、INT32，`weightScale`支持UINT64、INT64。其他场景不支持上述数据类型。
       - 整数A8W4场景下，weight也支持2、3维逻辑shape，见约束说明。
       - 整数A8W4场景下，weightScale不适用上表中的首尾轴长度关系要求，其shape需满足约束说明中的整数A8W4场景要求。
       - 整数A8W4场景下，weightScale的数据类型另见约束说明中的数据类型表。
@@ -618,6 +641,13 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       - `output`不支持非连续Tensor。
 
     <!-- end id10 -->
+    <!-- npu="960" id18 -->
+    - <term>Ascend 960DT系列产品</term>：
+      - <strong>weight强制视为FRACTAL_NZ格式。</strong>
+      - 上表数据类型列中的角标“3”代表该系列不支持的数据类型。
+      - 不支持整数A8W4场景。MX A8W4场景使用FLOAT8_E4M3FN激活和FLOAT4_E2M1权重。
+      - `FLOAT8_E4M3FN × HIFLOAT4`场景下，`weightScale`使用HIFLOAT4_SCALE，`dequantMode`和`quantMode`取值为2。
+    <!-- end id18 -->
 
   - **返回值**
 
@@ -1049,6 +1079,29 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
           - 多tensor场景下，groupList的长度需等于weight/weightScale的tensor数量。
 
   <!-- end id12 -->
+
+  <!-- npu="960" id16 -->
+  - <term>Ascend 960DT系列产品</term>：
+    - FRACTAL_NZ格式权重支持以下数据类型组合：
+
+      | 量化场景 | x | weight | weightScale | xScale | output | outputScale |
+      | --- | --- | --- | --- | --- | --- | --- |
+      | Pertoken（INT8） | INT8 | INT8 | FLOAT / FLOAT16 / BFLOAT16 | FLOAT | INT8 | FLOAT |
+      | Pertoken（HIFLOAT8） | HIFLOAT8 | HIFLOAT8 | FLOAT / BFLOAT16 | FLOAT | HIFLOAT8 | FLOAT |
+      | Pertoken（FP8） | FLOAT8_E4M3FN | FLOAT8_E4M3FN | FLOAT / BFLOAT16 | FLOAT | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT |
+      | MXFP8 | FLOAT8_E4M3FN | FLOAT8_E4M3FN | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT8_E4M3FN | FLOAT8_E8M0 |
+      | MXFP4 | FLOAT4_E2M1 / FLOAT4_E1M2 | FLOAT4_E2M1 / FLOAT4_E1M2 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT4_E2M1 / FLOAT4_E1M2 / FLOAT8_E4M3FN | FLOAT8_E8M0 |
+      | MX A8W4 | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT8_E4M3FN | FLOAT8_E8M0 |
+      | A8HIF4 | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE | FLOAT8_E8M0 | FLOAT8_E4M3FN | FLOAT8_E8M0 |
+
+    - MX量化场景下，SwiGLU前的列数N须为128的倍数。
+    - A8HIF4场景下，`weight`必须转置，`dequantMode`和`quantMode`均取2。M须大于0，K须为32的正整数倍，SwiGLU前的列数N须为128的正整数倍。
+    - A8HIF4场景下，设E为组数，`Q=ceil(K/64)`。权重转置时，`weightScale`的步长为`[N*Q,1,Q,1]`，各张量的逻辑视图形状如下：
+
+      | x | weight | weightScale | xScale | output | outputScale |
+      | --- | --- | --- | --- | --- | --- |
+      | `[M,K]` | `[E,K,N]` | `[E,Q,N,1]` | `[M,Q,2]` | `[M,N/2]` | `[M,ceil(N/128),2]` |
+  <!-- end id16 -->
 
 ## 调用示例
 
@@ -1596,3 +1649,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
     ```
 
   <!-- end id14 -->
+
+  <!-- npu="960" id28 -->
+  - <term>Ascend 960DT系列产品</term>：
+    - [FLOAT8_E4M3FN × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_swiglu_quant_weight_nz_v2_a8_hif4.cpp)
+  <!-- end id28 -->

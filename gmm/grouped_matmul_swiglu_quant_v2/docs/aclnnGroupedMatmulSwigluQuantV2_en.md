@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id16 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id16 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -34,6 +37,11 @@
       - Added MXFP8, MXFP4, and Pertoken quantization scenarios.
       - The field types of the parameters weight, weightScale, and weightAssistMatrix are changed to tensorlist. Select the appropriate API based on the actual situation.
     <!-- end id7 -->
+    <!-- npu="960" id50 -->
+    - <term>Ascend 960DT products</term>:
+      - MXFP8, MXFP4, per-token, and HIFLOAT4 × HIFLOAT4 quantization are supported.
+      - The weight, weightScale, and weightAssistMatrix parameters are of type TensorList.
+    <!-- end id50 -->
 
 - Formula:
 
@@ -216,8 +224,8 @@
     </details>
 
   <!-- end id8 -->
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
     <details>
     <summary>MX Quantization Scenario:</summary>
 
@@ -303,6 +311,24 @@
     </details>
 
   <!-- end id9 -->
+  <!-- npu="960" id51 -->
+  - <term>Ascend 960DT products</term>:
+    <details>
+    <summary>HIFLOAT4 × HIFLOAT4 quantization:</summary>
+
+      - Both `x` and `weight` use HIFLOAT4. The weight is in ND format. Each block of 64 elements along K has one HIFLOAT4_SCALE word. Decode `xScale` and `weightScale` into element-wise scale factors.
+      - Dequantize the inputs and weights for each group before matrix multiplication.
+
+        $C_i=(X_i\odot S_i^X)\cdot(W_i\odot S_i^W)$
+
+      - Split $C_i$ into two equal parts along N and apply SwiGLU.
+
+        $A_i,B_i=split(C_i),\quad Y_i=Swish(A_i)\odot B_i$
+
+      - Dynamically quantize each block of 64 elements along the last output dimension to obtain HIFLOAT4 values and HIFLOAT4_SCALE words.
+
+    </details>
+  <!-- end id51 -->
 
 ## Function Prototype
 
@@ -368,7 +394,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td rowspan="1">Input</td>
         <td>Represents the left matrix, corresponding to X in the formula.</td>
         <td>-</td>
-        <td>FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT8, INT4, INT32, HIFLOAT8</td>
+        <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, INT8, INT4<sup>2,3</sup>, INT32<sup>2,3</sup>, HIFLOAT8<sup>1</sup>, HIFLOAT4<sup>1,2</sup></td>
         <td>ND</td>
         <td>2</td>
         <td>√</td>
@@ -378,7 +404,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td rowspan="1">Input</td>
         <td>Represents the weight matrix, corresponding to W in the formula.</td>
         <td>-</td>
-        <td>FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT8, INT4, INT32, HIFLOAT8</td>
+        <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, INT8, INT4<sup>2,3</sup>, INT32<sup>2,3</sup>, HIFLOAT8<sup>1</sup>, HIFLOAT4<sup>1,2</sup></td>
         <td>ND, FRACTAL_NZ</td>
         <td>2, 3, 4, 5</td>
         <td>√</td>
@@ -388,7 +414,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td rowspan="1">Input</td>
         <td>Represents the quantization factor of the right matrix, i.e., wScale in the formula.</td>
         <td>The first axis length must be equal to the first axis dimension of weight, and the tail axis length must be the same as the tail axis of weight restored to the ND format.</td>
-        <td>FLOAT8_E8M0, UINT64, FLOAT, FLOAT16, BFLOAT16</td>
+        <td>FLOAT8_E8M0<sup>1</sup>, UINT64<sup>2,3</sup>, FLOAT, FLOAT16, BFLOAT16, HIFLOAT4_SCALE<sup>1,2</sup></td>
         <td>ND</td>
         <td>1, 2, 3, 4</td>
         <td>√</td>
@@ -421,7 +447,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td rowspan="1">Input</td>
         <td>Refers to the quantization factor of the left matrix, that is, xScale in the formula.</td>
         <td>-</td>
-        <td>FLOAT8_E8M0, FLOAT</td>
+        <td>FLOAT8_E8M0<sup>1</sup>, FLOAT, HIFLOAT4_SCALE<sup>1,2</sup></td>
         <td>ND</td>
         <td>1, 3</td>
         <td>√</td>
@@ -462,6 +488,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
           <li>0 indicates the activation matrix is per-token and the weight matrix is per-channel.</li>
           <li>1 indicates the activation matrix is per-token and the weight matrix is per-group.</li>
           <li>2 indicates MX quantization.</li>
+          <li>3 indicates HIFLOAT4 quantization.</li>
         </ul></td>
         <td>INT64</td>
         <td>-</td>
@@ -490,7 +517,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td><ul>
           <li>0 indicates per-token.</li>
           <li>1 indicates per-group.</li>
-          <li>2 indicates MX quantization.</li></ul>
+          <li>2 indicates MX quantization.</li>
+          <li>3 indicates HIFLOAT4 quantization.</li></ul>
         </td>
         <td>INT64</td>
         <td>-</td>
@@ -522,7 +550,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td rowspan="1">output</td>
         <td>Represents the quantized output, which is Q in the formula.</td>
         <td>-</td>
-        <td>FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT8, HIFLOAT8</td>
+        <td>FLOAT8_E4M3FN<sup>1</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, INT8, HIFLOAT8<sup>1</sup>, HIFLOAT4<sup>1,2</sup></td>
         <td>ND</td>
         <td>2</td>
         <td>√</td>
@@ -532,7 +560,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td rowspan="1">Output</td>
         <td>Represents the quantization factor of the output, which is QScale in the formula.</td>
         <td>-</td>
-        <td>FLOAT8_E8M0, FLOAT</td>
+        <td>FLOAT8_E8M0<sup>1</sup>, FLOAT, HIFLOAT4_SCALE<sup>1,2</sup></td>
         <td>ND</td>
         <td>1, 3</td>
         <td>√</td>
@@ -562,7 +590,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
 
     <!-- npu="A3,910b" id10 -->
     - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
-      - The superscript "1" in the data type column of the table above indicates a data type not supported by this product series.
+      - Superscript "1" in the Data Type column of the preceding table indicates data types not supported by this series.
       - weight supports NZ input transpose in A4W4 scenarios, and only non-transposed input in other scenarios. INT32 is used for adaptation purposes in A8W4 and A4W4 scenarios, where one INT32 value is interpreted as eight INT4 data. The ND data format is not supported in A8W8 scenarios.
       - The dequantMode parameter is supported: values 0 and 1 are supported in A8W4 and A4W4 scenarios. In A8W8 scenarios, this parameter does not participate in validation. A non-zero value is ignored without reporting an error, and the computation is fixed to per-token dequantization for the activation matrix and per-channel dequantization for the weight matrix. It is recommended to pass 0.
       - The dequantDtype and quantMode parameters are not supported in A8W4 and A4W4 scenarios. In A8W8 scenarios, dequantDtype does not participate in validation. Any value is ignored without reporting an error. It is recommended to pass 28 (UNDEFINED).
@@ -573,7 +601,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
     <!-- end id10 -->
     <!-- npu="950" id11 -->
     - <term>Ascend 950PR&950DT products</term>:
-      - The superscript "2" in the data type column of the table above indicates a data type not supported by this product series.
+      - Superscript "2" in the Data Type column of the preceding table indicates data types not supported by this series.
       - weight supports transposition. Only the ND format is supported, and FRACTAL_NZ is not supported.
       - The dequantMode parameter is supported: in the MX quantization scenario, the value 2 is supported; in the Pertoken scenario, the value 0 is supported.
       - The dequantDtype parameter is supported: in the MX quantization scenario, the value 0 is supported; in the Pertoken scenario, the values 0, 1, and 27 are supported.
@@ -587,6 +615,11 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
       - weight and weightScale currently support only a tensorlist length of 1.
       - `output` does not support non-contiguous tensors.
     <!-- end id11 -->
+    <!-- npu="960" id19 -->
+    - <term>Ascend 960DT products</term>:
+      - Superscript "3" in the Data Type column of the preceding table indicates data types not supported by this series.
+      - In addition to 0 and 2, `dequantMode` and `quantMode` support 3 for HIFLOAT4 × HIFLOAT4 (where `output` uses HIFLOAT4 and `outputScale` uses HIFLOAT4_SCALE).
+    <!-- end id19 -->
 
   - **Return Value**
 
@@ -999,6 +1032,28 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
           </table>
 
   <!-- end id13 -->
+
+  <!-- npu="960" id17 -->
+  - <term>Ascend 960DT products</term>:
+    - The following data type combinations are supported for ND weights:
+
+      | Quantization Scenario | x | weight | weightScale | xScale | output | outputScale |
+      | --- | --- | --- | --- | --- | --- | --- |
+      | Per-token (INT8) | INT8 | INT8 | FLOAT / FLOAT16 / BFLOAT16 | FLOAT | INT8 | FLOAT |
+      | Per-token (HIFLOAT8) | HIFLOAT8 | HIFLOAT8 | FLOAT / BFLOAT16 | FLOAT | HIFLOAT8 | FLOAT |
+      | Per-token (FP8) | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT / BFLOAT16 | FLOAT | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT |
+      | MXFP8 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E8M0 |
+      | MXFP4 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT4_E2M1 / FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E8M0 |
+      | HIFLOAT4 × HIFLOAT4 | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | HIFLOAT4_SCALE | HIFLOAT4 | HIFLOAT4_SCALE |
+
+    - For MX quantization, the number of columns N before SwiGLU must be a multiple of 128.
+    - For HIFLOAT4 × HIFLOAT4, set both `dequantMode` and `quantMode` to 3. K must be even and greater than 2. N before SwiGLU must be a positive multiple of 128.
+    - For HIFLOAT4 × HIFLOAT4, let E be the number of groups and `Q=ceil(K/64)`. With transposed weights, the strides of `weightScale` are `[N*Q,1,Q,1]`. The following table lists the logical view shapes:
+
+      | x | weight | weightScale | xScale | output | outputScale |
+      | --- | --- | --- | --- | --- | --- |
+      | `[M,K]` | `[E,K,N]` | `[E,Q,N,1]` | `[M,Q,1]` | `[M,N/2]` | `[M,ceil(N/128),1]` |
+  <!-- end id17 -->
 
 ## Example
 
@@ -1493,3 +1548,8 @@ The following sample code is for reference only. For details about the compilati
     ```
 
   <!-- end id15 -->
+
+  <!-- npu="960" id29 -->
+  - <term>Ascend 960DT products</term>:
+    - [HIFLOAT4 × HIFLOAT4](../examples/arch92/test_aclnn_grouped_matmul_swiglu_quant_v2_hif4_hif4.cpp)
+  <!-- end id29 -->

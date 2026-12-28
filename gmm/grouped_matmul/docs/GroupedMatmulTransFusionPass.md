@@ -7,8 +7,8 @@
 将Transpose或TransposeD从图中删除，并将x/weight转置信息添加在算子属性上。如下图所示。
 
 该融合模式支持的产品如下：
-<!-- npu="950" id4 -->
-Ascend 950PR&950DT系列产品
+<!-- npu="950,960" id4 -->
+<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>
 <!-- end id4 -->
 **场景一**：
 
@@ -18,7 +18,7 @@ Ascend 950PR&950DT系列产品
 
 ![GroupedMatmulTransFusionPass_2](../../../docs/zh/figures/GroupedMatmulTransFusionPass_2.png)
 
-<!-- npu="950,A3,910b" id1 -->
+<!-- npu="950,960,A3,910b" id1 -->
 ### 融合模式二
 
 将x/weight前的Reshape+Transpose/TransposeD+Reshape从图中删除，并将x/weight转置信息打在算子属性上。如下图所示。
@@ -33,8 +33,8 @@ Atlas A2系列产品
 Atlas A3系列产品
 <!-- end id3 -->
 
-<!-- npu="950" id6 -->
-Ascend 950PR&950DT系列产品
+<!-- npu="950,960" id6 -->
+<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>
 <!-- end id6 -->
 
 **场景一**：
@@ -46,31 +46,31 @@ Ascend 950PR&950DT系列产品
 ![GroupedMatmulTransFusionPass_4](../../../docs/zh/figures/GroupedMatmulTransFusionPass_4.png)
 
 <!-- end id1 -->
-<!-- npu="950" id5 -->
+<!-- npu="950,960" id5 -->
 ### 融合模式三
 
-Ascend 950PR&950DT系列产品的伪量化场景下，将weight/antiquantScale前的Reshape+Transpose/TransposeD+Reshape从图中删除，并将weight转置信息打在算子属性上。如下图所示。
+伪量化场景下，将weight/antiquantScale前的Reshape+Transpose/TransposeD+Reshape从图中删除，并将weight转置信息打在算子属性上。如下图所示。
 
 该融合模式支持的产品如下：
-<!-- npu="950" id7 -->
-Ascend 950PR&950DT系列产品
+<!-- npu="950,960" id7 -->
+<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>
 <!-- end id7 -->
 
 ![GroupedMatmulTransFusionPass_5](../../../docs/zh/figures/GroupedMatmulTransFusionPass_5.png)
 
 ### 融合模式四
 
-Ascend 950PR&950DT系列产品的MX/GB量化场景下，融合模式是：将Transpose或TransposeD从图中删除，并将x和weight的转置信息打在算子属性上。如下图所示：
+MX/GB量化场景下，融合模式是：将Transpose或TransposeD从图中删除，并将x和weight的转置信息打在算子属性上。如下图所示：
 
 该融合模式支持的产品如下：
-<!-- npu="950" id8 -->
-Ascend 950PR&950DT系列产品
+<!-- npu="950,960" id8 -->
+<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>
 <!-- end id8 -->
 
 ![GroupedMatmulTransFusionPass_6](../../../docs/zh/figures/GroupedMatmulTransFusionPass_6.png)
 
 >[!NOTE]说明
->Ascend 950PR&950DT系列产品的MX/GB量化场景下，scale跟随weight的转置信息，pertokenScale跟随x的转置信息。
+>MX/GB量化场景下，scale跟随weight的转置信息，pertokenScale跟随x的转置信息。
 <!-- end id5 -->
 
 ## 使用约束

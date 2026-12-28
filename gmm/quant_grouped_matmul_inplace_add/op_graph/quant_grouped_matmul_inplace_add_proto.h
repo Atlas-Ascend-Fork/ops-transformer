@@ -23,15 +23,15 @@ namespace ge {
 * @brief Function QuantGroupedMatmulInplaceAdd. This op fuse GroupedMatmul with InplaceAdd.
 
 * @par Inputs:
-* @li x1: A tensor. Format supports ND. Data type supports hifloat8, float8_e5m2, float8_e4m3fn, float4_e2m1.
-* @li x2: A tensor. Format supports ND. Data type supports hifloat8, float8_e5m2, float8_e4m3fn, float4_e2m1.
+* @li x1: A tensor. Format supports ND. Data type supports hifloat8, float8_e5m2, float8_e4m3fn, float4_e2m1 or hifloat4 (Ascend 960DT products).
+* @li x2: An ND tensor of type hifloat8, float8_e5m2, float8_e4m3fn, float4_e2m1 or hifloat4 (Ascend 960DT products).
 * @li scale2: A tensor. Indicating scaling factor of quantization parameter, introduced by x2 quantization.
-* Format supports ND. Data type supports float32, float8_e8m0.
+* Format supports ND. Data type supports float32, float8_e8m0 or hifloat4_scale (Ascend 960DT products).
 * @li group_list: A tensor. Indicating the matmul size distribution along separated dimension.
 * Format supports ND. Data type supports int64. The first dimension of group_list should not be greater than 1024, meaning it supports up to 1024 groups.
 * @li y: A tensor. Format supports ND. Data type supports float32.
 * @li scale1: A tensor. Indicating the scaling factor of the quantization parameter, introduced by x1 quantization.
-* Format supports ND. The data type supports float32, float8_e8m0.
+* Format supports ND. The data type supports float32, float8_e8m0 or hifloat4_scale (Ascend 960DT products).
 
 * @par Attributes:
 * @li group_list_type: An int. Indicates whether the value in group_list is cumsum or count.
@@ -44,7 +44,7 @@ namespace ge {
 
 *\n
 *\n
-* - The following are the supported quantization modes, data types and shapes(for Ascend950PR/Ascend950DT):
+* - The following are the supported quantization modes, data types and shapes (for Ascend 950PR/950DT and Ascend 960DT products):
 *\n
 | quantization         | x1 type                   | x2 type                   | scale1 type                    | scale2 type                    | x1 shape  | x2 shape            | y shape   | scale2 shape                  | scale1 shape          |
 |----------------------|---------------------------|---------------------------|--------------------------------|--------------------------------|-----------|---------------------|-----------|-------------------------------|-----------------------|
@@ -52,6 +52,9 @@ namespace ge {
 | pertensor-perchannel | hifloat8                  | hifloat8                  | float32                        | float32                        | (K,M)     | (K,N)               | (B,M,N)   | (B,N)                         | (B,)/(B,1)            |
 | mx                   | float8_e4m3fn/float8_e5m2 | float8_e4m3fn/float8_e5m2 | float8_e8m0                    | float8_e8m0                    | (K,M)     | (K,N)               | (B,M,N)   | (K/64+B,N,2)                  | (K/64+B,M,2)          |
 | mx                   | float4_e2m1               | float4_e2m1               | float8_e8m0                    | float8_e8m0                    | (K,M)     | (K,N)               | (B,M,N)   | (K/64+B,N,2)                  | (K/64+B,M,2)          |
+| mx A8W4              | float8_e4m3fn             | float4_e2m1               | float8_e8m0                    | float8_e8m0                    | (K,M)     | (K,N)               | (B,M,N)   | (R,N,2)                       | (M,R,2)               |
+| A8HIF4               | float8_e4m3fn             | hifloat4                  | float8_e8m0                    | hifloat4_scale                 | (K,M)     | (K,N)               | (B,M,N)   | (R,N,1)                       | (M,R,2)               |
+| HIF4HIF4             | hifloat4                  | hifloat4                  | hifloat4_scale                 | hifloat4_scale                 | (K,M)     | (K,N)               | (B,M,N)   | (R,N,1)                       | (R,M,1)               |
 
 *\n
 * @attention Constraints
@@ -60,6 +63,8 @@ namespace ge {
 * @li Input tensor x1 and x2 should have dim num 2, input tensor y should have dim num 3.
 * @li The group_list must be passed, if group_list_type equals to 0, the last value in group_list must be no greater than the first dimension of tensor x1,
 * if group_list_type equals to 1, sum of values in group_list must be no greater than the first dimension of tensor x1. \n
+* @li The MX A8W4, A8HIF4 and HIF4HIF4 rows apply to ACLNN calls on Ascend 960DT products. R = floor(K/64) + B.
+* MX A8W4 and A8HIF4 require N aligned to 64 and scale1 strides (2, M*2, 1) with storage shape (R, M, 2).
 */
 // clang-format on
 REG_OP(QuantGroupedMatmulInplaceAdd)

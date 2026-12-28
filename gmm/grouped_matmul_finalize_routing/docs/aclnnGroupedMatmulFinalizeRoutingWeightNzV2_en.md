@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id19 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id19 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -38,6 +41,9 @@ Compared with aclnnGroupedMatmulFinalizeRoutingWeightNz, this API adds the follo
 - <term>Ascend 950PR&950DT products</term>: Adds the Pertoken-perchannel, static pertensor-perchannel, MxA8W4, MXFP8, and MXFP4 quantization use cases. In the A8W4 (including MxA8W4) use case, dtype supports only 0; in the MXFP8 and MXFP4 use cases, BFLOAT16 output is supported, and dtype supports 0 and 2; 1 is not supported. For details, see [Quantization Introduction](../../../docs/en/context/quant_mode_introduction.md).
 
 <!-- end id8 -->
+<!-- npu="960" id50 -->
+- <term>Ascend 960DT products</term>: INT8, HIFLOAT8, and FLOAT8_E4M3FN full quantization and MX A8W4 quantization are supported. For MX A8W4, `x1` uses FLOAT8_E4M3FN and `x2` uses FLOAT4_E2M1 in transposed FRACTAL_NZ format. Set `dtype` to 0 for FLOAT output.
+<!-- end id50 -->
 
 ## Function Prototype
 
@@ -118,7 +124,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>Input</td>
       <td>Input weight (right matrix).</td>
       <td>Supports the Ascend-affine data layout format (NZ). For comprehensive constraints, see <a href="#constraints">Constraints</a>.</td>
-      <td>INT8, INT4<sup>2</sup>, INT32<sup>2</sup>, FLOAT8_E4M3FN<sup>1</sup>, HIFLOAT8<sup>1</sup>, FLOAT4_E2M1<sup>1</sup></td>
+      <td>INT8, INT4<sup>2,3</sup>, INT32<sup>2,3</sup>, FLOAT8_E4M3FN<sup>1</sup>, HIFLOAT8<sup>1</sup>, FLOAT4_E2M1<sup>1</sup></td>
       <td>NZ</td>
       <td>Support 3D</td>
       <td>Non-contiguous tensors are supported only in the transpose use case</td>
@@ -128,7 +134,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>Input</td>
       <td>Scale factor in quantization parameters, that is, the per-channel or Mx quantization parameter.</td>
       <td>-</td>
-      <td>FLOAT, BF16, INT64<sup>2</sup>, FLOAT8_E8M0<sup>1</sup></td>
+      <td>FLOAT, BF16, INT64<sup>2,3</sup>, FLOAT8_E8M0<sup>1</sup></td>
       <td>ND</td>
       <td>Shape supports 3-4 dimensions.</td>
       <td>✗</td>
@@ -138,7 +144,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>Input</td>
       <td>Matrix bias.</td>
       <td>-</td>
-      <td>BF16, FLOAT<sup>2</sup></td>
+      <td>BF16, FLOAT<sup>2,3</sup></td>
       <td>ND</td>
       <td>Shape supports 2D, dimension is (e, n), and e and n are consistent with e and n of x2.</td>
       <td>✗</td>
@@ -328,7 +334,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
 
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
-    - The superscript "1" in the data type column in the table above indicates data types not supported by the series.
+    - Superscript "1" in the Data Type column of the preceding table indicates data types not supported by this series.
     - x1 only supports INT8. The value range of dimension m is [1,16\*1024\*8], and k supports 2048.
     - x2 supports INT8, INT4, and INT32. When the input is INT32, the dimension is (e, k, n / 8); when converted to INT4, the dimension is (e, k, n). The value range of e is [1,256], k supports 2048, and n supports 7168. Only the transpose attribute false is supported.
     - offsetOptional supports a three-dimensional shape with dimensions (e, 1, n), where e and n are consistent with those of weight.
@@ -338,7 +344,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
   <!-- end id9 -->
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT products</term>:
-    - The superscript "2" in the data type column of the preceding table indicates the data types not supported by this series.
+    - Superscript "2" in the Data Type column of the preceding table indicates data types not supported by this series.
     - When the data types of x1 and x2 are INT8, rowIndex supports the INT64 and INT32 data types; in the Pertoken-perchannel, static pertensor-perchannel, and MxA8W4 quantization modes, it supports only the INT64 data type; in the MXFP8/MXFP4 use cases, it supports only INT64 when the output is FLOAT and only INT32 when the output is BFLOAT16.
     - In the MXFP8 use case, only x1 and x2 both being FLOAT8_E4M3FN is supported; FLOAT8_E5M2 is not supported. In the MXFP4 use case, only x1 and x2 both being FLOAT4_E2M1 is supported.
     - In the MXFP8/MXFP4 use cases, the data types of scale and pertokenScaleOptional are both FLOAT8_E8M0. When the output is BFLOAT16, bias must be null, logit supports FLOAT or BFLOAT16, and dtype must be 2; when the output is FLOAT, logit supports only FLOAT, and dtype must be 0.
@@ -350,6 +356,11 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     - `out` does not support non-contiguous tensors.
 
   <!-- end id10 -->
+  <!-- npu="960" id22 -->
+  - <term>Ascend 960DT products</term>:
+    - Superscript "3" in the Data Type column of the preceding table indicates data types not supported by this series.
+    - For `FLOAT8_E4M3FN × FLOAT4_E2M1`, `pertokenScaleOptional` is required, `offsetOptional` must be `nullptr`, and `out` only supports FLOAT (`dtype=0`) and contiguous tensors.
+  <!-- end id22 -->
 
 - **Return Value**
 
@@ -444,6 +455,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
   - <term>Ascend 950PR&950DT products</term>: aclnnGroupedMatmulFinalizeRoutingWeightNzV2 defaults to a non-deterministic implementation. Enabling deterministic computation through aclrtSetSysParamOpt is supported only when both inputs x1 and x2 are of the int8 data type.
 
   <!-- end id12 -->
+  <!-- npu="960" id32 -->
+  - <term>Ascend 960DT products</term>: The default implementation is non-deterministic. Enable determinism through `aclrtSetSysParamOpt` when both x1 and x2 are INT8.
+  <!-- end id32 -->
 
 <!-- npu="A3,910b" id13 -->
 <details>
@@ -515,6 +529,27 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
 
 </details>
 <!-- end id14 -->
+
+<!-- npu="960" id20 -->
+<details>
+<summary><term>Ascend 960DT products</term></summary>
+
+  - The table lists data type combinations for FRACTAL_NZ weights. The last row shows the A8HIF4 example configuration only. Check the data types registered in the operator package before running it.
+
+    | x1 | x2 | scale | bias | offsetOptional | antiquantScaleOptional | antiquantOffsetOptional | pertokenScaleOptional | groupList | sharedInput | logit | rowIndex | out | tuningConfigOptional |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | INT8 | INT8 | FLOAT / BFLOAT16 | BFLOAT16 / null | null | null | null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 / INT32 | FLOAT | null |
+    | FLOAT8_E4M3FN | FLOAT8_E4M3FN | FLOAT / BFLOAT16 | BFLOAT16 / null | null | null | null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT | null |
+    | HIFLOAT8 | HIFLOAT8 | FLOAT / BFLOAT16 | BFLOAT16 / null | null | null | null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT | null |
+    | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | BFLOAT16 / null | null | null | null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT | null |
+    | FLOAT8_E4M3FN | HIFLOAT4 (example only) | HIFLOAT4_SCALE | null | null | null | null | FLOAT8_E8M0 | INT64 | BFLOAT16 | FLOAT | INT64 | FLOAT | null |
+
+  - For FLOAT8_E4M3FN x1 paired with FLOAT4_E2M1 x2, set `transposeX1=false` and `transposeX2=true`. Both K and N must be multiples of 32, expert count `e ≤ 1024`, and `out` must be FLOAT with `dtype=0`. Let E be the number of groups and `Q=ceil(K/64)`. The x2 view is `[E,N,K]`. Use FLOAT8_E8M0 for `pertokenScaleOptional` of shape `[M,Q,2]`.
+  - For FLOAT4_E2M1 weights, use FLOAT8_E8M0 for `scale` of shape `[E,N,Q,2]`.
+  - The A8HIF4 example requires the operator package to register `scale` as HIFLOAT4_SCALE with shape `[E,N,Q,1]` and `pertokenScaleOptional` as FLOAT8_E8M0 with shape `[M,Q,2]`. Packages that register both as HIFLOAT4_SCALE do not match the example. This example has not yet been verified on <term>Ascend 960DT products</term>.
+
+</details>
+<!-- end id20 -->
 
 ## Example
 
@@ -1465,3 +1500,8 @@ The following sample code is for reference only. For details about compilation a
   ```
 
 <!-- end id16 -->
+
+<!-- npu="960" id30 -->
+- <term>Ascend 960DT products</term>:
+  - [FLOAT8_E4M3FN × HIFLOAT4 direct invocation check](../examples/arch92/test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_a8_hif4.cpp). Before running the example, check that the operator package registers `scale` as HIFLOAT4_SCALE and `pertokenScaleOptional` as FLOAT8_E8M0. The expected output shape is `[8,256]`. The expected value of each element is `0.25 + 2 × 0.5 × 128 × 0.25 × 0.25 = 8.25`.
+<!-- end id30 -->

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -18,8 +19,6 @@ English | [简体中文](./README.md)
 - Operator function: a fusion operator of GroupedMatmul and MoeFinalizeRouting. The output computed by GroupedMatmul is combined by index
 
 ## Parameter Description
-
-> Superscript notes in the Data Type column: <sup>1</sup> indicates data types supported only by <term>Ascend 950PR&950DT products</term>; <sup>2</sup> indicates data types supported only by <term>Atlas A2 products</term> and <term>Atlas A3 products</term>. No superscript indicates that the data type is supported by all products. For detailed parameter constraints of each product, see the corresponding [aclnn interface document](#interface-invocation).
 
   <table style="undefined;table-layout: fixed; width: 1494px"><colgroup>
   <col style="width: 146px">
@@ -44,21 +43,21 @@ English | [简体中文](./README.md)
       <td>x1</td>
       <td>Input</td>
       <td>Input x (left matrix).</td>
-      <td>INT8, FLOAT8_E5M2<sup>1</sup>, FLOAT8_E4M3FN<sup>1</sup>, HIFLOAT8<sup>1</sup>, FLOAT4_E2M1<sup>1</sup></td>
+      <td>INT8, FLOAT8_E5M2<sup>1</sup>, FLOAT8_E4M3FN<sup>1</sup>, HIFLOAT8<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, HIFLOAT4<sup>1,2</sup></td>
       <td>ND</td>
     </tr>
     <tr>
       <td>x2</td>
       <td>Input</td>
       <td>Input weight (right matrix)</td>
-      <td>INT4<sup>2</sup>, INT8, INT32<sup>2</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT8_E4M3FN<sup>1</sup>, HIFLOAT8<sup>1</sup>, FLOAT4_E2M1<sup>1</sup></td>
+      <td>INT4<sup>2,3</sup>, INT8, INT32<sup>2,3</sup>, FLOAT8_E5M2<sup>1</sup>, FLOAT8_E4M3FN<sup>1</sup>, HIFLOAT8<sup>1</sup>, FLOAT4_E2M1<sup>1</sup>, HIFLOAT4<sup>1,2</sup></td>
       <td>ND, NZ</td>
     </tr>
     <tr>
       <td>scaleOptional</td>
       <td>Input</td>
       <td>Scaling factor in the quantization parameters, a perchannel quantization parameter</td>
-      <td>INT64<sup>2</sup>, BFLOAT16, FLOAT32, FLOAT8_E8M0<sup>1</sup></td>
+      <td>INT64<sup>2,3</sup>, BFLOAT16, FLOAT32, FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
     </tr>
     <tr>
@@ -93,7 +92,7 @@ English | [简体中文](./README.md)
       <td>pertokenScaleOptional</td>
       <td>Input</td>
       <td>Dequantization parameter of the matrix computation</td>
-      <td>FLOAT32, FLOAT8_E8M0<sup>1</sup></td>
+      <td>FLOAT32, FLOAT8_E8M0<sup>1</sup>, HIFLOAT4_SCALE<sup>1,2</sup></td>
       <td>ND</td>
     </tr>
     <tr>
@@ -155,7 +154,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>transposeW</td>
       <td>Attribute</td>
-      <td>Specifies whether the right matrix is transposed. <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only false; <term>Ascend 950PR&950DT products</term> support true or false.</td>
+      <td>Specifies whether the right matrix is transposed. The possible values are true and false.</td>
       <td>BOOL</td>
       <td></td>
     </tr>
@@ -197,7 +196,15 @@ English | [简体中文](./README.md)
   </tbody>
   </table>
 
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Superscript "1" in the Data Type column of the preceding table indicates data types not supported by this series.
+- <term>Ascend 950PR&950DT products</term>: Superscript "2" in the Data Type column of the preceding table indicates data types not supported by this series.
+- <term>Ascend 960DT products</term>: Superscript "3" in the Data Type column of the preceding table indicates data types not supported by this series.
+
+For detailed parameter constraints of each product, see the corresponding [aclnn interface document](#interface-invocation).
+
 ## Constraint Description
+
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only `false` for `transposeW`. <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term> support `true` and `false`.
 
 <details>
 <summary><term>Atlas A2 products</term> and <term>Atlas A3 products</term></summary>
@@ -246,11 +253,42 @@ Only the MX full quantization scenario is supported. For related information, se
 
 </details>
 
+<details>
+<summary><term>Ascend 960DT products</term></summary>
+
+**ND format (aclnnGroupedMatmulFinalizeRoutingV3) supported data type combinations:**
+
+| Quantization Scenario | x1 | x2 | scaleOptional | biasOptional | pertokenScaleOptional | groupListOptional | sharedInputOptional | logitOptional | rowIndexOptional | out |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| MXFP8 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+| MXFP4 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+| HIFLOAT4 × HIFLOAT4 | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | BFLOAT16 / null | HIFLOAT4_SCALE | INT64 | BFLOAT16 / null | FLOAT32 | INT64 | FLOAT32 |
+
+- The transpose setting of `scaleOptional` must match that of `x2`.
+
+**NZ format (aclnnGroupedMatmulFinalizeRoutingWeightNzV2) data type combinations:**
+
+| Quantization Scenario | x1 | x2 | scale | bias | pertokenScaleOptional | groupList | sharedInput | logit | rowIndex | out |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Full quantization | INT8 | INT8 | FLOAT / BFLOAT16 | BFLOAT16 / null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 / INT32 | FLOAT |
+| Full quantization | FLOAT8_E4M3FN | FLOAT8_E4M3FN | FLOAT / BFLOAT16 | BFLOAT16 / null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT |
+| Full quantization | HIFLOAT8 | HIFLOAT8 | FLOAT / BFLOAT16 | BFLOAT16 / null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT |
+| MX A8W4 | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | BFLOAT16 / null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT |
+| A8HIF4 (example only) | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE | null | FLOAT8_E8M0 | INT64 | BFLOAT16 | FLOAT | INT64 | FLOAT |
+
+- The A8HIF4 row describes the example only. The operator package must register `scale` as HIFLOAT4_SCALE and `pertokenScaleOptional` as FLOAT8_E8M0.
+
+- For MX A8W4, set `transposeX1` to false and `transposeX2` to true. Both K and N must be multiples of 32.
+
+</details>
+
 ## Interface Invocation
 
-| Invocation Method | Sample | Description |
+| Invocation Method | Sample Code | Description |
 |--------------|-------------------------|--------------------------------------------------------------|
 | aclnn invocation | [test_aclnn_grouped_matmul_finalize_routing_v3](examples/test_aclnn_grouped_matmul_finalize_routing_v3.cpp) | Calls the GroupedMatmulFinalizeRouting operator in the mode of the [aclnnGroupedMatmulFinalizeRoutingV3](docs/aclnnGroupedMatmulFinalizeRoutingV3_en.md) API. |
 | aclnn invocation | [test_aclnn_grouped_matmul_finalize_routing_weight_nz](examples/arch35/test_aclnn_grouped_matmul_finalize_routing_weightnz.cpp) | Calls the GroupedMatmulFinalizeRoutingWeightNz operator in the mode of the [aclnnGroupedMatmulFinalizeRoutingWeightNzV2](docs/aclnnGroupedMatmulFinalizeRoutingWeightNzV2_en.md) API. |
 | aclnn invocation | [test_aclnn_grouped_matmul_finalize_routing_v3_mx](examples/arch35/test_aclnn_grouped_matmul_finalize_routing_v3_mx.cpp) | Calls the GroupedMatmulFinalizeRouting operator (MX quantization scenario) in the mode of the [aclnnGroupedMatmulFinalizeRoutingV3](docs/aclnnGroupedMatmulFinalizeRoutingV3_en.md) API on <term>Ascend 950PR&950DT products</term>. |
 | aclnn invocation | [test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_mxa8w4](examples/arch35/test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_mxa8w4.cpp) | Calls the GroupedMatmulFinalizeRoutingWeightNz operator (MxA8W4 quantization scenario) in the mode of the [aclnnGroupedMatmulFinalizeRoutingWeightNzV2](docs/aclnnGroupedMatmulFinalizeRoutingWeightNzV2_en.md) API on <term>Ascend 950PR&950DT products</term>. |
+| aclnn invocation | [test_aclnn_grouped_matmul_finalize_routing_v3_hif4_hif4](examples/arch92/test_aclnn_grouped_matmul_finalize_routing_v3_hif4_hif4.cpp) | Calls [aclnnGroupedMatmulFinalizeRoutingV3](docs/aclnnGroupedMatmulFinalizeRoutingV3_en.md) for HIFLOAT4 × HIFLOAT4 on <term>Ascend 960DT products</term>. |
+| aclnn invocation | [test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_a8_hif4](examples/arch92/test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_a8_hif4.cpp) | Checks FLOAT8_E4M3FN × HIFLOAT4 with [aclnnGroupedMatmulFinalizeRoutingWeightNzV2](docs/aclnnGroupedMatmulFinalizeRoutingWeightNzV2_en.md) on <term>Ascend 960DT products</term>. The operator package must register `scale` as HIFLOAT4_SCALE and `pertokenScaleOptional` as FLOAT8_E8M0. |

@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id25 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id25 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -38,6 +41,9 @@ GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输
 - <term>Ascend 950PR&950DT系列产品</term>：新增Pertoken-perchannel、静态pertensor-perchannel、MxA8W4、MXFP8和MXFP4量化场景；A8W4（含MxA8W4）场景的dtype仅支持取0；MXFP8和MXFP4场景支持输出BFLOAT16，dtype支持取0和2；不支持取1。相关信息参考[量化介绍](../../../docs/zh/context/quant_mode_introduction.md)。
 
 <!-- end id8 -->
+<!-- npu="960" id50 -->
+- <term>Ascend 960DT系列产品</term>：支持INT8、HIFLOAT8和FLOAT8_E4M3FN全量化场景及MX A8W4量化场景。MX A8W4场景下，`x1`为FLOAT8_E4M3FN，`x2`为转置的FRACTAL_NZ格式的FLOAT4_E2M1，`dtype`取0，输出为FLOAT。
+<!-- end id50 -->
 
 ## 函数原型
 
@@ -118,7 +124,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>输入</td>
       <td>输入weight（右矩阵）。</td>
       <td>支持昇腾亲和数据排布格式(NZ)。综合约束请参见<a href="#约束说明">约束说明</a>。</td>
-      <td>INT8、INT4<sup>2</sup>、INT32<sup>2</sup>、FLOAT8_E4M3FN<sup>1</sup>、HIFLOAT8<sup>1</sup>、FLOAT4_E2M1<sup>1</sup></td>
+      <td>INT8、INT4<sup>2,3</sup>、INT32<sup>2,3</sup>、FLOAT8_E4M3FN<sup>1</sup>、HIFLOAT8<sup>1</sup>、FLOAT4_E2M1<sup>1</sup></td>
       <td>NZ</td>
       <td>支持三维</td>
       <td>仅转置场景支持非连续</td>
@@ -128,7 +134,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>输入</td>
       <td>量化参数中的缩放因子，per-channel或MX量化参数。</td>
       <td>-</td>
-      <td>FLOAT、BFLOAT16、INT64<sup>2</sup>、FLOAT8_E8M0<sup>1</sup></td>
+      <td>FLOAT、BFLOAT16、INT64<sup>2,3</sup>、FLOAT8_E8M0<sup>1</sup></td>
       <td>ND</td>
       <td>shape支持3-4维</td>
       <td>✗</td>
@@ -138,7 +144,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>输入</td>
       <td>矩阵的偏移。</td>
       <td>-</td>
-      <td>BFLOAT16、FLOAT<sup>2</sup></td>
+      <td>BFLOAT16、FLOAT<sup>2,3</sup></td>
       <td>ND</td>
       <td>shape支持二维，维度为(e, n)，e、n和x2的e、n一致</td>
       <td>✗</td>
@@ -363,6 +369,11 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     - `out`不支持非连续Tensor。
 
   <!-- end id10 -->
+  <!-- npu="960" id27 -->
+  - <term>Ascend 960DT系列产品</term>：
+    - 上表数据类型列中的角标“3”代表该系列不支持的数据类型。
+    - `FLOAT8_E4M3FN × FLOAT4_E2M1`场景下，`pertokenScaleOptional`为必选参数，`offsetOptional`必须为`nullptr`，`out`仅支持FLOAT（`dtype=0`）且不支持非连续Tensor。
+  <!-- end id27 -->
 
 - **返回值**
 
@@ -450,6 +461,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
 
 - 确定性计算：
 
+
   <!-- npu="A3,910b" id11 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：aclnnGroupedMatmulFinalizeRoutingWeightNzV2默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
   <!-- end id11 -->
@@ -457,6 +469,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
   - <term>Ascend 950PR&950DT系列产品</term>：aclnnGroupedMatmulFinalizeRoutingWeightNzV2默认非确定性实现，仅支持在输入x1和x2都是INT8类型时，通过aclrtSetSysParamOpt开启确定性。
 
   <!-- end id12 -->
+  <!-- npu="960" id38 -->
+  - <term>Ascend 960DT系列产品</term>：默认非确定性实现。仅当 x1 和 x2 均为 INT8 时，可通过 `aclrtSetSysParamOpt` 开启确定性。
+  <!-- end id38 -->
 
 <!-- npu="A3,910b" id13 -->
 <details>
@@ -528,6 +543,27 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
 
 </details>
 <!-- end id14 -->
+
+<!-- npu="960" id28 -->
+<details>
+<summary><term>Ascend 960DT系列产品</term></summary>
+
+  - FRACTAL_NZ格式权重的数据类型组合如下。最后一行仅列出A8HIF4直调示例的参数配置，使用前须核对算子包的注册类型。
+
+    | x1 | x2 | scale | bias | offsetOptional | antiquantScaleOptional | antiquantOffsetOptional | pertokenScaleOptional | groupList | sharedInput | logit | rowIndex | out | tuningConfigOptional |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | INT8 | INT8 | FLOAT / BFLOAT16 | BFLOAT16 / null | null | null | null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 / INT32 | FLOAT | null |
+    | FLOAT8_E4M3FN | FLOAT8_E4M3FN | FLOAT / BFLOAT16 | BFLOAT16 / null | null | null | null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT | null |
+    | HIFLOAT8 | HIFLOAT8 | FLOAT / BFLOAT16 | BFLOAT16 / null | null | null | null | FLOAT / null | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT | null |
+    | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | BFLOAT16 / null | null | null | null | FLOAT8_E8M0 | INT64 | BFLOAT16 / null | FLOAT | INT64 | FLOAT | null |
+    | FLOAT8_E4M3FN | HIFLOAT4（示例配置） | HIFLOAT4_SCALE | null | null | null | null | FLOAT8_E8M0 | INT64 | BFLOAT16 | FLOAT | INT64 | FLOAT | null |
+
+  - 当x1为FLOAT8_E4M3FN，x2为FLOAT4_E2M1时，须满足：`transposeX1=false`、`transposeX2=true`，K和N均为32的倍数，专家数`e ≤ 1024`，`out`为FLOAT且`dtype=0`。设E为组数，`Q=ceil(K/64)`，x2的视图为`[E,N,K]`，`pertokenScaleOptional`使用FLOAT8_E8M0且形状为`[M,Q,2]`。
+  - 上述组合中，FLOAT4_E2M1权重的`scale`使用FLOAT8_E8M0，形状为`[E,N,Q,2]`。
+  - A8HIF4示例要求算子包将`scale`注册为HIFLOAT4_SCALE，形状为`[E,N,Q,1]`，将`pertokenScaleOptional`注册为FLOAT8_E8M0，形状为`[M,Q,2]`。若两者均注册为HIFLOAT4_SCALE，示例无法匹配该算子包。该示例尚未在<term>Ascend 960DT系列产品</term>上完成直调验证。
+
+</details>
+<!-- end id28 -->
 
 ## 调用示例
 
@@ -1479,3 +1515,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
   ```
 
 <!-- end id16 -->
+
+<!-- npu="960" id30 -->
+- <term>Ascend 960DT系列产品</term>：
+  - [FLOAT8_E4M3FN × HIFLOAT4直调验证](../examples/arch92/test_aclnn_grouped_matmul_finalize_routing_weight_nz_v2_a8_hif4.cpp)。运行前，请确认算子包中`scale`和`pertokenScaleOptional`的注册类型分别为HIFLOAT4_SCALE和FLOAT8_E8M0。示例的预期输出形状为`[8,256]`，每个元素的期望值为`0.25 + 2 × 0.5 × 128 × 0.25 × 0.25 = 8.25`。
+<!-- end id30 -->

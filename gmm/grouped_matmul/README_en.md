@@ -35,6 +35,7 @@ graph LR
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -88,14 +89,14 @@ For the detailed computation formulas (classified by scenario: non-quantization,
 
 | Parameter name | Input/Output/Attribute | Description | Data type | Data format |
 |--------|:---:|------|----------|:-----------:|
-| x | Input | Input $x$ in the formula | FLOAT, FLOAT16, INT32<sup>1</sup>, INT8, INT4, BFLOAT16, FLOAT8_E5M2<sup>2</sup>, FLOAT8_E4M3FN<sup>2</sup>, HIFLOAT8<sup>2</sup>, FLOAT4_E2M1<sup>2</sup>, FLOAT4_E1M2<sup>2</sup> | ND |
-| weight | Input | $weight$ in the formula | FLOAT, FLOAT16, INT32, INT8, INT4, BFLOAT16, FLOAT8_E5M2<sup>2</sup>, FLOAT8_E4M3FN<sup>2</sup>, HIFLOAT8<sup>2</sup>, FLOAT4_E2M1<sup>2</sup>, FLOAT4_E1M2<sup>2</sup> | ND/NZ |
+| x | Input | Input $x$ in the formula | FLOAT, FLOAT16, INT32<sup>1,3</sup>, INT8, INT4, BFLOAT16, FLOAT8_E5M2<sup>2</sup>, FLOAT8_E4M3FN<sup>2</sup>, HIFLOAT8<sup>2</sup>, FLOAT4_E2M1<sup>2</sup>, FLOAT4_E1M2<sup>2</sup>, HIFLOAT4<sup>1,2</sup> | ND |
+| weight | Input | $weight$ in the formula | FLOAT, FLOAT16, INT32, INT8, INT4, BFLOAT16, FLOAT8_E5M2<sup>2</sup>, FLOAT8_E4M3FN<sup>2</sup>, HIFLOAT8<sup>2</sup>, FLOAT4_E2M1<sup>2</sup>, FLOAT4_E1M2<sup>2</sup>, HIFLOAT4<sup>1,2</sup> | ND/NZ |
 | biasOptional | Optional input | $bias$ in the formula | FLOAT, FLOAT16, INT32, BFLOAT16<sup>2</sup> | ND |
-| scaleOptional | Optional input | $scale$ in the formula, indicating the scaling factor in the quantization parameters | FLOAT, UINT64, BFLOAT16, FLOAT8_E8M0<sup>2</sup>, INT64<sup>2</sup> | ND/NZ |
+| scaleOptional | Optional input | $scale$ in the formula, indicating the scaling factor in the quantization parameters | FLOAT, UINT64, BFLOAT16, FLOAT8_E8M0<sup>2</sup>, INT64<sup>2</sup>, HIFLOAT4_SCALE<sup>1,2</sup> | ND/NZ |
 | offsetOptional | Optional input | $offset$ in the formula, indicating the offset in the quantization parameters | FLOAT | ND |
-| antiquantScaleOptional | Optional input | $antiquant\_scale$ in the formula, indicating the scaling factor in the pseudo-quantization parameters | FLOAT16, BFLOAT16, FLOAT8_E8M0<sup>2</sup> | ND |
+| antiquantScaleOptional | Optional input | $antiquant\_scale$ in the formula, indicating the scaling factor in the pseudo-quantization parameters | FLOAT16, BFLOAT16, FLOAT8_E8M0<sup>2</sup>, HIFLOAT4_SCALE<sup>1,2</sup> | ND |
 | antiquantOffsetOptional | Optional input | $antiquant\_offset$ in the formula, indicating the offset in the pseudo-quantization parameters | FLOAT16, BFLOAT16 | ND |
-| perTokenScaleOptional | Optional input | $per\_token\_scale$ in the formula, indicating the scaling factor introduced by x quantization in the quantization parameters | FLOAT, FLOAT8_E8M0<sup>2</sup> | ND |
+| perTokenScaleOptional | Optional input | $per\_token\_scale$ in the formula, indicating the scaling factor introduced by x quantization in the quantization parameters | FLOAT, FLOAT8_E8M0<sup>2</sup>, HIFLOAT4_SCALE<sup>1,2</sup> | ND |
 | groupListOptional | Optional input | Indicates the matmul size distribution along the grouping axis of inputs and outputs | INT64 | ND |
 | activationInputOptional | Optional input | Indicates the backward input of the activation function. Currently, only nullptr can be passed in | - | - |
 | activationQuantScaleOptional | Optional input | Quantization scaling factor of the activation function (reserved parameter). Currently, only nullptr can be passed in | - | - |
@@ -119,7 +120,11 @@ For the detailed computation formulas (classified by scenario: non-quantization,
   - The input parameters antiquantScaleOptional and perTokenScaleOptional do not support the FLOAT8_E8M0 type.
   - The input parameters x and weight and the output parameter out support up to 128 tensors.
 - <term>Kirin X90 processor series products</term> and <term>Kirin 9030 processor series products</term>:
-  - The BFLOAT16, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT8_E8M0, and HIFLOAT8 types are not supported.
+  - The BFLOAT16, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT8_E8M0, HIFLOAT8, HIFLOAT4, and HIFLOAT4_SCALE types are not supported.
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>:
+  - The superscript <sup>3</sup> in the Data type column of the preceding table indicates data types not supported by this series.
+<!-- end id1 -->
 
 ---
 
@@ -143,7 +148,14 @@ For the detailed computation formulas (classified by scenario: non-quantization,
 
 ## Invocation Description
 
-| Invocation Method | Invocation Sample | Description |
+| Invocation Method | Sample Code | Description |
 |----------|----------|------|
 | aclnn API | [test_aclnn_grouped_matmul_v5_noquant](examples/arch35/test_aclnn_grouped_matmul_v5_noquant.cpp) | Calls the GroupedMatmul operator through the two-phase [aclnnGroupedMatmulV5](docs/aclnnGroupedMatmulV5_en.md) API. |
 | aclnn API | [test_aclnn_grouped_matmul_weight_nz](examples/arch35/test_aclnn_grouped_matmul_weight_nz.cpp) | Calls the operator through the two-phase [aclnnGroupedMatmulWeightNz](docs/aclnnGroupedMatmulWeightNz_en.md) API, where weight is parsed in the FRACTAL_NZ format. |
+| aclnn API | [test_aclnn_grouped_matmul_v4_hif4_hif4_split_m](examples/arch92/test_aclnn_grouped_matmul_v4_hif4_hif4_split_m.cpp) | Calls [aclnnGroupedMatmulV4](docs/aclnnGroupedMatmulV4_en.md) for HIFLOAT4 × HIFLOAT4 (split-M) on <term>Ascend 960DT products</term>. |
+| aclnn API | [test_aclnn_grouped_matmul_v4_hif4_hif4_split_k](examples/arch92/test_aclnn_grouped_matmul_v4_hif4_hif4_split_k.cpp) | Calls [aclnnGroupedMatmulV4](docs/aclnnGroupedMatmulV4_en.md) for HIFLOAT4 × HIFLOAT4 (split-K) on <term>Ascend 960DT products</term>. |
+| aclnn API | [test_aclnn_grouped_matmul_v5_hif4_hif4_split_m](examples/arch92/test_aclnn_grouped_matmul_v5_hif4_hif4_split_m.cpp) | Calls [aclnnGroupedMatmulV5](docs/aclnnGroupedMatmulV5_en.md) for HIFLOAT4 × HIFLOAT4 (split-M) on <term>Ascend 960DT products</term>. |
+| aclnn API | [test_aclnn_grouped_matmul_v5_hif4_hif4_split_k](examples/arch92/test_aclnn_grouped_matmul_v5_hif4_hif4_split_k.cpp) | Calls [aclnnGroupedMatmulV5](docs/aclnnGroupedMatmulV5_en.md) for HIFLOAT4 × HIFLOAT4 (split-K) on <term>Ascend 960DT products</term>. |
+| aclnn API | [test_aclnn_grouped_matmul_weight_nz_fp8_hif4](examples/arch92/test_aclnn_grouped_matmul_weight_nz_fp8_hif4.cpp) | Calls [aclnnGroupedMatmulWeightNz](docs/aclnnGroupedMatmulWeightNz_en.md) for FLOAT8_E4M3FN × HIFLOAT4 on <term>Ascend 960DT products</term>. |
+| aclnn API | [test_aclnn_grouped_matmul_weight_nz_fp16_hif4](examples/arch92/test_aclnn_grouped_matmul_weight_nz_fp16_hif4.cpp) | Calls [aclnnGroupedMatmulWeightNz](docs/aclnnGroupedMatmulWeightNz_en.md) for FLOAT16 × HIFLOAT4 on <term>Ascend 960DT products</term>. |
+| aclnn API | [test_aclnn_grouped_matmul_weight_nz_bf16_hif4](examples/arch92/test_aclnn_grouped_matmul_weight_nz_bf16_hif4.cpp) | Calls [aclnnGroupedMatmulWeightNz](docs/aclnnGroupedMatmulWeightNz_en.md) for BFLOAT16 × HIFLOAT4 on <term>Ascend 960DT products</term>. |

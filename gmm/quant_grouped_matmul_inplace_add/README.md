@@ -4,6 +4,7 @@
 
 |产品      | 是否支持 |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT系列产品</term>|      √     |
 |<term>Ascend 950PR&950DT系列产品</term>|      √     |
 |<term>Atlas A3系列产品</term>|      ×     |
 |<term>Atlas A2系列产品</term>|      ×     |
@@ -18,8 +19,8 @@
     相较于[GroupedMatmulV4](../grouped_matmul/docs/aclnnGroupedMatmulV4.md)接口，**此接口变化：**
     - 输入输出参数类型均为aclTensor。
     - 在GroupedMatMul计算结束后增加了InplaceAdd计算。
-    - 仅支持量化场景（1.mx量化；2.T-C量化；3.T-T量化）。量化方式请参见[量化介绍](../../docs/zh/context/quant_mode_introduction.md)。
-    - 仅支持x1、x2是FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1的输入。
+    - 仅支持量化场景（MX量化、T-C量化、T-T量化和HIFLOAT4量化）。量化方式请参见[量化介绍](../../docs/zh/context/quant_mode_introduction.md)。
+    - `x1`和`x2`的数据类型须按量化场景配对，具体组合见[约束说明](#约束说明)中的数据类型表。例如，`x2`为HIFLOAT4时，`x1`只能为FLOAT8_E4M3FN或HIFLOAT4，这两种组合仅适用于<term>Ascend 960DT系列产品</term>。
 
 - 计算公式：
     - **mx量化：**
@@ -34,6 +35,16 @@
     $$
      y_i=(x1_i\times x2_i) * scale2_i * scale1_i + y_i
     $$
+
+    <!-- npu="960" id50 -->
+    - **HIFLOAT4量化（<term>Ascend 960DT系列产品</term>）：**
+
+    沿K轴，HIFLOAT4输入每64个元素对应一个HIFLOAT4_SCALE复合量化因子，FLOAT8_E4M3FN输入每32个元素共享一个FLOAT8_E8M0缩放因子。将两侧的缩放因子解码或广播为与输入形状相同的$S1_i$和$S2_i$，对各组反量化后的矩阵乘积进行原地累加。
+
+    $$
+     y_i=(x1_i\odot S1_i)\times(x2_i\odot S2_i)+y_i
+    $$
+    <!-- end id50 -->
 
 ## 参数说明
 
@@ -61,28 +72,28 @@
     <td>x1</td>
     <td rowspan="1">输入</td>
     <td>公式中的输入x1，表示输入矩阵（左矩阵）。</td>
-    <td>FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1</td>
+    <td>FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1、HIFLOAT4<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>x2</td>
     <td rowspan="1">输入</td>
     <td>公式中的输入x2，表示权重矩阵（右矩阵）。</td>
-    <td>FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1</td>
+    <td>FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1、HIFLOAT4<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>scale1</td>
     <td rowspan="1">可选输入</td>
     <td>量化参数中由x1量化引入的缩放因子。综合约束请参见<a href="#约束说明">约束说明</a>。</td>
-    <td>FLOAT32、FLOAT8_E8M0</td>
+    <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
     <td>scale2</td>
     <td rowspan="1">输入</td>
     <td>量化参数中由x2量化引入的缩放因子。综合约束请参见<a href="#约束说明">约束说明</a>。</td>
-    <td>FLOAT32、FLOAT8_E8M0</td>
+    <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE<sup>1</sup></td>
     <td>ND</td>
   </tr>
   <tr>
@@ -116,6 +127,10 @@
 </tbody>
 </table>
 
+<!-- npu="950" id4 -->
+- <term>Ascend 950PR&950DT系列产品</term>：上表数据类型列中的角标“1”代表该系列不支持的数据类型。
+<!-- end id4 -->
+
 ## 约束说明
 
   - x1和x2的每一维大小在32字节对齐后都应小于int32的最大值2147483647，且内轴大小需小于2097152。
@@ -133,25 +148,41 @@
         |scale1| 2维tensor或1维tensor，shape为(g, 1)或(g,)|
         |scale2| pertensor场景：2维tensor或1维tensor，shape为(g, 1)或(g,)；perchannel场景：2维tensor，shape为(g, N)|
 
-    - 动态量化（mx量化）场景支持的数据类型为：
+    - 动态量化（MX和HIFLOAT4量化）场景支持的数据类型为：
       - 数据类型组合要满足下表：
 
         | x1       | x2  |  scale2  | scale1 |y     |
         |:-------:|:-------:| :-------    | :------   | :------ |
         |FLOAT8_E5M2/FLOAT8_E4M3FN  |FLOAT8_E5M2/FLOAT8_E4M3FN| FLOAT8_E8M0   | FLOAT8_E8M0    | FLOAT32 |
         |FLOAT4_E2M1  |FLOAT4_E2M1| FLOAT8_E8M0   | FLOAT8_E8M0    | FLOAT32 |
+        | FLOAT8_E4M3FN | FLOAT4_E2M1 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32 |
+        | FLOAT8_E4M3FN | HIFLOAT4 | HIFLOAT4_SCALE | FLOAT8_E8M0 | FLOAT32 |
+        | HIFLOAT4 | HIFLOAT4 | HIFLOAT4_SCALE | HIFLOAT4_SCALE | FLOAT32 |
 
-      - scale1/scale2要满足以下约束（其中g为matmul组数即分组数，g\_i为第i个分组（下标从0开始））：
+      - 两个输入均为MXFP8或均为MXFP4时，scale1/scale2要满足以下约束（其中g为matmul组数即分组数，g\_i为第i个分组（下标从0开始））：
 
         | 参数 | shape限制 |
         |:---------:| :------ |
         |scale1| 3维tensor，shape为((K / 64) + g, M, 2)，scale\_i起始地址偏移为((K\_0 + K\_1 + ...+ K\_{i-1})/ 64 + g\_i) \* M \* 2，即scale_0的起始地址偏移为0，scale_1的起始地址偏移为(K\_0 / 64 + 1) \* M \* 2， scale_2的起始地址偏移为((K\_0 + K\_1) / 64 + 2) \* M \* 2,依此类推|
         |scale2| 3维tensor，shape为((K / 64) + g, N, 2),起始地址偏移与scale1同理|
 
-      - 在mxfp4量化场景下，x1和x2的数据类型必须同时为FLOAT4_E2M1，且scale1和scale2必须同时为FLOAT8_E8M0；x1的M轴、x2的N轴必须为偶数；K\*M不等于2、K\*N不等于2。
+      - 在双输入均为MXFP4的场景下，x1和x2的数据类型必须同时为FLOAT4_E2M1，且scale1和scale2必须同时为FLOAT8_E8M0；x1的M轴、x2的N轴必须为偶数；K\*M不等于2、K\*N不等于2。
+      <!-- npu="960" id3 -->
+      - 下表中的输入组合仅适用于<term>Ascend 960DT系列产品</term>。设`R=floor(K/64)+g`，g为分组数。
+
+        | x1 | x2 | scale1逻辑形状 | scale1存储形状 | scale2形状 |
+        | --- | --- | --- | --- | --- |
+        | FLOAT8_E4M3FN | FLOAT4_E2M1 | `[M,R,2]` | `[R,M,2]` | `[R,N,2]` |
+        | FLOAT8_E4M3FN | HIFLOAT4 | `[M,R,2]` | `[R,M,2]` | `[R,N,1]` |
+        | HIFLOAT4 | HIFLOAT4 | `[R,M,1]` | `[R,M,1]` | `[R,N,1]` |
+
+      - 当x1为FLOAT8_E4M3FN且x2为4位浮点类型时，N须为64的倍数，`scale1`的步长为`[2,M*2,1]`。
+      <!-- end id3 -->
 
 ## 调用说明
 
-| 调用方式      | 调用样例                 | 说明                                                         |
+| 调用方式      | 样例代码                 | 说明                                                         |
 |--------------|-------------------------|--------------------------------------------------------------|
 | aclnn调用 | [test_aclnn_quant_grouped_matmul_inplace_add](examples/arch35/test_aclnn_quant_grouped_matmul_inplace_add.cpp) | 通过接口方式调用[QuantGroupedMatmulInplaceAdd](docs/aclnnQuantGroupedMatmulInplaceAdd.md)算子。 |
+| aclnn调用 | [test_aclnn_quant_grouped_matmul_inplace_add_hif4_hif4](examples/arch92/test_aclnn_quant_grouped_matmul_inplace_add_hif4_hif4.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnQuantGroupedMatmulInplaceAdd](docs/aclnnQuantGroupedMatmulInplaceAdd.md)调用HIFLOAT4 × HIFLOAT4场景。 |
+| aclnn调用 | [test_aclnn_quant_grouped_matmul_inplace_add_a8_hif4](examples/arch92/test_aclnn_quant_grouped_matmul_inplace_add_a8_hif4.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnQuantGroupedMatmulInplaceAdd](docs/aclnnQuantGroupedMatmulInplaceAdd.md)调用FLOAT8_E4M3FN × HIFLOAT4场景。 |

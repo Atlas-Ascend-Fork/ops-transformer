@@ -33,6 +33,7 @@ graph LR
 
 |产品      | 是否支持 |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT系列产品</term>|      √     |
 |<term>Ascend 950PR&950DT系列产品</term>|      √     |
 |<term>Atlas A3系列产品</term>|      √     |
 |<term>Atlas A2系列产品</term>|      √     |
@@ -86,14 +87,14 @@ $$
 
 | 参数名 | 输入/输出/属性 | 描述 | 数据类型 | 数据格式 |
 |--------|:---:|------|----------|:-----------:|
-| x | 输入 | 公式中的输入 $x$ | FLOAT、FLOAT16、INT32<sup>1</sup>、INT8、INT4、BFLOAT16、FLOAT8_E5M2<sup>2</sup>、FLOAT8_E4M3FN<sup>2</sup>、HIFLOAT8<sup>2</sup>、FLOAT4_E2M1<sup>2</sup>、FLOAT4_E1M2<sup>2</sup> | ND |
-| weight | 输入 | 公式中的 $weight$ | FLOAT、FLOAT16、INT32、INT8、INT4、BFLOAT16、FLOAT8_E5M2<sup>2</sup>、FLOAT8_E4M3FN<sup>2</sup>、HIFLOAT8<sup>2</sup>、FLOAT4_E2M1<sup>2</sup>、FLOAT4_E1M2<sup>2</sup> | ND/NZ |
+| x | 输入 | 公式中的输入 $x$ | FLOAT、FLOAT16、INT32<sup>1,3</sup>、INT8、INT4、BFLOAT16、FLOAT8_E5M2<sup>2</sup>、FLOAT8_E4M3FN<sup>2</sup>、HIFLOAT8<sup>2</sup>、FLOAT4_E2M1<sup>2</sup>、FLOAT4_E1M2<sup>2</sup>、HIFLOAT4<sup>1,2</sup> | ND |
+| weight | 输入 | 公式中的 $weight$ | FLOAT、FLOAT16、INT32、INT8、INT4、BFLOAT16、FLOAT8_E5M2<sup>2</sup>、FLOAT8_E4M3FN<sup>2</sup>、HIFLOAT8<sup>2</sup>、FLOAT4_E2M1<sup>2</sup>、FLOAT4_E1M2<sup>2</sup>、HIFLOAT4<sup>1,2</sup> | ND/NZ |
 | biasOptional | 可选输入 | 公式中的 $bias$ | FLOAT、FLOAT16、INT32、BFLOAT16<sup>2</sup> | ND |
-| scaleOptional | 可选输入 | 公式中的 $scale$，代表量化参数中的缩放因子 | FLOAT、UINT64、BFLOAT16、FLOAT8_E8M0<sup>2</sup>、INT64<sup>2</sup> | ND/NZ |
+| scaleOptional | 可选输入 | 公式中的 $scale$，代表量化参数中的缩放因子 | FLOAT、UINT64、BFLOAT16、FLOAT8_E8M0<sup>2</sup>、INT64<sup>2</sup>、HIFLOAT4_SCALE<sup>1,2</sup> | ND/NZ |
 | offsetOptional | 可选输入 | 公式中的 $offset$，代表量化参数中的偏移量 | FLOAT | ND |
-| antiquantScaleOptional | 可选输入 | 公式中的 $antiquant\_scale$，代表伪量化参数中的缩放因子 | FLOAT16、BFLOAT16、FLOAT8_E8M0<sup>2</sup> | ND |
+| antiquantScaleOptional | 可选输入 | 公式中的 $antiquant\_scale$，代表伪量化参数中的缩放因子 | FLOAT16、BFLOAT16、FLOAT8_E8M0<sup>2</sup>、HIFLOAT4_SCALE<sup>1,2</sup> | ND |
 | antiquantOffsetOptional | 可选输入 | 公式中的 $antiquant\_offset$，代表伪量化参数中的偏移量 | FLOAT16、BFLOAT16 | ND |
-| perTokenScaleOptional | 可选输入 | 公式中的 $per\_token\_scale$，代表量化参数中由 x量化引入的缩放因子 | FLOAT、FLOAT8_E8M0<sup>2</sup> | ND |
+| perTokenScaleOptional | 可选输入 | 公式中的 $per\_token\_scale$，代表量化参数中由 x量化引入的缩放因子 | FLOAT、FLOAT8_E8M0<sup>2</sup>、HIFLOAT4_SCALE<sup>1,2</sup> | ND |
 | groupListOptional | 可选输入 | 代表输入和输出分组轴方向的 matmul大小分布 | INT64 | ND |
 | activationInputOptional | 可选输入 | 代表激活函数的反向输入，当前只支持传入 nullptr | - | - |
 | activationQuantScaleOptional | 可选输入 | 激活函数量化缩放因子（预留参数），当前只支持传入 nullptr | - | - |
@@ -117,7 +118,11 @@ $$
   - 输入参数 antiquantScaleOptional、perTokenScaleOptional不支持FLOAT8_E8M0类型。
   - 输入参数 x、weight，输出参数 out支持最多128个Tensor。
 - <term>Kirin X90处理器系列产品</term>、<term>Kirin 9030处理器系列产品</term>：
-  - 不支持BFLOAT16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT8_E8M0、HIFLOAT8类型。
+  - 不支持BFLOAT16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT8_E8M0、HIFLOAT8、HIFLOAT4、HIFLOAT4_SCALE类型。
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：
+  - 上表数据类型列中的角标 <sup>3</sup> 代表该系列不支持的数据类型。
+<!-- end id1 -->
 
 ---
 
@@ -141,7 +146,14 @@ $$
 
 ## 调用说明
 
-| 调用方式 | 调用样例 | 说明 |
+| 调用方式 | 样例代码 | 说明 |
 |----------|----------|------|
 | aclnn API | [test_aclnn_grouped_matmul_v5_noquant](examples/arch35/test_aclnn_grouped_matmul_v5_noquant.cpp) | 通过[aclnnGroupedMatmulV5](docs/aclnnGroupedMatmulV5.md)两段式接口调用GroupedMatmul算子。 |
 | aclnn API | [test_aclnn_grouped_matmul_weight_nz](examples/arch35/test_aclnn_grouped_matmul_weight_nz.cpp) | 通过[aclnnGroupedMatmulWeightNz](docs/aclnnGroupedMatmulWeightNz.md)两段式接口调用，weight按FRACTAL_NZ格式解析。 |
+| aclnn API | [test_aclnn_grouped_matmul_v4_hif4_hif4_split_m](examples/arch92/test_aclnn_grouped_matmul_v4_hif4_hif4_split_m.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnGroupedMatmulV4](docs/aclnnGroupedMatmulV4.md)调用HIFLOAT4 × HIFLOAT4（沿 M 轴分组）场景。 |
+| aclnn API | [test_aclnn_grouped_matmul_v4_hif4_hif4_split_k](examples/arch92/test_aclnn_grouped_matmul_v4_hif4_hif4_split_k.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnGroupedMatmulV4](docs/aclnnGroupedMatmulV4.md)调用HIFLOAT4 × HIFLOAT4（沿 K 轴分组）场景。 |
+| aclnn API | [test_aclnn_grouped_matmul_v5_hif4_hif4_split_m](examples/arch92/test_aclnn_grouped_matmul_v5_hif4_hif4_split_m.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnGroupedMatmulV5](docs/aclnnGroupedMatmulV5.md)调用HIFLOAT4 × HIFLOAT4（沿 M 轴分组）场景。 |
+| aclnn API | [test_aclnn_grouped_matmul_v5_hif4_hif4_split_k](examples/arch92/test_aclnn_grouped_matmul_v5_hif4_hif4_split_k.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnGroupedMatmulV5](docs/aclnnGroupedMatmulV5.md)调用HIFLOAT4 × HIFLOAT4（沿 K 轴分组）场景。 |
+| aclnn API | [test_aclnn_grouped_matmul_weight_nz_fp8_hif4](examples/arch92/test_aclnn_grouped_matmul_weight_nz_fp8_hif4.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnGroupedMatmulWeightNz](docs/aclnnGroupedMatmulWeightNz.md)调用FLOAT8_E4M3FN × HIFLOAT4场景。 |
+| aclnn API | [test_aclnn_grouped_matmul_weight_nz_fp16_hif4](examples/arch92/test_aclnn_grouped_matmul_weight_nz_fp16_hif4.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnGroupedMatmulWeightNz](docs/aclnnGroupedMatmulWeightNz.md)调用FLOAT16 × HIFLOAT4场景。 |
+| aclnn API | [test_aclnn_grouped_matmul_weight_nz_bf16_hif4](examples/arch92/test_aclnn_grouped_matmul_weight_nz_bf16_hif4.cpp) | <term>Ascend 960DT系列产品</term>下通过[aclnnGroupedMatmulWeightNz](docs/aclnnGroupedMatmulWeightNz.md)调用BFLOAT16 × HIFLOAT4场景。 |
