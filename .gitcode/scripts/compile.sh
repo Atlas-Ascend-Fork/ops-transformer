@@ -196,10 +196,13 @@ if [ "${non_skip_count}" -eq 0 ]; then
     # host/kernel 拆分任务: touch 对应空占位产物, 保证 package 任务可下载并跳过 repack
     case "${task_name}" in
         *host*910B*)    touch build_out/custom_host_ascend910b.run;  exit 0 ;;
+        *host*910C*)    touch build_out/custom_host_ascend910_93.run; exit 0 ;;
         *host*950*)     touch build_out/custom_host_ascend950.run;   exit 0 ;;
         *kernel*910B*)  touch build_out/kernel_ascend910b.tar.gz;    exit 0 ;;
+        *kernel*910C*)  touch build_out/kernel_ascend910_93.tar.gz;  exit 0 ;;
         *kernel*950*)   touch build_out/kernel_ascend950.tar.gz;     exit 0 ;;
         *oneshot*910B*) touch build_out/custom_oneshot_ascend910b.run; exit 0 ;;
+        *oneshot*910C*) touch build_out/custom_oneshot_ascend910_93.run; exit 0 ;;
         *oneshot*950*)  touch build_out/custom_oneshot_ascend950.run;  exit 0 ;;
     esac
     touch build_out/skip_build.run
@@ -221,11 +224,14 @@ if [ "${task_name}" == "Pre_Compile" ];then
         exit 0
     fi
     DP_ASSERT_EQUAL "$ret" "0" "Build ${REPOSITORY_NAME}"
-elif [[ "${task_name}" == "Pre_Compile_host_910B" || "${task_name}" == "Pre_Compile_host_950" ]]; then
+elif [[ "${task_name}" == "Pre_Compile_host_910B" || "${task_name}" == "Pre_Compile_host_910C" || "${task_name}" == "Pre_Compile_host_950" ]]; then
     echo "==========pre compile host ${task_name} start:================="
     if [ "${task_name}" == "Pre_Compile_host_950" ]; then
         SOC_ARG="--soc=ascend950"
         SOC_NAME="ascend950"
+    elif [ "${task_name}" == "Pre_Compile_host_910C" ]; then
+        SOC_ARG="--soc=ascend910_93"
+        SOC_NAME="ascend910_93"
     else
         SOC_ARG=""
         SOC_NAME="ascend910b"
@@ -253,11 +259,14 @@ elif [[ "${task_name}" == "Pre_Compile_host_910B" || "${task_name}" == "Pre_Comp
     cp -f "${run_file}" "${WORKSPACE}/build_out/custom_host_${SOC_NAME}.run"
     # 清理其余 run 包, 避免干扰 rename_package 步骤
     find "${WORKSPACE}/build_out" -maxdepth 1 -type f -name "*.run" ! -name "custom_host_${SOC_NAME}.run" -exec rm -f {} +
-elif [[ "${task_name}" == "Pre_package_oneshot_910B" || "${task_name}" == "Pre_package_oneshot_950" ]]; then
+elif [[ "${task_name}" == "Pre_package_oneshot_910B" || "${task_name}" == "Pre_package_oneshot_910C" || "${task_name}" == "Pre_package_oneshot_950" ]]; then
     echo "==========pre package oneshot ${task_name} start:================="
     if [ "${task_name}" == "Pre_package_oneshot_950" ]; then
         SOC_ARG="--soc=ascend950"
         SOC_NAME="ascend950"
+    elif [ "${task_name}" == "Pre_package_oneshot_910C" ]; then
+        SOC_ARG="--soc=ascend910_93"
+        SOC_NAME="ascend910_93"
     else
         SOC_ARG=""
         SOC_NAME="ascend910b"
@@ -284,11 +293,14 @@ elif [[ "${task_name}" == "Pre_package_oneshot_910B" || "${task_name}" == "Pre_p
     mkdir -p "${WORKSPACE}/build_out"
     cp -f "${run_file}" "${WORKSPACE}/build_out/custom_oneshot_${SOC_NAME}.run"
     find "${WORKSPACE}/build_out" -maxdepth 1 -type f -name "*.run" ! -name "custom_oneshot_${SOC_NAME}.run" -exec rm -f {} +
-elif [[ "${task_name}" == "Pre_Compile_kernel_910B" || "${task_name}" == "Pre_Compile_kernel_950" ]]; then
+elif [[ "${task_name}" == "Pre_Compile_kernel_910B" || "${task_name}" == "Pre_Compile_kernel_910C" || "${task_name}" == "Pre_Compile_kernel_950" ]]; then
     echo "==========pre compile kernel ${task_name} ${task_type} start:================="
     if [ "${task_name}" == "Pre_Compile_kernel_950" ]; then
         SOC_ARG="--soc=ascend950"
         SOC_NAME="ascend950"
+    elif [ "${task_name}" == "Pre_Compile_kernel_910C" ]; then
+        SOC_ARG="--soc=ascend910_93"
+        SOC_NAME="ascend910_93"
     else
         SOC_ARG=""
         SOC_NAME="ascend910b"

@@ -42,6 +42,7 @@ operator_group_5:
   - block_sparse_attention
   - generic_block_sparse_attention
   - generic_block_sparse_attention_grad
+  - chunk_gated_delta_rule
   - recurrent_gated_delta_rule
   - ring_attention_update
 operator_group_6:

@@ -73,6 +73,8 @@ jobs:
             soc="ascend950"
             if [[ "${task_name}" == *910B* ]]; then
               soc="ascend910b"
+            elif [[ "${task_name}" == *910C* ]]; then
+              soc="ascend910_93"
             fi
             full_out=$(bash check_distributed_compile.sh ${soc} pr_filelist.txt)
             check_ret=$?
@@ -94,7 +96,7 @@ jobs:
                 echo "task_type=accache" >> "${ATOMGIT_OUTPUT}"
                 echo "ac_mode=accache" >> "${ATOMGIT_OUTPUT}"
               fi
-            elif [[ "${task_name}" == "Pre_Compile_kernel_910B" || "${task_name}" == "Pre_Compile_kernel_950" ]]; then
+            elif [[ "${task_name}" == "Pre_Compile_kernel_910B" || "${task_name}" == "Pre_Compile_kernel_910C" || "${task_name}" == "Pre_Compile_kernel_950" ]]; then
               # kernel 任务: 变更算子支持分布式编译时走 DIS, 否则 NODIS
               if [[ "${check_out}" == "true" ]]; then
                 echo "dis"

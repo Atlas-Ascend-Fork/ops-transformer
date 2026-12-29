@@ -64,8 +64,13 @@ def read_changed_files(changed_file):
             path = raw.strip().replace(os.sep, "/")
             if not path or path.startswith("/"):
                 continue
+            parts = Path(path).parts
+            # Skip repository-level tests/... only. Op-local tests (e.g.
+            # attention/<op>/tests/assets) must still pull the operator into
+            # compile scope so the ST gate can run those cases against a
+            # freshly built package.
             if (
-                "tests" in Path(path).parts
+                (parts and parts[0] == "tests")
                 or Path(path).suffix.lower() in SKIP_EXTS
                 or "docs/" in path
             ):

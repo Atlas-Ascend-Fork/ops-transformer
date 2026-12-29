@@ -42,8 +42,10 @@
 
 ```
 attention/chunk_gated_delta_rule/tests/assets/
-├── convert_rdv_to_csv.py                        # RDV全量用例转TTK CSV脚本（E2E + ACLNN）
+├── convert_rdv_to_csv.py                        # RDV全量用例转TTK CSV脚本（E2E + ACLNN），--suite stc 生成CI用例表
 ├── spec.py                                      # TestSpec：注册API + golden/inputs/tolerance/compare（kernel + geir + e2e + aclnn）
+├── testcase/
+│   └── chunk_gated_delta_rule_stc.csv           # CI上卡测试用例表（E2E，bfloat16 state），由 convert_rdv_to_csv.py 生成
 └── impl/
     ├── golden.py                                # golden适配器（kernel + geir + e2e + aclnn），加载CPU golden + 第三方benchmark
     ├── inputs.py                                # inputs适配器（kernel + geir + e2e + aclnn），填充actual_seq_lengths + 约束裁剪
@@ -94,10 +96,14 @@ attention/chunk_gated_delta_rule/tests/assets/
 - 将RDV全量用例（38条红线 + 34条STC，经FP32 state和非连续state扩展后翻倍）转换为TTK CSV。
 - 覆盖连续/非连续state、bf16/fp32 state dtype组合，非连续state通过`tensor_storage_shapes`/`tensor_view_strides`/`tensor_view_offsets`描述。
 - 生成两份CSV：E2E模式（`chunk_gated_delta_rule_rdv.csv`）与ACLNN模式（`aclnn_chunk_gated_delta_rule_rdv.csv`）。
+- `--suite stc` 从RDV用例中挑选子集（`STC_CASE_NAMES`），生成CI上卡测试使用的E2E用例表
+  `testcase/chunk_gated_delta_rule_stc.csv`。该表只包含bfloat16 state（A2/A3不支持float32 state），
+  覆盖典型形状、GQA、批量、尾块、非16对齐维度、无g和非连续state，用例数按CI单表时间预算控制。
 
 ```bash
 cd attention/chunk_gated_delta_rule/tests/assets
 python3 convert_rdv_to_csv.py
+python3 convert_rdv_to_csv.py --suite stc --output-dir testcase
 ```
 
 ## 使用方法

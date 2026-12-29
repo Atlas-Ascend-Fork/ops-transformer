@@ -1,0 +1,187 @@
+name: A2_smoke
+
+on:
+  workflow_call:
+    inputs:
+      run_package_name:
+        required: false
+        type: string
+        default: 'cann-ops-transformer-custom_linux-aarch64.run'
+      # mainline | experimental: which operators this invocation runs
+      op_scope:
+        required: false
+        type: string
+        default: 'mainline'
+      image_version:
+        required: true
+        type: string
+
+jobs:
+  A2_smoke:
+    name: PreSmoke_A2
+    env:
+      run_package_name: ${{ inputs.run_package_name }}
+    steps:
+      -
+        name: Checkout
+        identifier: process_checkout
+        uses: checkout
+        with:
+          ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
+          allow-unsafe-pr-checkout: true
+      -
+        name: oidc_auth
+        uses: huaweicloud-oidc-auth
+        with:
+          audience: ${{ secrets.audience }}
+          agency_urn: ${{ secrets.agency_urn }}
+          provider_urn: ${{ secrets.provider_urn }}
+          region: cn-north-4
+          duration: 3600
+      -
+        name: download
+        uses: obs-download
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          key: |
+            ${{ env.obs_path }}/pr_filelist.txt
+          path: ${{ steps.process_checkout.outputs.path }}
+      -
+        name: download_compiled_package
+        uses: obs-download
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          key: |
+            ${{ env.obs_path }}/${{ env.run_package_name }}
+          path: ${{ steps.process_checkout.outputs.path }}
+      -
+        name: check_a2_package_content
+        identifier: check_pkg
+        run: |
+          pkg="${{ steps.process_checkout.outputs.path }}/${{ env.run_package_name }}"
+          if [[ -f "${pkg}" && $(stat -c%s "${pkg}") -gt 0 ]]; then
+            echo "need_st=yes" >> "$ATOMGIT_OUTPUT"
+          elif [[ -f "${pkg}" ]]; then
+            # 编译侧无编译范围时会生成 0 字节占位包，属于正常跳过
+            echo "need_st=no" >> "$ATOMGIT_OUTPUT"
+            echo "Skip st_a2: compile produced empty package placeholder"
+          else
+            # 门禁已判定需要 ST，但产物缺失：fail closed
+            echo "::error::JOB_st_gate decided st_a2 is needed, but no package was produced: ${pkg}"
+            exit 1
+          fi
+      -
+        name: install_run_package
+        if: ${{ steps.check_pkg.outputs.need_st == 'yes' }}
+        run: |
+          cd ${{ steps.process_checkout.outputs.path }}
+          echo "Installing compiled package: ${{ env.run_package_name }}"
+          chmod +x "${{ env.run_package_name }}"
+          source /usr/local/Ascend/cann/bin/setenv.bash 2>/dev/null || true
+          if bash "${{ env.run_package_name }}" --help 2>&1 | grep -q -- '--full'; then
+            full_arg="--full"
+          else
+            full_arg=""
+          fi
+          echo 'y' | bash "${{ env.run_package_name }}" $full_arg --quiet --force
+      -
+        name: install_torch_extension
+        if: ${{ steps.check_pkg.outputs.need_st == 'yes' }}
+        run: |
+          cd ${{ steps.process_checkout.outputs.path }}
+          source /usr/local/Ascend/cann/bin/setenv.bash 2>/dev/null || true
+          # Build and install the whl with the same interpreter the ST step uses,
+          # otherwise operators that call cann_ops_transformer.ops cannot import it.
+          if [[ -f /opt/conda/bin/activate ]] && source /opt/conda/bin/activate python312 2>/dev/null; then
+            echo "Activated conda env python312"
+          elif [[ -x /opt/conda/bin/python3 ]]; then
+            export PATH="/opt/conda/bin:${PATH}"
+            echo "Using /opt/conda/bin/python3"
+          fi
+          # custom vendor run package does not ship the cann_ops_transformer whl,
+          # so build and install it from source for assets-based e2e cases.
+          python3 -m pip install --quiet build || pip3 install --quiet build
+          bash build.sh --torch_extension_only
+          whl=$(ls torch_extension/dist/cann_ops_transformer-*.whl 2>/dev/null | head -1)
+          if [[ -z "${whl}" ]]; then
+            echo "ERROR: cann_ops_transformer whl not produced"
+            ls -l torch_extension/dist 2>/dev/null || true
+            exit 1
+          fi
+          echo "Installing ${whl}"
+          python3 -m pip install --no-deps --force-reinstall "${whl}"
+          python3 -c "import cann_ops_transformer; print('cann_ops_transformer import OK')"
+      -
+        name: run_st_test
+        identifier: st_test
+        if: ${{ steps.check_pkg.outputs.need_st == 'yes' }}
+        timeout-minutes: 30
+        env:
+          # 观察期：先只跑并报告结果，不拦截其他 PR；验证稳定后再移除该变量。
+          CI_ONLINE_MODE: "1"
+          # 单表不设独立超时，可一直运行到总预算耗尽；总预算 25 分钟从本 step 开始计时，
+          # 包含 pip/ttk/依赖安装等准备时间，step 超时 30 分钟，留出 5 分钟给汇总和复现命令。
+          ST_MAX_TOTAL_TIMEOUT: "1500"
+          # mainline / experimental package only contains its own operators
+          ST_OP_SCOPE: ${{ inputs.op_scope }}
+        run: |
+          export ST_STEP_START_TIME=$(date +%s)
+          export WORKSPACE=${{ steps.process_checkout.outputs.path }}
+          cd ${{ steps.process_checkout.outputs.path }}
+          source /usr/local/Ascend/cann/bin/setenv.bash 2>/dev/null || true
+          if [[ -f /opt/conda/bin/activate ]] && source /opt/conda/bin/activate python312 2>/dev/null; then
+            echo "Activated conda env python312"
+          elif [[ -x /opt/conda/bin/python3 ]]; then
+            export PATH="/opt/conda/bin:${PATH}"
+            echo "Using /opt/conda/bin/python3"
+          fi
+          python3 --version
+          # Older A2/A3 smoke images ship torch_npu < 2.10, which lacks
+          # npu_chunk_gated_delta_rule; upgrade to the A5 image's matching pair
+          # when that API is missing.
+          if ! python3 -c "import torch_npu, sys; sys.exit(0 if hasattr(torch_npu, 'npu_chunk_gated_delta_rule') else 1)" >/dev/null 2>&1; then
+            echo "torch_npu lacks npu_chunk_gated_delta_rule; upgrading torch/torch_npu"
+            python3 -m pip install --quiet --upgrade 'torch==2.10.0' 'torch_npu==2.10.0.post7'
+          fi
+          python3 -c "import torch, torch_npu; print('torch', torch.__version__, 'torch_npu', torch_npu.__version__)" || true
+          pip3 install -r requirements.txt
+          pip3 install psutil openpyxl en-dtypes pandas ml_dtypes
+          # mindspeed: three MC2 operator classes import mindspeed.ops.gmm at module scope.
+          if ! python3 -c "import mindspeed" 2>/dev/null; then
+            git clone --depth 1 https://gitcode.com/Ascend/MindSpeed.git /tmp/MindSpeed \
+              && pip3 install --no-deps -e /tmp/MindSpeed \
+              || echo "WARN: mindspeed unavailable"
+          fi
+          cleanup_st_workspace() {
+            rm -rf "${WORKSPACE}/build/third_party/ops-test-kit/bin_path" 2>/dev/null || true
+            rm -rf /tmp/MindSpeed 2>/dev/null || true
+          }
+          trap cleanup_st_workspace EXIT
+          bash scripts/ci/ops_st_test.sh --pr_filelist=./pr_filelist.txt --soc_version=ascend910b
+      -
+        name: package_st_results
+        if: ${{ always() && steps.check_pkg.outputs.need_st == 'yes' }}
+        run: |
+          cd ${{ steps.process_checkout.outputs.path }}
+          rm -f st_a2_log.tar.gz
+          if [[ -d st ]]; then
+            tar -zcf st_a2_log.tar.gz st
+          else
+            echo "WARN: st result dir not found, skip packaging"
+          fi
+      -
+        name: upload_results
+        if: ${{ always() && steps.check_pkg.outputs.need_st == 'yes' }}
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          artifact-path: |
+            ${{ steps.process_checkout.outputs.path }}/st_a2_log.tar.gz
+          object-prefix: ${{ env.obs_path }}/st_results/cann
+    if: "${{ default() }}"
+    runs-on: ['self-hosted', 'npu=2', 'smoke=204']
+    container:
+      image: ${{ inputs.image_version }}

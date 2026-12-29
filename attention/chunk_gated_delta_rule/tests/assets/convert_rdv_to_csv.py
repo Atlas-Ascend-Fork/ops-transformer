@@ -13,12 +13,15 @@
 """Convert test_chunk_gated_delta_rule_paramset_rdv.py cases to ttk e2e + aclnn CSV files.
 
 Usage:
-    python3 convert_rdv_to_csv.py [--output-dir DIR]
+    python3 convert_rdv_to_csv.py [--suite {rdv,stc}] [--output-dir DIR]
 
 Reads ENABLED_PARAMS_RDV from test_chunk_gated_delta_rule_paramset_rdv.py and
 generates:
-  - chunk_gated_delta_rule_rdv.csv      (e2e mode)
-  - aclnn_chunk_gated_delta_rule_rdv.csv (aclnn mode)
+  --suite rdv (default):
+    - chunk_gated_delta_rule_rdv.csv      (e2e mode)
+    - aclnn_chunk_gated_delta_rule_rdv.csv (aclnn mode)
+  --suite stc (CI case table checked in under testcase/):
+    - chunk_gated_delta_rule_stc.csv      (e2e mode)
 """
 
 import logging
@@ -92,6 +95,49 @@ _DTYPE_ORDER = [
     "int32",
     "int64",
 ]
+
+# CI 用例表（chunk_gated_delta_rule_stc.csv）从 RDV 用例中挑选，名称与
+# test_chunk_gated_delta_rule_paramset_rdv.py 中 ENABLED_PARAMS_RDV 的 _name 一致。
+# 只包含 bfloat16 state（A2/A3 不支持 float32 state），用例数按 CI 单表时间预算控制；
+# 覆盖典型形状、GQA、GQA 大分组、批量、尾块、不同及非 16 对齐的 Dk/Dv、无 g、
+# 非连续 state（-NC）。长序列用例按 CPU golden 计算开销筛除（seqlen >= 32768 的多组用例和
+# 大批量用例未纳入），只保留 ARC-034（seqlen 65535）作为长序列尾块的特例；
+# Dk/Dv 很小的用例（ASC-024、ASC-026 在 A2/A3 上 bf16 舍入误差与接近精确的 benchmark
+# 相比超出 cross_check 阈值）未纳入。未纳入的用例仍由 pytest 的 RDV 全量测试覆盖。
+STC_CASE_NAMES = (
+    # 典型形状、非连续 state
+    "ARC-001",
+    "ARC-001-NC",
+    "ARC-002",
+    "ARC-012",
+    "ARC-013",
+    "ASC-018",
+    # GQA 大分组与多头
+    "ARC-020",
+    "ASC-022",
+    # 批量
+    "ARC-004",
+    "ARC-005",
+    # 尾块
+    "ARC-017",
+    "ARC-034",
+    # 不同 Dk/Dv、非 16 对齐维度、小批量短序列
+    "ASC-019",
+    "ASC-020",
+    "ASC-021",
+    "ASC-021-NC",
+    "ASC-031",
+    "ASC-031-NC",
+    "ASC-032",
+    "ASC-033",
+    "ASC-034",
+    "ASC-034-NC",
+    # 无 g
+    "ASC-025",
+    "ASC-025-NC",
+    "ASC-028",
+    "ASC-029",
+)
 
 
 def _dtype_rank(name):
@@ -293,6 +339,12 @@ def main():
         default=str(Path(__file__).resolve().parent),
         help="Output directory for CSV files",
     )
+    parser.add_argument(
+        "--suite",
+        choices=("rdv", "stc"),
+        default="rdv",
+        help="rdv: full RDV e2e+aclnn tables; stc: CI e2e table selected by STC_CASE_NAMES",
+    )
     args = parser.parse_args()
 
     rdv_path = Path(args.rdv_file).resolve()
@@ -308,6 +360,42 @@ def main():
 
     e2e_header = "testcase_name,api_name,tensor_view_shapes,tensor_dtypes,attributes,input_data_ranges,tensor_storage_shapes,tensor_view_strides,tensor_view_offsets,is_enabled"
     aclnn_header = "testcase_name,api_name,tensor_view_shapes,tensor_dtypes,attributes,output_tensor_indexes,input_data_ranges,tensor_storage_shapes,tensor_view_strides,tensor_view_offsets,is_enabled"
+
+    if args.suite == "stc":
+        by_name = {case["_name"][0]: case for case in cases}
+        missing = [name for name in STC_CASE_NAMES if name not in by_name]
+        if missing:
+            logger.error(f"ERROR: cases not found in RDV paramset: {missing}")
+            sys.exit(1)
+        stc_lines = [e2e_header]
+        for name in STC_CASE_NAMES:
+            case = by_name[name]
+            sdt = case["state_data_type"][0]
+            if _dtype_str(sdt) != "bfloat16":
+                logger.error(f"ERROR: {name} state dtype is {sdt}, expected bfloat16")
+                sys.exit(1)
+            Dk = case["dk"][0]
+            stc_lines.append(
+                _build_e2e_row(
+                    name,
+                    case["B"][0],
+                    case["seqlen"][0],
+                    case["nk"][0],
+                    case["nv"][0],
+                    Dk,
+                    case["dv"][0],
+                    case["has_g"][0],
+                    1.0 / (Dk**0.5),
+                    case["data_type"][0],
+                    sdt,
+                    case["is_contiguous"][0],
+                )
+            )
+        stc_csv = output_dir / "chunk_gated_delta_rule_stc.csv"
+        stc_csv.write_text("\n".join(stc_lines) + "\n", encoding="utf-8")
+        logger.info(f"Generated {len(STC_CASE_NAMES)} cases:")
+        logger.info(f"  e2e:   {stc_csv}")
+        return
 
     e2e_lines = [e2e_header]
     aclnn_lines = [aclnn_header]

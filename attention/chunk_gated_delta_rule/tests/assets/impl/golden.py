@@ -31,6 +31,13 @@ import torch.nn.functional as F
 from pathlib import Path
 
 
+# The chunked CPU golden/benchmark loop is mostly sequential small-matrix
+# work; oversubscribing host cores makes the 26-case ST table take an order of
+# magnitude longer on CI (~67 s with OMP_NUM_THREADS=1 locally). Cap intra-op
+# threads so ST stays well inside the pipeline budget on any runner.
+torch.set_num_threads(1)
+
+
 logger = logging.getLogger(__name__)
 
 

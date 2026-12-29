@@ -20,7 +20,7 @@ fi
 
 # Map soc version to arch-specific ST case directory name
 declare -A SOC_TO_ST_ARCH
-SOC_TO_ST_ARCH=(["ascend910b"]="arch22" ["ascend950"]="arch35" ["ascend350"]="arch35")
+SOC_TO_ST_ARCH=(["ascend910b"]="arch22" ["ascend910_93"]="arch22" ["ascend950"]="arch35" ["ascend350"]="arch35")
 
 # Ops that must run kernel cases with dynamic-shape compilation (-d=true, no -b)
 # instead of the prebuilt binaries. Keep empty unless an op's installed
@@ -521,7 +521,7 @@ usage() {
     echo "Usage: bash ops_st_test.sh [--soc_version=ascend950] [--ops=op1,op2,op3] [--test_type=kernel,aclnn,e2e,mc2] [--pr_filelist=pr_filelist.txt]"
     echo "       bash ops_st_test.sh pr_filelist.txt"
     echo "Options:"
-    echo "    --soc_version   (Optional) Specify soc version. Supported: ascend910b, ascend950, ascend350. If not specified, auto-detect via 'python3 -m ttk info'."
+    echo "    --soc_version   (Optional) Specify soc version. Supported: ascend910b, ascend910_93, ascend950, ascend350. If not specified, auto-detect via 'python3 -m ttk info'."
     echo "    --ops           (Optional) Specify operators to test (comma-separated). If not specified, extract from git diff."
     echo "    --test_type     (Optional) Specify test types to run (comma-separated). Supported: kernel, aclnn, e2e, mc2. Default: all types."
     echo "    --pr_filelist   (Optional) Path to file containing list of changed files (one per line). If not specified, extract from git diff."
@@ -632,7 +632,11 @@ detect_soc_version() {
     ttk_info_output=$(cd "${ttk_path}" && python3 -m ttk info 2>/dev/null || echo "")
 
     local detected_soc=""
-    if echo "${ttk_info_output}" | grep -qi "Ascend910B\|Ascend 910"; then
+    # Check A3 before the generic "Ascend 910" pattern so Ascend910_93 names are
+    # not misclassified as A2.
+    if echo "${ttk_info_output}" | grep -Eqi "Ascend910_93|Ascend 910_93|Ascend910C|Ascend 910C"; then
+        detected_soc="ascend910_93"
+    elif echo "${ttk_info_output}" | grep -qi "Ascend910B\|Ascend 910"; then
         detected_soc="ascend910b"
     elif echo "${ttk_info_output}" | grep -qi "Ascend950\|Ascend 950"; then
         detected_soc="ascend950"
@@ -649,7 +653,7 @@ detect_soc_version() {
         print_msg "Auto-detected soc_version: ${soc_version}"
     else
         if [[ -z "${SOC_TO_ST_ARCH[${soc_version}]:-}" ]]; then
-            print_error "Unsupported soc_version: ${soc_version}. Supported: ascend910b, ascend950, ascend350"
+            print_error "Unsupported soc_version: ${soc_version}. Supported: ascend910b, ascend910_93, ascend950, ascend350"
             exit 1
         fi
 
@@ -1583,7 +1587,14 @@ run_assets_test() {
     if [[ -n "${testcase_filter}" ]]; then
         testcase_arg="-t ${testcase_filter}"
     fi
-    local cmd="env PYTHONPATH=${plugin_dir}${PYTHONPATH:+:${PYTHONPATH}} $(case_timeout_prefix)python3 -m ttk e2e -i ${test_csv} -o ${log_op_dir}/${testcase_name}_result.csv --plugin ${plugin_dir} --pc=16 --run 1 --task-prof false --no-memory-check ${testcase_arg}"
+    # The CPU golden for chunk_gated_delta_rule runs one process per case; cap
+    # BLAS/OpenMP threads so 26 parallel cases do not oversubscribe CI hosts
+    # (matches the validated local OMP_NUM_THREADS=1 run).
+    local thread_env=""
+    if [[ "${op_name}" == "chunk_gated_delta_rule" ]]; then
+        thread_env="OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1"
+    fi
+    local cmd="env PYTHONPATH=${plugin_dir}${PYTHONPATH:+:${PYTHONPATH}} ${thread_env} $(case_timeout_prefix)python3 -m ttk e2e -i ${test_csv} -o ${log_op_dir}/${testcase_name}_result.csv --plugin ${plugin_dir} --pc=16 --run 1 --task-prof false --no-memory-check ${testcase_arg}"
     print_msg "Executing: ${cmd}"
 
     local start_time=$(date +%s)

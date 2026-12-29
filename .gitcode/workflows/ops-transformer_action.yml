@@ -52,6 +52,27 @@ stages:
         runs-on: ["self-hosted", "arch=x64", "spec=small"]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/ci_cann/ubuntu20.04.05_x86:k8s_v1.1006
+      JOB_image_a3:
+        name: Test_image_a3
+        steps:
+          - name: revise_image
+            identifier: revise_image
+            uses: cann/.gitcode/actions/revise-img@master
+            with:
+              # The ops-transformer section of image-conf does not define an A3
+              # smoke stage yet; resolve the shared A3 smoke image dynamically
+              # from the hcomm section instead of hardcoding an image tag.
+              repo_name: "hcomm"
+              target_branch: ${{ env.TARGET_BRANCH }}
+              comment: ${{ atomgit.event.comment.body }}
+              token: ${{ secrets.TESTTOKEN }}
+          -
+            name: show_output
+            run: |
+              echo "PreSmoke_A3_npupool: ${{ steps.revise_image.outputs.PreSmoke_A3_npupool }}"
+        runs-on: ["self-hosted", "arch=x64", "spec=small"]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/ci_cann/ubuntu20.04.05_x86:k8s_v1.1006
       # ============ ST gate: 进入 ST 之前先判定该 PR 是否需要跑 ST ============
       JOB_st_gate:
         permissions:
@@ -434,6 +455,19 @@ stages:
           arch: 'x64'
           spec: 'xlarge'
           package_name: 'custom_host_ascend950.run'
+      Pre_compile_host_910C:
+        permissions:
+          repository: read
+          id-token: write
+        name: Pre_compile_host_910C
+        uses: .gitcode/workflows/compile_action.yml
+        if: env.TARGET_BRANCH == 'master' && jobs.JOB_st_gate.outputs.mainline == 'yes'
+        with:
+          task_name: 'Pre_Compile_host_910C'
+          image_version: ${{ jobs.JOB_image.outputs.Pre_Compile }}
+          arch: 'arm64'
+          spec: 'xlarge'
+          package_name: 'custom_host_ascend910_93.run'
       # ============ distest: kernel 只编 kernel, 产物 kernel_<soc>.tar.gz(*.o/*.json) ============
       Pre_compile_kernel_910B:
         permissions:
@@ -461,6 +495,19 @@ stages:
           arch: 'x64'
           spec: '2xlarge'
           package_name: 'kernel_ascend950.tar.gz'
+      Pre_compile_kernel_910C:
+        permissions:
+          repository: read
+          id-token: write
+        name: Pre_compile_kernel_910C
+        uses: .gitcode/workflows/compile_action_dis.yml
+        if: env.TARGET_BRANCH == 'master' && jobs.JOB_st_gate.outputs.mainline == 'yes'
+        with:
+          task_name: 'Pre_Compile_kernel_910C'
+          image_version: ${{ jobs.JOB_image.outputs.Compile_Ascend_X86 }}
+          arch: 'x64'
+          spec: '2xlarge'
+          package_name: 'kernel_ascend910_93.tar.gz'
       # ============ repackage 下载 host/kernel 产物, 调用 repack 脚本合并成最终 custom 包 ============
       Pre_compile_package_910B:
         permissions:
@@ -628,6 +675,80 @@ stages:
               bucket: "ascend-ci"
               artifact-path: ${{ steps.process_checkout.outputs.path }}/build_out_distest/st_skip.flag
               object-prefix: ${{ env.obs_path }}/
+      Pre_compile_package_910C:
+        permissions:
+          repository: read
+          id-token: write
+        name: Pre_compile_package_910C
+        if: env.TARGET_BRANCH == 'master' && jobs.JOB_st_gate.outputs.mainline == 'yes'
+        needs:
+          - Pre_compile_host_910C
+          - Pre_compile_kernel_910C
+        runs-on: ["self-hosted", "arch=arm64", "spec=xlarge"]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/ci_cann/${{ jobs.JOB_image.outputs.Pre_Compile }}
+        steps:
+          - name: Checkout
+            identifier: process_checkout
+            uses: checkout
+            with:
+              ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
+          -
+            name: oidc_auth
+            uses: huaweicloud-oidc-auth
+            with:
+              audience: ${{ secrets.audience }}
+              agency_urn: ${{ secrets.agency_urn }}
+              provider_urn: ${{ secrets.provider_urn }}
+              region: cn-north-4
+              duration: 3600
+          - name: download
+            uses: obs-download
+            with:
+              endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+              bucket: "ascend-ci"
+              key: |
+                ${{ env.obs_path }}/custom_host_ascend910_93.run
+                ${{ env.obs_path }}/dis/kernel_ascend910_93.tar.gz
+              path: ${{ steps.process_checkout.outputs.path }}/build_out_distest
+          - name: repackage
+            run: |
+              set -e
+              export WORKSPACE=${{ steps.process_checkout.outputs.path }}
+              cd "${WORKSPACE}"
+              if [ -f /home/jenkins/Ascend/cann/bin/setenv.bash ]; then
+                  source /home/jenkins/Ascend/cann/bin/setenv.bash
+              fi
+              host_pkg="build_out_distest/custom_host_ascend910_93.run"
+              kernel_pkg="build_out_distest/kernel_ascend910_93.tar.gz"
+              final_pkg="build_out_distest/cann-ops-transformer-ascend910_93-custom_linux-aarch64.run"
+              # 空跑兼容: host/kernel 产物为空占位文件(0字节)时跳过 repack, touch 空的最终包
+              if [ ! -s "${host_pkg}" ] || [ ! -s "${kernel_pkg}" ]; then
+                  echo "skip repackage: empty host/kernel artifacts (no compile scope)"
+                  touch "${final_pkg}"
+                  exit 0
+              fi
+              mkdir -p kernel_pkg
+              tar -xzf "${kernel_pkg}" -C kernel_pkg
+              if [[ -z "$(find kernel_pkg/ascend910_93/bin -type f -print -quit 2>/dev/null)" ]]; then
+                  echo "skip repackage: no kernel deliverables in ${kernel_pkg} (empty compile scope)"
+                  touch "${final_pkg}"
+                  exit 0
+              fi
+              chmod +x "${host_pkg}"
+              bash scripts/ci/repack_custom_operator.sh \
+                  --host-pkg "${WORKSPACE}/build_out_distest/custom_host_ascend910_93.run" \
+                  --kernel-dir "${WORKSPACE}/kernel_pkg/ascend910_93" \
+                  --soc ascend910_93 \
+                  --vendor-name custom \
+                  --output "${WORKSPACE}/build_out_distest/cann-ops-transformer-ascend910_93-custom_linux-aarch64.run"
+          - name: upload
+            uses: obs-upload
+            with:
+              endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+              bucket: "ascend-ci"
+              artifact-path: ${{ steps.process_checkout.outputs.path }}/build_out_distest/cann-ops-transformer-ascend910_93-custom_linux-aarch64.run
+              object-prefix: ${{ env.obs_path }}/
     pre:
     - type: auto
     fail-fast: false
@@ -663,57 +784,23 @@ stages:
           repository: read
           id-token: write
         name: PreSmoke_A2
-        steps:
-          -
-            name: Checkout
-            identifier: process_checkout
-            uses: checkout
-            with:
-              ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
-              allow-unsafe-pr-checkout: true
-          -
-            name: oidc_auth
-            uses: huaweicloud-oidc-auth
-            with:
-              audience: ${{ secrets.audience }}
-              agency_urn: ${{ secrets.agency_urn }}
-              provider_urn: ${{ secrets.provider_urn }}
-              region: cn-north-4
-              duration: 3600
-          -
-            name: download
-            uses: obs-download
-            with:
-              endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
-              bucket: "ascend-ci"
-              key: |
-                ${{ env.obs_path }}/pr_filelist.txt
-                ${{ env.obs_path }}/pr_filelist_mod.txt
-                ${{ env.obs_path }}/update_file_detail.txt
-                ${{ env.obs_path }}/pre_smoke.sh
-              path: ${{ steps.process_checkout.outputs.path }}
-          -
-            name: smoke executor
-            timeout-minutes: 30
-            run: |
-              set -e
-              export repo_name=${{env.repo_name}}
-              export pr_id=${{ env.MERGE_ID }}
-              export obs_smoke_path=${{ env.obs_smoke_path }}
-              export obs_path=${{ env.obs_path }}
-              export WORKSPACE=${{ steps.process_checkout.outputs.path }}
-              bash ${{ steps.process_checkout.outputs.path }}/pre_smoke.sh
-          - name: upload
-            uses: obs-upload
-            with:
-              endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
-              bucket: "ascend-ci"
-              artifact-path: "${{ steps.process_checkout.outputs.path }}/slog*.tar.gz"
-              object-prefix: ${{ env.obs_smoke_path }}/plog/
-        if: env.TARGET_BRANCH == 'master'
-        runs-on: ['self-hosted','npu=2','smoke=204']
-        container:
-          image: swr.cn-south-1.myhuaweicloud.com/pre_smoke/${{ jobs.JOB_image.outputs.PreSmoke_A900 }}
+        uses: .gitcode/workflows/st_test_a2_action.yml
+        if: env.TARGET_BRANCH == 'master' && jobs.JOB_st_gate.outputs.mainline == 'yes'
+        with:
+          run_package_name: 'cann-ops-transformer-custom_linux-aarch64.run'
+          op_scope: 'mainline'
+          image_version: swr.cn-south-1.myhuaweicloud.com/pre_smoke/${{ jobs.JOB_image.outputs.PreSmoke_A900 }}
+      A3_smoke:
+        permissions:
+          repository: read
+          id-token: write
+        name: PreSmoke_A3
+        uses: .gitcode/workflows/st_test_a3_action.yml
+        if: env.TARGET_BRANCH == 'master' && jobs.JOB_st_gate.outputs.mainline == 'yes'
+        with:
+          run_package_name: 'cann-ops-transformer-ascend910_93-custom_linux-aarch64.run'
+          op_scope: 'mainline'
+          image_version: swr.cn-north-12.myhuaweicloud.com/pre_smoke/${{ jobs.JOB_image_a3.outputs.PreSmoke_A3_npupool }}
       A5_smoke:
         permissions:
           repository: read
