@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include <gtest/gtest.h>
+#include <functional>
 #include <vector>
 #include <array>
 #include <limits>
@@ -415,6 +416,20 @@ constexpr int64_t BLOCK_SIZE = 64;
 constexpr int64_t SCALE_PAIR_SIZE = 2;
 constexpr int32_t kMx4AivCount = 40;
 constexpr uint64_t kMx4UbSize = 256 * 1024;
+// UB bytes of the route meta buffers that the HIFLOAT4 kernels allocate: one int32 array for the row indexes, plus
+// an int32 array for the expert indexes when bias is provided and a uint16 array for the routing weights when they
+// are provided. Each array holds HIF4_ROUTE_META_CAP_ELEMS elements.
+int64_t MetaBytes(bool withBias, bool withWeights)
+{
+    int64_t bytes = HIF4_ROUTE_META_CAP_ELEMS * static_cast<int64_t>(sizeof(int32_t));
+    if (withBias) {
+        bytes += HIF4_ROUTE_META_CAP_ELEMS * static_cast<int64_t>(sizeof(int32_t));
+    }
+    if (withWeights) {
+        bytes += HIF4_ROUTE_META_CAP_ELEMS * static_cast<int64_t>(sizeof(uint16_t));
+    }
+    return bytes;
+}
 constexpr uint64_t kMx4TilingDataCapacity = 4096;
 
 template <typename Attr = gert::InfershapeContextPara::OpAttr>
@@ -489,36 +504,167 @@ TEST(MoeFinalizeRoutingMx4, InfersPartialAndEmptyShapes)
     }
 }
 
-TEST(MoeFinalizeRoutingHif4, UsesLegacyFp32Scales)
+// hif4: the dequantization scale is passed in expanded_x_scale, aligned with expanded_x by physical row, of
+// shape (R, H/64). K is given by the attribute k, and scales holds the optional BF16 routing weights. The SoC
+// information is used by the platform check, and the UB size is given by compileInfo.
+gert::TilingContextPara BuildHif4Para(int64_t mode, int64_t r, int64_t h, int64_t k, int64_t tokens, bool withWeights,
+                                      optiling::MoeFinalizeRoutingCompileInfoV2& compileInfo,
+                                      const std::vector<gert::TilingContextPara::OpAttr>& attrs = {})
 {
     using TensorDescription = gert::TilingContextPara::TensorDescription;
     const TensorDescription absent = {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND};
-    std::vector<TensorDescription> inputs(SCALES_IDX + 1, absent);
-    inputs[EXPANDED_X_IDX] = {{{6, 64}, {6, 64}}, Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_ND};
-    inputs[EXPANDED_ROW_IDX_IDX] = {{{6}, {6}}, ge::DT_INT32, ge::FORMAT_ND};
-    inputs[SCALES_IDX] = {{{3, 2, 1}, {3, 2, 1}}, ge::DT_FLOAT, ge::FORMAT_ND};
-    optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
-    gert::TilingContextPara para("MoeFinalizeRoutingV2", inputs, {{{{3, 64}, {3, 64}}, ge::DT_BF16, ge::FORMAT_ND}},
-                                 DefaultExpertRangeAttrs(DROP_LESS_ROW), &compileInfo, "Ascend960DT", kMx4AivCount,
-                                 kMx4UbSize, kMx4TilingDataCapacity);
-    TilingInfo info;
-    ASSERT_TRUE(ExecuteTiling(para, info));
-    ASSERT_GE(info.tilingDataSize, sizeof(MoeFinalizeRoutingV2RegbaseTilingData));
-    const auto* data = reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get());
-    EXPECT_EQ(data->k, 2);
-
+    const bool isDropLess = (mode == DROP_LESS_COL || mode == DROP_LESS_ROW);
+    // In drop/pad mode the row count of bias must equal the expert count E; in dropless mode bias must hold
+    // at least K experts
+    const int64_t biasRows = isDropLess ? std::max<int64_t>(4, k) : r;
+    const TensorDescription xDesc =
+        isDropLess ? TensorDescription{{{r, h}, {r, h}}, Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_ND} :
+                     TensorDescription{{{r, 1, h}, {r, 1, h}}, Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_ND};
+    gert::TilingContextPara para(
+        "MoeFinalizeRoutingV2",
+        {xDesc,
+         {{{tokens * k}, {tokens * k}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{tokens, h}, {tokens, h}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{tokens, h}, {tokens, h}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{biasRows, h}, {biasRows, h}}, ge::DT_BF16, ge::FORMAT_ND},
+         withWeights ? TensorDescription{{{tokens, k}, {tokens, k}}, ge::DT_BF16, ge::FORMAT_ND} : absent,
+         {{{tokens, k}, {tokens, k}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {{{{tokens, h}, {tokens, h}}, ge::DT_BF16, ge::FORMAT_ND}},
+        attrs.empty() ? Mx4Attrs<gert::TilingContextPara::OpAttr>(mode, k) : attrs, &compileInfo, "Ascend960DT",
+        kMx4AivCount, kMx4UbSize, kMx4TilingDataCapacity, kA5SocInfo);
     para.inputTensorDesc_.resize(EXPANDED_X_SCALE_IDX, absent);
-    para.inputTensorDesc_.push_back({{{3, 2, 4}, {3, 2, 4}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND});
-    TilingInfo withUnusedScale;
-    ASSERT_TRUE(ExecuteTiling(para, withUnusedScale));
-    EXPECT_EQ(withUnusedScale.tilingKey, info.tilingKey);
-    ASSERT_EQ(withUnusedScale.tilingDataSize, info.tilingDataSize);
-    EXPECT_EQ(std::memcmp(withUnusedScale.tilingData.get(), info.tilingData.get(), info.tilingDataSize), 0);
-    para.inputTensorDesc_.pop_back();
-    para.inputTensorDesc_[SCALES_IDX] = {{{3, 2, 1}, {3, 2, 1}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND};
-    EXPECT_FALSE(ExecuteTiling(para, info));
+    // The scale is aligned with expanded_x by physical row: R = dim0 for a 2D dropless input and R = E*C for
+    // a 3D drop/pad input (C = 1 here)
+    para.inputTensorDesc_.push_back({{{r, h / BLOCK_SIZE}, {r, h / BLOCK_SIZE}}, ge::DT_FLOAT, ge::FORMAT_ND});
+    return para;
 }
 
+TEST(MoeFinalizeRoutingHif4Tiling, SelectsStrategiesWithRowAlignedScale)
+{
+    constexpr uint64_t khFullLoadKey = 50000;
+    constexpr uint64_t hFullLoadKey = 60000;
+    constexpr uint64_t splitHKey = 70000;
+    constexpr uint64_t rowKHFullLoadKey = 80000;
+    constexpr uint64_t dropPadKeyStep = 10;
+    struct Case {
+        int64_t r;
+        int64_t h;
+        int64_t k;
+        int64_t tokens;
+        uint64_t key;
+    };
+    // Each HIFLOAT4 element takes 4 bits: expandedX is R*H/2 bytes and the scale is R*H/16 bytes. A small R
+    // keeps the whole tensor resident (RowKH); a large R with a small K loads K rows at a time (KH); a large K
+    // loads whole H rows (HFull); a large H splits H (SplitH).
+    for (const auto& c : {Case{7, 64, 3, 3, rowKHFullLoadKey}, Case{200000, 64, 3, 3, khFullLoadKey},
+                          Case{3000, 2048, 1000, 3, hFullLoadKey}, Case{7, 65536, 3, 3, splitHKey}}) {
+        for (int64_t mode = DROP_LESS_COL; mode <= DROP_PAD_ROW; ++mode) {
+            for (const bool withWeights : {false, true}) {
+                SCOPED_TRACE(testing::Message() << "r=" << c.r << " h=" << c.h << " k=" << c.k << " tokens=" << c.tokens
+                                                << " mode=" << mode << " weights=" << withWeights);
+                optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
+                TilingInfo info;
+                ASSERT_TRUE(
+                    ExecuteTiling(BuildHif4Para(mode, c.r, c.h, c.k, c.tokens, withWeights, compileInfo), info));
+                EXPECT_EQ(info.tilingKey, c.key + mode * dropPadKeyStep);
+                ASSERT_GE(info.tilingDataSize, sizeof(MoeFinalizeRoutingV2RegbaseTilingData));
+                const auto* data =
+                    reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get());
+                EXPECT_EQ(data->k, c.k);
+                EXPECT_EQ(data->row, c.tokens);
+                // activeNum is the number of physical rows that can be gathered and equals the row count of
+                // the scale
+                EXPECT_EQ(data->activeNum, c.r);
+                // With routing weights the weight buffer is a fixed K slots (K*2 bytes), so the budget must not
+                // grow with K squared; with K*K*2 bytes, kFactor would be squeezed down to 1
+                if (withWeights && c.key == hFullLoadKey) {
+                    EXPECT_GT(data->kFactor, 1);
+                }
+            }
+        }
+    }
+}
+
+TEST(MoeFinalizeRoutingHif4Tiling, RejectsInvalidInputs)
+{
+    using TensorDescription = gert::TilingContextPara::TensorDescription;
+    using OpAttr = gert::TilingContextPara::OpAttr;
+    constexpr int64_t r = 8;
+    constexpr int64_t h = 128;
+    constexpr int64_t k = 2;
+    constexpr int64_t tokens = 4;
+    constexpr int64_t scaleWidth = h / BLOCK_SIZE;
+    const TensorDescription absent = {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+    optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
+    TilingInfo baseline;
+    ASSERT_TRUE(ExecuteTiling(BuildHif4Para(DROP_LESS_ROW, r, h, k, tokens, false, compileInfo), baseline));
+
+    using Mutate = std::function<void(std::vector<TensorDescription>&, std::vector<OpAttr>&)>;
+    auto expectRejected = [&](const char* name, const Mutate& mutate) {
+        SCOPED_TRACE(name);
+        auto para = BuildHif4Para(DROP_LESS_ROW, r, h, k, tokens, false, compileInfo);
+        mutate(para.inputTensorDesc_, para.attrs_);
+        TilingInfo rejected;
+        EXPECT_FALSE(ExecuteTiling(para, rejected));
+    };
+    const auto rowDesc = [](int64_t rows, int64_t cols, ge::DataType dtype) {
+        return TensorDescription{{{rows, cols}, {rows, cols}}, dtype, ge::FORMAT_ND};
+    };
+
+    // Dequantization scale
+    expectRejected("expanded_x_scale is required", [&](auto& in, auto&) { in[EXPANDED_X_SCALE_IDX] = absent; });
+    expectRejected("expanded_x_scale must be FLOAT",
+                   [&](auto& in, auto&) { in[EXPANDED_X_SCALE_IDX] = rowDesc(r, scaleWidth, ge::DT_FLOAT8_E8M0); });
+    expectRejected("scale rows must follow the physical rows of expanded_x",
+                   [&](auto& in, auto&) { in[EXPANDED_X_SCALE_IDX] = rowDesc(r + 1, scaleWidth, ge::DT_FLOAT); });
+    expectRejected("scale width must be H/64",
+                   [&](auto& in, auto&) { in[EXPANDED_X_SCALE_IDX] = rowDesc(r, scaleWidth * 2, ge::DT_FLOAT); });
+    expectRejected("legacy logical scale layout is no longer accepted", [&](auto& in, auto&) {
+        in[EXPANDED_X_SCALE_IDX] = absent;
+        in[SCALES_IDX] =
+            TensorDescription{{{tokens, k, scaleWidth}, {tokens, k, scaleWidth}}, ge::DT_FLOAT, ge::FORMAT_ND};
+    });
+    // Routing weights
+    expectRejected("routing weights must be BF16",
+                   [&](auto& in, auto&) { in[SCALES_IDX] = rowDesc(tokens, k, ge::DT_FLOAT); });
+    expectRejected("routing weights must be (NUM_ROWS, K)",
+                   [&](auto& in, auto&) { in[SCALES_IDX] = rowDesc(tokens, k + 1, ge::DT_BF16); });
+    // Auxiliary inputs and the index
+    expectRejected("x1 must be BF16", [&](auto& in, auto&) { in[X1_IDX] = rowDesc(tokens, h, ge::DT_FLOAT16); });
+    expectRejected("index count must be divisible by k", [&](auto& in, auto&) {
+        in[EXPANDED_ROW_IDX_IDX] =
+            TensorDescription{{{tokens * k + 1}, {tokens * k + 1}}, ge::DT_INT32, ge::FORMAT_ND}; // 1D, length 9
+    });
+    // K is given by the attribute k
+    expectRejected("k must be positive", [&](auto&, auto& attrs) { attrs = Mx4Attrs<OpAttr>(DROP_LESS_ROW, 0); });
+    expectRejected("k must match the index count",
+                   [&](auto&, auto& attrs) { attrs = Mx4Attrs<OpAttr>(DROP_LESS_ROW, k + 1); });
+    // K is resolved as for non-quantized inputs: dim 1 of scales when scales is provided (the attribute k, 1
+    // by default or 0, is not used), and the attribute k when scales is absent.
+    for (const int64_t attrK : {0, 1}) {
+        SCOPED_TRACE(testing::Message() << "attr k=" << attrK);
+        TilingInfo derived;
+        ASSERT_TRUE(ExecuteTiling(
+            BuildHif4Para(DROP_LESS_ROW, r, h, k, tokens, true, compileInfo, Mx4Attrs<OpAttr>(DROP_LESS_ROW, attrK)),
+            derived));
+        const auto* data = reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(derived.tilingData.get());
+        EXPECT_EQ(data->k, k);
+    }
+    expectRejected("k must match scales dim1", [&](auto& in, auto& attrs) {
+        in[SCALES_IDX] = rowDesc(tokens, k, ge::DT_BF16);
+        attrs = Mx4Attrs<OpAttr>(DROP_LESS_ROW, k + 1);
+    });
+    // Zero / copy / constant experts are not supported, as for MXFP4 and MXFP8
+    expectRejected("special expert inputs are not supported",
+                   [&](auto& in, auto&) { in[X_IDX] = rowDesc(tokens, h, ge::DT_BF16); });
+    expectRejected("special expert ranges are not supported", [&](auto&, auto& attrs) {
+        attrs = Mx4Attrs<OpAttr>(DROP_LESS_ROW, k);
+        attrs[1].attr_ = Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(std::vector<int64_t>{0, 1});
+    });
+    // H must be a multiple of 64
+    TilingInfo badWidth;
+    EXPECT_FALSE(ExecuteTiling(BuildHif4Para(DROP_LESS_ROW, r, h + 32, k, tokens, false, compileInfo), badWidth));
+}
 } // namespace
 
 TEST(MoeFinalizeRoutingMx4Tiling, SelectsStrategiesAndRoutingModes)
@@ -751,7 +897,10 @@ TEST(MoeFinalizeRoutingMx8Tiling, SelectsStrategiesAndRoutingModes)
     // With 40 AIVs and 5 rows the old tiler assigned 125 scale groups (4000 columns).
     constexpr int64_t oddGroupWidth = 32000;
     struct Case {
-        int64_t r, h, k, tokens;
+        int64_t r;
+        int64_t h;
+        int64_t k;
+        int64_t tokens;
         uint64_t key;
     };
     // tokens=128 makes the dropless whole-tensor residency probe exceed the UB
@@ -945,5 +1094,355 @@ TEST_F(MoeFinalizeRoutingV2Arch35Tiling, WithoutScalesRequiresPositiveK)
             "Ascend950", kA5SocInfo, 4096);
         TilingInfo tilingInfo{};
         EXPECT_EQ(ExecuteTiling(tilingContextPara, tilingInfo), k > 0);
+    }
+}
+
+// K is resolved by the same rule for quantized and non-quantized inputs: when the routing weights scales
+// (optional input SCALES_IDX) are provided, K is dim 1 of scales and the attribute k may keep its default 1 (an
+// explicit k greater than 1 must equal dim 1 of scales); when scales is absent, K is the attribute k.
+TEST(MoeFinalizeRoutingMx8Tiling, ResolvesKLikeNonQuantizedInput)
+{
+    using Attr = gert::TilingContextPara::OpAttr;
+    using TensorDescription = gert::TilingContextPara::TensorDescription;
+    constexpr int64_t rows = 6;
+    constexpr int64_t h = 64;
+    constexpr int64_t k = 2;
+    constexpr int64_t tokens = 3;
+    const int64_t stride = Mx8ScaleStride(h);
+    const TensorDescription absent = {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+    optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx8AivCount, kMx8UbSize};
+    const auto build = [&](int64_t attrK, bool withWeights) {
+        const int64_t indexCount = tokens * (withWeights ? k : attrK);
+        std::vector<TensorDescription> inputs(INPUT_COUNT, absent);
+        inputs[EXPANDED_X_IDX] = {{{rows, h}, {rows, h}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND};
+        inputs[EXPANDED_ROW_IDX_IDX] = {{{indexCount}, {indexCount}}, ge::DT_INT32, ge::FORMAT_ND};
+        inputs[SCALES_IDX] =
+            withWeights ? TensorDescription{{{tokens, k}, {tokens, k}}, ge::DT_FLOAT, ge::FORMAT_ND} : absent;
+        inputs[EXPANDED_X_SCALE_IDX] = {{{rows, stride}, {rows, stride}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND};
+        return gert::TilingContextPara("MoeFinalizeRoutingV2", inputs,
+                                       {{{{tokens, h}, {tokens, h}}, ge::DT_BF16, ge::FORMAT_ND}},
+                                       Mx4Attrs<Attr>(DROP_LESS_ROW, attrK), &compileInfo, "Ascend950", kMx8AivCount,
+                                       kMx8UbSize, kMx8TilingDataCapacity, kA5SocInfo);
+    };
+    const auto tilingK = [](const TilingInfo& info) {
+        return reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get())->k;
+    };
+    // With routing weights, K is dim 1 of scales; the attribute k may be the default 1 or a value equal to it
+    for (const int64_t attrK : {1, 2}) {
+        SCOPED_TRACE(testing::Message() << "with weights, attr k=" << attrK);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(build(attrK, true), info));
+        EXPECT_EQ(tilingK(info), k);
+    }
+    // An explicit k greater than 1 that differs from dim 1 of scales is rejected
+    TilingInfo rejected;
+    EXPECT_FALSE(ExecuteTiling(build(3, true), rejected));
+    // Without routing weights, K is the attribute k
+    for (const int64_t attrK : {1, 2}) {
+        SCOPED_TRACE(testing::Message() << "without weights, attr k=" << attrK);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(build(attrK, false), info));
+        EXPECT_EQ(tilingK(info), attrK);
+    }
+    // Without routing weights, the attribute k must be positive
+    EXPECT_FALSE(ExecuteTiling(build(0, false), rejected));
+}
+
+// When K is not divisible by kFactor, the last batch of the HFull strategy holds fewer routes (tailKFactor)
+// than kFactor. The kernel computes the route number of each batch with a stride of kFactor, and tailKFactor
+// only controls the loop count of the last batch. Two sets of tiling parameters that produce a partial tail
+// batch are fixed here. The first set matches the shape of the ST cases hif4_tail2routes_* (only the last two
+// routes of each token are valid) and verifies on Ascend 960 that the tail batch reads the last few routes.
+TEST(MoeFinalizeRoutingHif4Tiling, HFullTailBatchCoversTheLastRoutes)
+{
+    constexpr uint64_t hFullLoadKey = 60000;
+    constexpr uint64_t dropPadKeyStep = 10;
+    struct Case {
+        int64_t r;
+        int64_t h;
+        int64_t k;
+        int64_t tokens;
+        int64_t kLoop;
+        int64_t kFactor;
+        int64_t tailKFactor;
+    };
+    // 8 routes are processed in 3 batches: 3, 3 and 2 routes; 1000 routes in 48 batches with 13 in the last
+    for (const auto& c : {Case{32, 8192, 8, 4, 3, 3, 2}, Case{3000, 2048, 1000, 3, 48, 21, 13}}) {
+        for (int64_t mode = DROP_LESS_COL; mode <= DROP_PAD_ROW; ++mode) {
+            for (const bool withWeights : {false, true}) {
+                SCOPED_TRACE(testing::Message() << "r=" << c.r << " h=" << c.h << " k=" << c.k << " mode=" << mode
+                                                << " weights=" << withWeights);
+                optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
+                TilingInfo info;
+                ASSERT_TRUE(
+                    ExecuteTiling(BuildHif4Para(mode, c.r, c.h, c.k, c.tokens, withWeights, compileInfo), info));
+                EXPECT_EQ(info.tilingKey, hFullLoadKey + mode * dropPadKeyStep);
+                const auto* data =
+                    reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get());
+                EXPECT_EQ(data->k, c.k);
+                EXPECT_EQ(data->kLoop, c.kLoop);
+                EXPECT_EQ(data->kFactor, c.kFactor);
+                EXPECT_EQ(data->tailKFactor, c.tailKFactor);
+                // Batches advance by a stride of kFactor, and the last batch holds fewer than kFactor routes
+                EXPECT_EQ(c.tailKFactor, c.k - (c.kLoop - 1) * c.kFactor);
+                EXPECT_LT(c.tailKFactor, c.kFactor);
+            }
+        }
+    }
+}
+
+// The SplitH strategy splits H in units of 64-element groups: every 64 HIFLOAT4 elements share one scale, so
+// the slice width and the tail slice must both fall on group boundaries, otherwise the scale and the data get
+// misaligned. In the shapes below the tail slice is shorter than the regular slice width; they correspond one
+// to one to the ST cases hif4_split_h_tail_* and verify on Ascend 960 that the kernel moves x1, x2, y and the
+// scale by the actual slice length.
+TEST(MoeFinalizeRoutingHif4Tiling, SplitHSlicesAreAlignedTo64Elements)
+{
+    constexpr uint64_t splitHKey = 70000;
+    constexpr uint64_t dropPadKeyStep = 10;
+    constexpr int64_t groupSize = 64;
+    using TensorDescription = gert::TilingContextPara::TensorDescription;
+    const TensorDescription absent = {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+    struct Case {
+        int64_t r;
+        int64_t h;
+        int64_t k;
+        int64_t tokens;
+        bool withAux; // Whether x1, x2, bias and expert_idx are provided
+        bool withWeights;
+    };
+    for (const auto& c : {Case{32, 65536, 8, 4, true, true}, Case{8, 212992, 1, 8, false, false}}) {
+        for (int64_t mode = DROP_LESS_COL; mode <= DROP_PAD_ROW; ++mode) {
+            SCOPED_TRACE(testing::Message() << "r=" << c.r << " h=" << c.h << " k=" << c.k << " mode=" << mode
+                                            << " aux=" << c.withAux << " weights=" << c.withWeights);
+            optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
+            auto para = BuildHif4Para(mode, c.r, c.h, c.k, c.tokens, c.withWeights, compileInfo);
+            if (!c.withAux) {
+                para.inputTensorDesc_[X1_IDX] = absent;
+                para.inputTensorDesc_[X2_IDX] = absent;
+                para.inputTensorDesc_[BIAS_IDX] = absent;
+                para.inputTensorDesc_[EXPERT_IDX] = absent;
+            }
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(para, info));
+            EXPECT_EQ(info.tilingKey, splitHKey + mode * dropPadKeyStep);
+            const auto* data = reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get());
+            EXPECT_EQ(data->h, c.h);
+            EXPECT_GT(data->hLoop, 1);
+            EXPECT_EQ(data->hFactor % groupSize, 0);
+            EXPECT_EQ(data->tailHFactor % groupSize, 0);
+            // The tail slice is shorter than the regular ones, and all slices add up to exactly one row
+            EXPECT_LT(data->tailHFactor, data->hFactor);
+            EXPECT_EQ(c.h, (data->hLoop - 1) * data->hFactor + data->tailHFactor);
+            // Accumulates the UB usage of the kernel from the tiling result (all single-buffered): x1, x2, y
+            // and bias take hFactor BF16 each, expandedX takes hFactor / 2 bytes, the scale takes
+            // (hFactor / 64) uint32_t values aligned to 32B, the routing weights take 1 slot, and the route meta
+            // (row indexes, and the expert indexes / routing weights when provided) takes its fixed buffers.
+            // The usage must not exceed the UB.
+            const auto align32 = [](int64_t bytes) { return (bytes + 31) / 32 * 32; };
+            const int64_t bf16Buffers = (c.withAux ? 3 : 0) + 1; // x1, x2, bias and y
+            const int64_t usage = bf16Buffers * data->hFactor * 2 + data->hFactor / 2 +
+                                  align32(data->hFactor / groupSize * 4) + (c.withWeights ? 32 : 0) +
+                                  MetaBytes(c.withAux, c.withWeights);
+            EXPECT_LE(usage, static_cast<int64_t>(kMx4UbSize));
+        }
+    }
+}
+
+// The UB budget of the routing weights is the number of weights that each loading strategy caches at the same
+// time: SplitH and RowKHFullLoad cache 1 slot, HFullLoad caches kFactor slots and KHFullLoad caches K slots,
+// all single-buffered.
+TEST(MoeFinalizeRoutingHif4Tiling, RouteWeightBudgetFollowsKernelSlots)
+{
+    constexpr uint64_t rowKHFullLoadKey = 80000;
+    constexpr uint64_t khFullLoadKey = 50000;
+    constexpr uint64_t splitHKey = 70000;
+    constexpr uint64_t dropPadKeyStep = 10;
+    constexpr int64_t groupSize = 64;
+    constexpr int64_t bigK = 131072;
+    using TensorDescription = gert::TilingContextPara::TensorDescription;
+    const TensorDescription absent = {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+    for (int64_t mode = DROP_LESS_COL; mode <= DROP_PAD_ROW; ++mode) {
+        SCOPED_TRACE(testing::Message() << "mode=" << mode);
+        optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
+        const auto build = [&](int64_t r, int64_t h, int64_t tokens, bool withWeights) {
+            auto para = BuildHif4Para(mode, r, h, bigK, tokens, withWeights, compileInfo);
+            para.inputTensorDesc_[X1_IDX] = absent;
+            para.inputTensorDesc_[X2_IDX] = absent;
+            para.inputTensorDesc_[BIAS_IDX] = absent;
+            para.inputTensorDesc_[EXPERT_IDX] = absent;
+            return para;
+        };
+        // 1) R=1, H=64, K=131072: RowKHFullLoad processes the routes one by one and the weights take only 1
+        //    slot, so the UB is sufficient. If the budget were charged for K weights, the weights would fill the
+        //    whole UB and the strategy would be judged infeasible by mistake.
+        for (const bool withWeights : {false, true}) {
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(build(1, 64, 1, withWeights), info));
+            EXPECT_EQ(info.tilingKey, rowKHFullLoadKey + mode * dropPadKeyStep);
+            const auto* data = reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get());
+            EXPECT_EQ(data->k, bigK);
+            EXPECT_EQ(data->row, 1);
+            EXPECT_EQ(data->hLoop, 1);
+            EXPECT_EQ(data->hFactor, 64);
+        }
+        // 2) R=8, H=131072, K=131072: the strategies that keep the whole tensor resident do not fit, so SplitH
+        //    is selected. The weight budget is again only 1 slot, so the slice width does not shrink with K and
+        //    is still aligned to 64-element groups.
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(build(8, 131072, 1, true), info));
+        EXPECT_EQ(info.tilingKey, splitHKey + mode * dropPadKeyStep);
+        const auto* data = reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->k, bigK);
+        EXPECT_GT(data->hLoop, 1);
+        EXPECT_GT(data->hFactor, groupSize);
+        EXPECT_EQ(data->hFactor % groupSize, 0);
+        EXPECT_EQ(data->tailHFactor % groupSize, 0);
+        EXPECT_EQ(data->h, (data->hLoop - 1) * data->hFactor + data->tailHFactor);
+        // 3) HFullLoad (all auxiliary inputs and the routing weights are provided): accumulates the UB usage of
+        //    the kernel from the tiling result, i.e. double-buffered expandedX / scale / bias and x1 / x2 / y
+        //    plus single-buffered kFactor weight slots, which must not exceed the UB capacity.
+        {
+            constexpr uint64_t hFullLoadKey = 60000;
+            constexpr int64_t h = 8192;
+            constexpr int64_t k = 8;
+            TilingInfo hFull;
+            ASSERT_TRUE(ExecuteTiling(BuildHif4Para(mode, 32, h, k, 4, true, compileInfo), hFull));
+            ASSERT_EQ(hFull.tilingKey, hFullLoadKey + mode * dropPadKeyStep);
+            const auto* data = reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(hFull.tilingData.get());
+            // Per route: expandedX (h/2 bytes), one row of bias (h BF16) and one row of scale (aligned to 32B)
+            const int64_t bytesPerRoute = h / 2 + h * 2 + ((h / groupSize) * 4 + 31) / 32 * 32;
+            const int64_t rowsBytes = 3 * data->rowFactor * h * 2; // x1、x2、y
+            const int64_t weightBytes = (data->kFactor * 2 + 31) / 32 * 32;
+            // The route meta buffers (row indexes, expert indexes and routing weights) are single-buffered
+            EXPECT_LE(2 * (data->kFactor * bytesPerRoute + rowsBytes) + weightBytes + MetaBytes(true, true),
+                      static_cast<int64_t>(kMx4UbSize));
+        }
+        // 4) KHFullLoad and RowKHFullLoad (all auxiliary inputs and the routing weights are provided): the UB
+        //    usage of the kernel must not exceed the UB capacity. The weights take K slots and 1 slot
+        //    respectively, both single-buffered.
+        const auto align32 = [](int64_t bytes) { return (bytes + 31) / 32 * 32; };
+        {
+            constexpr int64_t h = 64;
+            constexpr int64_t k = 3;
+            TilingInfo khFull;
+            ASSERT_TRUE(ExecuteTiling(BuildHif4Para(mode, 200000, h, k, 3, true, compileInfo), khFull));
+            ASSERT_EQ(khFull.tilingKey, khFullLoadKey + mode * dropPadKeyStep);
+            const auto* data = reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(khFull.tilingData.get());
+            const int64_t rowsBytes = 3 * data->rowFactor * h * 2;
+            // The route meta buffers (row indexes, expert indexes and routing weights) are single-buffered
+            const int64_t usage = 2 * (k * (h / 2 + h * 2) + k * align32(h / groupSize * 4) + rowsBytes) +
+                                  align32(k * 2) + MetaBytes(true, true);
+            EXPECT_LE(usage, static_cast<int64_t>(kMx4UbSize));
+        }
+        {
+            TilingInfo rowKhFull;
+            ASSERT_TRUE(ExecuteTiling(BuildHif4Para(mode, 7, 64, 3, 3, true, compileInfo), rowKhFull));
+            ASSERT_EQ(rowKhFull.tilingKey, rowKHFullLoadKey + mode * dropPadKeyStep);
+            const auto* data =
+                reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(rowKhFull.tilingData.get());
+            // Resident expandedX, bias (4 experts) and scale, plus double-buffered x1 / x2 / y, 1 weight slot
+            // and the route meta buffers
+            const int64_t resident = align32(7 * 32) + align32(4 * 64 * 2) + align32(7 * 4);
+            const int64_t usage = resident + 2 * 3 * data->rowFactor * 64 * 2 + align32(2) + MetaBytes(true, true);
+            EXPECT_LE(usage, static_cast<int64_t>(kMx4UbSize));
+        }
+    }
+}
+
+// The byte count of bias is derived from the bias tensor itself. In dropless mode the expert count is only resolved
+// later, from dim 0 of bias, so it is still 0 when the HIFLOAT4 byte counts are computed. With H = 8192 and K = 8 the
+// strategy that keeps the whole tensors resident needs about 148 KiB for expanded_x, the scale, x1, x2 and y, which
+// fits in the 256 KiB UB, and another 128 KiB for the eight bias rows, which does not: the bias must make the
+// strategy infeasible.
+TEST(MoeFinalizeRoutingHif4Tiling, BiasIsCountedInRowKHFullLoadBudget)
+{
+    constexpr int64_t h = 8192;
+    constexpr int64_t k = 8;
+    constexpr uint64_t rowKHFullLoadKey = 80000;
+    for (const int64_t mode : {DROP_LESS_COL, DROP_LESS_ROW}) {
+        SCOPED_TRACE(testing::Message() << "mode=" << mode);
+        optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(BuildHif4Para(mode, 4, h, k, 3, false, compileInfo), info));
+        EXPECT_NE(info.tilingKey, rowKHFullLoadKey + mode * 10);
+    }
+}
+
+// The byte count of a single row is overflow-checked as well. For H = 2^62 the BF16 bytes of one bias row
+// (H * 2) exceed the range of int64_t, so tiling rejects the input instead of continuing with an overflowed value.
+TEST(MoeFinalizeRoutingHif4Tiling, RejectsWidthWhoseRowBytesOverflow)
+{
+    constexpr int64_t h = static_cast<int64_t>(1) << 62;
+    for (int64_t mode = DROP_LESS_COL; mode <= DROP_PAD_ROW; ++mode) {
+        SCOPED_TRACE(testing::Message() << "mode=" << mode);
+        optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
+        auto para = BuildHif4Para(mode, 8, h, 2, 3, false, compileInfo);
+        TilingInfo rejected;
+        EXPECT_FALSE(ExecuteTiling(para, rejected));
+    }
+}
+
+// Infershape and aclnn both reject an empty physical input (R = 0) with a non-empty index; tiling rejects
+// it as well when it resolves the physical rows.
+TEST(MoeFinalizeRoutingHif4Tiling, RejectsEmptyPhysicalInputWithNonEmptyIndex)
+{
+    constexpr int64_t h = 128;
+    optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
+    using TensorDescription = gert::TilingContextPara::TensorDescription;
+    // 2D: expanded_x is [0, 128], the dequantization scale is [0, 2] and the index length is 6
+    {
+        auto para = BuildHif4Para(DROP_LESS_ROW, 8, h, 2, 3, false, compileInfo);
+        para.inputTensorDesc_[EXPANDED_X_IDX] = {{{0, h}, {0, h}}, Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_ND};
+        para.inputTensorDesc_[EXPANDED_X_SCALE_IDX] = {{{0, h / 64}, {0, h / 64}}, ge::DT_FLOAT, ge::FORMAT_ND};
+        TilingInfo rejected;
+        EXPECT_FALSE(ExecuteTiling(para, rejected));
+    }
+    // 3D: E is 0 or C is 0
+    for (const auto& ec : {std::pair<int64_t, int64_t>{0, 4}, {4, 0}}) {
+        SCOPED_TRACE(testing::Message() << "E=" << ec.first << " C=" << ec.second);
+        auto para = BuildHif4Para(DROP_PAD_ROW, 8, h, 2, 3, false, compileInfo);
+        para.inputTensorDesc_[EXPANDED_X_IDX] = {
+            {{ec.first, ec.second, h}, {ec.first, ec.second, h}}, Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_ND};
+        para.inputTensorDesc_[EXPANDED_X_SCALE_IDX] = {{{0, h / 64}, {0, h / 64}}, ge::DT_FLOAT, ge::FORMAT_ND};
+        TilingInfo rejected;
+        EXPECT_FALSE(ExecuteTiling(para, rejected));
+    }
+}
+
+// With a very large number of physical rows, the byte counts are computed and overflow-checked everywhere as
+// "bytes per row * physical rows", with consistent results. For R = 2^57 and H = 64, R * (H / 2) = 2^62 and
+// R * (H / 64) * 4 = 2^59 are representable, whereas computing R * H = 2^63 first overflows. The strategies
+// that keep the whole tensor resident are not selected because they do not fit, and must not be judged
+// feasible by mistake because of an overflowing multiplication.
+TEST(MoeFinalizeRoutingHif4Tiling, LargePhysicalRowCountIsHandledConsistently)
+{
+    constexpr int64_t bigRows = static_cast<int64_t>(1) << 57;
+    constexpr int64_t h = 64;
+    constexpr int64_t k = 2;
+    constexpr int64_t tokens = 3;
+    constexpr uint64_t rowKHFullLoadKey = 80000;
+    for (int64_t mode = DROP_LESS_COL; mode <= DROP_PAD_ROW; ++mode) {
+        SCOPED_TRACE(testing::Message() << "mode=" << mode);
+        optiling::MoeFinalizeRoutingCompileInfoV2 compileInfo = {kMx4AivCount, kMx4UbSize};
+        auto para = BuildHif4Para(mode, bigRows, h, k, tokens, false, compileInfo);
+        // With a very large expert count the byte count of bias alone overflows, so this case checks only the
+        // byte counts of expanded_x and the scale and does not pass bias
+        para.inputTensorDesc_[BIAS_IDX] = {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+        para.inputTensorDesc_[EXPERT_IDX] = {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+        if (mode == 1 || mode == DROP_PAD_ROW) { // drop/pad modes: column layout (1) and row layout (3)
+            // The 3D shape is [E, 1, H] so that E * 1 equals the number of physical rows
+            para.inputTensorDesc_[EXPANDED_X_IDX] = {
+                {{bigRows, 1, h}, {bigRows, 1, h}}, Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_ND};
+        }
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(para, info));
+        // The strategies that keep expandedX and the scale resident do not fit (R * (H / 2) bytes is far
+        // larger than the UB), and must not be judged feasible by mistake because of an overflowing
+        // multiplication
+        EXPECT_NE(info.tilingKey, rowKHFullLoadKey + mode * 10);
+        const auto* data = reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->k, k);
+        EXPECT_EQ(data->row, tokens);
     }
 }

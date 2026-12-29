@@ -56,15 +56,26 @@ $$
 
 drop pad模式下，将专家维和容量维展平后按物理行号取值。未传入的共享专家输出和bias按0计算，未传入的路由权重按1计算。
 
-量化输入的反量化计算公式（t为逻辑路由序号t = i*K+k，r为按上述索引规则取得的物理行号，j为逻辑列，X表示按输入格式解码：FLOAT4_E2M1按E2M1、FLOAT8_E4M3FN/FLOAT8_E5M2按对应FP8格式，S(r,q)为expandedXScaleOptional中第r行第q个32元素块的E8M0系数）：
+FLOAT4_E2M1、FLOAT8_E4M3FN、FLOAT8_E5M2输入的反量化计算公式如下。i为token序号，u为token内的路由序号（取值范围为 `[0, K)`），j为逻辑列。r为物理行号：dropPadMode为0/1时按 `expandedRowIdx[i+u*NUM_ROWS]` 取索引，为2/3时按 `expandedRowIdx[i*K+u]` 取索引。X表示按输入格式解码（FLOAT4_E2M1按E2M1，FLOAT8_E4M3FN、FLOAT8_E5M2按对应的FP8格式），S(r,q)为expandedXScaleOptional中第r行第q个32元素块的E8M0系数。
 
 $$
-\mathrm{dequant}(t,j)=\mathrm{X}(\mathrm{expandedX}[r,j])\cdot \mathrm{E8M0}(S(r,\lfloor j/32\rfloor))
+\mathrm{dequant}(i,u,j)=\mathrm{X}(\mathrm{expandedX}[r,j])\cdot
+\mathrm{E8M0}(S(r,\lfloor j/32\rfloor))
 $$
+
+路由权重scalesOptional和expertIdxOptional始终按 `[i,u]` 取值，与expandedRowIdx的索引方式无关。
 
 输入为FLOAT4_E2M1时，使用expandedXScaleOptional对expandedX反量化。传入scalesOptional时，每路在反量化并叠加可选bias后乘以对应的路由权重。路由贡献及共享专家输出使用FLOAT32累加，最后转换为BFLOAT16。
 
-输入为FLOAT8_E4M3FN或FLOAT8_E5M2时，使用expandedXScaleOptional对expandedX按32元素块反量化，每块对应一个FLOAT8_E8M0系数，系数与expandedX同物理行（与moe_init_routing_v3的MXFP8 scale输出布局一致）。传入scalesOptional时，每路在反量化并叠加可选bias后乘以对应的路由权重。路由贡献使用FLOAT32累加，最后转换为BFLOAT16。FLOAT8_E4M3FN/FLOAT8_E5M2输入不支持零计算专家、拷贝专家和常量专家。
+输入为FLOAT8_E4M3FN或FLOAT8_E5M2时，使用expandedXScaleOptional对expandedX按32元素块反量化，每块对应一个FLOAT8_E8M0系数，系数与expandedX同物理行（与moe_init_routing_v3的MXFP8 scale输出布局一致）。传入scalesOptional时，每路在反量化并叠加可选bias后乘以对应的路由权重。路由贡献使用FLOAT32累加，最后转换为BFLOAT16。FLOAT8_E4M3FN、FLOAT8_E5M2输入不支持零计算专家、拷贝专家和常量专家。
+
+输入为HIFLOAT4时，使用expandedXScaleOptional对expandedX反量化，反量化公式如下。r、i、u、j的含义同上，HIF4表示按HIFLOAT4格式解码。a、E_b、E_c由expandedXScaleOptional的FLOAT32位模式解出：a为低8位按E6M2解码出的值；E_b为第8–15位中按元素取出的1位，每8个元素共用同一位；E_c为第16–31位中按元素取出的1位，每4个元素共用同一位。
+
+$$
+\mathrm{dequant}(i,u,j)=\mathrm{HIF4}(\mathrm{expandedX}[r,j])\cdot 2^{E_b+E_c}\cdot a
+$$
+
+expandedXScaleOptional的形状为 `(R, H/64)`，R为expandedX的物理行数，每个scale对应同一物理行中的64个HIFLOAT4元素。传入scalesOptional时，scalesOptional为BFLOAT16类型的路由权重，每路在反量化并叠加可选bias后乘以对应的路由权重。HIFLOAT4反量化及累加沿用BFLOAT16，输出为BFLOAT16。HIFLOAT4输入不支持零计算专家、拷贝专家和常量专家。
 
 ## 函数原型
 
@@ -133,10 +144,10 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的expandedX，MoE的FFN输出。</td>
     <td>-</td>
-    <td>FLOAT16、BFLOAT16、FLOAT32、FLOAT4_E2M1、FLOAT8_E4M3FN、FLOAT8_E5M2</td>
+    <td>FLOAT16、BFLOAT16、FLOAT32、HIFLOAT4、FLOAT4_E2M1、FLOAT8_E4M3FN、FLOAT8_E5M2</td>
     <td>ND</td>
-    <td>drop less场景：(NUM_ROWS * K, H)，<br>drop pad场景：(E, C, H)。<br>输入为FLOAT4_E2M1时，dropPadMode为0/2时为 (R, H)，为1/3时为 (E, C, H)，R=E*C。输入为FLOAT8_E4M3FN/FLOAT8_E5M2时，dropPadMode为0/2时为 (R, H)（R为物理行数，可小于NUM_ROWS*K），为1/3时为 (E, C, H)（R=E*C）。</td>
-    <td>√；FLOAT4_E2M1和FLOAT8_E4M3FN/FLOAT8_E5M2输入必须连续</td>
+    <td>drop less场景：(NUM_ROWS * K, H)，<br>drop pad场景：(E, C, H)。<br>输入为HIFLOAT4时，dropPadMode为0/2时为 (R, H)，为1/3时为 (E, C, H)，R=E*C，H必须为64的倍数。输入为FLOAT4_E2M1时，dropPadMode为0/2时为 (R, H)，为1/3时为 (E, C, H)，R=E*C。输入为FLOAT8_E4M3FN/FLOAT8_E5M2时，dropPadMode为0/2时为 (R, H)（R为物理行数，可小于NUM_ROWS*K），为1/3时为 (E, C, H)（R=E*C）。</td>
+    <td>√；HIFLOAT4、FLOAT4_E2M1和FLOAT8_E4M3FN/FLOAT8_E5M2输入必须连续</td>
   </tr>
   <tr>
     <td>expandedRowIdx(aclTensor*)</td>
@@ -153,7 +164,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的x1，表示第一个共享专家。</td>
     <td>-</td>
-    <td>与expandedX一致。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
+    <td>与expandedX一致。输入为HIFLOAT4、FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>与out一致。</td>
     <td>√</td>
@@ -163,7 +174,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的x2，表示第二个共享专家。</td>
     <td>-</td>
-    <td>与expandedX一致。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
+    <td>与expandedX一致。输入为HIFLOAT4、FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>与out一致。</td>
     <td>√</td>
@@ -173,7 +184,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的bias，表示偏置量。</td>
     <td>-</td>
-    <td>与expandedX一致。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
+    <td>与expandedX一致。输入为HIFLOAT4、FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>(E, H)</td>
     <td>√</td>
@@ -183,7 +194,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的路由权重。</td>
     <td>可选参数。</td>
-    <td>FLOAT16、BFLOAT16、FLOAT32。当expandedX输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，路由权重仅支持FLOAT32。</td>
+    <td>FLOAT16、BFLOAT16、FLOAT32。当expandedX输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，路由权重仅支持FLOAT32；输入为HIFLOAT4时，路由权重仅支持BFLOAT16。</td>
     <td>ND</td>
     <td>(NUM_ROWS, K)</td>
     <td>√</td>
@@ -202,7 +213,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>xOptional(aclTensor*)</td>
     <td>输入</td>
     <td>拷贝专家和常量专家使用的原始token输入。</td>
-    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入 <code>nullptr</code>。</td>
+    <td>HIFLOAT4、MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入 <code>nullptr</code>。</td>
     <td>非量化输入时与expandedX一致。</td>
     <td>ND</td>
     <td>(NUM_ROWS, H)</td>
@@ -212,7 +223,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>alpha1Optional(aclTensor*)</td>
     <td>输入</td>
     <td>常量专家对原始token输入的缩放系数。</td>
-    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>。与constantExpertRange的配合要求见下方约束说明。</td>
+    <td>HIFLOAT4、MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>。与constantExpertRange的配合要求见<a href="#约束说明">约束说明</a>。</td>
     <td>非量化输入时与expandedX一致。</td>
     <td>ND</td>
     <td>(constantExpertEnd - constantExpertStart, H)</td>
@@ -222,7 +233,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>alpha2Optional(aclTensor*)</td>
     <td>输入</td>
     <td>常量专家对偏移向量的缩放系数。</td>
-    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>。与constantExpertRange的配合要求见下方约束说明。</td>
+    <td>HIFLOAT4、MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>。与constantExpertRange的配合要求见<a href="#约束说明">约束说明</a>。</td>
     <td>非量化输入时与expandedX一致。</td>
     <td>ND</td>
     <td>(constantExpertEnd - constantExpertStart, H)</td>
@@ -232,7 +243,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>vOptional(aclTensor*)</td>
     <td>输入</td>
     <td>常量专家的偏移向量。</td>
-    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>。与constantExpertRange的配合要求见下方约束说明。</td>
+    <td>HIFLOAT4、MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>。与constantExpertRange的配合要求见<a href="#约束说明">约束说明</a>。</td>
     <td>非量化输入时与expandedX一致。</td>
     <td>ND</td>
     <td>(constantExpertEnd - constantExpertStart, H)</td>
@@ -241,11 +252,11 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
   <tr>
     <td>expandedXScaleOptional(aclTensor*)</td>
     <td>输入</td>
-    <td>expandedX的块反量化系数。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时必传，其他支持的输入类型会忽略此参数。</td>
+    <td>expandedX的反量化系数。输入为HIFLOAT4、FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时必传，其他支持的输入类型会忽略此参数。</td>
     <td>-</td>
-    <td>FLOAT8_E8M0</td>
+    <td>FLOAT8_E8M0、FLOAT32</td>
     <td>ND</td>
-    <td>FLOAT4_E2M1：(R, ceil(H/64), 2)。<br>FLOAT8_E4M3FN/FLOAT8_E5M2：(R, CeilAlign(CeilDiv(H, 32), 2))（R为expandedX物理行数），数据与scale同物理行，每行scale对应一行中32个连续元素。</td>
+    <td>HIFLOAT4：(R, H/64)，类型为FLOAT32。<br>FLOAT4_E2M1：(R, ceil(H/64), 2)，类型为FLOAT8_E8M0。<br>FLOAT8_E4M3FN/FLOAT8_E5M2：(R, CeilAlign(CeilDiv(H, 32), 2))，类型为FLOAT8_E8M0。<br>R为expandedX物理行数，数据与scale同物理行：输入为HIFLOAT4时每行scale对应一行中64个连续元素，其他类型对应32个连续元素。</td>
     <td>×</td>
   </tr>
   <tr>
@@ -262,7 +273,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>zeroExpertRange(aclIntArray*)</td>
     <td>输入</td>
     <td>可选参数。零计算专家的左闭右开区间<code>[zeroExpertStart, zeroExpertEnd)</code>。</td>
-    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>或空数组。非量化输入的区间值域见下方约束说明。</td>
+    <td>HIFLOAT4、MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>、空数组或长度为2且值为<code>[-1, -1]</code>的数组（未设置）。非量化输入的区间值域见<a href="#约束说明">约束说明</a>。</td>
     <td>-</td>
     <td>2</td>
     <td>-</td>
@@ -272,7 +283,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>copyExpertRange(aclIntArray*)</td>
     <td>输入</td>
     <td>可选参数。拷贝专家的左闭右开区间<code>[copyExpertStart, copyExpertEnd)</code>。</td>
-    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>或空数组。非量化输入的区间值域见下方约束说明。</td>
+    <td>HIFLOAT4、MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>、空数组或长度为2且值为<code>[-1, -1]</code>的数组（未设置）。非量化输入的区间值域见<a href="#约束说明">约束说明</a>。</td>
     <td>-</td>
     <td>2</td>
     <td>-</td>
@@ -282,7 +293,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>constantExpertRange(aclIntArray*)</td>
     <td>输入</td>
     <td>可选参数。常量专家的左闭右开区间<code>[constantExpertStart, constantExpertEnd)</code>。</td>
-    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>或空数组。非量化输入的区间值域见下方约束说明。</td>
+    <td>HIFLOAT4、MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入<code>nullptr</code>、空数组或长度为2且值为<code>[-1, -1]</code>的数组（未设置）。非量化输入的区间值域见<a href="#约束说明">约束说明</a>。</td>
     <td>-</td>
     <td>2</td>
     <td>-</td>
@@ -292,7 +303,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>k(int64_t)</td>
     <td>输入</td>
     <td>表示每个token选出的top-K专家个数。</td>
-    <td>expandedX为非量化类型且scalesOptional不为空时，若k>1则校验k必须与scalesOptional的shape第二维一致；scalesOptional为空时，直接使用k推导输出shape。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，k为必填项且必须大于0，NUM_ROWS由索引长度除以k得到，不从反量化系数形状推导K。</td>
+    <td>scalesOptional不为空时，K取scalesOptional的shape第二维，若k>1则校验k必须与之一致；scalesOptional为空时，直接使用k推导输出shape。调用本接口时k为必填参数；传入scalesOptional而不需要显式指定K时，k传1即可；scalesOptional为空时k必须大于0。该规则对非量化输入与HIFLOAT4、FLOAT4_E2M1、FLOAT8_E4M3FN、FLOAT8_E5M2输入相同；量化输入另要求索引长度能被K整除，NUM_ROWS由索引长度除以K得到，scalesOptional若传入，其shape必须为(NUM_ROWS, K)。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -303,7 +314,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输出</td>
     <td>公式中的输出。</td>
     <td>-</td>
-    <td>与expandedX一致。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
+    <td>与expandedX一致。输入为HIFLOAT4、FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>(NUM_ROWS, H)</td>
     <td>×</td>
@@ -341,6 +352,9 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     - expandedX要求是一个2D/3D的Tensor，支持的数据类型为FLOAT16、BFLOAT16、FLOAT32、FLOAT4_E2M1、FLOAT8_E4M3FN、FLOAT8_E5M2，支持drop less和drop pad场景。
     - scalesOptional数据类型可以与expandedX不一致。
   <!-- end id8 -->
+  <!-- npu="960" id12 -->
+  - <term>Ascend 960DT系列产品</term>：在上述类型之外，expandedX还支持HIFLOAT4，此时scalesOptional为可选的BFLOAT16路由权重。HIFLOAT4输入仅在该产品上支持。
+  <!-- end id12 -->
   <!-- npu="310p" id9 -->
   - <term>Atlas推理系列产品</term>：
     - expandedX要求是一个2D的Tensor，数据类型支持FLOAT16、FLOAT32，shape要求尾轴H为32对齐。
@@ -447,7 +461,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
 
 4. 在x1Optional参数未输入的情况下，x2Optional参数也不能输入。
 
-5. expandedX为非量化类型时，scalesOptional不存在时，K由属性k决定。scalesOptional存在时，若k大于1，则校验k必须与scalesOptional的shape第二维一致。
+5. K的确定规则对所有输入类型相同：scalesOptional不存在时，K由属性k决定（此时k须大于0；只传入scalesOptional而不指定K时，k传1即可）。scalesOptional存在时，K取scalesOptional的shape第二维，若k大于1，则校验k必须与之一致。
 
 6. biasOptional存在时，expertIdxOptional必须同时存在。
 
@@ -463,19 +477,31 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     - 启用常量专家计算时，传入`constantExpertRange`、`expertIdxOptional`、`xOptional`、`alpha1Optional`、`alpha2Optional`和`vOptional`。后三项的第0维均为区间长度`end - start`。未设置该区间时，省略这三个张量，或在非量化输入场景下传入形状为`(0, H)`的空张量。
     <!-- end id10 -->
 
-9. 输入为 `FLOAT4_E2M1` 时：
-    - 当前不支持零计算专家、拷贝专家和常量专家。xOptional、alpha1Optional、alpha2Optional、vOptional必须传入nullptr，zeroExpertRange、copyExpertRange、constantExpertRange必须传入nullptr或空数组。
-    - H为逻辑元素数，必须为正偶数；每字节低4 bit对应偶数列，高4 bit对应奇数列。R为实际物理行数，裁剪后可小于NUM_ROWS*K。expandedX和expandedXScaleOptional必须为连续ND Tensor。
-    - expandedXScaleOptional为 `(R,ceil(H/64),2)`，行尾无对应数据的预留scale不参与计算；每个scale对应同一物理行中的32个元素。
-    - k必须大于0，索引长度必须能被k整除，NUM_ROWS由索引长度除以k得到。dropPadMode为0/1时按 `expandedRowIdx[i+t*NUM_ROWS]` 取索引，为2/3时按 `expandedRowIdx[i*K+t]` 取索引；超出 `[0,R)` 的路由整路跳过，包括bias。
+9. 输入为量化类型（`FLOAT4_E2M1`、`FLOAT8_E4M3FN`、`FLOAT8_E5M2`、`HIFLOAT4`）时，下面的约束对四种类型都适用；各类型特有的约束见第10、11、12条。
+    - 不支持零计算专家、拷贝专家和常量专家。xOptional、alpha1Optional、alpha2Optional、vOptional必须传入nullptr，zeroExpertRange、copyExpertRange、constantExpertRange表示未设置，必须传入nullptr、空数组或长度为2且值为[-1,-1]的数组。
+    - K的规则与非量化输入相同：scalesOptional传入时K取其shape第二维（要求为2D），若显式传入k>1则k必须等于K；scalesOptional未传入时K取k（此时k必须大于0）。K须大于0且索引长度能被K整除，NUM_ROWS由索引长度除以K得到。
+    - 调用本接口时k为必填参数。传入scalesOptional而未显式指定K时，k传1即可（1也是torch接口的默认值），此时K取scalesOptional的shape第二维；不要理解为可以不传k。
+    - expandedXScaleOptional必传，与expandedX同物理行。R为expandedX的物理行数（dropless 2D为dim0，drop/pad 3D为E*C），可以小于NUM_ROWS*K；指向 `[0,R)` 之外的路由整路跳过，包括bias。expandedX和expandedXScaleOptional必须为连续ND Tensor。
+    - 路由索引：dropPadMode为0/1时按 `expandedRowIdx[i+u*NUM_ROWS]` 取索引，为2/3时按 `expandedRowIdx[i*K+u]` 取索引，其中i为token序号，u为token内的路由序号。
     - x1Optional/x2Optional为 `(NUM_ROWS,H)`，biasOptional为 `(E,H)`，均使用BFLOAT16。biasOptional依赖INT32的expertIdxOptional `(NUM_ROWS,K)`，有效专家索引在 `[0,E)`。out为连续ND Tensor，shape为 `(NUM_ROWS,H)`，固定输出BFLOAT16。
 
-10. 输入为 `FLOAT8_E4M3FN` 或 `FLOAT8_E5M2` 时：
-    - 当前不支持零计算专家、拷贝专家和常量专家。xOptional、alpha1Optional、alpha2Optional、vOptional必须传入nullptr，zeroExpertRange、copyExpertRange、constantExpertRange必须传入nullptr或空数组。
-    - H必须为32的正整数倍。expandedX和expandedXScaleOptional必须为连续ND Tensor。
-    - expandedXScaleOptional为 `(R, CeilAlign(CeilDiv(H, 32), 2))`（R为expandedX物理行数：dropless 2D为dim0，drop/pad 3D为E*C），数据与scale同物理行（与moe_init_routing_v3的MXFP8 scale输出布局一致），每行scale对应一行中32个连续元素，末尾不足32的块单独占一个scale；R小于NUM_ROWS*K时，指向超出R的路由整路跳过。
-    - k必须大于0，索引长度必须能被k整除，NUM_ROWS由索引长度除以k得到。dropPadMode为0/1时按 `expandedRowIdx[i+t*NUM_ROWS]` 取索引，为2/3时按 `expandedRowIdx[i*K+t]` 取索引；无效路由整路跳过，包括bias。
-    - x1Optional/x2Optional为 `(NUM_ROWS,H)`，biasOptional为 `(E,H)`，均使用BFLOAT16。biasOptional依赖INT32的expertIdxOptional `(NUM_ROWS,K)`，有效专家索引在 `[0,E)`。out为连续ND Tensor，shape为 `(NUM_ROWS,H)`，固定输出BFLOAT16。
+10. 输入为 `FLOAT4_E2M1` 时，除第9条的公共约束外：
+    - H为逻辑元素数，必须为正偶数；每字节低4 bit对应偶数列，高4 bit对应奇数列。
+    - expandedXScaleOptional为 `(R,ceil(H/64),2)`，类型为FLOAT8_E8M0。行尾无对应数据的预留scale不参与计算；每个scale对应同一物理行中的32个元素。
+    - scalesOptional为FLOAT32的路由权重。路由贡献及共享专家输出使用FLOAT32累加，最后转换为BFLOAT16。
+
+11. 输入为 `FLOAT8_E4M3FN` 或 `FLOAT8_E5M2` 时，除第9条的公共约束外：
+    - H为正整数，不要求为32的整数倍。
+    - expandedXScaleOptional为 `(R, CeilAlign(CeilDiv(H, 32), 2))`，类型为FLOAT8_E8M0（与moe_init_routing_v3的MXFP8 scale输出布局一致），每行scale对应一行中32个连续元素，末尾不足32的块单独占一个scale。
+    - scalesOptional为FLOAT32的路由权重。路由贡献使用FLOAT32累加，最后转换为BFLOAT16。
+
+    <!-- npu="960" id13 -->
+12. 输入为 `HIFLOAT4` 时，除第9条的公共约束外：
+    - 仅在<term>Ascend 960DT系列产品</term>上支持。
+    - H为逻辑元素数，必须为64的正整数倍；每字节低4 bit对应偶数列，高4 bit对应奇数列。
+    - expandedXScaleOptional为 `(R, H/64)`，类型为FLOAT32，每个scale对应同一物理行中的64个HIFLOAT4元素。
+    - scalesOptional为可选的 `(NUM_ROWS,K)` BFLOAT16路由权重。反量化和累加使用BFLOAT16，输出为BFLOAT16。
+    <!-- end id13 -->
 
 ## 调用示例
 

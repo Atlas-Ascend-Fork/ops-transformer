@@ -158,33 +158,33 @@ using namespace MoeFinalizeRoutingV2Regbase;
         op.Process(); \
     } while (0)
 
-// hif4暂不适配空专家特性
+// hif4暂不适配zero/copy/constant专家，与MX一致，由host侧校验拦截
 #if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
 #define MOE_FINALIZE_ROUTING_V2_HIF4_KH_FULLLOAD_IMPL(DROP_PAD_MODE) \
     do { \
         MoeFinalizeRoutingV2Regbase::MoeFinalizeRoutingV2Hif4KHFullLoad<DROP_PAD_MODE> op(&tPipe, &tilingData); \
-        op.Init(expandedX, expandedRowIdx, x1, x2, bias, scales, expertIdx, y, userWS); \
+        op.Init(expandedX, expandedRowIdx, x1, x2, bias, expandedXScale, scales, expertIdx, y, userWS); \
         op.Process(); \
     } while (0)
 
 #define MOE_FINALIZE_ROUTING_V2_HIF4_H_FULLLOAD_IMPL(DROP_PAD_MODE) \
     do { \
         MoeFinalizeRoutingV2Regbase::MoeFinalizeRoutingV2Hif4HFullLoad<DROP_PAD_MODE> op(&tPipe, &tilingData); \
-        op.Init(expandedX, expandedRowIdx, x1, x2, bias, scales, expertIdx, y, userWS); \
+        op.Init(expandedX, expandedRowIdx, x1, x2, bias, expandedXScale, scales, expertIdx, y, userWS); \
         op.Process(); \
     } while (0)
 
 #define MOE_FINALIZE_ROUTING_V2_HIF4_H_PARTIALLOAD_IMPL(DROP_PAD_MODE) \
     do { \
         MoeFinalizeRoutingV2Regbase::MoeFinalizeRoutingV2Hif4HPartialLoad<DROP_PAD_MODE> op(&tPipe, &tilingData); \
-        op.Init(expandedX, expandedRowIdx, x1, x2, bias, scales, expertIdx, y, userWS); \
+        op.Init(expandedX, expandedRowIdx, x1, x2, bias, expandedXScale, scales, expertIdx, y, userWS); \
         op.Process(); \
     } while (0)
 
 #define MOE_FINALIZE_ROUTING_V2_HIF4_ROW_K_H_FULLLOAD_IMPL(DROP_PAD_MODE) \
     do { \
         MoeFinalizeRoutingV2Regbase::MoeFinalizeRoutingV2Hif4RowKHFullLoad<DROP_PAD_MODE> op(&tPipe, &tilingData); \
-        op.Init(expandedX, expandedRowIdx, x1, x2, bias, scales, expertIdx, y, userWS); \
+        op.Init(expandedX, expandedRowIdx, x1, x2, bias, expandedXScale, scales, expertIdx, y, userWS); \
         op.Process(); \
     } while (0)
 #endif
@@ -270,10 +270,14 @@ extern "C" __global__ __aicore__ void moe_finalize_routing_v2(GM_ADDR expandedX,
                                                               GM_ADDR y, GM_ADDR workspace, GM_ADDR tiling)
 {
     GM_ADDR userWS = nullptr;
-    // MXFP4/MXFP8 use only UB buffers; zero workspace is valid for these paths.
+    // MXFP4/MXFP8/HIFLOAT4 use only UB buffers; zero workspace is valid for these paths.
     if constexpr (!IsSameType<DTYPE_EXPANDED_X, fp4x2_e2m1_t>::value &&
-                  !IsSameType<DTYPE_EXPANDED_X, fp8_e4m3fn_t>::value &&
-                  !IsSameType<DTYPE_EXPANDED_X, fp8_e5m2_t>::value) {
+                  !IsSameType<DTYPE_EXPANDED_X, fp8_e4m3fn_t>::value && !IsSameType<DTYPE_EXPANDED_X, fp8_e5m2_t>::value
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+                  && !IsSameType<DTYPE_EXPANDED_X, hifloat4x2_t>::value &&
+                  !IsSameType<DTYPE_EXPANDED_X, fp4x2_e1m2_t>::value
+#endif
+    ) {
         userWS = GetUserWorkspace(workspace);
         if (userWS == nullptr) {
             return;
@@ -486,7 +490,8 @@ extern "C" __global__ __aicore__ void moe_finalize_routing_v2(GM_ADDR expandedX,
         }
     }
 #if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
-    else if constexpr (IsSameType<DTYPE_EXPANDED_X, fp4x2_e1m2_t>::value) {
+    else if constexpr (IsSameType<DTYPE_EXPANDED_X, hifloat4x2_t>::value ||
+                       IsSameType<DTYPE_EXPANDED_X, fp4x2_e1m2_t>::value) {
         if (TILING_KEY_IS(TILING_KEY_HIF4_K_H_FULL_LOAD_DROPLESS_COLUMN)) {
             MOE_FINALIZE_ROUTING_V2_HIF4_KH_FULLLOAD_IMPL(DROPLESS_COLUMN);
         } else if (TILING_KEY_IS(TILING_KEY_HIF4_K_H_FULL_LOAD_DROP_PAD_COLUMN)) {

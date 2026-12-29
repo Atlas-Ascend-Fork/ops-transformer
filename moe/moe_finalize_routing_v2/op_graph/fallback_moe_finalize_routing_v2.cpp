@@ -13,6 +13,7 @@
 #include <vector>
 #include "fallback/fallback.h"
 #include "fallback/fallback_comm.h"
+#include "op_host/op_const_def_transformer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -98,7 +99,11 @@ static graphStatus MoeFinalizeRoutingV2HostExecuteFunc(OpExecuteContext* host_ap
     const bool isMx4 = expanded_permuted_rows->GetDataType() == ge::DT_FLOAT4_E2M1;
     const bool isMx8 = expanded_permuted_rows->GetDataType() == ge::DT_FLOAT8_E4M3FN ||
                        expanded_permuted_rows->GetDataType() == ge::DT_FLOAT8_E5M2;
-    const bool isQuantized = isMx4 || isMx8;
+    const bool isHif4 = expanded_permuted_rows->GetDataType() == Ops::Transformer::DT_HIFLOAT4;
+    // Quantized inputs (MXFP4 / MXFP8 / HIFLOAT4) pass the dequantization scale in expanded_x_scale and are
+    // supported by aclnnMoeFinalizeRoutingV5 only. They do not support zero / copy / constant experts, and for
+    // HIFLOAT4 inputs scales holds the optional BF16 routing weights.
+    const bool isQuantized = isMx4 || isMx8 || isHif4;
     const auto zeroExpertRange = GetExpertRange(zero_expert_range_ptr, isQuantized);
     const auto copyExpertRange = GetExpertRange(copy_expert_range_ptr, isQuantized);
     const auto constantExpertRange = GetExpertRange(constant_expert_range_ptr, isQuantized);

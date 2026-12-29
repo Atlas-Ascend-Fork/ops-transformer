@@ -66,6 +66,14 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, the following formula dequantizes r
 
 For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOptional` to dequantize `expandedX` in 32-element blocks, with scale factors sharing physical rows with expandedX (same layout as the MXFP8 scale output of `moe_init_routing_v3`). When `scalesOptional` is supplied, each route is multiplied by its routing weight after adding any bias. The operator accumulates in FLOAT32 and returns BFLOAT16.
 
+For `HIFLOAT4` inputs, the following formula dequantizes regular expert inputs. Here r is the physical row of expandedX, j is the logical column, HIF4 decodes the HIFLOAT4 format, and a, E_b, E_c are decoded from the FLOAT32 bit pattern of `expandedXScaleOptional`: a is the low 8 bits decoded as E6M2; E_b is one exponent bit taken per element from bits 8-15 (shared by every 8 elements); E_c is one exponent bit taken per element from bits 16-31 (shared by every 4 elements).
+
+  $$
+  \mathrm{dequant}(r,j)=\mathrm{HIF4}(\mathrm{expandedX}[r,j])\cdot 2^{E_b+E_c}\cdot a, \quad a, E_b, E_c \leftarrow \mathrm{Decode}(\mathrm{expandedXScaleOptional}[r,\lfloor j/64\rfloor])
+  $$
+
+For `HIFLOAT4` inputs, ACLNN V5 uses `expandedXScaleOptional` to dequantize `expandedX` in 64-element blocks. `expandedXScaleOptional` is a FLOAT32 tensor with shape `[R,H/64]` (R is the physical row count of expandedX) and shares physical rows with expandedX. When `scalesOptional` is supplied, it holds BFLOAT16 routing weights and each route is multiplied by its routing weight after adding any bias. HIFLOAT4 dequantization and accumulation remain in BFLOAT16, and the output is BFLOAT16. HIFLOAT4 inputs do not support zero, copy, or constant experts.
+
 ## Parameter Description
 
   <table style="table-layout: auto; width: 100%">
@@ -83,7 +91,7 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
         <td>expandedX</td>
         <td>Input</td>
         <td>`expandedX` in the formula, that is, the FFN (Feed-Forward Network) output of MoE (Mixture of Experts).</td>
-        <td>FLOAT16, BFLOAT16, FLOAT32, FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2</td>
+        <td>FLOAT16, BFLOAT16, FLOAT32, HIFLOAT4, FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2</td>
         <td>ND</td>
       </tr>
       <tr>
@@ -97,27 +105,27 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
         <td>x1Optional</td>
         <td>Input</td>
         <td>`x1` in the formula.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT32; BFLOAT16 only for quantized inputs (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2)</td>
+        <td>FLOAT16, BFLOAT16, FLOAT32; BFLOAT16 only when the input expandedX is of a quantized type (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT4)</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>x2Optional</td>
         <td>Input</td>
         <td>`x2` in the formula.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT32; BFLOAT16 only for quantized inputs (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2)</td>
+        <td>FLOAT16, BFLOAT16, FLOAT32; BFLOAT16 only when the input expandedX is of a quantized type (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT4)</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>biasOptional</td>
         <td>Input</td>
         <td>`bias` in the formula.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT32; BFLOAT16 only for quantized inputs (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2)</td>
+        <td>FLOAT16, BFLOAT16, FLOAT32; BFLOAT16 only when the input expandedX is of a quantized type (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT4)</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>scalesOptional</td>
         <td>Input</td>
-        <td>Optional routing weights, denoted by `scales` in the formula. When expandedX is a quantized type (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2), the weights must be FLOAT32.</td>
+        <td>Optional routing weights, denoted by <code>scales</code> in the formula. When the input expandedX is of a quantized type, the weights must be FLOAT32 (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2) or BFLOAT16 (HIFLOAT4).</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
       </tr>
@@ -159,8 +167,8 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
       <tr>
         <td>expandedXScaleOptional</td>
         <td>Input</td>
-        <td>Block dequantization scales for expandedX. Required for FLOAT4_E2M1, FLOAT8_E4M3FN or FLOAT8_E5M2 inputs. For FLOAT4_E2M1, the shape is `[R,ceil(H/64),2]`; for FLOAT8_E4M3FN/FLOAT8_E5M2, the shape is `[R,CeilAlign(CeilDiv(H,32),2)]` (R is the physical row count of expandedX), sharing physical rows with expandedX.</td>
-        <td>FLOAT8_E8M0</td>
+        <td>Dequantization scales for expandedX. Required when the input expandedX is HIFLOAT4, FLOAT4_E2M1, FLOAT8_E4M3FN or FLOAT8_E5M2. When the input expandedX is HIFLOAT4, the tensor is FLOAT32 with shape <code>[R,H/64]</code>, one scale per 64 elements. When the input expandedX is FLOAT4_E2M1, the shape is <code>[R,ceil(H/64),2]</code>; when it is FLOAT8_E4M3FN/FLOAT8_E5M2, the shape is <code>[R,CeilAlign(CeilDiv(H,32),2)]</code> (R is the physical row count of expandedX), sharing physical rows with expandedX.</td>
+        <td>FLOAT8_E8M0; FLOAT32 when the input expandedX is HIFLOAT4</td>
         <td>ND</td>
       </tr>
       <tr>
@@ -194,7 +202,7 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
       <tr>
         <td>k</td>
         <td>Attribute</td>
-        <td>Number of top-K experts selected for each token. When expandedX is a non-quantized type and scalesOptional is not empty and k > 1, the system checks that k is consistent with the second dimension of the scalesOptional shape. When scalesOptional is empty, k is directly used to derive the output shape. The default value is 1. For FLOAT4_E2M1, FLOAT8_E4M3FN or FLOAT8_E5M2 inputs, k is a required attribute: it determines NUM_ROWS from the index length, and K is not derived from the scale shape.</td>
+        <td>Number of top-K experts selected for each token. The attribute k (lower case) is optional and defaults to 1; K (upper case) denotes the number of routes determined by the rules below. When scalesOptional is not empty, K is the second dimension of the scalesOptional shape, and an explicit k>1 must equal K. When scalesOptional is empty, K is k and k must be positive. The rule is the same for quantized inputs (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT4) and non-quantized inputs. For quantized inputs, K must be positive and the index length must be divisible by K; NUM_ROWS is the index length divided by K. For non-quantized inputs, the output shape is derived with the same rule.</td>
         <td>INT64</td>
         <td>-</td>
       </tr>
@@ -202,7 +210,7 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
         <td>out</td>
         <td>Output</td>
         <td>`out` in the formula.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT32; BFLOAT16 only for quantized inputs (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2)</td>
+        <td>FLOAT16, BFLOAT16, FLOAT32; BFLOAT16 only when the input expandedX is of a quantized type (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT4)</td>
         <td>ND</td>
       </tr>
     </tbody>
@@ -215,11 +223,12 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
 - On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, non-quantized inputs support zero, copy, and constant experts.
 - Each special expert range is a non-overlapping half-open interval `[start, end)` with `0 <= start < end`. When E can be determined, `end <= E`. If bias is supplied, E is its first dimension. In drop-pad mode, E is the first dimension of expandedX, which must match the first dimension of bias if supplied.
 - To enable constant expert computation, supply `constant_expert_range`, `expert_idx`, `x`, `alpha1`, `alpha2`, and `v`. The first dimension of each of the last three tensors is the interval length `end - start`. When the range is absent, omit those three tensors or pass empty tensors of shape `(0, H)` for non-quantized inputs.
-- Among ACLNN versions, only V5 supports `FLOAT4_E2M1`, `FLOAT8_E4M3FN`, and `FLOAT8_E5M2` inputs.
-- For quantized inputs (`FLOAT4_E2M1`, `FLOAT8_E4M3FN`, `FLOAT8_E5M2`): expandedRowIdx has shape `[NUM_ROWS*K]`; k is a required attribute and must be positive, and the index length must be divisible by k. NUM_ROWS is the index length divided by k; k is independent of the scale shape. x1/x2/bias must be BFLOAT16; x2 requires x1, and bias requires expertIdx. Invalid routes are skipped entirely, including bias. Output requantization is unsupported.
-- Quantized inputs do not support zero, copy, or constant experts. Pass no x, alpha1, alpha2, or v tensors and leave all three special expert ranges empty.
+- Among ACLNN versions, only V5 supports <code>HIFLOAT4</code>, <code>FLOAT4_E2M1</code>, <code>FLOAT8_E4M3FN</code>, and <code>FLOAT8_E5M2</code> inputs.
+- For quantized inputs (<code>FLOAT4_E2M1</code>, <code>FLOAT8_E4M3FN</code>, <code>FLOAT8_E5M2</code>, <code>HIFLOAT4</code>): expandedRowIdx has shape <code>[NUM_ROWS*K]</code>. K is resolved in the same way as for non-quantized inputs: when scalesOptional is provided, K is its second dimension (an explicit k>1 must match it); when scalesOptional is absent, K is k (k must then be positive). K must be positive and the index length must be divisible by K; NUM_ROWS is the index length divided by K, independent of the dequantization scale shape. x1/x2/bias must be BFLOAT16; x2 requires x1, and bias requires expertIdx. Invalid routes are skipped entirely, including bias. Output requantization is unsupported.
+- Quantized inputs do not support zero, copy, or constant experts. x, alpha1, alpha2, and v must be None; the three special expert ranges must be unset: pass None, an empty list, or [-1, -1].
 - For `FLOAT4_E2M1` inputs, H is the logical width and must be positive and even. R is the physical row count of expandedX (dim0 for 2D, E*C for 3D) and can be smaller than NUM_ROWS*K after dropping. expandedX has shape `[R,H]` for dropPadMode 0/2 or `[E,C,H]` for dropPadMode 1/3. expandedXScaleOptional has shape `[R,ceil(H/64),2]` and uses the same physical rows as expandedX. Each scale dequantizes 32 elements.
-- For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, H must be a positive multiple of 32. expandedX has shape `[R,H]` for dropPadMode 0/2 (R is the physical row count of expandedX and can be smaller than NUM_ROWS*K) or `[E,C,H]` for dropPadMode 1/3 (R=E*C). expandedXScaleOptional has shape `[R,CeilAlign(CeilDiv(H,32),2)]`, sharing physical rows with expandedX (same layout as the MXFP8 scale output of `moe_init_routing_v3`); each scale dequantizes 32 consecutive elements of one row. Routes pointing beyond R are skipped entirely. expandedX and expandedXScaleOptional must be contiguous ND tensors.
+- For <code>FLOAT8_E4M3FN</code> or <code>FLOAT8_E5M2</code> inputs, H is a positive integer and need not be a multiple of 32. expandedX has shape <code>[R,H]</code> for dropPadMode 0/2 (R is the physical row count of expandedX and can be smaller than NUM_ROWS*K) or <code>[E,C,H]</code> for dropPadMode 1/3 (R=E*C). expandedXScaleOptional has shape <code>[R,CeilAlign(CeilDiv(H,32),2)]</code>, sharing physical rows with expandedX (same layout as the MXFP8 scale output of <code>moe_init_routing_v3</code>); each scale dequantizes 32 consecutive elements of one row, and a tail block with fewer than 32 elements owns a single scale. Routes pointing beyond R are skipped entirely. expandedX and expandedXScaleOptional must be contiguous ND tensors.
+- For <code>HIFLOAT4</code> inputs, H is the logical width and must be a positive multiple of 64; R is the physical row count of expandedX (dim0 for 2D, E*C for 3D) and may be smaller than NUM_ROWS*K. Routes outside <code>[0,R)</code> are skipped. expandedXScaleOptional is a FLOAT32 tensor of shape <code>[R,H/64]</code>; scalesOptional holds optional BFLOAT16 routing weights of shape <code>[NUM_ROWS,K]</code>. x1/x2 are <code>[NUM_ROWS,H]</code>, bias is <code>[E,H]</code>, all in BFLOAT16, and the output is BFLOAT16. HIFLOAT4 is supported only on <term>Ascend 960DT products</term>.
 - See the [ACLNN V5 documentation](docs/aclnnMoeFinalizeRoutingV5.md) for detailed type, layout, and API constraints.
 
 ## Calling Instructions

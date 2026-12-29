@@ -485,7 +485,7 @@ __simd_callee__ void RegExtractHif4ScalesForB16(RegTensor<uint32_t>& inReg, RegT
         Gather(scaleReg, inReg, (RegTensor<uint32_t>&)scaleIndexB32);       // inReg[0],...,inReg[1],...
     }
 
-    // 提取Ea=scaleB32[0~7]
+    // 提取Ea=scaleB32[0~7]：Ea 是 scale 的低 8 位，按 E6M2 解码后得到的值是乘数
     RegTensor<uint32_t> eaU32Reg;
     RegTensor<uint16_t> eaU16Reg;
     And(eaU32Reg, scaleReg, u32LowestB8Reg, b32AllMask); // Ea=Scale&0xFF
@@ -529,7 +529,7 @@ __simd_callee__ void RegDequantizeWithBias(__ubuf__ fp4x2_e1m2_t* xAddr, __ubuf_
     LoadAlign<fp4x2_e1m2_t, LoadDist::DIST_UNPACK4_B8>(xInReg, xAddr);
     Cast<bfloat16_t, fp4x2_e1m2_t, castTraitB4ToB16>(xBF16RegOut, xInReg, b16AllMask);
 
-    // 计算xBF16RegOut=Cast<bf16, e1m2>(x)*pow(2,Eb+Ec)*(1/Ea_rec)
+    // 计算xBF16RegOut=Cast<bf16, e1m2>(x)*pow(2,Eb+Ec)*Ea，其中 Ea 为低 8 位按 E6M2 解码出的值
     Add(ebcReg, ebReg, ecReg, mask); // ebcReg=Eb+Ec
     Duplicate(powReg, static_cast<int16_t>(1));
     ShiftLeft(powReg, powReg, (RegTensor<int16_t>&)ebcReg, mask); // powReg=2^(Eb+Ec)
@@ -537,8 +537,7 @@ __simd_callee__ void RegDequantizeWithBias(__ubuf__ fp4x2_e1m2_t* xAddr, __ubuf_
     Cast<half, int16_t, castTraitI16ToF16>(powF16Reg, powReg, mask);
     Cast<bfloat16_t, half, castTraitF16ToBF16>(powBF16Reg, powF16Reg, mask);
     Mul(xBF16RegOut, xBF16RegOut, powBF16Reg, mask); // xBF16RegOut=Cast<bf16,fp4>(xInReg)*2^(Eb+Ec)
-    // eaReg=1/Ea_rec
-    Mul(xBF16RegOut, xBF16RegOut, eaReg, mask); // xBF16RegOut=Cast<bf16,fp4>(xInReg)*2^(Eb+Ec)*(1/Ea_rec)
+    Mul(xBF16RegOut, xBF16RegOut, eaReg, mask);      // xBF16RegOut=Cast<bf16,fp4>(xInReg)*2^(Eb+Ec)*Ea
 
     // 如果有bias就累加bias到xBF16RegOut
     if constexpr (HAS_BIAS) {
@@ -557,12 +556,13 @@ __simd_callee__ void RegAccumlateDstAddrWithSrc(__ubuf__ T* dstAddr, RegTensor<T
     StoreAlign(dstAddr, dstReg, mask);
 }
 
-// 计算k行的x反量化+bias累加到y
-template <bool HAS_BIAS>
+// 计算k行的x反量化+bias累加到y。HAS_WEIGHT时每行在累加前乘以路由权重，weightBits为bfloat16_t路由权重的位模式
+template <bool HAS_BIAS, bool HAS_WEIGHT = false>
 __simd_vf__ void VFComputeDequantizeWithBias(__ubuf__ bfloat16_t* yAddr, __ubuf__ fp4x2_e1m2_t* xAddr,
                                              __ubuf__ uint32_t* scalesAddr, __ubuf__ bfloat16_t* biasAddr,
-                                             uint32_t validK, uint32_t rowElemNum, uint32_t scalesRowElemNumAligned,
-                                             uint32_t rowLoopNum, uint32_t tailElemNum, uint32_t tailLoopNum)
+                                             uint16_t weightBits, uint32_t validK, uint32_t rowElemNum,
+                                             uint32_t scalesRowElemNumAligned, uint32_t rowLoopNum,
+                                             uint32_t tailElemNum, uint32_t tailLoopNum)
 {
     using namespace AscendC::Reg;
 
@@ -584,6 +584,7 @@ __simd_vf__ void VFComputeDequantizeWithBias(__ubuf__ bfloat16_t* yAddr, __ubuf_
     RegTensor<bfloat16_t> eaReg, eaReg0, eaReg1;
     RegTensor<uint16_t> ebReg, ebReg0, ebReg1, ecReg, ecReg0, ecReg1;
     RegTensor<bfloat16_t> xBF16Reg, biasInReg;
+    RegTensor<uint16_t> weightBitsReg; // 路由权重（bfloat16_t位模式）广播到各lane
     // 构造Eb和Ec用的索引
     RegTensor<int16_t> rep1IndexB16, rep2IndexB16, rep4IndexB16, rep8IndexB16, tmpIndexB16;
     Arange<int16_t>(rep1IndexB16, 0);                                  // 0,1,2,...,127
@@ -602,6 +603,10 @@ __simd_vf__ void VFComputeDequantizeWithBias(__ubuf__ bfloat16_t* yAddr, __ubuf_
     RegTensor<uint16_t> u16LowestB1Reg;
     Duplicate(u16LowestB1Reg, static_cast<uint16_t>(0b1));
 
+    if constexpr (HAS_WEIGHT) {
+        Duplicate(weightBitsReg, weightBits, b16AllMask);
+    }
+
     // 按expandedX的validK行遍历，算完写入y的一行
     for (uint32_t k = 0; k < validK; k++) {
         // scales要用非对齐拷入，因此需要用POST_MODE_UPDATE模式，需要调用LoadUnAlignPre，且需要单独处理尾数据tailElemNum
@@ -616,11 +621,15 @@ __simd_vf__ void VFComputeDequantizeWithBias(__ubuf__ bfloat16_t* yAddr, __ubuf_
             // 从scalesInReg[0:2]提取Ea、Eb、Ec
             RegExtractHif4ScalesForB16<false>(scalesInReg, eaReg, ebReg, ecReg, rep4IndexB16, rep8IndexB16,
                                               u32LowestB8Reg, u32LowestB16Reg, u16LowestB1Reg, b16HalfTailMask);
-            // 2. 计算y=Cast<bf16, e1m2>(x)*pow(2,Eb+Ec)/EaB16+bias
+            // 2. 计算y=Cast<bf16, e1m2>(x)*pow(2,Eb+Ec)*EaB16+bias
             // 计算xBF16Reg，xAddr对于每轮k循环偏移rowElemNum/2个fp4x2，即rowElemNum个fp4
             RegDequantizeWithBias<HAS_BIAS>(xAddr + k * rowElemNum / NUM_FP4_IN_BYTE + X_ADDR_STRIDE * i,
                                             biasAddr + k * rowElemNum + VL_B16 * i, b16AllMask, eaReg, ebReg, ecReg,
                                             xBF16Reg);
+            if constexpr (HAS_WEIGHT) {
+                // 逐元素乘以路由权重
+                Mul(xBF16Reg, xBF16Reg, (RegTensor<bfloat16_t>&)weightBitsReg, b16AllMask);
+            }
             // 累加xBF16Reg到yAddr，因为涉及读取累加再写入，mask要用all，否则每轮尾部都被清0（好像清零也没关系）
             // 这里如果h不是64的整数倍的话，要适配用非对齐搬入搬出（目前是要求h为64整数倍）
             RegAccumlateDstAddrWithSrc(yAddr + VL_B16 * i, xBF16Reg, b16AllMask);
@@ -639,12 +648,188 @@ __simd_vf__ void VFComputeDequantizeWithBias(__ubuf__ bfloat16_t* yAddr, __ubuf_
             RegDequantizeWithBias<HAS_BIAS>(xAddr + k * rowElemNum / NUM_FP4_IN_BYTE + X_ADDR_STRIDE * rowLoopNum,
                                             biasAddr + k * rowElemNum + VL_B16 * rowLoopNum, tailElemMask, eaReg, ebReg,
                                             ecReg, xBF16Reg);
+            if constexpr (HAS_WEIGHT) {
+                Mul(xBF16Reg, xBF16Reg, (RegTensor<bfloat16_t>&)weightBitsReg, tailElemMask);
+            }
             RegAccumlateDstAddrWithSrc(yAddr + VL_B16 * rowLoopNum, xBF16Reg, tailElemMask);
         }
         // 下一轮读写需要等到上一轮的yAddr写完
         LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
     }
 }
+
+// 多条路由的累加：不带路由权重时整批计算；带路由权重时逐条路由计算（权重是每条路由一个标量）。
+// routeWeightBits为按有效路由压缩后的BF16路由权重位模式，仅在hasRoutingWeights为true时读取。
+template <bool HAS_BIAS>
+__aicore__ inline void Hif4AccumulateRoutes(__ubuf__ bfloat16_t* yAddr, __ubuf__ fp4x2_e1m2_t* xAddr,
+                                            __ubuf__ uint32_t* scalesAddr, __ubuf__ bfloat16_t* biasAddr,
+                                            const LocalTensor<uint16_t>& routeWeightBits, bool hasRoutingWeights,
+                                            uint32_t validK, uint32_t rowElemNum, uint32_t scalesRowElemNumAligned,
+                                            uint32_t rowLoopNum, uint32_t tailElemNum, uint32_t tailLoopNum)
+{
+    constexpr uint16_t weightOneBits = 0x3F80; // bfloat16_t的1.0
+    if (!hasRoutingWeights) {
+        VF_CALL<VFComputeDequantizeWithBias<HAS_BIAS, false>>(yAddr, xAddr, scalesAddr, biasAddr, weightOneBits, validK,
+                                                              rowElemNum, scalesRowElemNumAligned, rowLoopNum,
+                                                              tailElemNum, tailLoopNum);
+        return;
+    }
+    for (uint32_t k = 0; k < validK; ++k) {
+        VF_CALL<VFComputeDequantizeWithBias<HAS_BIAS, true>>(
+            yAddr, xAddr + k * rowElemNum / NUM_FP4_IN_BYTE, scalesAddr + k * scalesRowElemNumAligned,
+            biasAddr + k * rowElemNum, routeWeightBits.GetValue(k), 1, rowElemNum, scalesRowElemNumAligned, rowLoopNum,
+            tailElemNum, tailLoopNum);
+    }
+}
+
+// 等待 evt 方向的同步事件：先在源流水上设置事件，再在目标流水上等待。
+// 用于 MTE2 把数据搬入 UB 之后、标量流水读取之前，以及标量流水读取结束之后、下一次 MTE2 覆盖缓冲区之前。
+template <HardEvent event>
+__aicore__ inline void SetWaitFlag(HardEvent evt)
+{
+    event_t eventId = static_cast<event_t>(GetTPipePtr()->FetchEventID(evt));
+    SetFlag<event>(eventId);
+    WaitFlag<event>(eventId);
+}
+
+// HIFLOAT4 kernel 处理每条路由时需要三个值：该路由在 expanded_x 中的物理行号、专家号（传入 bias 时使用）、
+// 路由权重（传入时使用）。本类按“若干行 × 若干条路由”的窗口，把窗口内用到的数据用 DataCopyPad 一次搬入 UB，
+// 循环中只从 UB 读取，不在逐条路由的循环里用 GlobalTensor::GetValue 访问 GM。
+//   专家号、路由权重按逻辑位置排列，下标为 rowIndex * k + route，在窗口内连续，各搬入一次。
+//   物理行号在按行排列的模式（dropPadMode 为 2、3）下同样连续；在按列排列的模式（dropPadMode 为 0、1）下，
+//   下标为 rowIndex + route * row，每条路由对应连续的若干行，逐条路由搬入，每条路由在 UB 中占一个 32B 对齐的槽位。
+// 每个数组的容量为 HIF4_ROUTE_META_CAP_ELEMS 个元素，一次 Load 的窗口不能超过该容量，由 GetWindowSize 保证。
+class Hif4RouteMetaCache {
+public:
+    __aicore__ void Init(TPipe* pipe, bool hasExpertIdx, bool hasRoutingWeights, GM_ADDR expandedRowIdx,
+                         GM_ADDR expertIdx, GM_ADDR routingWeights)
+    {
+        hasExpertIdx_ = hasExpertIdx;
+        hasRoutingWeights_ = hasRoutingWeights;
+        rowIdxGm_.SetGlobalBuffer((__gm__ int32_t*)expandedRowIdx);
+        expertIdxGm_.SetGlobalBuffer((__gm__ int32_t*)expertIdx);
+        weightGm_.SetGlobalBuffer((__gm__ uint16_t*)routingWeights);
+        pipe->InitBuffer(rowIdxBuf_, static_cast<uint32_t>(HIF4_ROUTE_META_CAP_ELEMS * SIZEOF_B32));
+        if (hasExpertIdx_) {
+            pipe->InitBuffer(expertIdxBuf_, static_cast<uint32_t>(HIF4_ROUTE_META_CAP_ELEMS * SIZEOF_B32));
+        }
+        if (hasRoutingWeights_) {
+            pipe->InitBuffer(weightBuf_, static_cast<uint32_t>(HIF4_ROUTE_META_CAP_ELEMS * sizeof(uint16_t)));
+        }
+    }
+
+    // 计算一个窗口的大小：rows 为窗口包含的行数，routes 为窗口包含的路由数，窗口内的数据不超过缓冲区容量。
+    // 先尽量装下本次的全部路由，再按容量确定行数。按列排列时每条路由占一个槽位，槽位的行数按 8 个 int32
+    // （32B）向上对齐，所以行数取 8 的整数倍，保证“路由数 × 槽位行数”不超过容量。
+    static __aicore__ void GetWindowSize(int64_t nRows, int64_t nRoutes, bool columnMajor, int64_t& rows,
+                                         int64_t& routes)
+    {
+        constexpr int64_t I32_PER_SLOT = UBBLOCKSIZE / sizeof(int32_t);
+        routes = nRoutes < HIF4_ROUTE_META_CAP_ELEMS ? nRoutes : HIF4_ROUTE_META_CAP_ELEMS;
+        rows = CapRows(nRows, routes);
+        if (columnMajor) {
+            if (rows > I32_PER_SLOT) {
+                rows = rows / I32_PER_SLOT * I32_PER_SLOT;
+            }
+            const int64_t slotRows = rows < I32_PER_SLOT ? I32_PER_SLOT : rows;
+            const int64_t maxRoutes = HIF4_ROUTE_META_CAP_ELEMS / slotRows;
+            if (routes > maxRoutes) {
+                routes = maxRoutes;
+                rows = CapRows(nRows, routes);
+                if (rows > I32_PER_SLOT) {
+                    rows = rows / I32_PER_SLOT * I32_PER_SLOT;
+                }
+            }
+        }
+    }
+
+    // 搬入一个窗口的数据：行范围为 [rowStart, rowStart + nRows)，路由范围为 [routeStart, routeStart + nRoutes)。
+    // rowTotal 为输出的总行数，k 为每个 token 的路由数，columnMajor 表示物理行号按列排列。
+    __aicore__ void Load(int64_t rowStart, int64_t nRows, int64_t routeStart, int64_t nRoutes, int64_t rowTotal,
+                         int64_t k, bool columnMajor)
+    {
+        if (used_) {
+            // 上一个窗口的数据可能还在被标量流水读取，读取结束后才能用 MTE2 覆盖缓冲区
+            SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
+        }
+        nRows_ = nRows;
+        nRoutes_ = nRoutes;
+        columnMajor_ = columnMajor;
+        slotRows_ = columnMajor ? (nRows < UBBLOCKSIZE / sizeof(int32_t) ? UBBLOCKSIZE / sizeof(int32_t) : nRows) : 0;
+
+        // 缓冲区使用不带同步事件的 TBuf：这里的数据由标量流水读取，不经过向量流水。如果使用 TQue，释放缓冲区时
+        // 库会设置“向量流水 → MTE2”事件，下一次申请缓冲区时 MTE2 要等向量流水此前的指令（即当前的计算）全部执行完
+        // 才能开始搬入，下一批数据的搬入就无法与当前的计算重叠。
+        rowIdx_ = rowIdxBuf_.Get<int32_t>();
+        const int64_t nElems = nRows * nRoutes;
+        if (!columnMajor) {
+            CopyIn<int32_t>(rowIdxGm_[rowStart * k + routeStart], rowIdx_, 1, static_cast<uint32_t>(nElems));
+        } else {
+            for (int64_t r = 0; r < nRoutes; ++r) {
+                CopyIn<int32_t>(rowIdxGm_[rowStart + (routeStart + r) * rowTotal], rowIdx_[r * slotRows_], 1,
+                                static_cast<uint32_t>(nRows));
+            }
+        }
+        if (hasExpertIdx_) {
+            expertIdx_ = expertIdxBuf_.Get<int32_t>();
+            CopyIn<int32_t>(expertIdxGm_[rowStart * k + routeStart], expertIdx_, 1, static_cast<uint32_t>(nElems));
+        }
+        if (hasRoutingWeights_) {
+            weight_ = weightBuf_.Get<uint16_t>();
+            CopyIn<uint16_t>(weightGm_[rowStart * k + routeStart], weight_, 1, static_cast<uint32_t>(nElems));
+        }
+        // 等待 MTE2 搬运完成，再由标量流水读取
+        SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
+        used_ = true;
+    }
+
+    // rowOffset、routeOffset 为相对于当前窗口起始行、起始路由的偏移
+    __aicore__ int64_t GetGatherRowIdx(int64_t rowOffset, int64_t routeOffset) const
+    {
+        const int64_t idx = columnMajor_ ? routeOffset * slotRows_ + rowOffset : rowOffset * nRoutes_ + routeOffset;
+        return static_cast<int64_t>(rowIdx_.GetValue(static_cast<int32_t>(idx)));
+    }
+
+    __aicore__ int64_t GetExpertIdx(int64_t rowOffset, int64_t routeOffset) const
+    {
+        return static_cast<int64_t>(expertIdx_.GetValue(static_cast<int32_t>(rowOffset * nRoutes_ + routeOffset)));
+    }
+
+    // BF16 路由权重的位模式
+    __aicore__ uint16_t GetRouteWeight(int64_t rowOffset, int64_t routeOffset) const
+    {
+        return weight_.GetValue(static_cast<int32_t>(rowOffset * nRoutes_ + routeOffset));
+    }
+
+private:
+    // 容量内最多能容纳的行数
+    static __aicore__ int64_t CapRows(int64_t nRows, int64_t routes)
+    {
+        const int64_t maxRows = HIF4_ROUTE_META_CAP_ELEMS / routes;
+        return nRows < maxRows ? nRows : maxRows;
+    }
+
+    bool hasExpertIdx_{false};
+    bool hasRoutingWeights_{false};
+    // 是否已经搬入过数据：第二次搬入之前，需要等待上一次的标量读取结束
+    bool used_{false};
+    bool columnMajor_{false};
+
+    int64_t nRows_{0};
+    int64_t nRoutes_{0};
+    int64_t slotRows_{0};
+
+    GlobalTensor<int32_t> rowIdxGm_;
+    GlobalTensor<int32_t> expertIdxGm_;
+    GlobalTensor<uint16_t> weightGm_;
+
+    TBuf<TPosition::VECIN> rowIdxBuf_;
+    TBuf<TPosition::VECIN> expertIdxBuf_;
+    TBuf<TPosition::VECIN> weightBuf_;
+    LocalTensor<int32_t> rowIdx_;
+    LocalTensor<int32_t> expertIdx_;
+    LocalTensor<uint16_t> weight_;
+};
 #endif
 
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)

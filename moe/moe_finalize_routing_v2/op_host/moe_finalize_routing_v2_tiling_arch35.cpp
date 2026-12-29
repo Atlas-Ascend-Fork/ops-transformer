@@ -162,7 +162,7 @@ protected:
     ge::graphStatus GetRow(const gert::StorageShape* expandedRowIdxShape);
     ge::graphStatus CheckBiasShape(const gert::StorageShape* biasShape);
     ge::graphStatus GetECH(const gert::StorageShape* expandedXShape);
-    ge::graphStatus GetK(const gert::StorageShape* scalesShape);
+    ge::graphStatus GetK(const gert::StorageShape* dequantScaleShape, const gert::StorageShape* routingScalesShape);
     int64_t RowsHSize(int64_t rowFactor, bool scalesInUb);
     int64_t RowsHSizeForKHFullLoad(int64_t rowFactor, bool scalesInUb);
     int64_t CalcRowFactor(int64_t ubSizeRemained, bool scalesInUb);
@@ -177,14 +177,23 @@ protected:
                                       const char* name2);
     ge::graphStatus CheckExpertRangeValidity();
 
-    // hif4新增，未适配空专家特性
+    // 量化输入（MXFP4 / MXFP8 / HIFLOAT4）：反量化 scale 经 expanded_x_scale 传入
+    bool IsQuantizedDequant() const
+    {
+        return isMx4Dequant_ || isMx8Dequant_ || isHif4Dequant_;
+    }
+    // 量化输入的公共校验：不支持 zero / copy / constant 专家，特殊专家的输入须未传入
+    ge::graphStatus CheckQuantizedSupport();
+    // HIFLOAT4 路由权重（BF16）的 UB 占用：slots 个槽位，对齐到 blockSize
+    int64_t GetHif4RouteWeightBytes(int64_t slots) const;
+    // HIFLOAT4 路由元信息（物理行号、专家号、路由权重）的 UB 占用：kernel 按固定容量申请，不在运行时变化
+    int64_t GetHif4RouteMetaBytes() const;
     ge::graphStatus DoOpTilingHif4KHFullLoad(int64_t rowOfFormerBlock, int64_t rowOfTailBlock);
     ge::graphStatus DoOpTilingHif4HFullLoad(int64_t rowOfFormerBlock, int64_t rowOfTailBlock);
     ge::graphStatus DoOpTilingHif4SplitH(int64_t rowOfFormerBlock, int64_t rowOfTailBlock);
     ge::graphStatus DoOpTilingHif4RowKHFullLoad(int64_t rowOfFormerBlock, int64_t rowOfTailBlock);
 
-    // MXFP8反量化，未适配空专家特性
-    ge::graphStatus CheckMx8Support();
+    // MXFP8 反量化
     ge::graphStatus DoOpTilingMx8KHFullLoad(int64_t rowOfFormerBlock, int64_t rowOfTailBlock);
     ge::graphStatus DoOpTilingMx8HFullLoad(int64_t rowOfFormerBlock, int64_t rowOfTailBlock);
     ge::graphStatus DoOpTilingMx8SplitH(int64_t rowOfFormerBlock, int64_t rowOfTailBlock);
@@ -201,7 +210,8 @@ protected:
     bool hasX1_{false};
     bool hasX2_{false};
     bool hasScales_{false};
-    // MXFP8 路由权重（SCALES_IDX）是否传入：与 hasScales_（Mx4/Mx8 下指反量化系数存在）语义不同，
+    // 非量化模式下表示路由权重 scales 是否传入；Mx4/Mx8/Hif4 反量化模式下表示反量化 scale 是否存在，见 GetK。
+    // Mx4/Mx8/Hif4 下路由权重（SCALES_IDX）是否传入另由 hasRoutingWeights_ 表示，
     // 路由权重在 kernel 中常驻 UB 槽位缓存，参与各策略的 UB 预算。
     bool hasRoutingWeights_{false};
     bool hasBias_{false};
@@ -219,7 +229,15 @@ protected:
     uint64_t mx4Key_{0};
     int64_t mx4Rows_{0};
     int64_t mx4BiasRows_{0};
-    ge::graphStatus CheckMx4Support();
+    // expanded_row_idx 的长度，在 GetRow 中解析一次
+    int64_t indexCount_{0};
+    // 反量化 scale 的物理行数：dropless 2D 为 expanded_x 的 dim0，drop/pad 3D 为 E*C。
+    // 带溢出检查地计算一次，MXFP8 与 HIFLOAT4 共用。
+    int64_t activeNum_{0};
+    // HIFLOAT4 整块常驻 UB 的张量的字节数，按“每行占用 × 物理行数”的顺序计算并检查溢出，只计算一次
+    int64_t hif4ExpandedXBytes_{0};
+    int64_t hif4ScaleBytes_{0};
+    int64_t hif4BiasBytes_{0};
     int64_t Mx4AlignedSize(int64_t size);
     int64_t Mx4CommonUbSize(int64_t hFactor);
     int64_t RowHSizeForMx4(int64_t hFactor);
@@ -289,63 +307,43 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::DoGetPlatformInfo()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus MoeFinalizeRoutingV2Regbase::GetK(const gert::StorageShape* scalesShape)
+ge::graphStatus MoeFinalizeRoutingV2Regbase::GetK(const gert::StorageShape* dequantScaleShape,
+                                                  const gert::StorageShape* routingScalesShape)
 {
     auto attrsPtr = context_->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context_, attrsPtr);
     const int64_t* attrKPtr = attrsPtr->GetAttrPointer<int64_t>(ATTR_K_IDX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, attrKPtr);
-    k = *attrKPtr;
-    if (isMx4Dequant_ || isMx8Dequant_) {
-        OP_CHECK_NULL_WITH_CONTEXT(context_, scalesShape);
+    const int64_t attrK = *attrKPtr;
+
+    if (IsQuantizedDequant()) {
+        // 量化输入（MXFP4 / MXFP8 / HIFLOAT4）的反量化 scale 经 expanded_x_scale 传入，必须存在。
+        // 量化模式下 hasScales_ 表示反量化 scale 存在；路由权重（可选输入 SCALES_IDX）是否传入见 hasRoutingWeights_。
+        OP_CHECK_IF(dequantScaleShape == nullptr,
+                    OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "expanded_x_scale"), return ge::GRAPH_FAILED);
         hasScales_ = true;
-        OP_CHECK_IF(k <= 0,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "k", std::to_string(k).c_str(),
-                                                          "k must be greater than 0."),
-                    return ge::GRAPH_FAILED);
-        return ge::GRAPH_SUCCESS;
-    }
-    // 适配hif4
-    else if (isHif4Dequant_) {
-        OP_CHECK_NULL_WITH_CONTEXT(context_, scalesShape);
-        hasScales_ = true;
-        OP_CHECK_IF(
-            scalesShape->GetStorageShape().GetDimNum() != 3,
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "scales",
-                                                     std::to_string(scalesShape->GetStorageShape().GetDimNum()).c_str(),
-                                                     "dim num of scales should be 3 under hifp4 dequantize mode."),
-            return ge::GRAPH_FAILED);
-        k = scalesShape->GetStorageShape().GetDim(1); // (n,k,h/64)
-        OP_CHECK_IF(k <= 0,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "k", std::to_string(k).c_str(),
-                                                          "k must be greater than 0."),
-                    return ge::GRAPH_FAILED);
-        return ge::GRAPH_SUCCESS;
+    } else {
+        hasScales_ = routingScalesShape != nullptr;
     }
 
-    if (!scalesShape) {
-        hasScales_ = false;
-        OP_CHECK_IF(k <= 0,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "k", std::to_string(k).c_str(),
-                                                          "k must be greater than 0."),
+    // K 的解析规则量化输入与非量化输入一致：scales 不存在时取属性 k；scales 存在时取其第 1 维，
+    // 显式传入的 k（大于 1）必须与之一致。
+    if (routingScalesShape == nullptr) {
+        k = attrK;
+    } else {
+        OP_CHECK_IF(routingScalesShape->GetStorageShape().GetDimNum() != SCALES_DIM_NUM,
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(
+                        context_->GetNodeName(), "scales",
+                        std::to_string(routingScalesShape->GetStorageShape().GetDimNum()).c_str(), "2D"),
                     return ge::GRAPH_FAILED);
-        return ge::GRAPH_SUCCESS;
-    }
-
-    hasScales_ = true;
-    OP_CHECK_IF(scalesShape->GetStorageShape().GetDimNum() != SCALES_DIM_NUM,
-                OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "scales",
-                                             std::to_string(scalesShape->GetStorageShape().GetDimNum()).c_str(), "2D"),
-                return ge::GRAPH_FAILED);
-    int64_t scalesDim1 = scalesShape->GetStorageShape().GetDim(1);
-    // k > 1 means user explicitly specified k, need to verify consistency with scales dim1
-    if (*attrKPtr > 1) {
-        OP_CHECK_IF(*attrKPtr != scalesDim1,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                        context_->GetNodeName(), "k", std::to_string(*attrKPtr).c_str(), "k must equal scales dim1"),
+        const int64_t scalesDim1 = routingScalesShape->GetStorageShape().GetDim(1);
+        // k > 1 means user explicitly specified k, need to verify consistency with scales dim1
+        OP_CHECK_IF(attrK > 1 && attrK != scalesDim1,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "k", std::to_string(attrK).c_str(),
+                                                          "k must equal scales dim1"),
                     return ge::GRAPH_FAILED);
+        k = scalesDim1;
     }
-    k = scalesDim1;
     OP_CHECK_IF(k <= 0,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "k", std::to_string(k).c_str(),
                                                       "k must be greater than 0."),
@@ -412,7 +410,14 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::GetRow(const gert::StorageShape* ex
         OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "expanded_row_idx",
                                      std::to_string(expandedRowIdxShape->GetStorageShape().GetDimNum()).c_str(), "1D"),
         return ge::GRAPH_FAILED);
-    row = expandedRowIdxShape->GetStorageShape().GetDim(0) / k;
+    // 索引长度、能否被 K 整除、行数都在这里解析一次，后续直接使用 indexCount_ 和 row
+    indexCount_ = expandedRowIdxShape->GetStorageShape().GetDim(0);
+    OP_CHECK_IF(k <= 0 || indexCount_ % k != 0,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "expanded_row_idx, k",
+                                                      std::to_string(indexCount_).c_str(),
+                                                      "The index count of expanded_row_idx must be divisible by k."),
+                return ge::GRAPH_FAILED);
+    row = indexCount_ / k;
     OP_CHECK_IF(row <= 0,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "row", std::to_string(row).c_str(),
                                                       "row must be greater than 0."),
@@ -477,7 +482,6 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckOptionalInputShape(int64_t idx
 
 ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckShapeAndDtypeIsValid()
 {
-    gert::Shape rowIdxShape = {row * k};
     gert::Shape bsh = {row, h};
 
     auto expandedRowIdxDesc = context_->GetInputDesc(EXPANDED_ROW_IDX_IDX);
@@ -487,10 +491,6 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckShapeAndDtypeIsValid()
     OP_CHECK_IF(expandedRowIdxDesc->GetDataType() != ge::DataType::DT_INT32,
                 OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "expanded_row_idx",
                                           Ops::Base::ToString(expandedRowIdxDesc->GetDataType()).c_str(), "INT32"),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(expandedRowIdxShape->GetStorageShape() != rowIdxShape,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "expanded_row_idx", "invalid",
-                                                      "shape of expanded_row_idx must be (bs,k)."),
                 return ge::GRAPH_FAILED);
 
     if (CheckOptionalInputDtype(X1_IDX, "x1", dtype) != ge::GRAPH_SUCCESS) {
@@ -503,15 +503,16 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckShapeAndDtypeIsValid()
         return ge::GRAPH_FAILED;
     }
 
-    OP_CHECK_IF(CheckPartShapeAndDtypeIsValid() != ge::GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "shape_and_dtype", "GRAPH_FAILED",
-                                                      "CheckPartShapeAndDtypeIsValid failed."),
-                return ge::GRAPH_FAILED);
+    // 根因已在被调用函数中上报，这里只记日志并把失败传出去，不重复上报
+    if (CheckPartShapeAndDtypeIsValid() != ge::GRAPH_SUCCESS) {
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckPartShapeAndDtypeIsValid failed.");
+        return ge::GRAPH_FAILED;
+    }
 
-    OP_CHECK_IF(FinalCheckShapeAndDtypeIsValid() != ge::GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "shape_and_dtype", "GRAPH_FAILED",
-                                                      "FinalCheckShapeAndDtypeIsValid failed."),
-                return ge::GRAPH_FAILED);
+    if (FinalCheckShapeAndDtypeIsValid() != ge::GRAPH_SUCCESS) {
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "FinalCheckShapeAndDtypeIsValid failed.");
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -558,17 +559,18 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckScalesDtypeIsValid()
         scaleDtypeKey = 0;
         return CheckOptionalInputDtype(SCALES_IDX, "scales", ge::DT_FLOAT);
     }
-    // 适配hif4
+    // HIFLOAT4：反量化 scale 经 expanded_x_scale 传入（FLOAT），scales 为可选的 BF16 路由权重
     else if (isHif4Dequant_) {
-        OP_CHECK_NULL_WITH_CONTEXT(context_, scalesDesc);
-        auto scaleDtype = scalesDesc->GetDataType();
-        OP_CHECK_IF(scaleDtype != ge::DataType::DT_FLOAT,
-                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "scales",
-                                              Ops::Base::ToString(scaleDtype).c_str(), "FLOAT"),
+        const auto dequantScalesDesc = context_->GetOptionalInputDesc(EXPANDED_X_SCALE_IDX);
+        OP_CHECK_NULL_WITH_CONTEXT(context_, dequantScalesDesc);
+        hasRoutingWeights_ = (scalesDesc != nullptr);
+        OP_CHECK_IF(dequantScalesDesc->GetDataType() != ge::DT_FLOAT,
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "expanded_x_scale",
+                                              Ops::Base::ToString(dequantScalesDesc->GetDataType()).c_str(), "FLOAT"),
                     return ge::GRAPH_FAILED);
         scaleDtypeSize = sizeof(float);
         scaleDtypeKey = 0;
-        return ge::GRAPH_SUCCESS;
+        return CheckOptionalInputDtype(SCALES_IDX, "scales", ge::DT_BF16);
     }
     if (scalesDesc) {
         auto scaleDtype = scalesDesc->GetDataType();
@@ -600,10 +602,10 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckPartShapeAndDtypeIsValid()
 
     auto biasShape = context_->GetOptionalInputShape(BIAS_IDX);
     if (biasShape) {
-        OP_CHECK_IF(
-            CheckBiasShape(biasShape) != ge::GRAPH_SUCCESS,
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "bias", "GRAPH_FAILED", "failed to get e."),
-            return ge::GRAPH_FAILED);
+        if (CheckBiasShape(biasShape) != ge::GRAPH_SUCCESS) {
+            OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckBiasShape failed.");
+            return ge::GRAPH_FAILED;
+        }
         OP_CHECK_IF(biasShape->GetStorageShape().GetDim(1) != h,
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "bias", "invalid",
                                                           "dim 1 of bias should be h."),
@@ -655,15 +657,16 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::FinalCheckShapeAndDtypeIsValid()
             return ge::GRAPH_FAILED;
         }
     } else if (isHif4Dequant_) {
-        const gert::Shape hif4ScaleShape = {row, k, h / static_cast<int64_t>(HIF4_BLOCK_SIZE)};
-        if (CheckOptionalInputShape(SCALES_IDX, "scales", hif4ScaleShape,
-                                    "shape of scales must be (bs,k,h/64) under hif4 dequantize mode.") !=
+        // 与 MXFP8 相同，scale 与 expandedX 物理行对应：dropless 2D 时 R=dim0，drop/pad 3D 时 R=E*C。
+        const gert::Shape hif4ScaleShape = {GetMx8ActiveNum(), h / static_cast<int64_t>(HIF4_BLOCK_SIZE)};
+        if (CheckOptionalInputShape(EXPANDED_X_SCALE_IDX, "expanded_x_scale", hif4ScaleShape,
+                                    "shape of expanded_x_scale must be (R, H/64) under hif4 dequantize mode, where "
+                                    "R is the physical row count of expanded_x (E*C in drop/pad mode).") !=
             ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
     }
-    if (!isHif4Dequant_ &&
-        CheckOptionalInputShape(SCALES_IDX, "scales", bsk, "shape of scales must be (bs,k).") != ge::GRAPH_SUCCESS) {
+    if (CheckOptionalInputShape(SCALES_IDX, "scales", bsk, "shape of scales must be (bs,k).") != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     if (CheckOptionalInputDtype(EXPERTIDX_IDX, "expert_idx", ge::DataType::DT_INT32) != ge::GRAPH_SUCCESS) {
@@ -750,8 +753,9 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckRangeOverlap(int64_t start1, i
 
 ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckExpertRangeValidity()
 {
-    if (isMx4Dequant_ || isMx8Dequant_) {
+    if (IsQuantizedDequant()) {
         const auto* attrs = context_->GetAttrs();
+        OP_CHECK_NULL_WITH_CONTEXT(context_, attrs);
         for (const auto index :
              {ATTR_ZERO_EXPERT_RANGE_IDX, ATTR_COPY_EXPERT_RANGE_IDX, ATTR_CONSTANT_EXPERT_RANGE_IDX}) {
             const auto* range = attrs->GetAttrPointer<gert::ContinuousVector>(index);
@@ -763,7 +767,8 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckExpertRangeValidity()
             OP_CHECK_IF(
                 range->GetSize() != CONST_EXPERT_ATTR_LIST_SIZE || values[0] != -1 || values[1] != -1,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "special expert ranges",
-                                                         "MXFP4 and MXFP8 require empty special expert ranges."),
+                                                         "MXFP4, MXFP8 and HIFLOAT4 require empty special expert "
+                                                         "ranges."),
                 return ge::GRAPH_FAILED);
         }
         return ge::GRAPH_SUCCESS;
@@ -844,9 +849,10 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::GetRequiredInputInfo()
     }
     auto expandedXShape = context_->GetInputShape(EXPANDED_X_IDX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, expandedXShape);
-    OP_CHECK_IF(GetECH(expandedXShape) != ge::GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "H", "GRAPH_FAILED", "failed to get H."),
-                return ge::GRAPH_FAILED);
+    if (GetECH(expandedXShape) != ge::GRAPH_SUCCESS) {
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "GetECH failed.");
+        return ge::GRAPH_FAILED;
+    }
 
     if (isMx4Dequant_) {
         OP_CHECK_IF(h % NUM_FP4_IN_BYTE != 0,
@@ -865,26 +871,39 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::GetRequiredInputInfo()
                                                            "MXFP4 expanded row count must be positive."),
                     return ge::GRAPH_FAILED);
     }
-    // 适配MXFP8
-    else if (isMx8Dequant_) {
-        OP_CHECK_IF(dim0OfExpandedX <= 0,
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "expanded_x", "invalid",
-                                                           "MXFP8 expanded row count must be positive."),
+    // MXFP8 / HIFLOAT4：反量化 scale 与 expanded_x 按物理行对齐，物理行数在 dropless 2D 时为 dim0，
+    // drop/pad 3D 时为 E*C。E*C 用溢出检查计算一次，后续直接使用 activeNum_；
+    // 物理行数须为正：推导和 aclnn 都拒绝“物理输入为空、索引非空”的组合。
+    else if (isMx8Dequant_ || isHif4Dequant_) {
+        const char* typeName = isMx8Dequant_ ? "MXFP8" : "HIFLOAT4";
+        activeNum_ = dim0OfExpandedX;
+        if (dropPadMode == DROP_PAD_ROW || dropPadMode == DROP_PAD_COL) {
+            OP_CHECK_IF(
+                __builtin_mul_overflow(e, c, &activeNum_),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "expanded_x", "invalid",
+                                                       (std::string(typeName) + " expanded_x E*C overflows.").c_str()),
+                return ge::GRAPH_FAILED);
+        }
+        OP_CHECK_IF(activeNum_ <= 0,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        context_->GetNodeName(), "expanded_x", "invalid",
+                        (std::string(typeName) + " expanded row count must be positive.").c_str()),
                     return ge::GRAPH_FAILED);
     }
 
-    auto scalesShape =
-        context_->GetOptionalInputShape((isMx4Dequant_ || isMx8Dequant_) ? EXPANDED_X_SCALE_IDX : SCALES_IDX);
-    OP_CHECK_IF(GetK(scalesShape) != ge::GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "K", "GRAPH_FAILED", "failed to get K."),
-                return ge::GRAPH_FAILED);
+    const auto dequantScaleShape = context_->GetOptionalInputShape(EXPANDED_X_SCALE_IDX);
+    const auto routingScalesShape = context_->GetOptionalInputShape(SCALES_IDX);
+    if (GetK(dequantScaleShape, routingScalesShape) != ge::GRAPH_SUCCESS) {
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "GetK failed.");
+        return ge::GRAPH_FAILED;
+    }
 
     auto expandedRowIdxShape = context_->GetInputShape(EXPANDED_ROW_IDX_IDX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, expandedRowIdxShape);
-    OP_CHECK_IF(
-        GetRow(expandedRowIdxShape) != ge::GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "row", "GRAPH_FAILED", "failed to get row."),
-        return ge::GRAPH_FAILED);
+    if (GetRow(expandedRowIdxShape) != ge::GRAPH_SUCCESS) {
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "GetRow failed.");
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -911,71 +930,72 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::GetOptionalInputFlags()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckMx4Support()
+// MXFP4 / MXFP8 / HIFLOAT4 的公共校验：只支持 Regbase 平台；不支持 zero / copy / constant 专家，特殊专家的输入
+// 须未传入；输入须为 ND 格式；传入 bias 时必须传入 expert_idx；输出与索引等张量的字节占用不能溢出。
+ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckQuantizedSupport()
 {
+    const char* typeName = isMx4Dequant_ ? "MXFP4" : (isMx8Dequant_ ? "MXFP8" : "HIFLOAT4");
     const auto platform = context_->GetPlatformInfo();
     OP_CHECK_NULL_WITH_CONTEXT(context_, platform);
     OP_CHECK_IF(!Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "platform",
-                                                         "MXFP4 requires a supported Regbase platform."),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context_->GetNodeName(), "platform",
+                    (std::string(typeName) + " requires a supported Regbase platform.").c_str()),
                 return ge::GRAPH_FAILED);
     for (size_t i = 0; i <= EXPANDED_X_SCALE_IDX; ++i) {
         const auto desc = i <= EXPANDED_ROW_IDX_IDX ? context_->GetInputDesc(i) : context_->GetOptionalInputDesc(i);
         OP_CHECK_IF(desc != nullptr && i >= X_IDX && i <= CONST_EXPERT_V_IDX,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "x, alpha1, alpha2, v",
-                                                             "MXFP4 requires empty special expert inputs."),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context_->GetNodeName(), "x, alpha1, alpha2, v",
+                        (std::string(typeName) + " requires empty special expert inputs.").c_str()),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(
             desc && desc->GetFormat().GetStorageFormat() != ge::FORMAT_ND,
             OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(context_->GetNodeName(), std::to_string(i).c_str(),
                                                    Ops::Base::ToString(desc->GetFormat().GetStorageFormat()).c_str(),
-                                                   "MXFP4 inputs must use ND format."),
+                                                   (std::string(typeName) + " inputs must use ND format.").c_str()),
             return ge::GRAPH_FAILED);
     }
     OP_CHECK_IF(hasBias_ && context_->GetOptionalInputDesc(EXPERTIDX_IDX) == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "expert_idx",
                                                          "expert_idx is required when bias is provided."),
                 return ge::GRAPH_FAILED);
-    int64_t bytes;
-    OP_CHECK_IF(__builtin_mul_overflow(row, h, &bytes) || __builtin_mul_overflow(bytes, SIZEOF_B16, &bytes) ||
-                    __builtin_mul_overflow(row, k, &bytes) || __builtin_mul_overflow(bytes, sizeof(int32_t), &bytes),
-                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "out and expanded_row_idx", "invalid",
-                                                       "MXFP4 output or index byte size overflows."),
+    // 各张量的字节占用分别检查，避免前一项的乘积被后一项覆盖：输出 y 为 row * H 个 BF16，
+    // 索引为 indexCount_ 个 INT32
+    int64_t outBytes;
+    int64_t indexBytes;
+    OP_CHECK_IF(__builtin_mul_overflow(row, h, &outBytes) || __builtin_mul_overflow(outBytes, SIZEOF_B16, &outBytes) ||
+                    __builtin_mul_overflow(indexCount_, sizeof(int32_t), &indexBytes),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    context_->GetNodeName(), "out and expanded_row_idx", "invalid",
+                    (std::string(typeName) + " output or index byte size overflows.").c_str()),
                 return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus MoeFinalizeRoutingV2Regbase::CheckMx8Support()
-{
-    const auto platform = context_->GetPlatformInfo();
-    OP_CHECK_NULL_WITH_CONTEXT(context_, platform);
-    OP_CHECK_IF(!Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "platform",
-                                                         "MXFP8 requires a supported Regbase platform."),
-                return ge::GRAPH_FAILED);
-    for (size_t i = 0; i <= EXPANDED_X_SCALE_IDX; ++i) {
-        const auto desc = i <= EXPANDED_ROW_IDX_IDX ? context_->GetInputDesc(i) : context_->GetOptionalInputDesc(i);
-        OP_CHECK_IF(desc != nullptr && i >= X_IDX && i <= CONST_EXPERT_V_IDX,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "x, alpha1, alpha2, v",
-                                                             "MXFP8 requires empty special expert inputs."),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF(
-            desc && desc->GetFormat().GetStorageFormat() != ge::FORMAT_ND,
-            OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(context_->GetNodeName(), std::to_string(i).c_str(),
-                                                   Ops::Base::ToString(desc->GetFormat().GetStorageFormat()).c_str(),
-                                                   "MXFP8 inputs must use ND format."),
-            return ge::GRAPH_FAILED);
+    if (!isHif4Dequant_) {
+        return ge::GRAPH_SUCCESS;
     }
-    OP_CHECK_IF(hasBias_ && context_->GetOptionalInputDesc(EXPERTIDX_IDX) == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "expert_idx",
-                                                         "expert_idx is required when bias is provided."),
-                return ge::GRAPH_FAILED);
-    int64_t bytes;
-    OP_CHECK_IF(__builtin_mul_overflow(row, h, &bytes) || __builtin_mul_overflow(bytes, SIZEOF_B16, &bytes) ||
-                    __builtin_mul_overflow(row, k, &bytes) || __builtin_mul_overflow(bytes, sizeof(int32_t), &bytes),
-                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "out and expanded_row_idx", "invalid",
-                                                       "MXFP8 output or index byte size overflows."),
-                return ge::GRAPH_FAILED);
+    // HIFLOAT4 整块常驻 UB 的张量：先算每行的占用，再乘物理行数，并用溢出检查判断。
+    // 结果保存在成员变量中，IsHif4RowKHFullLoad 与 DoOpTilingHif4RowKHFullLoad 直接使用，之后只做对齐。
+    int64_t scaleRowBytes = 0;
+    int64_t biasRowBytes = 0;
+    // bias 的行数直接取 bias 的第 0 维，不使用成员 e：dropless 模式下 e 要到后面的 CheckBiasShape 才由 bias 赋值，
+    // 此时还是 0；drop/pad 模式下 e 已由 GetECH 取得，两者相同。
+    int64_t biasRows = 0;
+    if (hasBias_) {
+        const auto biasShape = context_->GetOptionalInputShape(BIAS_IDX);
+        OP_CHECK_IF(biasShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "bias"),
+                    return ge::GRAPH_FAILED);
+        biasRows = biasShape->GetStorageShape().GetDim(0);
+    }
+    OP_CHECK_IF(
+        __builtin_mul_overflow(h / static_cast<int64_t>(HIF4_BLOCK_SIZE), static_cast<int64_t>(sizeof(uint32_t)),
+                               &scaleRowBytes) ||
+            __builtin_mul_overflow(h, static_cast<int64_t>(SIZEOF_B16), &biasRowBytes) ||
+            __builtin_mul_overflow(activeNum_, h / static_cast<int64_t>(NUM_FP4_IN_BYTE), &hif4ExpandedXBytes_) ||
+            __builtin_mul_overflow(activeNum_, scaleRowBytes, &hif4ScaleBytes_) ||
+            (hasBias_ && __builtin_mul_overflow(biasRows, biasRowBytes, &hif4BiasBytes_)),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "expanded_x, expanded_x_scale and bias",
+                                               "invalid", "HIFLOAT4 input, scale or bias byte size overflows."),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1213,9 +1233,7 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::DoGetShapeAttrsInfo()
     if (GetOptionalInputFlags() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    if (isMx4Dequant_ && CheckMx4Support() != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    } else if (isMx8Dequant_ && CheckMx8Support() != ge::GRAPH_SUCCESS) {
+    if (IsQuantizedDequant() && CheckQuantizedSupport() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     if (CheckShapeAndDtypeIsValid() != ge::GRAPH_SUCCESS) {
@@ -1239,16 +1257,11 @@ int64_t MoeFinalizeRoutingV2Regbase::RowsHSize(int64_t rowFactor, bool scalesInU
         int64_t scratchLen = Ops::Base::CeilAlign(GetMx8ScratchBytes(hAligned), static_cast<int64_t>(blockSize_));
         return (static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_)) * rowsBf16Len + yLen + scratchLen;
     } else if (isHif4Dequant_) {
-        // row/k/h模式下，也需要增加scale空间
-        int64_t scaleLen =
-            scalesInUb ?
-                Ops::Base::CeilDiv(static_cast<uint64_t>(k * h / HIF4_BLOCK_SIZE * sizeof(uint32_t)), blockSize_) *
-                    blockSize_ :
-                0;
-        // hif4反量化模式，外循环一次拷入拷出的rows只包含x1、x2、y
+        // HIFLOAT4 下这里只计随 rowFactor 变化的部分：x1、x2、y 各 rowFactor 行（BF16）。
+        // 反量化 scale、bias、expandedX 与路由权重不随 rowFactor 变化，由各加载策略的 tiling 函数
+        // 按 kernel 的实际分配单独扣除。
         int64_t rowsLen = rowFactor * h * SIZEOF_B16; // 天然对齐到UB了
-        return (static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_) + 1) * rowsLen +
-               scaleLen; // rowFactor*(x1需要空间、x2需要空间、y需要空间)
+        return (static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_) + 1) * rowsLen;
     }
     return (static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_) + static_cast<int64_t>(hasX_)) *
                Ops::Base::CeilDiv(static_cast<uint64_t>(rowFactor * h * dtypeSize), blockSize_) * blockSize_ +
@@ -1261,20 +1274,6 @@ int64_t MoeFinalizeRoutingV2Regbase::RowsHSize(int64_t rowFactor, bool scalesInU
 
 int64_t MoeFinalizeRoutingV2Regbase::RowsHSizeForKHFullLoad(int64_t rowFactor, bool scalesInUb)
 {
-    if (isHif4Dequant_) {
-        // row/k/h模式下，也需要增加scale空间
-        int64_t scaleLen =
-            scalesInUb ?
-                Ops::Base::CeilDiv(static_cast<uint64_t>(k * h / HIF4_BLOCK_SIZE * sizeof(uint32_t)), blockSize_) *
-                    blockSize_ :
-                0;
-        // hif4反量化模式，外循环一次拷入拷出的rows只包含x1、x2、y
-        int64_t rowsLen = rowFactor * h * SIZEOF_B16; // 天然对齐到UB了
-        return (static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_) + 1) * rowsLen + scaleLen +
-               (hasBias_ ? 1 : 0) * rowFactor * k * hAligned * dtypeSize + rowFactor * rowsLen +
-               Ops::Base::CeilDiv(static_cast<uint64_t>(rowFactor * k * sizeof(int32_t)), blockSize_) * blockSize_ +
-               Ops::Base::CeilDiv(static_cast<uint64_t>(rowFactor * k * sizeof(int32_t)), blockSize_) * blockSize_;
-    }
     return (static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_) + static_cast<int64_t>(hasX_)) *
                Ops::Base::CeilDiv(static_cast<uint64_t>(rowFactor * h * dtypeSize), blockSize_) * blockSize_ +
            (scalesInUb && hasScales_ ? 1 : 0) *
@@ -1367,18 +1366,19 @@ void MoeFinalizeRoutingV2Regbase::SetFullLoadTilingData(int64_t rowOfFormerBlock
 ge::graphStatus MoeFinalizeRoutingV2Regbase::DoOpTilingHif4RowKHFullLoad(int64_t rowOfFormerBlock,
                                                                          int64_t rowOfTailBlock)
 {
-    int64_t expandedXAlignedByte;
-    if (dropPadMode == DROP_LESS_COL || dropPadMode == DROP_LESS_ROW) {
-        expandedXAlignedByte =
-            Ops::Base::CeilDiv(static_cast<uint64_t>(row * k * h / NUM_FP4_IN_BYTE), blockSize_) * blockSize_;
-    } else {
-        expandedXAlignedByte =
-            Ops::Base::CeilDiv(static_cast<uint64_t>(e * c * h / NUM_FP4_IN_BYTE), blockSize_) * blockSize_;
-    }
-    int64_t eHAlignedByte = Ops::Base::CeilDiv(static_cast<uint64_t>(e * h * SIZEOF_B16), blockSize_) * blockSize_;
+    // expandedX 与反量化 scale 按实际物理行数整块常驻 UB（单 buffer），见 IsHif4RowKHFullLoad
+    // 字节数已在 CheckQuantizedSupport 中带溢出检查地算好，这里只做对齐
+    const int64_t expandedXAlignedByte =
+        Ops::Base::CeilDiv(hif4ExpandedXBytes_, static_cast<int64_t>(blockSize_)) * blockSize_;
+    const int64_t eHAlignedByte = Ops::Base::CeilDiv(hif4BiasBytes_, static_cast<int64_t>(blockSize_)) * blockSize_;
     int64_t hasBiasvalue = hasBias_ ? eHAlignedByte : 0;
-    int64_t ubSizeRemained = (ubSize_ - expandedXAlignedByte - hasBiasvalue) / DOUBLE_BUFFER;
-    int64_t rowFactor = CalcRowFactor(ubSizeRemained, true);
+    const int64_t scalesAlignedByte =
+        Ops::Base::CeilDiv(hif4ScaleBytes_, static_cast<int64_t>(blockSize_)) * blockSize_;
+    // RowKHFullLoad 逐路处理，路由权重只缓存 1 个槽位（单缓冲）；路由元信息的缓冲区同样不随行批次翻倍
+    int64_t ubSizeRemained = (ubSize_ - expandedXAlignedByte - hasBiasvalue - scalesAlignedByte -
+                              GetHif4RouteWeightBytes(1) - GetHif4RouteMetaBytes()) /
+                             DOUBLE_BUFFER;
+    int64_t rowFactor = CalcRowFactor(ubSizeRemained, false);
     SetFullLoadTilingData(rowOfFormerBlock, rowOfTailBlock, rowFactor);
     return ge::GRAPH_SUCCESS;
 }
@@ -1425,12 +1425,13 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::DoOpTilingHif4HFullLoad(int64_t row
     int64_t kFactor = ubSize_ / DOUBLE_BUFFER / expandedXAndBiasSize;
     int64_t upper = kFactor;
     int64_t lower = 1;
-    int64_t blockSize = static_cast<int64_t>(blockSize_);
+    // 路由元信息的缓冲区为单缓冲，不随行批次翻倍，先从 UB 总量中扣除
+    const int64_t ubSizeForRoutes = ubSize_ - GetHif4RouteMetaBytes();
+    // HFullLoad 一批处理 kFactor 路，路由权重缓存 kFactor 个槽位（单缓冲，不随行批次翻倍）
     while (upper - lower > 1) {
         int64_t mid = (lower + upper) / TWO;
-        int64_t useUbSize = mid * expandedXAndBiasSize + Ops::Base::CeilDiv(mid * dtypeSize, blockSize) * blockSize +
-                            RowsHSize(1, false);
-        if (useUbSize > ubSize_ / DOUBLE_BUFFER) {
+        int64_t useUbSize = mid * expandedXAndBiasSize + GetHif4RouteWeightBytes(mid) + RowsHSize(1, false);
+        if (useUbSize > ubSizeForRoutes / DOUBLE_BUFFER) {
             upper = mid;
         } else {
             lower = mid;
@@ -1442,8 +1443,8 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::DoOpTilingHif4HFullLoad(int64_t row
     kFactor = Ops::Base::CeilDiv(k, kLoop);
     int64_t tailKFactor = k - (kLoop - 1) * kFactor;
 
-    int64_t ubSizeRemained = ubSize_ / DOUBLE_BUFFER - kFactor * expandedXAndBiasSize -
-                             Ops::Base::CeilDiv(kFactor * dtypeSize, blockSize) * blockSize;
+    int64_t ubSizeRemained =
+        (ubSizeForRoutes - GetHif4RouteWeightBytes(kFactor)) / DOUBLE_BUFFER - kFactor * expandedXAndBiasSize;
     int64_t rowFactor = CalcRowFactor(ubSizeRemained, false);
     SetFullLoadTilingData(rowOfFormerBlock, rowOfTailBlock, rowFactor);
     tilingData->kLoop = kLoop;
@@ -1486,13 +1487,31 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::DoOpTilingHFullLoad(int64_t rowOfFo
 
 ge::graphStatus MoeFinalizeRoutingV2Regbase::DoOpTilingHif4SplitH(int64_t rowOfFormerBlock, int64_t rowOfTailBlock)
 {
-    int64_t actualInputNum = INPUT_BUFFER_NUM - static_cast<int64_t>(!hasX1_) - static_cast<int64_t>(!hasX2_) -
-                             static_cast<int64_t>(!hasBias_);
-    int64_t totalBufferNum = actualInputNum + OUTPUT_BUFFER_NUM + (dtype != ge::DataType::DT_FLOAT ? 1 : 0);
-    int64_t hFactor = ubSize_ / DOUBLE_BUFFER / SIZEOF_B16 / totalBufferNum;
+    // 缓冲区与 hif4_h_partial_load.h 的分配一一对应，均为单缓冲。片宽内每个 64 元素组占用：
+    //   x1、x2、y、bias（传入时各有一个）：HIF4_BLOCK_SIZE 个 BF16；
+    //   expandedX：HIF4_BLOCK_SIZE / NUM_FP4_IN_BYTE 字节；
+    //   scale：sizeof(uint32_t) 字节，整片按 blockSize_ 对齐，因此下面预留一个对齐单位。
+    // 路由权重逐路处理，只缓存 1 个槽位，作为固定开销先扣除。
+    // 末尾的 1 对应 y 的缓冲区
+    const int64_t bf16Buffers =
+        static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_) + static_cast<int64_t>(hasBias_) + 1;
+    const int64_t bytesPerGroup = bf16Buffers * static_cast<int64_t>(HIF4_BLOCK_SIZE) * SIZEOF_B16 +
+                                  static_cast<int64_t>(HIF4_BLOCK_SIZE / NUM_FP4_IN_BYTE) +
+                                  static_cast<int64_t>(sizeof(uint32_t));
+    const int64_t available =
+        ubSize_ - GetHif4RouteWeightBytes(1) - GetHif4RouteMetaBytes() - static_cast<int64_t>(blockSize_);
+    // HIFLOAT4 每 HIF4_BLOCK_SIZE 个元素共用一个 scale，切片的起点和长度都必须落在 64 元素组的边界上，
+    // 否则从第二片起会落在某个组的中间，scale 与数据错位。因此按 UB 容量确定一片能放下的完整组数，以组为单位切分。
+    const int64_t hGroups = h / HIF4_BLOCK_SIZE;
+    const int64_t groupsPerSlice = available / bytesPerGroup;
+    OP_CHECK_IF(groupsPerSlice <= 0,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "h", std::to_string(h).c_str(),
+                    "HIFLOAT4 SplitH cannot hold one 64-element group in UB under hif4 dequantize mode."),
+                return ge::GRAPH_FAILED);
 
-    int64_t hLoop = Ops::Base::CeilDiv(h, hFactor);
-    hFactor = Ops::Base::CeilDiv(h, hLoop);
+    int64_t hLoop = Ops::Base::CeilDiv(hGroups, groupsPerSlice);
+    const int64_t hFactor = Ops::Base::CeilDiv(hGroups, hLoop) * static_cast<int64_t>(HIF4_BLOCK_SIZE);
     int64_t tailHFactor = h - (hLoop - 1) * hFactor;
     tilingData->rowLoopOfFormerBlock = rowOfFormerBlock;
     tilingData->rowLoopOfTailBlock = rowOfTailBlock;
@@ -1537,7 +1556,9 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::DoOpTilingHif4KHFullLoad(int64_t ro
         k * Ops::Base::CeilAlign(static_cast<int64_t>(h / 64 * sizeof(uint32_t)), static_cast<int64_t>(blockSize_));
     int64_t biasLen = hasBias_ ? k * h * SIZEOF_B16 : 0;
     // x1、x2、y 每次ub大循环搬运一次rowFactor行
-    int64_t ubSizeRemained = ubSize_ / DOUBLE_BUFFER - expandedXLen - scalesLenAligned - biasLen;
+    // KHFullLoad 一次装入全部 K 路，路由权重缓存 K 个槽位（单缓冲，不随行批次翻倍）
+    int64_t ubSizeRemained = (ubSize_ - GetHif4RouteWeightBytes(k) - GetHif4RouteMetaBytes()) / DOUBLE_BUFFER -
+                             expandedXLen - scalesLenAligned - biasLen;
     int64_t rowFactor = CalcRowFactor(ubSizeRemained, false);
 
     SetFullLoadTilingData(rowOfFormerBlock, rowOfTailBlock, rowFactor);
@@ -1646,32 +1667,32 @@ bool MoeFinalizeRoutingV2Regbase::IsHif4KHFullLoad()
     int64_t x1Len = hasX1_ ? oneRowLen : 0;
     int64_t x2Len = hasX2_ ? oneRowLen : 0;
     int64_t yLen = oneRowLen;
-    int64_t totalLenBytes = DOUBLE_BUFFER * (expandedXLen + scalesLenAligned + biasLen + x1Len + x2Len + yLen);
+    // 路由权重缓存 K 个槽位，单缓冲，不计入双缓冲；路由元信息的缓冲区同样是单缓冲
+    int64_t totalLenBytes = DOUBLE_BUFFER * (expandedXLen + scalesLenAligned + biasLen + x1Len + x2Len + yLen) +
+                            GetHif4RouteWeightBytes(k) + GetHif4RouteMetaBytes();
     return totalLenBytes <= ubSize_;
 }
 
 bool MoeFinalizeRoutingV2Regbase::IsHif4RowKHFullLoad()
 {
-    int64_t expandedXAlignedByte;
-    if (dropPadMode == DROP_LESS_COL || dropPadMode == DROP_LESS_ROW) {
-        expandedXAlignedByte =
-            Ops::Base::CeilDiv(static_cast<uint64_t>(row * k * h / NUM_FP4_IN_BYTE), blockSize_) * blockSize_;
-    } else {
-        expandedXAlignedByte =
-            Ops::Base::CeilDiv(static_cast<uint64_t>(e * c * h / NUM_FP4_IN_BYTE), blockSize_) * blockSize_;
-    }
-    int64_t eHAlignedByte = Ops::Base::CeilDiv(static_cast<uint64_t>(e * h * SIZEOF_B16), blockSize_) * blockSize_;
-    int64_t scalesAlignedByte =
-        Ops::Base::CeilDiv(static_cast<uint64_t>(k * h * sizeof(uint32_t) / HIF4_BLOCK_SIZE), blockSize_) * blockSize_;
+    // expandedX 与反量化 scale 均按实际物理行数整块常驻 UB：dropless 2D 时为 dim0（可小于 NUM_ROWS*K），
+    // drop/pad 3D 时为 E*C，与 kernel 的寻址一致。
+    // 字节数已在 CheckQuantizedSupport 中带溢出检查地算好，这里只做对齐
+    const int64_t expandedXAlignedByte =
+        Ops::Base::CeilDiv(hif4ExpandedXBytes_, static_cast<int64_t>(blockSize_)) * blockSize_;
+    const int64_t eHAlignedByte = Ops::Base::CeilDiv(hif4BiasBytes_, static_cast<int64_t>(blockSize_)) * blockSize_;
+    // scale 与 expandedX 按物理行对齐，形状为 (R, H/64)，整块常驻 UB（单 buffer）
+    const int64_t scalesAlignedByte =
+        Ops::Base::CeilDiv(hif4ScaleBytes_, static_cast<int64_t>(blockSize_)) * blockSize_;
     int64_t hAlignedByte = Ops::Base::CeilDiv(static_cast<uint64_t>(h * SIZEOF_B16), blockSize_) * blockSize_;
     hAligned = hAlignedByte / SIZEOF_B16;
     int64_t hAligned32Byte = Ops::Base::CeilDiv(static_cast<uint64_t>(h * sizeof(float)), blockSize_) * blockSize_;
     int64_t hasBiasvalue = hasBias_ ? eHAlignedByte : 0;
-    int64_t hasScalevalue = hasScales_ ? scalesAlignedByte : 0;
-    int64_t totalSize =
-        expandedXAlignedByte + hasBiasvalue +
-        DOUBLE_BUFFER * (hasScalevalue + (static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_)) * hAlignedByte +
-                         hAligned32Byte * OUTPUT_BUFFER_NUM);
+    int64_t totalSize = expandedXAlignedByte + hasBiasvalue + scalesAlignedByte +
+                        DOUBLE_BUFFER * ((static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_)) * hAlignedByte +
+                                         hAligned32Byte * OUTPUT_BUFFER_NUM) +
+                        GetHif4RouteWeightBytes(1) + // 逐路处理，路由权重缓存 1 个槽位（单缓冲）
+                        GetHif4RouteMetaBytes();     // 路由元信息的缓冲区，单缓冲
     return totalSize <= ubSize_;
 }
 
@@ -1741,13 +1762,17 @@ bool MoeFinalizeRoutingV2Regbase::IsHif4HFullLoad()
     int64_t x1Len = hasX1_ ? oneRowLen : 0;
     int64_t x2Len = hasX2_ ? oneRowLen : 0;
     int64_t yLen = oneRowLen;
-    int64_t totalLenBytes = DOUBLE_BUFFER * (expandedXLen + scalesLenAligned + biasLen + x1Len + x2Len + yLen);
+    // 可行性按最小的 kFactor=1 评估，此时路由权重缓存 1 个槽位（单缓冲）；kFactor>1 时
+    // 由 DoOpTilingHif4HFullLoad 的预算覆盖。路由权重缓存 1 个槽位，路由元信息缓冲区为单缓冲，都不随行批次翻倍
+    int64_t totalLenBytes = DOUBLE_BUFFER * (expandedXLen + scalesLenAligned + biasLen + x1Len + x2Len + yLen) +
+                            GetHif4RouteWeightBytes(1) + GetHif4RouteMetaBytes();
     return totalLenBytes <= ubSize_;
 }
 
+// MXFP8 / HIFLOAT4 反量化 scale 的物理行数，由 GetRequiredInputInfo 解析（带溢出检查）
 int64_t MoeFinalizeRoutingV2Regbase::GetMx8ActiveNum() const
 {
-    return (dropPadMode == DROP_PAD_ROW || dropPadMode == DROP_PAD_COL) ? e * c : dim0OfExpandedX;
+    return activeNum_;
 }
 
 int64_t MoeFinalizeRoutingV2Regbase::GetMx8HAligned() const
@@ -1761,6 +1786,36 @@ int64_t MoeFinalizeRoutingV2Regbase::GetMx8RouteWeightBytes(int64_t slots) const
         return 0;
     }
     return Ops::Base::CeilAlign(slots * static_cast<int64_t>(sizeof(float)), static_cast<int64_t>(blockSize_));
+}
+
+// HIFLOAT4 的 BF16 路由权重在 kernel 中按槽位常驻 UB：单缓冲，不随行批次翻倍，也不随 rowFactor 变化。
+// slots 为该加载策略同时缓存的权重个数，各策略不同：
+//   SplitH（hif4_h_partial_load.h）与 RowKHFullLoad（hif4_row_k_h_full_load.h）：逐路处理，1 个槽位；
+//   HFullLoad（hif4_h_full_load.h）：一批处理 kFactor 路，kFactor 个槽位；
+//   KHFullLoad（hif4_k_h_full_load.h）：一次装入全部 K 路，K 个槽位。
+int64_t MoeFinalizeRoutingV2Regbase::GetHif4RouteWeightBytes(int64_t slots) const
+{
+    if (!hasRoutingWeights_ || slots <= 0) {
+        return 0;
+    }
+    return Ops::Base::CeilAlign(slots * static_cast<int64_t>(sizeof(uint16_t)), static_cast<int64_t>(blockSize_));
+}
+
+// HIFLOAT4 的路由元信息（物理行号、专家号、路由权重）由 kernel 按窗口用 DataCopyPad 批量搬入 UB，不再逐条路由
+// 读取 GM。缓冲区在 Init 中按固定容量 HIF4_ROUTE_META_CAP_ELEMS 申请：物理行号一个数组；传入 bias 时有专家号
+// 数组；传入路由权重时有路由权重数组。各策略的 UB 预算都需要扣除这部分，与 kernel 的实际分配一致。
+int64_t MoeFinalizeRoutingV2Regbase::GetHif4RouteMetaBytes() const
+{
+    const int64_t block = static_cast<int64_t>(blockSize_);
+    int64_t bytes = Ops::Base::CeilAlign(HIF4_ROUTE_META_CAP_ELEMS * static_cast<int64_t>(sizeof(int32_t)), block);
+    if (hasBias_) {
+        // 传入 bias 时必须同时传入 expert_idx，见 CheckQuantizedSupport
+        bytes += Ops::Base::CeilAlign(HIF4_ROUTE_META_CAP_ELEMS * static_cast<int64_t>(sizeof(int32_t)), block);
+    }
+    if (hasRoutingWeights_) {
+        bytes += Ops::Base::CeilAlign(HIF4_ROUTE_META_CAP_ELEMS * static_cast<int64_t>(sizeof(uint16_t)), block);
+    }
+    return bytes;
 }
 
 bool MoeFinalizeRoutingV2Regbase::IsMx8RowKHFullLoad()

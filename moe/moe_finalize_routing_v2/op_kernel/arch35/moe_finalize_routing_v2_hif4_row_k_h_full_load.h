@@ -35,19 +35,20 @@ public:
     }
 
     __aicore__ void Init(GM_ADDR expandedX, GM_ADDR expandedRowIdx, GM_ADDR x1, GM_ADDR x2, GM_ADDR bias,
-                         GM_ADDR scales, GM_ADDR expertIdx, GM_ADDR y, GM_ADDR workspace)
+                         GM_ADDR expandedXScale, GM_ADDR routingWeights, GM_ADDR expertIdx, GM_ADDR y,
+                         GM_ADDR workspace)
     {
         hasX1_ = x1 != nullptr;
         hasX2_ = x2 != nullptr;
         hasBiasAndExpertIdx_ = (bias != nullptr) && (expertIdx != nullptr);
-        // hasScales_ = scales != nullptr;
+        hasRoutingWeights_ = routingWeights != nullptr;
+        columnMajor_ = DROP_PAD_MODE == DROPLESS_COLUMN || DROP_PAD_MODE == DROP_PAD_COLUMN;
         expandedXGm_.SetGlobalBuffer((__gm__ uint8_t*)expandedX);
-        expandedRowIdxGm_.SetGlobalBuffer((__gm__ int32_t*)expandedRowIdx);
         x1Gm_.SetGlobalBuffer((__gm__ bfloat16_t*)x1);
         x2Gm_.SetGlobalBuffer((__gm__ bfloat16_t*)x2);
         biasGm_.SetGlobalBuffer((__gm__ bfloat16_t*)bias);
-        scalesGm_.SetGlobalBuffer((__gm__ uint32_t*)scales);
-        expertIdxGm_.SetGlobalBuffer((__gm__ int32_t*)expertIdx);
+        // 反量化scale与expandedX按物理行对齐，Float32载体按uint32_t位模式提取Ea、Eb、Ec
+        scalesGm_.SetGlobalBuffer((__gm__ uint32_t*)expandedXScale);
         yGm_.SetGlobalBuffer((__gm__ bfloat16_t*)y);
 
         // 计算各TQue单元宽度，前提条件h是64的倍数，因此h、h/2天然对齐32B，只有scalesRow不满足天然对齐
@@ -55,19 +56,28 @@ public:
         scalesRowElemNum = static_cast<uint32_t>(data_->h / HIF4_BLOCK_SIZE);
         scalesRowLenAligned = CeilAlign(scalesRowElemNum * SIZEOF_B32, UBBLOCKSIZE);
         scalesRowElemNumAligned = scalesRowLenAligned / SIZEOF_B32;
-        auto scalesLen = static_cast<uint32_t>(data_->k) * scalesRowLenAligned;
+        // expandedX与其反量化scale均按物理行整块常驻UB：dropless为dim0（可小于NUM_ROWS*K），drop/pad为E*C
+        int64_t physicalRows;
         if constexpr (DROP_PAD_MODE == DROPLESS_COLUMN || DROP_PAD_MODE == DROPLESS_ROW) {
-            expandedXRowBytes = static_cast<uint32_t>(data_->row * data_->k * data_->h / NUM_FP4_IN_BYTE);
+            physicalRows = data_->activeNum;
         } else {
-            expandedXRowBytes = static_cast<uint32_t>(data_->e * data_->c * data_->h / NUM_FP4_IN_BYTE);
+            physicalRows = static_cast<int64_t>(data_->e) * data_->c;
         }
+        expandedXRowBytes = static_cast<uint32_t>(physicalRows * data_->h / NUM_FP4_IN_BYTE);
+        // scale形状为(物理行数, H/64)，每个scale行为H/64个uint32_t，连续存放；dequantScaleBytes为真实字节数，仅用于搬运
+        dequantScaleBytes = static_cast<uint32_t>(physicalRows * scalesRowElemNum * SIZEOF_B32);
         auto biasLen = static_cast<uint32_t>(data_->e * data_->h * sizeof(bfloat16_t));
         // OuterLoop每次搬运
         auto rowsLen = static_cast<uint32_t>(data_->rowFactor * data_->h * sizeof(bfloat16_t));
 
         // 初始化Que
         pipe_->InitBuffer(expandedXQue_, 1, expandedXRowBytes);
-        pipe_->InitBuffer(scalesQue_, DOUBLE_BUFFER, data_->rowFactor * scalesLen);
+        // 缓冲区大小需按32B对齐（真实字节数在行数较少时可能不是32B的整数倍），与tiling侧的scalesAlignedByte一致
+        pipe_->InitBuffer(scalesQue_, 1, CeilAlign(dequantScaleBytes, UBBLOCKSIZE));
+        if (hasRoutingWeights_) {
+            // 每次只计算一条路由，缓存1个BF16路由权重
+            pipe_->InitBuffer(routeWeightsBuf_, CeilAlign(static_cast<uint32_t>(sizeof(uint16_t)), UBBLOCKSIZE));
+        }
         if (hasX1_) {
             pipe_->InitBuffer(x1Que_, DOUBLE_BUFFER, rowsLen);
         }
@@ -78,6 +88,8 @@ public:
             pipe_->InitBuffer(biasQue_, 1, biasLen);
         }
         pipe_->InitBuffer(yQue_, DOUBLE_BUFFER, rowsLen);
+        // 路由元信息（物理行号、专家号、路由权重）按窗口批量搬入UB，循环中不再逐条路由读取GM
+        routeMeta_.Init(pipe_, hasBiasAndExpertIdx_, hasRoutingWeights_, expandedRowIdx, expertIdx, routingWeights);
     }
 
     __aicore__ void Process()
@@ -88,6 +100,13 @@ public:
                              DataCopyPadExtParams<uint8_t>{false, 0, 0, 0});
         expandedXQue_.EnQue(expandedXLocal);
         expandedXLocal = expandedXQue_.DeQue<uint8_t>();
+
+        // 反量化scale全拷贝，与expandedX按物理行对齐
+        scalesLocal = scalesQue_.AllocTensor<uint32_t>();
+        DataCopyPad<uint32_t>(scalesLocal, scalesGm_, DataCopyExtParams{1, dequantScaleBytes, 0, 0, 0},
+                              DataCopyPadExtParams<uint32_t>{false, 0, 0, 0});
+        scalesQue_.EnQue(scalesLocal);
+        scalesLocal = scalesQue_.DeQue<uint32_t>();
 
         if (hasBiasAndExpertIdx_) {
             biasLocal = biasQue_.AllocTensor<bfloat16_t>();
@@ -118,22 +137,12 @@ public:
                 x2Que_.EnQue(x2Local);
             }
 
-            // 拷入scales
-            // 原算子逻辑里scales和expert_idx都是按行顺序拷入，而expanded_x却是通过每行expanded_row_idx存的索引值Gather拷入
-            int64_t scaleOffset =
-                (coreIdx_ * data_->rowOfFormerBlock + rowOuterIdx * data_->rowFactor) * data_->k * scalesRowElemNum;
-            scalesLocal = scalesQue_.AllocTensor<uint32_t>();
-            CopyIn<uint32_t>(scalesGm_[scaleOffset], scalesLocal, 1, rowInnerLoop * scalesRowElemNum * data_->k);
-            scalesQue_.EnQue(scalesLocal);
-            scalesLocal = scalesQue_.DeQue<uint32_t>();
-
             LocalTensor<bfloat16_t> yLocal = yQue_.AllocTensor<bfloat16_t>();
             // ub大循环负责构造y=0或y=x1或y=x1+x2
             ProcessX1AndX2BF16(yLocal, static_cast<uint32_t>(elemLen));
             // 内循环用rowInnerLoop*k行expandedX、scales、bias来计算rowInnerLoop行的y
             InnerLoopProcessInput(yLocal, rowOuterIdx, rowInnerLoop);
             yQue_.EnQue(yLocal);
-            scalesQue_.FreeTensor(scalesLocal);
 
             // 拷出y
             yLocal = yQue_.DeQue<bfloat16_t>();
@@ -142,6 +151,7 @@ public:
         }
 
         expandedXQue_.FreeTensor(expandedXLocal);
+        scalesQue_.FreeTensor(scalesLocal);
         if (hasBiasAndExpertIdx_) {
             biasQue_.FreeTensor(biasLocal);
         }
@@ -177,50 +187,85 @@ private:
     __aicore__ void InnerLoopProcessInput(const LocalTensor<bfloat16_t>& yLocal, int64_t rowOuterIdx,
                                           int64_t rowInnerLoop)
     {
-        // 小循环负责每次搬入k行expandedX/scales/bias
-        for (int64_t rowInnerIdx = 0; rowInnerIdx < rowInnerLoop; ++rowInnerIdx) {
-            // 拷入expandedX、bias和scales，算出k行的有效行数validK
-            ProcessExpandedXScaleBias(yLocal, rowOuterIdx, rowInnerIdx);
+        // 小循环负责每次搬入k行expandedX/scales/bias。
+        // 路由元信息按“若干行 × 若干条路由”的窗口搬入UB。对同一行，各窗口的路由按先后顺序依次累加到y，
+        // 结果与逐条路由累加相同。
+        const int64_t rowStart = coreIdx_ * data_->rowOfFormerBlock + rowOuterIdx * data_->rowFactor;
+        int64_t rowOffset = 0;
+        while (rowOffset < rowInnerLoop) {
+            int64_t rowsInWindow = 0;
+            int64_t maxRoutesInWindow = 0;
+            Hif4RouteMetaCache::GetWindowSize(rowInnerLoop - rowOffset, data_->k, columnMajor_, rowsInWindow,
+                                              maxRoutesInWindow);
+            int64_t routeOffset = 0;
+            while (routeOffset < data_->k) {
+                const int64_t remainRoutes = data_->k - routeOffset;
+                const int64_t routesInWindow = remainRoutes < maxRoutesInWindow ? remainRoutes : maxRoutesInWindow;
+                routeMeta_.Load(rowStart + rowOffset, rowsInWindow, routeOffset, routesInWindow, data_->row, data_->k,
+                                columnMajor_);
+                for (int64_t r = 0; r < rowsInWindow; ++r) {
+                    // 逐条路由处理这个窗口内的路由，算出有效的路由数
+                    ProcessExpandedXScaleBias(yLocal, rowOffset + r, r, routesInWindow);
+                }
+                routeOffset += routesInWindow;
+            }
+            rowOffset += rowsInWindow;
         }
     }
 
-    __aicore__ uint32_t ProcessExpandedXScaleBias(const LocalTensor<bfloat16_t>& yLocal, int64_t rowOuterIdx,
-                                                  int64_t rowInnerIdx)
+    // 解析一条路由并判断它是否有效。rowOffset、routeOffset 为相对于当前路由元信息窗口起始行、起始路由的偏移。
+    // 返回这条路由在 expandedX 中的物理行号 gatherRowIdx；传入 bias 时同时取出专家号 expertIdxVal。
+    // 物理行号或专家号越界时返回 false，该路由整路跳过。
+    __aicore__ bool ResolveRoute(int64_t rowOffset, int64_t routeOffset, int64_t& gatherRowIdx, int64_t& expertIdxVal)
+    {
+        gatherRowIdx = routeMeta_.GetGatherRowIdx(rowOffset, routeOffset);
+        if constexpr (DROP_PAD_MODE == DROP_PAD_COLUMN || DROP_PAD_MODE == DROP_PAD_ROW) {
+            if (gatherRowIdx < 0 || gatherRowIdx >= data_->e * data_->c) {
+                return false;
+            }
+        } else {
+            if (gatherRowIdx < 0 || gatherRowIdx >= data_->activeNum) {
+                return false;
+            }
+        }
+        if (hasBiasAndExpertIdx_) {
+            expertIdxVal = routeMeta_.GetExpertIdx(rowOffset, routeOffset);
+            if (expertIdxVal < 0 || expertIdxVal >= data_->e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // 处理一个窗口内（routesInWindow 条路由）的路由，累加到 yLocal 的 yRowOffset 行上。
+    // rowInWindow 为这一行相对于窗口起始行的偏移，用于从路由元信息缓存中取数。返回有效的路由数。
+    __aicore__ uint32_t ProcessExpandedXScaleBias(const LocalTensor<bfloat16_t>& yLocal, int64_t yRowOffset,
+                                                  int64_t rowInWindow, int64_t routesInWindow)
     {
         uint32_t validK = 0;
-        for (int64_t kIdx = 0; kIdx < data_->k; ++kIdx) {
-            // seqRowIndex表示按顺序在整个expandedX内处于第几行
-            int64_t seqRowIndex =
-                (coreIdx_ * data_->rowOfFormerBlock + rowOuterIdx * data_->rowFactor + rowInnerIdx) * data_->k + kIdx;
-            // 计算当前k循环要从expandedRowIdx的哪个位置获取token的索引
-            int64_t ridx;
-            if constexpr (DROP_PAD_MODE == DROPLESS_COLUMN || DROP_PAD_MODE == DROP_PAD_COLUMN) {
-                ridx = coreIdx_ * data_->rowOfFormerBlock + rowOuterIdx * data_->rowFactor + rowInnerIdx +
-                       kIdx * data_->row; // 按列索引
-            } else {
-                ridx = seqRowIndex; // 按行索引
-            }
-            // gatherRowIdx为当前需要拷入的token在expandedX里的索引
-            int64_t gatherRowIdx = expandedRowIdxGm_.GetValue(ridx);
-            if constexpr (DROP_PAD_MODE == DROP_PAD_COLUMN || DROP_PAD_MODE == DROP_PAD_ROW) {
-                if (gatherRowIdx == INVALID_IDX) {
-                    continue;
-                }
-            } else {
-                if (gatherRowIdx >= data_->activeNum) {
-                    continue;
-                }
+        for (int64_t kIdx = 0; kIdx < routesInWindow; ++kIdx) {
+            int64_t gatherRowIdx = 0;
+            // 专家号只从UB读取一次：范围校验通过后，同一个值直接用于 bias 的偏移
+            int64_t expertIdxVal = 0;
+            if (!ResolveRoute(rowInWindow, kIdx, gatherRowIdx, expertIdxVal)) {
+                continue;
             }
 
             LocalTensor<bfloat16_t> innerBiasLocal;
             if (hasBiasAndExpertIdx_) {
-                int64_t biasGmOffset = expertIdxGm_.GetValue(seqRowIndex) * data_->h;
+                int64_t biasGmOffset = expertIdxVal * data_->h;
                 innerBiasLocal = biasLocal[biasGmOffset];
             }
 
-            ComputeDequantize(yLocal[rowInnerIdx * data_->h], expandedXLocal[gatherRowIdx * data_->h / NUM_FP4_IN_BYTE],
-                              scalesLocal[rowInnerIdx * scalesRowElemNum * data_->k + kIdx * scalesRowElemNum],
-                              innerBiasLocal, hasBiasAndExpertIdx_);
+            // 路由权重与expert_idx一样按逻辑行号取数
+            LocalTensor<uint16_t> routeWeightBits;
+            if (hasRoutingWeights_) {
+                routeWeightBits = routeWeightsBuf_.Get<uint16_t>();
+                routeWeightBits.SetValue(0, routeMeta_.GetRouteWeight(rowInWindow, kIdx));
+            }
+            ComputeDequantize(yLocal[yRowOffset * data_->h], expandedXLocal[gatherRowIdx * data_->h / NUM_FP4_IN_BYTE],
+                              scalesLocal[gatherRowIdx * scalesRowElemNum], innerBiasLocal, hasBiasAndExpertIdx_,
+                              routeWeightBits);
 
             validK++;
         }
@@ -229,7 +274,7 @@ private:
 
     __aicore__ void ComputeDequantize(LocalTensor<bfloat16_t> yLocal, LocalTensor<uint8_t> expandedXLocal,
                                       LocalTensor<uint32_t> scalesLocal, LocalTensor<bfloat16_t> biasLocal,
-                                      bool hasBias)
+                                      bool hasBias, const LocalTensor<uint16_t>& routeWeightBits)
     {
         // 计算
         __local_mem__ bfloat16_t* yLocalAddr = (__local_mem__ bfloat16_t*)yLocal.GetPhyAddr();
@@ -242,13 +287,13 @@ private:
         uint32_t tailElemNum = rowElemNum - rowLoopNum * VL_B16;
         uint32_t tailLoopNum = CeilDiv(tailElemNum, VL_B16);
         if (hasBias) {
-            VF_CALL<VFComputeDequantizeWithBias<true>>(yLocalAddr, expandedXLocalAddr, scalesLocalAddr, biasLocalAddr,
-                                                       1, rowElemNum, scalesRowElemNumAligned, rowLoopNum, tailElemNum,
-                                                       tailLoopNum);
+            Hif4AccumulateRoutes<true>(yLocalAddr, expandedXLocalAddr, scalesLocalAddr, biasLocalAddr, routeWeightBits,
+                                       hasRoutingWeights_, 1, rowElemNum, scalesRowElemNumAligned, rowLoopNum,
+                                       tailElemNum, tailLoopNum);
         } else {
-            VF_CALL<VFComputeDequantizeWithBias<false>>(yLocalAddr, expandedXLocalAddr, scalesLocalAddr, biasLocalAddr,
-                                                        1, rowElemNum, scalesRowElemNumAligned, rowLoopNum, tailElemNum,
-                                                        tailLoopNum);
+            Hif4AccumulateRoutes<false>(yLocalAddr, expandedXLocalAddr, scalesLocalAddr, biasLocalAddr, routeWeightBits,
+                                        hasRoutingWeights_, 1, rowElemNum, scalesRowElemNumAligned, rowLoopNum,
+                                        tailElemNum, tailLoopNum);
         }
     }
 
@@ -259,12 +304,10 @@ private:
     bool isTailCore_{false};
 
     GlobalTensor<uint8_t> expandedXGm_; // 用uint8_t包装fp4x2_e1m2_t
-    GlobalTensor<int32_t> expandedRowIdxGm_;
     GlobalTensor<bfloat16_t> x1Gm_;
     GlobalTensor<bfloat16_t> x2Gm_;
     GlobalTensor<bfloat16_t> biasGm_;
     GlobalTensor<uint32_t> scalesGm_;
-    GlobalTensor<int32_t> expertIdxGm_;
     GlobalTensor<bfloat16_t> yGm_;
 
     TQue<QuePosition::VECIN, 1> expandedXQue_;
@@ -277,6 +320,11 @@ private:
     bool hasX1_{false};
     bool hasX2_{false};
     bool hasBiasAndExpertIdx_{false};
+    bool hasRoutingWeights_{false};
+    bool columnMajor_{false};
+    TBuf<QuePosition::VECCALC> routeWeightsBuf_;
+    // 路由元信息（物理行号、专家号、路由权重）的UB缓存
+    Hif4RouteMetaCache routeMeta_;
 
     LocalTensor<uint8_t> expandedXLocal;
     LocalTensor<uint32_t> scalesLocal;
@@ -286,6 +334,7 @@ private:
     uint32_t scalesRowElemNum{0};
     uint32_t scalesRowElemNumAligned{0};
     uint32_t expandedXRowBytes{0};
+    uint32_t dequantScaleBytes{0};
 };
 } // namespace MoeFinalizeRoutingV2Regbase
 

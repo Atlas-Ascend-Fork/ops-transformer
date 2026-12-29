@@ -18,6 +18,11 @@
 
 #include <cstdint>
 
+// HIFLOAT4 kernel 的路由元信息缓冲区（物理行号、专家号、路由权重）中每个数组的容量，单位为元素个数。
+// kernel 按“若干行 × 若干条路由”的窗口，把窗口内用到的数据用 DataCopyPad 一次搬入 UB，不再逐条路由读取 GM；
+// tiling 在各策略的 UB 预算中扣除按该容量申请的字节数。
+constexpr int64_t HIF4_ROUTE_META_CAP_ELEMS = 1024;
+
 struct MoeFinalizeRoutingV2RegbaseTilingData {
     int64_t row = 0;                  // BS
     int64_t e = 0;                    // E
@@ -39,7 +44,7 @@ struct MoeFinalizeRoutingV2RegbaseTilingData {
     int64_t kLoop = 0;                      // K循环次数
     int64_t kFactor = 0;                    // 每次循环处理的K数
     int64_t tailKFactor = 0;                // K尾块数
-    int64_t activeNum = 0;                  // 实际传入的expandedX的第一维的大小
+    int64_t activeNum = 0;                  // expandedX dim0：dropless 为 R；drop/pad 为 E，物理行数请用 e*c
     int64_t zeroExpertStart = 0;
     int64_t zeroExpertEnd = 0;
     int64_t copyExpertStart = 0;

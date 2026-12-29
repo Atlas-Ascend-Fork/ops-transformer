@@ -112,6 +112,363 @@ _MXFP8_TEST_SEED = 20261124
 _MXFP8_TEST_SCALE_EXPONENT_RADIUS = 4
 _MXFP8_TEST_MIN_SCALE_STRIDE = 97
 _MXFP8_TEST_NEXT_SCALE_STRIDE = 101
+_HIF4_SCALE_GROUP_SIZE = 64
+_HIF4_TEST_SEED = 20261222
+_HIF4_NIBBLE_LUT = numpy.array(
+    [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75], dtype=numpy.float32
+)
+_HIF4_E6M2_BIAS = 48
+
+
+def _dtype_name(value):
+    if value is None:
+        return ""
+    return str(getattr(value, "dtype", value)).replace("torch.", "")
+
+
+def _is_hif4_payload(expanded_x, expanded_x_scale):
+    """HIFLOAT4 is either hifloat4/float4_e1m2 or uint8 + FLOAT32 scale."""
+    ex_name = _dtype_name(expanded_x)
+    if "hifloat4" in ex_name or "float4_e1m2" in ex_name:
+        return True
+    return "uint8" in ex_name and "float32" in _dtype_name(expanded_x_scale)
+
+
+def _hif4_nibble_to_float(codes):
+    codes = numpy.asarray(codes, dtype=numpy.uint8)
+    value = _HIF4_NIBBLE_LUT[(codes & 0x07).astype(numpy.int64)]
+    return numpy.where((codes & 0x08) != 0, -value, value).astype(numpy.float32)
+
+
+def _hif4_decode_expanded_x(expanded_x, scale_blocks):
+    """Decode HIFLOAT4 payload to logical float32 (R, H)."""
+    arr = _to_numpy(expanded_x)
+    ex_name = _dtype_name(arr)
+    h = int(scale_blocks) * _HIF4_SCALE_GROUP_SIZE
+    if "hifloat4" in ex_name or "float4_e1m2" in ex_name:
+        # TTK kernel mode carries unpacked 4-bit values in one byte per element.
+        raw = numpy.ascontiguousarray(arr).view(numpy.uint8)
+        if raw.ndim not in (2, 3) or raw.shape[-1] != h:
+            raise ValueError(f"invalid HIFLOAT4 expanded_x shape: {arr.shape}")
+        rows = raw.shape[0] if raw.ndim == 2 else raw.shape[0] * raw.shape[1]
+        codes = (raw.reshape(rows, h) & 0x0F).astype(numpy.uint8)
+        return _hif4_nibble_to_float(codes)
+    if "uint8" in ex_name:
+        raw = numpy.ascontiguousarray(arr).view(numpy.uint8)
+        if raw.ndim not in (2, 3):
+            raise ValueError(f"invalid HIFLOAT4 expanded_x shape: {arr.shape}")
+        rows = raw.shape[0] if raw.ndim == 2 else raw.shape[0] * raw.shape[1]
+        if raw.shape[-1] * 2 == h:
+            # Torch/API representation: two HIFLOAT4 nibbles per byte.
+            raw2d = raw.reshape(rows, raw.shape[-1])
+            lo = (raw2d & 0x0F).astype(numpy.uint8)
+            hi = ((raw2d >> 4) & 0x0F).astype(numpy.uint8)
+            decoded = numpy.empty((rows, h), dtype=numpy.float32)
+            decoded[:, 0::2] = _hif4_nibble_to_float(lo)
+            decoded[:, 1::2] = _hif4_nibble_to_float(hi)
+            return decoded
+        if raw.shape[-1] == h:
+            return _hif4_nibble_to_float(
+                (raw.reshape(rows, h) & 0x0F).astype(numpy.uint8)
+            )
+    raise ValueError(
+        f"unsupported HIFLOAT4 expanded_x dtype/shape: {arr.dtype} {arr.shape}"
+    )
+
+
+def _hif4_scale_components(expanded_x_scale):
+    """Return BF16 (Ea, 2^(Eb+Ec)) components matching kernel BF16 op order."""
+    scale = numpy.ascontiguousarray(_to_numpy(expanded_x_scale), dtype=numpy.float32)
+    if scale.ndim != 2:
+        raise ValueError(f"HIFLOAT4 expanded_x_scale must be 2D, got {scale.shape}")
+    rows, blocks = scale.shape
+    bits = scale.view(numpy.uint32)
+    codes = numpy.arange(256, dtype=numpy.uint32)
+    exp = (codes >> 2) & 0x3F
+    man = codes & 0x03
+    sa_lut = (
+        numpy.exp2(exp.astype(numpy.float64) - _HIF4_E6M2_BIAS)
+        * (1.0 + man.astype(numpy.float64) / 4.0)
+    ).astype(numpy.float32)
+    sa_lut[0xFF] = numpy.float32(numpy.nan)
+    sa = sa_lut[(bits & 0xFF).astype(numpy.int64)]
+    eb = ((bits >> 8) & 0xFF).astype(numpy.uint32)
+    ec = ((bits >> 16) & 0xFFFF).astype(numpy.uint32)
+    pos = numpy.arange(_HIF4_SCALE_GROUP_SIZE, dtype=numpy.uint32)
+    eb_bits = (eb[:, :, None] >> (pos // 8)) & 1
+    ec_bits = (ec[:, :, None] >> (pos // 4)) & 1
+    pow2 = numpy.exp2((eb_bits + ec_bits).astype(numpy.float32)).astype(numpy.float32)
+    ea = numpy.repeat(sa, _HIF4_SCALE_GROUP_SIZE, axis=1).astype(numpy.float32)
+    pow_flat = pow2.reshape(rows, blocks * _HIF4_SCALE_GROUP_SIZE).astype(numpy.float32)
+    return (
+        torch.from_numpy(ea).to(torch.bfloat16),
+        torch.from_numpy(pow_flat).to(torch.bfloat16),
+    )
+
+
+def _hif4_scale_factor_code(value):
+    value = float(value)
+    if value <= 0.0:
+        raise ValueError("E6M2 scale factor must be positive")
+    exponent = int(numpy.floor(numpy.log2(value)))
+    mantissa = int(round((value / (2.0**exponent) - 1.0) * 4.0))
+    if mantissa == 4:
+        exponent += 1
+        mantissa = 0
+    return ((exponent + _HIF4_E6M2_BIAS) << 2 | mantissa) & 0xFF
+
+
+def _write_hif4_scale(scale_tensor, bits_u32):
+    import torch
+
+    raw = numpy.ascontiguousarray(bits_u32, dtype=numpy.uint32).view(numpy.uint8)
+    if isinstance(scale_tensor, torch.Tensor):
+        scale_tensor.view(torch.uint8).copy_(torch.from_numpy(raw))
+    else:
+        scale_tensor.view(numpy.uint8)[...] = raw
+
+
+def _hif4_write_expanded_x(expanded_x, codes):
+    import torch
+
+    shape = tuple(expanded_x.shape)
+    ex_name = _dtype_name(expanded_x)
+    flat_codes = numpy.ascontiguousarray(codes, dtype=numpy.uint8)
+    if "hifloat4" in ex_name or "float4_e1m2" in ex_name:
+        reshaped = flat_codes.reshape(shape)
+        if isinstance(expanded_x, torch.Tensor):
+            expanded_x.view(torch.uint8).copy_(torch.from_numpy(reshaped))
+        else:
+            expanded_x.view(numpy.uint8)[...] = reshaped
+        return
+    rows, h = flat_codes.shape
+    if len(shape) == 2 and shape[1] * 2 == h:
+        packed = (flat_codes[:, 0::2] | (flat_codes[:, 1::2] << 4)).reshape(shape)
+        _ttk_write_u8view(expanded_x, packed)
+        return
+    if len(shape) == 3 and shape[2] * 2 == h:
+        packed = (flat_codes[:, 0::2] | (flat_codes[:, 1::2] << 4)).reshape(shape)
+        _ttk_write_u8view(expanded_x, packed)
+        return
+    if shape[-1] == h:
+        _ttk_write_u8view(expanded_x, flat_codes.reshape(shape))
+        return
+    raise ValueError(f"unsupported HIFLOAT4 expanded_x shape: {shape}")
+
+
+def _resolve_k(scales, k):
+    """Resolve K the same way as the operator does for every input type.
+
+    K is scales.shape[1] when the routing weights are provided, otherwise it is the attribute k
+    (default 1). An explicit k greater than 1 must equal scales.shape[1]. A negative k is rejected
+    before any division or modulo that uses the resolved K.
+    """
+    k_val = 1 if k is None else int(k)
+    if k_val < 0:
+        raise ValueError("k must not be negative")
+    if scales is None:
+        if k_val <= 0:
+            raise ValueError("k must be positive when scales is absent")
+        return k_val
+    if getattr(scales, "ndim", 0) != 2:
+        raise ValueError("scales must be 2D")
+    derived = int(scales.shape[1])
+    if k_val > 1 and k_val != derived:
+        raise ValueError("k must equal scales dim 1")
+    if derived <= 0:
+        raise ValueError("K derived from scales dim 1 must be positive")
+    return derived
+
+
+def _hif4_golden(
+    expanded_x,
+    expanded_row_idx,
+    x1,
+    x2,
+    bias,
+    scales,
+    expert_idx,
+    expanded_x_scale,
+    drop_pad_mode,
+    k,
+):
+    import ml_dtypes
+
+    if expanded_x_scale is None:
+        raise ValueError("HIFLOAT4 requires expanded_x_scale")
+    scale_f32 = numpy.ascontiguousarray(
+        _to_numpy(expanded_x_scale), dtype=numpy.float32
+    )
+    if scale_f32.ndim != 2:
+        raise ValueError("HIFLOAT4 expanded_x_scale must be 2D")
+    decoded = _hif4_decode_expanded_x(expanded_x, scale_f32.shape[1])
+    ea_bf16, pow_bf16 = _hif4_scale_components(scale_f32)
+    if decoded.shape != tuple(ea_bf16.shape):
+        raise ValueError(
+            f"HIFLOAT4 data/scale shape mismatch: {decoded.shape} vs {tuple(ea_bf16.shape)}"
+        )
+    rows, h = decoded.shape
+    decoded_bf16 = torch.from_numpy(decoded).to(torch.bfloat16)
+    deq = ((decoded_bf16 * pow_bf16).to(torch.bfloat16) * ea_bf16).to(torch.bfloat16)
+    idx = numpy.ascontiguousarray(
+        _to_numpy(expanded_row_idx), dtype=numpy.int64
+    ).reshape(-1)
+    scales_np = _to_numpy(scales)
+    if scales_np is not None:
+        scales_np = numpy.asarray(scales_np, dtype=numpy.float32)
+    k_val = _resolve_k(scales_np, k)
+    if idx.size % k_val != 0:
+        raise ValueError("HIFLOAT4 expanded_row_idx length must be divisible by k")
+    num_rows = idx.size // k_val
+    routes = (
+        idx.reshape(k_val, num_rows).T
+        if drop_pad_mode < _FIRST_ROW_ROUTING_MODE
+        else idx.reshape(num_rows, k_val)
+    )
+    out = torch.zeros((num_rows, h), dtype=torch.bfloat16)
+    x1_np = _to_numpy(x1)
+    x2_np = _to_numpy(x2)
+    if x1_np is not None:
+        out = (
+            torch.from_numpy(numpy.asarray(x1_np, dtype=numpy.float32))
+            .to(torch.bfloat16)
+            .clone()
+        )
+    if x2_np is not None:
+        out = (
+            out
+            + torch.from_numpy(numpy.asarray(x2_np, dtype=numpy.float32)).to(
+                torch.bfloat16
+            )
+        ).to(torch.bfloat16)
+    bias_np = _to_numpy(bias)
+    bias_t = None
+    if bias_np is not None:
+        bias_t = torch.from_numpy(numpy.asarray(bias_np, dtype=numpy.float32)).to(
+            torch.bfloat16
+        )
+    scales_t = None
+    if scales_np is not None:
+        scales_t = torch.from_numpy(numpy.asarray(scales_np, dtype=numpy.float32)).to(
+            torch.bfloat16
+        )
+    expert_np = _to_numpy(expert_idx)
+    if expert_np is not None:
+        expert_np = numpy.asarray(expert_np, dtype=numpy.int64)
+    for row in range(num_rows):
+        for branch in range(k_val):
+            physical = int(routes[row, branch])
+            if physical < 0 or physical >= rows:
+                continue
+            value = deq[physical].clone()
+            if bias_t is not None:
+                if expert_np is None:
+                    raise ValueError("HIFLOAT4 bias requires expert_idx")
+                expert = int(expert_np[row, branch])
+                if expert < 0 or expert >= bias_t.shape[0]:
+                    continue
+                value = (value + bias_t[expert]).to(torch.bfloat16)
+            if scales_t is not None:
+                value = (value * scales_t[row, branch]).to(torch.bfloat16)
+            out[row] = (out[row] + value).to(torch.bfloat16)
+    return [out.to(torch.float32).numpy().astype(ml_dtypes.bfloat16)]
+
+
+def _hif4_customize_inputs(
+    expanded_x,
+    expanded_row_idx,
+    x1,
+    x2,
+    bias,
+    scales,
+    expert_idx,
+    x,
+    alpha1,
+    alpha2,
+    v,
+    expanded_x_scale,
+    **kwargs,
+):
+    import torch
+
+    scale_np = _to_numpy(expanded_x_scale)
+    if scale_np is None or scale_np.ndim != 2:
+        raise ValueError("HIFLOAT4 ST requires a 2D expanded_x_scale")
+    rows, blocks = scale_np.shape
+    h = blocks * _HIF4_SCALE_GROUP_SIZE
+    rng = numpy.random.default_rng(_HIF4_TEST_SEED)
+    codes = (
+        (numpy.arange(rows * h, dtype=numpy.uint32) % 16)
+        .reshape(rows, h)
+        .astype(numpy.uint8)
+    )
+    _hif4_write_expanded_x(expanded_x, codes)
+    factors = [1.0, 1.5, 0.5, 0.25, 1.25]
+    sa_lut = numpy.array(
+        [_hif4_scale_factor_code(f) for f in factors], dtype=numpy.uint32
+    )
+    row_idx = numpy.arange(rows, dtype=numpy.uint32)[:, None]
+    col_idx = numpy.arange(blocks, dtype=numpy.uint32)[None, :]
+    ea = sa_lut[(row_idx + col_idx) % len(factors)]
+    eb = rng.integers(0, 256, size=(rows, blocks), dtype=numpy.uint32)
+    ec = rng.integers(0, 0x10000, size=(rows, blocks), dtype=numpy.uint32)
+    bits = (ea | (eb << 8) | (ec << 16)).astype(numpy.uint32)
+    _write_hif4_scale(expanded_x_scale, bits)
+
+    k_val = _resolve_k(_to_numpy(scales), kwargs.get("k", 1))
+    n = _tensor_numel(expanded_row_idx) // k_val
+    mode = kwargs.get("drop_pad_mode", kwargs.get("dropPadMode", 0))
+    # 用例名含 tail2routes 时，每个 token 只有最后两路有效：不传路由权重时其余路由为 -1（整路跳过）；
+    # 传入路由权重时其余各路的权重为 0。用于验证 K 分批处理时尾批读取的是最后几路路由。
+    only_last_two_routes = "tail2routes" in str(kwargs.get("testcase_name", ""))
+    routes = rng.integers(0, rows, size=(n, k_val), dtype=numpy.int32)
+    if only_last_two_routes:
+        if scales is None:
+            routes[:, :-2] = -1
+    elif n > 0:
+        routes[0, -1] = -1
+        routes[-1] = -1
+        routes[0, 0] = rows - 1
+    if n > 2 and not only_last_two_routes:
+        routes[1, 0] = rows
+        if k_val > 1:
+            routes[1, 1] = 0
+    _ttk_write_tensor(
+        expanded_row_idx,
+        (routes.T if mode < _FIRST_ROW_ROUTING_MODE else routes).reshape(-1),
+    )
+    for tensor in (x1, x2, bias):
+        if tensor is not None:
+            _ttk_write_tensor(
+                tensor, rng.normal(size=tuple(tensor.shape)).astype(numpy.float32)
+            )
+    if scales is not None:
+        weights = rng.uniform(0.5, 2.0, size=tuple(scales.shape)).astype(numpy.float32)
+        if only_last_two_routes:
+            weights[:, :-2] = 0.0
+        _ttk_write_tensor(scales, weights)
+    if expert_idx is not None:
+        expert_rows = bias.shape[0] if bias is not None else max(rows, 1)
+        _ttk_write_tensor(
+            expert_idx,
+            rng.integers(
+                0, expert_rows, size=tuple(expert_idx.shape), dtype=numpy.int32
+            ),
+        )
+    return (
+        expanded_x,
+        expanded_row_idx,
+        x1,
+        x2,
+        bias,
+        scales,
+        expert_idx,
+        x,
+        alpha1,
+        alpha2,
+        v,
+        expanded_x_scale,
+    )
 
 
 class _MoeFinalizeRoutingV2TorchImpl:
@@ -142,6 +499,19 @@ class _MoeFinalizeRoutingV2TorchImpl:
         zero_expert_range = zero_expert_range or []
         copy_expert_range = copy_expert_range or []
         constant_expert_range = constant_expert_range or []
+        if _is_hif4_payload(expanded_x, expanded_x_scale):
+            return self._hif4(
+                expanded_x,
+                expanded_row_idx,
+                x1,
+                x2,
+                bias,
+                scales,
+                expanded_x_scale,
+                expert_idx,
+                drop_pad_mode,
+                k,
+            )
         _ex_dtype = str(expanded_x.dtype).replace("torch.", "")
         # The XPU service can forward logical FP4 as raw bytes when its NumPy
         # environment cannot restore the custom dtype. MXFP4 has 3-D block scales.
@@ -253,6 +623,120 @@ class _MoeFinalizeRoutingV2TorchImpl:
             out += torch.where(valid[:, None], value, 0)
 
         return [out.to(output_dtype)]
+
+    @classmethod
+    def _hif4(
+        cls,
+        expanded_x,
+        expanded_row_idx,
+        x1,
+        x2,
+        bias,
+        scales,
+        expanded_x_scale,
+        expert_idx,
+        drop_pad_mode,
+        k,
+    ):
+        device = expanded_row_idx.device
+        scale_blocks = expanded_x_scale.shape[-1]
+        h = int(scale_blocks) * _HIF4_SCALE_GROUP_SIZE
+        packed_bytes = _to_byte_tensor(expanded_x).to(device=device)
+        if expanded_x.dtype == torch.uint8:
+            raw = packed_bytes.reshape(-1, packed_bytes.shape[-1])
+            lo = raw & 0x0F
+            hi = (raw >> 4) & 0x0F
+            lut = torch.tensor(_HIF4_NIBBLE_LUT, dtype=torch.float32, device=device)
+            lo_val = torch.where(
+                (lo & 0x08) != 0, -lut[(lo & 0x07).long()], lut[(lo & 0x07).long()]
+            )
+            hi_val = torch.where(
+                (hi & 0x08) != 0, -lut[(hi & 0x07).long()], lut[(hi & 0x07).long()]
+            )
+            decoded = torch.empty((raw.shape[0], h), dtype=torch.float32, device=device)
+            decoded[:, 0::2] = lo_val
+            decoded[:, 1::2] = hi_val
+        else:
+            raw = packed_bytes.reshape(-1, h).long() & 0x0F
+            lut = torch.tensor(_HIF4_NIBBLE_LUT, dtype=torch.float32, device=device)
+            decoded = torch.where(
+                (raw & 0x08) != 0, -lut[(raw & 0x07)], lut[(raw & 0x07)]
+            )
+        rows = decoded.shape[0]
+        bits = expanded_x_scale.contiguous().view(torch.int32).long() & 0xFFFFFFFF
+        codes = torch.arange(256, device=device, dtype=torch.int64)
+        exp = (codes >> 2) & 0x3F
+        man = codes & 0x03
+        sa_lut = torch.pow(2.0, (exp - _HIF4_E6M2_BIAS).float()) * (
+            1.0 + man.float() / 4.0
+        )
+        sa_lut[0xFF] = float("nan")
+        sa = sa_lut[bits & 0xFF]
+        eb = (bits >> 8) & 0xFF
+        ec = (bits >> 16) & 0xFFFF
+        pos = torch.arange(_HIF4_SCALE_GROUP_SIZE, device=device, dtype=torch.int64)
+        eb_bits = (eb[:, :, None] >> (pos // 8)) & 1
+        ec_bits = (ec[:, :, None] >> (pos // 4)) & 1
+        decoded_bf16 = decoded.to(torch.bfloat16)
+        ea_bf16 = (
+            sa[:, :, None]
+            .expand(rows, scale_blocks, _HIF4_SCALE_GROUP_SIZE)
+            .reshape(rows, h)
+            .to(torch.bfloat16)
+        )
+        pow_bf16 = (
+            torch.pow(2.0, (eb_bits + ec_bits).float())
+            .reshape(rows, h)
+            .to(torch.bfloat16)
+        )
+        deq = ((decoded_bf16 * pow_bf16).to(torch.bfloat16) * ea_bf16).to(
+            torch.bfloat16
+        )
+        idx = expanded_row_idx.to(device=device, dtype=torch.long).reshape(-1)
+        scales_cpu = (
+            None if scales is None else scales.detach().cpu().to(torch.float32).numpy()
+        )
+        k_val = _resolve_k(scales_cpu, k)
+        num_rows = idx.numel() // k_val
+        routes = (
+            idx.reshape(k_val, num_rows).T
+            if drop_pad_mode < _FIRST_ROW_ROUTING_MODE
+            else idx.reshape(num_rows, k_val)
+        )
+        out = torch.zeros((num_rows, h), dtype=torch.bfloat16, device=device)
+        x1_bf16 = None if x1 is None else x1.to(device=device, dtype=torch.bfloat16)
+        x2_bf16 = None if x2 is None else x2.to(device=device, dtype=torch.bfloat16)
+        if x1_bf16 is not None:
+            out = x1_bf16.clone()
+        if x2_bf16 is not None:
+            out = (out + x2_bf16).to(torch.bfloat16)
+        bias_bf16 = (
+            None if bias is None else bias.to(device=device, dtype=torch.bfloat16)
+        )
+        scales_bf16 = (
+            None if scales is None else scales.to(device=device, dtype=torch.bfloat16)
+        )
+        expert = (
+            None
+            if expert_idx is None
+            else expert_idx.to(device=device, dtype=torch.long)
+        )
+        for branch in range(k_val):
+            physical = routes[:, branch]
+            valid = (physical >= 0) & (physical < rows)
+            value = deq[physical.clamp(0, rows - 1)].clone()
+            if bias_bf16 is not None:
+                expert_branch = expert[:, branch]
+                valid = (
+                    valid & (expert_branch >= 0) & (expert_branch < bias_bf16.shape[0])
+                )
+                value = (
+                    value + bias_bf16[expert_branch.clamp(0, bias_bf16.shape[0] - 1)]
+                ).to(torch.bfloat16)
+            if scales_bf16 is not None:
+                value = (value * scales_bf16[:, branch, None]).to(torch.bfloat16)
+            out = torch.where(valid[:, None], (out + value).to(torch.bfloat16), out)
+        return [out.to(torch.bfloat16)]
 
     @staticmethod
     def _mxfp4(
@@ -525,11 +1009,25 @@ class MoeFinalizeRoutingV2TestSpec:
         v = _to_numpy(v)
         expanded_x_scale = _to_numpy(expanded_x_scale)
         _ex_dtype = str(expanded_x.dtype).replace("torch.", "")
+        if _is_hif4_payload(expanded_x, expanded_x_scale):
+            return _hif4_golden(
+                expanded_x,
+                expanded_row_idx,
+                x1,
+                x2,
+                bias,
+                scales,
+                expert_idx,
+                expanded_x_scale,
+                drop_pad_mode,
+                k,
+            )
         if _ex_dtype == "float4_e2m1":
             import ml_dtypes
 
             h = expanded_x.shape[-1]
             rows = _tensor_numel(expanded_x) // h
+            k = _resolve_k(scales, k)
             n = _tensor_numel(expanded_row_idx) // k
             codes = expanded_x.view(numpy.uint8).reshape(rows, h) & _E2M1_CODE_MASK
             lut = numpy.array(
@@ -603,6 +1101,7 @@ class MoeFinalizeRoutingV2TestSpec:
             is_e5m2 = _ex_dtype == "float8_e5m2"
             h = expanded_x.shape[-1]
             rows = _tensor_numel(expanded_x) // h
+            k = _resolve_k(scales, k)
             n = _tensor_numel(expanded_row_idx) // k
             # Decode FP8 payloads through the dtype library, independent of the
             # kernel's decode path.
@@ -743,6 +1242,22 @@ class MoeFinalizeRoutingV2TestSpec:
         **kwargs,
     ):
         _ex_dtype = str(expanded_x.dtype).replace("torch.", "")
+        if _is_hif4_payload(expanded_x, expanded_x_scale):
+            return _hif4_customize_inputs(
+                expanded_x,
+                expanded_row_idx,
+                x1,
+                x2,
+                bias,
+                scales,
+                expert_idx,
+                x,
+                alpha1,
+                alpha2,
+                v,
+                expanded_x_scale,
+                **kwargs,
+            )
         if _ex_dtype == "float4_e2m1":
             # Reproduce the shared 16 scenarios without external data files.
             profiles = ("resident", "kh_full", "k_batch", "h_partial")
@@ -762,6 +1277,7 @@ class MoeFinalizeRoutingV2TestSpec:
             h = expanded_x.shape[-1]
             rows = _tensor_numel(expanded_x) // h
             k = kwargs.get("k", 1)
+            k = _resolve_k(_to_numpy(scales), k)
             n = _tensor_numel(expanded_row_idx) // k
             codes_e2m1 = (
                 (
@@ -858,6 +1374,7 @@ class MoeFinalizeRoutingV2TestSpec:
             h = expanded_x.shape[-1]
             rows = _tensor_numel(expanded_x) // h
             k = kwargs.get("k", 1)
+            k = _resolve_k(_to_numpy(scales), k)
             n = _tensor_numel(expanded_row_idx) // k
             codes = rng.integers(0, 256, expanded_x.shape, dtype=numpy.uint8)
             if is_e5m2:

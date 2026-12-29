@@ -46,4 +46,12 @@ endif()
 
 if(NOT BUILD_OPS_RTY_KERNEL)
     add_modules_sources(OPTYPE moe_finalize_routing_v2 ACLNNTYPE aclnn_exclude)
+
+    # InferDataType is placed under op_graph/ as required. The standard build macro does not scan
+    # op_graph/*_graph_infer*.cpp, so the file is added to the infer obj explicitly (the shared
+    # ophost_xxx_infer_obj) to make sure its registration is compiled into liboptiling and cust_proto.
+    if(TARGET ${OPHOST_NAME}_infer_obj)
+        target_sources(${OPHOST_NAME}_infer_obj PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../op_graph/moe_finalize_routing_v2_graph_infer.cpp)
+    endif()
 endif()
