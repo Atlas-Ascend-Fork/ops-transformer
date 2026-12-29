@@ -106,10 +106,8 @@ def _validate_cuda_inputs(arguments):
     if mask is not None and (mask.dtype != torch.int8 or mask.shape != (2048, 2048)):
         raise ValueError("attn_mask must be int8 with shape (2048, 2048)")
     sinks = arguments["sinks"]
-    if sinks is not None and (
-        sinks.dtype != torch.float32 or sinks.shape not in ((nq,), (0,))
-    ):
-        raise ValueError("sinks must be float32 with shape (num_heads_q,) or (0,)")
+    if sinks is not None and (sinks.dtype != torch.float32 or sinks.shape != (nq,)):
+        raise ValueError("sinks must be float32 with shape (num_heads_q,)")
     if type(arguments["return_softmax_lse"]) is not bool:
         raise ValueError("return_softmax_lse must be bool")
     if lq == "TND":

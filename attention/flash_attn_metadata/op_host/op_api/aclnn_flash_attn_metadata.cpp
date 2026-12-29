@@ -77,6 +77,8 @@ ACLNN_API aclnnStatus aclnnFlashAttnMetadataGetWorkspaceSize(
         aivCoreNum = npuInfo.GetVectorCoreNum();
     }
     const auto& socVersion = npuInfo.GetSocLongVersion();
+    CHECK_COND(dropoutPValue == 0.0f || socVersion.find("Ascend960") == std::string::npos, ACLNN_ERR_RUNTIME_ERROR,
+               "dropout is not supported on Ascend 960DT/960PR; keep dropout_p=0 and omit seed/offset");
     const bool supportsDeterPlan = socVersion.find("Ascend950") == 0 || socVersion.find("Ascend350") == 0;
 
     // Plan generation depends on existing metadata inputs, not the invocation's

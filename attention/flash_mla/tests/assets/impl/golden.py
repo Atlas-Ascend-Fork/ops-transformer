@@ -458,8 +458,6 @@ class FlashMlaGolden:
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Compute attention one batch at a time."""
         N_q = self._geo["num_heads_q"]
-        if sinks is not None and sinks.shape == (0,):
-            sinks = None
         if sinks is not None:
             if sinks.dtype != torch.float32 or sinks.shape != (N_q,):
                 raise ValueError(

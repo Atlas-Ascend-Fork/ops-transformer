@@ -32,10 +32,11 @@ class FlashAttnMetadataCheck {
 public:
     static inline aclnnStatus ParamsCheck(const aclTensor* cuSeqlensQOptional, const aclTensor* cuSeqlensKvOptional,
                                           const aclTensor* sequsedQOptional, const aclTensor* sequsedKvOptional,
-                                          int64_t batchSize, int64_t maxSeqlenQ, int64_t maxSeqlenKv, int64_t numHeadsQ,
-                                          int64_t numHeadsKv, int64_t headDim, int64_t headDimV, int64_t maskMode,
-                                          int64_t winLeft, int64_t winRight, const char* layoutQ, const char* layoutKv,
-                                          const char* layoutOut, const aclTensor* metadata, bool isGradEnabled);
+                                          int64_t& batchSize, int64_t maxSeqlenQ, int64_t maxSeqlenKv,
+                                          int64_t numHeadsQ, int64_t numHeadsKv, int64_t headDim, int64_t headDimV,
+                                          int64_t maskMode, int64_t winLeft, int64_t winRight, const char* layoutQ,
+                                          const char* layoutKv, const char* layoutOut, const aclTensor* metadata,
+                                          bool isGradEnabled);
 
 private:
     static constexpr int64_t NONE_VALUE = -1;
@@ -58,7 +59,7 @@ private:
                                              const aclTensor* sequsedQOptional, const aclTensor* sequsedKvOptional,
                                              const aclTensor* metadata);
 
-    static inline aclnnStatus CheckConsistency(int64_t batchSize, int64_t numHeadsQ, int64_t numHeadsKv,
+    static inline aclnnStatus CheckConsistency(int64_t& batchSize, int64_t numHeadsQ, int64_t numHeadsKv,
                                                const aclTensor* cuSeqlensQOptional,
                                                const aclTensor* cuSeqlensKvOptional, const aclTensor* sequsedQOptional,
                                                const aclTensor* sequsedKvOptional);
@@ -66,7 +67,7 @@ private:
 
 inline aclnnStatus FlashAttnMetadataCheck::ParamsCheck(
     const aclTensor* cuSeqlensQOptional, const aclTensor* cuSeqlensKvOptional, const aclTensor* sequsedQOptional,
-    const aclTensor* sequsedKvOptional, int64_t batchSize, int64_t maxSeqlenQ, int64_t maxSeqlenKv, int64_t numHeadsQ,
+    const aclTensor* sequsedKvOptional, int64_t& batchSize, int64_t maxSeqlenQ, int64_t maxSeqlenKv, int64_t numHeadsQ,
     int64_t numHeadsKv, int64_t headDim, int64_t headDimV, int64_t maskMode, int64_t winLeft, int64_t winRight,
     const char* layoutQ, const char* layoutKv, const char* layoutOut, const aclTensor* metadata, bool isGradEnabled)
 {
@@ -103,8 +104,7 @@ inline aclnnStatus FlashAttnMetadataCheck::ParamsCheck(
 
 inline bool FlashAttnMetadataCheck::IsTensorExist(const aclTensor* tensor)
 {
-    return (tensor != nullptr) && (tensor->GetViewShape().GetDimNum() > 0) && (tensor->GetViewShape().GetDim(0) > 0) &&
-           (tensor->GetData() != nullptr);
+    return tensor != nullptr;
 }
 
 inline bool FlashAttnMetadataCheck::IsPA(const char* layout)
@@ -360,17 +360,41 @@ inline aclnnStatus FlashAttnMetadataCheck::CheckExistency(int64_t batchSize, int
     return ACLNN_SUCCESS;
 }
 
-inline aclnnStatus FlashAttnMetadataCheck::CheckConsistency(int64_t batchSize, int64_t numHeadsQ, int64_t numHeadsKv,
+inline aclnnStatus FlashAttnMetadataCheck::CheckConsistency(int64_t& batchSize, int64_t numHeadsQ, int64_t numHeadsKv,
                                                             const aclTensor* cuSeqlensQOptional,
                                                             const aclTensor* cuSeqlensKvOptional,
                                                             const aclTensor* sequsedQOptional,
                                                             const aclTensor* sequsedKvOptional)
 {
+    bool isCu = true;
     if (batchSize <= 0) {
-        return ACLNN_SUCCESS;
+        if (CheckSeqLens(isCu, 0, cuSeqlensQOptional) != ACLNN_SUCCESS) {
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (CheckSeqLens(isCu, 0, cuSeqlensKvOptional) != ACLNN_SUCCESS) {
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (CheckSeqLens(!isCu, 0, sequsedQOptional) != ACLNN_SUCCESS) {
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (CheckSeqLens(!isCu, 0, sequsedKvOptional) != ACLNN_SUCCESS) {
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+
+        if (sequsedQOptional != nullptr) {
+            batchSize = sequsedQOptional->GetViewShape().GetDim(0);
+        } else if (cuSeqlensQOptional != nullptr) {
+            batchSize = cuSeqlensQOptional->GetViewShape().GetDim(0) - 1;
+        }
+        constexpr int64_t MAX_BATCH = 65536;
+        if (batchSize <= 0 || batchSize >= MAX_BATCH) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                FLASH_ATTN_METADATA_OP_NAME, "batchSize", std::to_string(batchSize),
+                "Derived batchSize must be between (0, " + std::to_string(MAX_BATCH) + ")");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
-    bool isCu = true;
     if (CheckSeqLens(isCu, batchSize, cuSeqlensQOptional) != ACLNN_SUCCESS) {
         return ACLNN_ERR_PARAM_INVALID;
     }
@@ -411,6 +435,17 @@ inline aclnnStatus FlashAttnMetadataCheck::CheckSeqLens(bool isCu, int64_t batch
                                               op::ToString(seqLens->GetDataType()).GetString(),
                                               "seqLens dtype must be INT32");
         return ACLNN_ERR_PARAM_INVALID;
+    }
+
+    if (seqLens->GetViewShape().GetDim(0) <= 0) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "seqLens",
+                                                  std::to_string(seqLens->GetViewShape().GetDim(0)),
+                                                  "seqLens must not be an empty tensor");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+
+    if (batchSize <= 0) {
+        return ACLNN_SUCCESS;
     }
 
     if (isCu) {

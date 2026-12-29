@@ -255,6 +255,8 @@ attention:
       - attention/flash_mla/README.md
     ut_cov_exclude:
       - attention/flash_mla/tests
+      - attention/flash_mla/op_api # op_api 接口层不在 host UT 覆盖范围内，由 op_api UT 单独验证
+      - attention/flash_mla/torch_extension # pytest 侧 torch 扩展，UT Job 不编译，无覆盖率数据
     test:
       examples: False
       ut: True
@@ -901,6 +903,7 @@ attention:
       - attention/flash_attn/README.md
     ut_cov_exclude:
       - attention/flash_attn/op_kernel
+      - attention/flash_attn/op_api # op_api 接口层不在 host UT 覆盖范围内，由 op_api UT 单独验证
       - attention/flash_attn/tests
       - attention/flash_attn/torch_extension
       - attention/flash_attn/docs

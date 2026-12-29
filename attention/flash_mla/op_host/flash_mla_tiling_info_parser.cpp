@@ -500,10 +500,6 @@ ge::graphStatus FlashMlaInfoParser::GetActualSeqInfo()
 void FlashMlaInfoParser::GetSinksInfo()
 {
     sinkFlag_ = opParamInfo_.sinks.tensor != nullptr;
-    if (sinkFlag_) {
-        const auto& shape = opParamInfo_.sinks.tensor->GetStorageShape();
-        sinkFlag_ = shape.GetDimNum() != 1 || shape.GetDim(0) != 0;
-    }
 }
 
 void FlashMlaInfoParser::GenerateFeatureInfo(FlashMlaTilingInfo& faInfo)

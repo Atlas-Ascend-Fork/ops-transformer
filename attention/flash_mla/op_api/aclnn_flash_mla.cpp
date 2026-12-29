@@ -75,7 +75,8 @@ aclnnStatus FlashMlaProcessSoftmaxLse(int64_t returnSoftmaxLse, const aclTensor*
  *                                  TND布局时必传，非TND布局时不能传。
  * @param sequsedQOptional    [IN]  可选。各batch中query的实际序列长度，数据类型INT32。
  *                                  shape=(B,)，各布局均可传入；TND时与cuSeqlensQOptional共同描述有效长度。
- * @param sinksOptional       [IN]  可选。每个Query头的FP32 sink logit，shape=(N_q,)；空张量表示关闭。
+ * @param sinksOptional       [IN]  可选。每个Query头的FP32 sink logit，shape=(N_q,)；
+ *                                  不传（nullptr）表示关闭，传入空Tensor将被拦截。
  * @param attnMaskOptional    [IN]  可选。attnmask的参数，数据类型INT8。
  * @param metadataOptional    [IN]  可选。预计算的tiling切分方案，数据类型INT32，由上游算子传入。
  *                                  当该输入不为nullptr时，tiling侧跳过切分方案计算，直接使用该元数据。
@@ -113,12 +114,6 @@ aclnnStatus aclnnFlashMlaGetWorkspaceSize(
 {
     OP_LOGD("start aclnnFlashMlaGetWorkspaceSize");
 
-    if (sinksOptional != nullptr) {
-        const auto& shape = sinksOptional->GetViewShape();
-        if (shape.GetDimNum() == 1 && shape.GetDim(0) == 0) {
-            sinksOptional = nullptr;
-        }
-    }
     const aclTensor* placeHolder = nullptr;
     const aclTensor* tempTensor = nullptr;
 

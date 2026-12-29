@@ -202,7 +202,7 @@ cann_ops_transformer.flash_attn(
 | cu_seqlens_kv | Tensor | 可选 | 累积序列长度，用于处理变长序列，第一个元素必须为0 | int32 | ND | (B+1,) |
 | seqused_q | Tensor | 可选 | 指定每Batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,) |
 | seqused_kv | Tensor | 可选 | 指定每Batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,) |
-| sinks | Tensor | 可选 | 注意力汇聚（sink）参数，用于改善自注意力计算的数值稳定性 | float32 | ND | (Q_N,) |
+| sinks | Tensor | 可选 | 注意力汇聚（sink）参数，用于改善自注意力计算的数值稳定性；不支持空Tensor | float32 | ND | (Q_N,) |
 | metadata | Tensor | 可选 | `flash_attn_metadata`生成的任务切分结果，传入后可优化调度 | int32 | ND | (max_schedule_size,) |
 | softmax_scale | float | 可选 | 可显式设置缩放因子，覆盖默认计算 | float32 | - | - |
 | mask_mode | int | 可选 | 掩码模式 | int32 | - | - |
@@ -330,6 +330,7 @@ Ascend 950 和 Ascend 960 均使用 ND 模板，将 GQA 分组维度 G 与 query
   - 空Tensor指必选输入和输出的shape size为0，即有任意轴为0。
   - 当推导出的所有输出Tensor均为空，直接返回空tensor。
   - 其他场景下，触发空tensor的用例将全部拦截报错。
+  - 可选Tensor参数省略时请使用None，传入空Tensor将被拦截报错；`flash_attn_metadata`的`cu_seqlens_q`、`cu_seqlens_kv`、`seqused_q`、`seqused_kv`传入空Tensor同样会被拦截。
 
 - q、k、v、attn_out校验：
 
@@ -600,7 +601,7 @@ mask_mode参数解释：
 
 #### Paged Attention参数组
 
-当block_table不为空时，开启Paged Attention。
+当layout_kv为PA_BBND、PA_BNBD或PA_NZ时，开启Paged Attention；此时必须传入block_table，非PA layout不允许传入block_table。
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
         <col style="width: 147px">
@@ -629,7 +630,7 @@ mask_mode参数解释：
                     <li>1024 >= block_size >= 16, block_size % 16 == 0</li>
                 </ul>
             </td>
-            <td>可选参数</td>
+            <td>PA layout 必传；非 PA layout 不能传</td>
             <td>无</td>
             <td>
                 <ul>
@@ -786,6 +787,7 @@ mask_mode参数解释：
                 <ul>
                     <li>data_type仅支持float32（与q的数据类型无关）</li>
                     <li>shape必须为1D，且长度等于Q_N（q的头数，GQA分组前的头数）</li>
+                    <li>不支持空Tensor，传入空Tensor将被拦截；不传（None）表示不启用sink</li>
                 </ul>
             </td>
             <td> 可选参数 </td>

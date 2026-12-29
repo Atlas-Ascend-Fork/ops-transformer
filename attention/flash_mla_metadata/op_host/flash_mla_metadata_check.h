@@ -226,6 +226,12 @@ inline aclnnStatus FlashMlaMetadataCheck::CheckExistency(int64_t maxSeqlenQ, con
                                      std::to_string(cacheSeqlensOptional->GetViewShape().GetDimNum()), "1");
         return ACLNN_ERR_PARAM_INVALID;
     }
+    if (cacheSeqlensOptional->GetViewShape().GetDim(0) <= 0) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(FLASH_MLA_OP_NAME, "cacheSeqlensOptional",
+                                                  std::to_string(cacheSeqlensOptional->GetViewShape().GetDim(0)),
+                                                  "cacheSeqlens must not be an empty tensor");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     batchSize = cacheSeqlensOptional->GetViewShape().GetDim(0);
     constexpr int64_t MIN_BATCH = 0;
     constexpr int64_t MAX_BATCH = 65536;
@@ -292,18 +298,13 @@ inline aclnnStatus FlashMlaMetadataCheck::CheckMetadataCapacity(const aclTensor*
 
 inline bool FlashMlaMetadataCheck::IsTensorExist(const aclTensor* tensor)
 {
-    return (tensor != nullptr) && (tensor->GetViewShape().GetDimNum() > 0) && (tensor->GetViewShape().GetDim(0) > 0) &&
-           (tensor->GetData() != nullptr);
+    return tensor != nullptr;
 }
 
 inline aclnnStatus FlashMlaMetadataCheck::CheckSeqLens(const char* name, bool isCu, int64_t batchSize,
                                                        const aclTensor* seqLens)
 {
     if (seqLens == nullptr) {
-        return ACLNN_SUCCESS;
-    }
-    // 空 tensor = 缺省 optional（get_valid_tensor 对 None 生成 (0,) int32）；必传性由 CheckExistency 保证
-    if (seqLens->GetViewShape().GetDimNum() == 0 || seqLens->GetViewShape().GetDim(0) == 0) {
         return ACLNN_SUCCESS;
     }
 
@@ -314,6 +315,12 @@ inline aclnnStatus FlashMlaMetadataCheck::CheckSeqLens(const char* name, bool is
     }
     if (seqLens->GetViewShape().GetDimNum() != 1) {
         OP_LOGE_FOR_INVALID_SHAPEDIM(FLASH_MLA_OP_NAME, name, std::to_string(seqLens->GetViewShape().GetDimNum()), "1");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (seqLens->GetViewShape().GetDim(0) <= 0) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(FLASH_MLA_OP_NAME, name,
+                                                  std::to_string(seqLens->GetViewShape().GetDim(0)),
+                                                  std::string(name) + " must not be an empty tensor");
         return ACLNN_ERR_PARAM_INVALID;
     }
 

@@ -41,13 +41,6 @@ at::Tensor FlashMlaMetadata(const c10::optional<at::Tensor>& cuSeqlensQ, const a
                             int64_t maskMode, int64_t winLeft, int64_t winRight, std::string layoutQ,
                             int64_t aicCoreNum, int64_t aivCoreNum, const at::Tensor& output)
 {
-    at::Device outputDevice = at::Device(std::string("npu"));
-    if (cuSeqlensQ.has_value()) {
-        outputDevice = cuSeqlensQ.value().device();
-    } else {
-        outputDevice = cacheSeqlens.device();
-    }
-
     int64_t batchSize = cacheSeqlens.size(0);
     int64_t requiredBytes = CalculateMlaMetadataSizeBytes(batchSize, aicCoreNum, aivCoreNum);
     TORCH_CHECK(static_cast<int64_t>(output.nbytes()) >= requiredBytes,
@@ -57,14 +50,11 @@ at::Tensor FlashMlaMetadata(const c10::optional<at::Tensor>& cuSeqlensQ, const a
                 "aligned to 4096 int32 elements; kv head num is 1 for MLA). Use the buffer returned by "
                 "flash_mla_metadata.");
 
-    auto cuSeqlensQVal = get_valid_tensor(cuSeqlensQ, outputDevice);
-    auto sequsedQVal = get_valid_tensor(sequsedQ, outputDevice);
-
     // ACLNN_CMD 需要非 const 左值引用，不能直接传入 c_str() 临时值。
     char* layoutQPtr = const_cast<char*>(layoutQ.c_str());
 
-    ACLNN_CMD(aclnnFlashMlaMetadata, cuSeqlensQVal, cacheSeqlens, sequsedQVal, maxSeqlenQ, maxSeqlenKv, numHeadsQ,
-              numHeadsKv, headDimQk, headDimV, maskMode, winLeft, winRight, layoutQPtr, output);
+    ACLNN_CMD(aclnnFlashMlaMetadata, cuSeqlensQ, cacheSeqlens, sequsedQ, maxSeqlenQ, maxSeqlenKv, numHeadsQ, numHeadsKv,
+              headDimQk, headDimV, maskMode, winLeft, winRight, layoutQPtr, output);
     return output;
 }
 

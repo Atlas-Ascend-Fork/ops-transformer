@@ -17,6 +17,7 @@
 #include <map>
 #include <numeric>
 #include <graph/utils/type_utils.h>
+#include "tiling/platform/platform_ascendc.h"
 #include "log/log.h"
 #include "log/error_code.h"
 #include "register/op_def_registry.h"
@@ -90,6 +91,14 @@ ge::graphStatus DropoutChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     faInfo.opName, "layout_kv", "dropout does not support paged KV cache (PA_BBND/PA_BNBD/PA_NZ)"),
                 return ge::GRAPH_FAILED);
+    if (faInfo.hasDrop && faInfo.platformInfo != nullptr) {
+        auto ascendcPlatform = platform_ascendc::PlatformAscendC(faInfo.platformInfo);
+        OP_CHECK_IF(ascendcPlatform.GetCurNpuArch() != NpuArch::DAV_3510,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        faInfo.opName, "dropout_p",
+                        "dropout is not supported on Ascend 960DT/960PR; keep dropout_p=0 and omit seed/offset"),
+                    return ge::GRAPH_FAILED);
+    }
     return ge::GRAPH_SUCCESS;
 }
 

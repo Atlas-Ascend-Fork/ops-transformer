@@ -64,9 +64,9 @@ Defaults below are from the public PyTorch schemas.
 | `k_cache` | Required input | Tensor (FP16/BF16) | — | Paged KV cache with the same dtype as `q`, one KV head, and a logical head dimension of 576. |
 | `block_table` | Required input | Tensor (INT32) | `None` | Required for paged attention. Each row of the `(B, max_num_blocks_per_seq)` tensor maps a sequence’s logical pages to physical cache blocks. |
 | `cache_seqlens` | Required input | Tensor (INT32) | `None` | Required for paged attention. Each element of the `(B,)` tensor gives one sequence’s valid KV length. |
-| `cu_seqlens_q` | Conditional input | Tensor (INT32) | `None` | Cumulative query lengths of shape `(B+1,)`, starting at 0 and ending at `Q_T`. Required for `TND` and omitted for other layouts. |
-| `seqused_q` | Optional input | Tensor (INT32) | `None` | Number of query tokens actually used in each sequence, of shape `(B,)`. |
-| `sinks` | Optional input | Tensor (FP32) | `None` | One sink logit per query head, of shape `(Q_N,)`. `None` or an empty tensor of shape `(0,)` disables sinks. |
+| `cu_seqlens_q` | Conditional input | Tensor (INT32) | `None` | Cumulative query lengths of shape `(B+1,)`, starting at 0 and ending at `Q_T`. Required for `TND` and omitted for other layouts. Empty tensors are not supported. |
+| `seqused_q` | Optional input | Tensor (INT32) | `None` | Number of query tokens actually used in each sequence, of shape `(B,)`. Empty tensors are not supported. |
+| `sinks` | Optional input | Tensor (FP32) | `None` | One sink logit per query head, of shape `(Q_N,)`. `None` disables sinks; empty tensors are not supported and are intercepted. |
 | `attn_mask` | Conditional input | Tensor (INT8) | `None` | Mask template of shape `(2048, 2048)`. Required for modes 3 and 4 and omitted for mode 0. |
 | `metadata` | Input | Tensor (INT32) | `None` | Pass the one-dimensional scheduling tensor returned by `flash_mla_metadata`. The sequence lengths, head counts and dimensions, query layout, and mask settings used to generate it must match this call. |
 | `head_dim_v` | Optional attribute | int | `512` | Head dimension of the value and output, fixed at 512. |
@@ -90,9 +90,9 @@ Defaults below are from the public PyTorch schemas.
 | `cache_seqlens` | Required input | Tensor (INT32) | — | Valid KV length for each sequence, of shape `(B,)`. Use the same lengths as the main operator. |
 | `num_heads_q` | Required attribute | int | — | Number of query heads, from 1 through 128. |
 | `num_heads_kv` | Required attribute | int | — | Number of KV heads. Use 1 with `flash_mla`. |
-| `cu_seqlens_q` | Conditional input | Tensor (INT32) | `None` | Cumulative query lengths of shape `(B+1,)`, starting at 0 and ending at `Q_T`. Required for `TND` and omitted for other layouts. |
-| `seqused_q` | Optional input | Tensor (INT32) | `None` | Number of query tokens actually used in each sequence, of shape `(B,)`. |
-| `max_seqlen_q` | Optional attribute | int | `None` | Maximum query length. `None` maps to `-1`. Supply a nonnegative value if neither query length tensor provides lengths. |
+| `cu_seqlens_q` | Conditional input | Tensor (INT32) | `None` | Cumulative query lengths of shape `(B+1,)`, starting at 0 and ending at `Q_T`. Required for `TND` and omitted for other layouts. Empty tensors are not supported. |
+| `seqused_q` | Optional input | Tensor (INT32) | `None` | Number of query tokens actually used in each sequence, of shape `(B,)`. Empty tensors are not supported. |
+| `max_seqlen_q` | Optional attribute | int | `None` | Maximum query length. `None` maps to `-1`. Supply a nonnegative value if neither query length tensor is provided. |
 | `max_seqlen_kv` | Optional attribute | int | `None` | Maximum KV length. `None` maps to `-1` (unspecified). Nonnegative values are also accepted. |
 | `head_dim_qk` | Optional attribute | int | `576` | Logical head dimension of queries and keys, fixed at 576 including the rotary features. |
 | `head_dim_v` | Optional attribute | int | `512` | Head dimension of the value and output, fixed at 512. |
@@ -107,6 +107,7 @@ Defaults below are from the public PyTorch schemas.
 - `flash_mla_metadata` and `flash_mla` must be used together. Generate `metadata` with `flash_mla_metadata`, then pass the returned tensor to `flash_mla`. Both calls must use matching sequence lengths, head counts, head dimensions, query layout, and mask settings.
 - With `BSND` or `BNSD` queries, the output layout must match the query layout. If `seqused_q` is omitted, set `max_seqlen_q` to the length of the query's S dimension.
 - With `TND` queries, pass cumulative lengths in `cu_seqlens_q` starting at 0, and set the output layout to `TND` or `NTD`.
+- Optional tensor inputs such as `sinks`, `cu_seqlens_q`, and `seqused_q` do not support empty tensors: omit them (`None`; use `nullptr` in ACLNN/GE). Passing an empty tensor is intercepted with an error.
 - Omit `attn_mask` for `mask_mode=0`. Right-aligned causal attention (mode 3) and right-aligned sliding-window attention (mode 4) both use a `2048 × 2048` INT8 mask template with ones above the diagonal and zeros elsewhere.
 
 ## Usage

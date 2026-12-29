@@ -18,7 +18,8 @@ namespace {
 using Ops::Transformer::AnyValue;
 using Tensor = gert::TilingContextPara::TensorDescription;
 
-bool RunTiling(int64_t seqQ, int64_t qkDim, int64_t vDim, ge::DataType dtype, ::TilingInfo& result)
+bool RunTiling(int64_t seqQ, int64_t qkDim, int64_t vDim, ge::DataType dtype, ::TilingInfo& result,
+               float dropoutP = 0.0f)
 {
     const auto tensor = [dtype](int64_t seq, int64_t dim) {
         return Tensor(GetStorageShape("1 " + std::to_string(seq) + " 4 " + std::to_string(dim)), dtype, ge::FORMAT_ND);
@@ -43,7 +44,7 @@ bool RunTiling(int64_t seqQ, int64_t qkDim, int64_t vDim, ge::DataType dtype, ::
                                      {"layout_kv", AnyValue::CreateFrom<std::string>("BSND")},
                                      {"layout_out", AnyValue::CreateFrom<std::string>("BSND")},
                                      {"return_softmax_lse", AnyValue::CreateFrom<int64_t>(0)},
-                                     {"dropout_p", AnyValue::CreateFrom<float>(0.0f)}},
+                                     {"dropout_p", AnyValue::CreateFrom<float>(dropoutP)}},
                                     &compileInfo, "9202", 32, 393216, 16384, socInfo);
     return ExecuteTiling(context, result);
 }
@@ -60,6 +61,12 @@ TEST(FlashAttnAscend960Pr, SelectsArch92KeysForNdAndUnmergedDn)
     ASSERT_TRUE(RunTiling(128, 192, 128, ge::DT_BF16, result));
     EXPECT_EQ(result.tilingKey, GET_TPL_TILING_KEY(InOutLayoutType_BSND, KvLayoutType_NO_PA, false, false,
                                                    FA_Template_DN_Unmerged_Arch92_D192, 10));
+}
+
+TEST(FlashAttnAscend960Pr, RejectsDropoutOn960Platform)
+{
+    ::TilingInfo result;
+    EXPECT_FALSE(RunTiling(64, 64, 64, ge::DT_FLOAT16, result, 0.5f));
 }
 
 } // namespace

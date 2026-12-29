@@ -120,8 +120,6 @@ class FlashAttnGolden:
             or self._num_heads_q % self._num_heads_kv
         ):
             raise ValueError("num_heads_q must be a positive multiple of num_heads_kv")
-        if sinks is not None and sinks.shape == (0,):
-            sinks = None
         if sinks is not None and (
             sinks.dtype != torch.float32 or sinks.shape != (self._num_heads_q,)
         ):

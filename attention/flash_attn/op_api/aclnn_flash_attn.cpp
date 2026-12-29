@@ -64,18 +64,6 @@ aclnnStatus FlashAttnProcessSoftmaxLse(int64_t returnSoftmaxLse, const aclTensor
     return ACLNN_SUCCESS;
 }
 
-// sinks shape为{0}时置nullptr
-void FlashAttnProcessSinks(const aclTensor*& sinksOptional)
-{
-    if (sinksOptional != nullptr) {
-        const auto& shape = sinksOptional->GetViewShape();
-        if (shape.GetDimNum() == 1U && shape[0] == 0) {
-            OP_LOGD("sinks shape is {0}, treat as nullptr.");
-            sinksOptional = nullptr;
-        }
-    }
-}
-
 } // namespace
 
 // 第一段接口：计算workspace大小
@@ -89,9 +77,6 @@ aclnnStatus aclnnFlashAttnGetWorkspaceSize(
     const aclTensor* attnOut, const aclTensor* softmaxLseOptional, uint64_t* workspaceSize, aclOpExecutor** executor)
 {
     OP_LOGD("start aclnnFlashAttnGetWorkspaceSize");
-
-    // sinks shape为{0}时置nullptr
-    FlashAttnProcessSinks(sinksOptional);
 
     const aclTensor* placeHolder = nullptr;
     const aclTensor* tempTensor = nullptr;

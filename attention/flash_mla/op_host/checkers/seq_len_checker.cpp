@@ -28,9 +28,13 @@ namespace flash_mla {
 ge::graphStatus ActualSeqLenChecker::CheckSingleParaSequsedQ(const FlashMlaTilingInfo& faInfo)
 {
     auto& sequsedQTensor = faInfo.opParamInfo.sequsedQ.tensor;
-    if (sequsedQTensor == nullptr || sequsedQTensor->GetShapeSize() == 0) {
+    if (sequsedQTensor == nullptr) {
         return ge::GRAPH_SUCCESS;
     }
+    OP_CHECK_IF(sequsedQTensor->GetShapeSize() == 0,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "seqused_q",
+                                                         "seqused_q cannot be an empty tensor; omit it when not used"),
+                return ge::GRAPH_FAILED);
 
     const gert::CompileTimeTensorDesc* sequsedQDesc = faInfo.opParamInfo.sequsedQ.desc;
     OP_CHECK_IF(sequsedQDesc != nullptr && sequsedQDesc->GetDataType() != ge::DT_INT32,
@@ -97,9 +101,13 @@ ge::graphStatus ActualSeqLenChecker::CheckSingleParaCacheSeqlens(const FlashMlaT
 ge::graphStatus ActualSeqLenChecker::CheckSingleParaCuSeqlensQ(const FlashMlaTilingInfo& faInfo)
 {
     auto& cuSeqlensQTensor = faInfo.opParamInfo.cuSeqlensQ.tensor;
-    if (cuSeqlensQTensor == nullptr || cuSeqlensQTensor->GetShapeSize() == 0) {
+    if (cuSeqlensQTensor == nullptr) {
         return ge::GRAPH_SUCCESS;
     }
+    OP_CHECK_IF(cuSeqlensQTensor->GetShapeSize() == 0,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    faInfo.opName, "cu_seqlens_q", "cu_seqlens_q cannot be an empty tensor; omit it when not used"),
+                return ge::GRAPH_FAILED);
 
     const gert::CompileTimeTensorDesc* cuSeqlensQDesc = faInfo.opParamInfo.cuSeqlensQ.desc;
     OP_CHECK_IF(cuSeqlensQDesc != nullptr && cuSeqlensQDesc->GetDataType() != ge::DT_INT32,
@@ -168,7 +176,7 @@ ge::graphStatus ActualSeqLenChecker::CheckParaExistence(const FlashMlaTilingInfo
                 return ge::GRAPH_FAILED);
 
     auto& cuSeqlensQTensor = faInfo.opParamInfo.cuSeqlensQ.tensor;
-    const bool hasCuSeqlensQ = cuSeqlensQTensor != nullptr && cuSeqlensQTensor->GetShapeSize() > 0;
+    const bool hasCuSeqlensQ = cuSeqlensQTensor != nullptr;
     if (faInfo.qLayout == FlashMlaLayout::TND) {
         OP_CHECK_IF(!hasCuSeqlensQ,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "cu_seqlens_q",

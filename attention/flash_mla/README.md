@@ -64,9 +64,9 @@
 | `k_cache` | 必选输入 | Tensor (FP16/BF16) | — | 分页 KV 缓存，与 `q` 同类型。KV 头数为 1，逻辑头维为 576。 |
 | `block_table` | 必选输入 | Tensor (INT32) | `None` | 分页场景必传。形状为 `(B, max_num_blocks_per_seq)`，每行将该序列的逻辑页映射到物理缓存块。 |
 | `cache_seqlens` | 必选输入 | Tensor (INT32) | `None` | 分页场景必传。形状为 `(B,)`，每项是该序列的有效 KV token 数。 |
-| `cu_seqlens_q` | 条件输入 | Tensor (INT32) | `None` | 累积 Query 长度，形状为 `(B+1,)`，首项为 0，末项为 `Q_T`。`TND` 必传，其他布局不能传。 |
-| `seqused_q` | 可选输入 | Tensor (INT32) | `None` | 每条序列实际使用的 Query 长度，形状为 `(B,)`。 |
-| `sinks` | 可选输入 | Tensor (FP32) | `None` | 每个 Query 头的 sink logit，形状为 `(Q_N,)`。`None` 或形状 `(0,)` 表示关闭。 |
+| `cu_seqlens_q` | 条件输入 | Tensor (INT32) | `None` | 累积 Query 长度，形状为 `(B+1,)`，首项为 0，末项为 `Q_T`。`TND` 必传，其他布局不能传；不支持空 Tensor。 |
+| `seqused_q` | 可选输入 | Tensor (INT32) | `None` | 每条序列实际使用的 Query 长度，形状为 `(B,)`。不支持空 Tensor。 |
+| `sinks` | 可选输入 | Tensor (FP32) | `None` | 每个 Query 头的 sink logit，形状为 `(Q_N,)`。不传（`None`）表示关闭；不支持空 Tensor，传入空 Tensor 将被拦截。 |
 | `attn_mask` | 条件输入 | Tensor (INT8) | `None` | 模式 3、4 必传形状为 `(2048, 2048)` 的掩码模板。模式 0 不能传。 |
 | `metadata` | 输入 | Tensor (INT32) | `None` | 调用时须传入 `flash_mla_metadata` 返回的一维调度张量。生成时使用的序列长度、头数、头维、Query 布局和掩码配置须与本次调用一致。 |
 | `head_dim_v` | 可选属性 | int | `512` | Value 和输出的头维，固定为 512。 |
@@ -90,9 +90,9 @@
 | `cache_seqlens` | 必选输入 | Tensor (INT32) | — | 各序列的有效 KV 长度，形状为 `(B,)`，须与主算子一致。 |
 | `num_heads_q` | 必选属性 | int | — | Query 头数，范围为 1～128。 |
 | `num_heads_kv` | 必选属性 | int | — | KV 头数，配合 `flash_mla` 使用时为 1。 |
-| `cu_seqlens_q` | 条件输入 | Tensor (INT32) | `None` | 累积 Query 长度，形状为 `(B+1,)`，首项为 0，末项为 `Q_T`。`TND` 必传，其他布局不能传。 |
-| `seqused_q` | 可选输入 | Tensor (INT32) | `None` | 每条序列实际使用的 Query 长度，形状为 `(B,)`。 |
-| `max_seqlen_q` | 可选属性 | int | `None` | 最大 Query 长度。`None` 按 `-1` 处理。两个 Query 长度张量均未提供有效长度时，须显式传入非负值。 |
+| `cu_seqlens_q` | 条件输入 | Tensor (INT32) | `None` | 累积 Query 长度，形状为 `(B+1,)`，首项为 0，末项为 `Q_T`。`TND` 必传，其他布局不能传；不支持空 Tensor。 |
+| `seqused_q` | 可选输入 | Tensor (INT32) | `None` | 每条序列实际使用的 Query 长度，形状为 `(B,)`；不支持空 Tensor。 |
+| `max_seqlen_q` | 可选属性 | int | `None` | 最大 Query 长度。`None` 按 `-1` 处理。两个 Query 长度张量均未传入时，须显式传入非负值。 |
 | `max_seqlen_kv` | 可选属性 | int | `None` | 最大 KV 长度。`None` 按 `-1` 处理，表示未指定，也可传非负值。 |
 | `head_dim_qk` | 可选属性 | int | `576` | Query 和 Key 的逻辑头维，固定为 576，包含旋转位置编码部分。 |
 | `head_dim_v` | 可选属性 | int | `512` | Value 和输出的头维，固定为 512。 |
@@ -107,6 +107,7 @@
 - `flash_mla_metadata` 和 `flash_mla` 必须配套使用。先用 `flash_mla_metadata` 生成 `metadata`，再将返回值传给 `flash_mla`。两次调用的序列长度、头数、头维、Query 布局和掩码配置须一致。
 - Query 为 `BSND` 或 `BNSD` 时，输出布局须与 Query 相同。省略 `seqused_q` 时，`max_seqlen_q` 须等于 Query 的 S 维长度。
 - Query 为 `TND` 时，须传入以 0 开头的累积长度 `cu_seqlens_q`，输出布局须设为 `TND` 或 `NTD`。
+- `sinks`、`cu_seqlens_q`、`seqused_q` 等可选 Tensor 入参不支持空 Tensor：省略时请使用 `None`（ACLNN/GE 使用 `nullptr`），传入空 Tensor 将被拦截报错。
 - `mask_mode=0` 时不传 `attn_mask`。右对齐因果掩码（模式 3）和右对齐滑动窗口（模式 4）均使用 `2048 × 2048` 的 INT8 掩码模板，上三角为 1，对角线及下三角为 0。
 
 ## 调用说明
