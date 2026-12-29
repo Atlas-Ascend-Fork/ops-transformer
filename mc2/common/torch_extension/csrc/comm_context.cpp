@@ -25,6 +25,9 @@
 #include <vector>
 #include <hccl/hccl.h>
 #include "hccl_common.h"
+#if __has_include("version/hcomm_version.h")
+#include "version/hcomm_version.h"
+#endif
 #include "moe_shared_jetty_adapter.h"
 
 namespace op_api {
@@ -1524,6 +1527,7 @@ public:
                                                                   .device(c10::DeviceType::PrivateUse1)
                                                                   .memory_format(c10::MemoryFormat::Contiguous));
         DispatchBuild(context);
+        RegisterWindowRecovery();
         return context;
     }
 
@@ -1615,6 +1619,7 @@ public:
         cclBufferSize_ = 0;
         EnsureResolved();
         DispatchBuild(contextTensor);
+        RegisterWindowRecovery();
     }
 
     void Destroy()
@@ -1708,6 +1713,53 @@ public:
     }
 
 private:
+    // A5 MoE 快恢复：在 HCCL 中登记本 rank 通信窗口，RESUME_POST 时由公共回调清零窗口。
+    void RegisterWindowRecovery()
+    {
+#if defined(HCOMM_VERSION_NUM) && HCOMM_VERSION_NUM >= 90200000
+        const char* soc = GetSocName();
+        if (mode_ != BackendMode::CHANNEL || soc == nullptr ||
+            (std::strstr(soc, "Ascend950") == nullptr && std::strstr(soc, "Ascend350") == nullptr) ||
+            localDeviceBuffer_ == nullptr || cclBufferSize_ == 0) {
+            return;
+        }
+        HcclComm comm = ownedUrmaComm_;
+        if (comm == nullptr && HcomGetCommHandleByGroupFunc(group_.c_str(), &comm) != HCCL_SUCCESS) {
+            return;
+        }
+        const char* recoveryStateTag = "mc2_moe_torch_recovery";
+        void* recoveryStatePtr = nullptr;
+        uint64_t recoveryStateBytes = 0;
+        auto getRecoveryStateRet = HcclEngineCtxGetFunc(comm, recoveryStateTag, CommEngine::COMM_ENGINE_CPU,
+                                                        &recoveryStatePtr, &recoveryStateBytes);
+        if (getRecoveryStateRet == HCCL_E_NOT_FOUND) {
+            getRecoveryStateRet = HcclEngineCtxCreateFunc(comm, recoveryStateTag, CommEngine::COMM_ENGINE_CPU,
+                                                          2 * sizeof(uint64_t), &recoveryStatePtr);
+        }
+        if (getRecoveryStateRet != HCCL_SUCCESS) {
+            return;
+        }
+        auto* windowAddrSize = static_cast<uint64_t*>(recoveryStatePtr);
+        windowAddrSize[0] = reinterpret_cast<uint64_t>(localDeviceBuffer_);
+        windowAddrSize[1] = static_cast<uint64_t>(cclBufferSize_);
+        auto recoveryCallback = +[](HcclComm, HcclCommStatePhase phase, void* args) -> HcclResult {
+            if (phase != HCCL_COMM_STATE_PHASE_RESUME_POST) {
+                return HCCL_SUCCESS;
+            }
+            auto* windowAddrSize = static_cast<uint64_t*>(args);
+            return aclrtMemset(reinterpret_cast<void*>(windowAddrSize[0]), windowAddrSize[1], 0, windowAddrSize[1]) ==
+                           ACL_SUCCESS ?
+                       HCCL_SUCCESS :
+                       HCCL_E_RUNTIME;
+        };
+        auto registerRecovery = GetHcclFwkFuncAddr<HcclResult (*)(const char*, decltype(recoveryCallback), void*)>(
+            "HcclCommRegCommStateCallback");
+        if (registerRecovery != nullptr) {
+            (void)registerRecovery(recoveryStateTag, recoveryCallback, recoveryStatePtr);
+        }
+#endif
+    }
+
     int64_t ContextTensorSize() const
     {
         return GetContextElementCount(ownedUrmaComm_ != nullptr);

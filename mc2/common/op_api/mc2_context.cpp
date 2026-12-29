@@ -891,6 +891,38 @@ aclnnStatus Mc2Context::CreatMc2Context(const HcclComm& hcclHandle, const std::s
         return ACLNN_ERR_INNER;
     }
     *readyContext = ctx;
+#if HCOMM_VERSION_NUM >= HCOMM_BARRIER_RTP_MIN_VERSION
+    if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510) {
+        constexpr auto recoveryStateTag = "mc2_moe_aclnn_recovery";
+        auto recoveryCallback = +[](HcclComm, HcclCommStatePhase phase, void* args) -> HcclResult {
+            if (phase != HCCL_COMM_STATE_PHASE_RESUME_POST) {
+                return HCCL_SUCCESS;
+            }
+            auto* windowAddrSize = static_cast<uint64_t*>(args);
+            return aclrtMemset(reinterpret_cast<void*>(windowAddrSize[0]), windowAddrSize[1], 0, windowAddrSize[1]) ==
+                           ACL_SUCCESS ?
+                       HCCL_SUCCESS :
+                       HCCL_E_RUNTIME;
+        };
+        void* recoveryStatePtr = nullptr;
+        uint64_t windowSize = 0;
+        if (HcclEngineCtxGet(hcclHandle, recoveryStateTag, CommEngine::COMM_ENGINE_CPU, &recoveryStatePtr,
+                             &windowSize) == HCCL_E_NOT_FOUND &&
+            GetHcclBufferSize(hcclHandle, windowSize) == ACLNN_SUCCESS &&
+            HcclEngineCtxCreate(hcclHandle, recoveryStateTag, CommEngine::COMM_ENGINE_CPU, 2 * sizeof(uint64_t),
+                                &recoveryStatePtr) == HCCL_SUCCESS) {
+            const uint64_t rankOffsetBytes = static_cast<uint64_t>(mc2ContextStruct->epRankId) * EP_RANK_OFFSET_STEP;
+            auto* windowAddrSize = static_cast<uint64_t*>(recoveryStatePtr);
+            windowAddrSize[0] = mc2ContextStruct->epHcclBuffer_[mc2ContextStruct->epRankId] - rankOffsetBytes;
+            windowAddrSize[1] = windowSize;
+            auto registerRecovery = GetHcclLibFunc<HcclResult (*)(const char*, decltype(recoveryCallback), void*)>(
+                hcclLibHandle_, "HcclCommRegCommStateCallback");
+            if (registerRecovery != nullptr) {
+                (void)registerRecovery(recoveryStateTag, recoveryCallback, recoveryStatePtr);
+            }
+        }
+    }
+#endif
     hcclBuffSize = hcclBuffSize_;
     OP_LOGD("Copy context from host to device success");
     return ACLNN_SUCCESS;
