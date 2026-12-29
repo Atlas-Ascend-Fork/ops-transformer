@@ -225,7 +225,7 @@ python quant_flash_attn_golden.py --mode cpu --case-name my_case --cache-dir=/tm
 
 The pytest path keeps only the two-way comparison (FP32 golden vs NPU, `result_compare_method.check_result`).
 The three-way cross_check (bench | third_party sectional reference | NPU) is maintained only in the TTK e2e assets;
-see [`tests/assets/README_cross_check.md`](../../assets/README_cross_check.md) for generation, replay, and thresholds.
+see [`tests/assets/README_cross_check.md`](../../assets/README_cross_check_en.md) for generation, replay, and thresholds.
 
 ---
 

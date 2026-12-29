@@ -154,7 +154,7 @@ Defaults to a deterministic implementation.
 
 ## Examples
 
-Before running, load the CANN environment and install [torch_extension](../../../torch_extension/README.md). When only the operator subpackage is installed, change the import name to `cann_ops_transformer_<vendor>`. The following examples can be run sequentially in the same process.
+Before running, load the CANN environment and install [torch_extension](../../../torch_extension/README_en.md). When only the operator subpackage is installed, change the import name to `cann_ops_transformer_<vendor>`. The following examples can be run sequentially in the same process.
 
 - PageAttention BBND, block length 128. For BNBD, replace key with `key_bbnd.permute(0, 2, 1, 3).contiguous()` and change `layout_key` to `"BNBD"`.
 

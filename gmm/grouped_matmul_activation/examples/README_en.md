@@ -11,7 +11,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 bash build.sh --run_example grouped_matmul_activation eager cust --example_name=grouped_matmul_activation_weight_nz --vendor_name=custom --soc=ascend950
 ```
 
-Set the environment script path and `vendor_name` according to your installation. See the [repository example instructions](../../../docs/zh/invocation/quick_op_invocation.md) for the command format.
+Set the environment script path and `vendor_name` according to your installation. See the [repository example instructions](../../../docs/en/invocation/quick_op_invocation.md) for the command format.
 
 ## Example Configuration
 

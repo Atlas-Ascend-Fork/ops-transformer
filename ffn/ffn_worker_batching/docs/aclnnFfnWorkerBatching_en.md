@@ -25,7 +25,7 @@
 
 ## Function
 
-- Description: Token regrouping operator on the FFN worker side for use cases where Attention and FFN are deployed separately. Attention sends tokens to the pre-allocated data area of the corresponding FFN worker based on expert routing. This API scans the scheduling information in the data area, aggregates and regroups tokens by expert dimension, and outputs a contiguous token data block for each expert. To set `syncFlag`, use [aclnnFfnWorkerBatchingV2](aclnnFfnWorkerBatchingV2.md).
+- Description: Token regrouping operator on the FFN worker side for use cases where Attention and FFN are deployed separately. Attention sends tokens to the pre-allocated data area of the corresponding FFN worker based on expert routing. This API scans the scheduling information in the data area, aggregates and regroups tokens by expert dimension, and outputs a contiguous token data block for each expert. To set `syncFlag`, use [aclnnFfnWorkerBatchingV2](aclnnFfnWorkerBatchingV2_en.md).
 
   **This operator is not recommended for standalone use. Use it with other operators such as FfnWorkerScheduler to form a complete workflow.**
 

@@ -35,7 +35,7 @@
 
   4. A single core scans the sorted expert ID sequence, finds the transition points, and generates `groupList` (the number of tokens processed by each expert).
 
-  where $Y = A \times BS \times (K+1)$, $A$ is the number of Attention workers, $BS$ is the micro batch size, and $K+1$ is topK plus the number of shared experts. This API makes the following functional changes to [aclnnFfnWorkerBatching](../../ffn_worker_batching/docs/aclnnFfnWorkerBatching.md). Select the appropriate API based on the actual situation:
+  where $Y = A \times BS \times (K+1)$, $A$ is the number of Attention workers, $BS$ is the micro batch size, and $K+1$ is topK plus the number of shared experts. This API makes the following functional changes to [aclnnFfnWorkerBatching](../../ffn_worker_batching/docs/aclnnFfnWorkerBatching_en.md). Select the appropriate API based on the actual situation:
   - Adds the boolean parameter `syncFlag` to enable asynchronous receive mode. It circularly scans the micro batch. After the first ready session snapshot is found, it processes only the sessions selected by that snapshot and does not wait for the remaining sessions. If no data is ready, it keeps waiting.
   - In asynchronous receive mode, ready sessions of the same micro batch may come from different layers. It requires `layerNum > 0` and `expertNum` divisible by `layerNum`. It generates cross-layer expert IDs as `layer_id * (expertNum / layerNum) + expert_id` for sorting, reordering, and `groupList` statistics. Synchronous receive and NORM use the original expert ID.
 

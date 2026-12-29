@@ -77,7 +77,7 @@ Only the first `actual_token_num` rows of `y`, source indices, and meaningful sc
 
 ## Examples
 
-Install the whl according to [Torch extension build instructions](../../../torch_extension/README.md), load the matching custom OPP environment, and then run from the repository root directory:
+Install the whl according to [Torch extension build instructions](../../../torch_extension/README_en.md), load the matching custom OPP environment, and then run from the repository root directory:
 
 The example sets `expert_num=8, layer_num=2`, with 4 experts per layer. Session 0 belongs to layer 1, and session 1 belongs to layer 0; both use the same intra-layer expert IDs `[[1,0],[3,1]]`. Micro batch 0 is not ready, only these two sessions of micro batch 1 are ready, and session 2 must not be consumed.
 

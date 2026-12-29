@@ -278,6 +278,6 @@ English | [简体中文](./README.md)
 | Invocation Method   | Sample Code           | Description                                         |
 | ---------------- | --------------------------- | --------------------------------------------------- |
 | aclnn API  | [test_aclnn_moe_init_routing_v4](examples/test_aclnn_moe_init_routing_v4.cpp) | Invoke the MoeInitRoutingV4 operator through the [aclnnMoeInitRoutingV4](docs/aclnnMoeInitRoutingV4_en.md) API. |
-| aclnn API  | [test_aclnn_moe_init_routing_v5](examples/test_aclnn_moe_init_routing_v5.cpp) | Invoke the MoeInitRoutingV4 operator through the [aclnnMoeInitRoutingV5](docs/aclnnMoeInitRoutingV5.md) API. On top of the V4 parameters, the scaleAlg input parameter is added to select the scale algorithm during quantization. |
+| aclnn API  | [test_aclnn_moe_init_routing_v5](examples/test_aclnn_moe_init_routing_v5.cpp) | Invoke the MoeInitRoutingV4 operator through the [aclnnMoeInitRoutingV5](docs/aclnnMoeInitRoutingV5_en.md) API. On top of the V4 parameters, the scaleAlg input parameter is added to select the scale algorithm during quantization. |
 | Graph mode     | [test_geir_moe_init_routing_v4](examples/test_geir_moe_init_routing_v4.cpp) | Invoke the MoeInitRoutingV4 operator by building a graph through the [operator IR](op_graph/moe_init_routing_v4_proto.h). |
 | PyTorch API | - | Invoke the moe_init_routing operator through the [moe_init_routing](docs/torchapi_moe_init_routing_en.md) API. |

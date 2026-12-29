@@ -15,7 +15,7 @@ English | [简体中文](./README.md)
 | <term>Kirin X90 processor series products</term> | √ |
 | <term>Kirin 9030 processor series products</term> | √ |
 
-> Note: Atlas inference products (310P) are supported only through [aclnnFFNV2](docs/aclnnFFNV2.md) and [aclnnFFNV3](docs/aclnnFFNV3.md); aclnnFFN is not supported.
+> Note: Atlas inference products (310P) are supported only through [aclnnFFNV2](docs/aclnnFFNV2_en.md) and [aclnnFFNV3](docs/aclnnFFNV3_en.md); aclnnFFN is not supported.
 
 ## Function Description
 

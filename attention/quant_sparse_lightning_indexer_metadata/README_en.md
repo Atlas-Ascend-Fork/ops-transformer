@@ -233,5 +233,5 @@
 
 | Calling method | Sample code | Description |
 | -------------- | ----------- | ----------- |
-| aclnn API | [test_aclnn_quant_sparse_lightning_indexer_metadata](./examples/test_aclnn_quant_sparse_lightning_indexer_metadata.cpp) | Call the QuantSparseLightningIndexerMetadata operator through the [aclnnQuantSparseLightningIndexerMetadata](./docs/aclnnQuantSparseLightningIndexerMetadata.md) interface |
-| PyTorch API | [test_torch_quant_sparse_lightning_indexer_metadata](./examples/test_torch_quant_sparse_lightning_indexer_metadata.py) | Call the QuantSparseLightningIndexerMetadata operator through the [quant_sparse_lightning_indexer_metadata](docs/torchapi_quant_sparse_lightning_indexer_metadata.md) interface |
+| aclnn API | [test_aclnn_quant_sparse_lightning_indexer_metadata](./examples/test_aclnn_quant_sparse_lightning_indexer_metadata.cpp) | Call the QuantSparseLightningIndexerMetadata operator through the [aclnnQuantSparseLightningIndexerMetadata](./docs/aclnnQuantSparseLightningIndexerMetadata_en.md) interface |
+| PyTorch API | [test_torch_quant_sparse_lightning_indexer_metadata](./examples/test_torch_quant_sparse_lightning_indexer_metadata.py) | Call the QuantSparseLightningIndexerMetadata operator through the [quant_sparse_lightning_indexer_metadata](docs/torchapi_quant_sparse_lightning_indexer_metadata_en.md) interface |

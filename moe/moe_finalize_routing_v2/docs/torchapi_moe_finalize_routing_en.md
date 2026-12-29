@@ -102,7 +102,7 @@ Returns a Tensor with shape `(NUM_ROWS, H)`. The data type is the same as `expan
 - Quantized input does not support zero-computation experts, copy experts, or constant experts. `x`, `alpha1`, `alpha2`, and `v` must be `None`, and the three expert ranges `zero_expert_range`, `copy_expert_range`, and `constant_expert_range` must be `None` or empty lists. When scales is passed, routing weighting is performed after adding bias; already fused bias must not be passed in again. Dequantized data, optional bias, and x1/x2 use FLOAT32 accumulation and are converted to BFLOAT16 once at the end. The out_dtype parameter is not provided, and automatic backward is not supported, including gradient computation of auxiliary inputs.
 - For `torch.float8_e4m3fn` or `torch.float8_e5m2` input, H must be a positive multiple of 32. expanded_x is `(R,H)` (R is the number of physical rows of expanded_x and may be smaller than NUM_ROWS*K) or `(E,C,H)` (R=E*C), the same as the ordinary floating-point layout. expanded_x_scale is `(R,CeilAlign(CeilDiv(H,32),2))`; data and scale are in the same physical row, and each coefficient corresponds to 32 consecutive elements in a row, consistent with the FLOAT8_E4M3FN/FLOAT8_E5M2 scale output layout of `moe_init_routing_v3`. expanded_x and expanded_x_scale must be contiguous ND Tensors.
 
-For the underlying constraints, see the [ACLNN V5 document](aclnnMoeFinalizeRoutingV5.md).
+For the underlying constraints, see the [ACLNN V5 document](aclnnMoeFinalizeRoutingV5_en.md).
 
 ## Example
 

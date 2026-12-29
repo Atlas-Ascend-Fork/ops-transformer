@@ -22,7 +22,7 @@
 
 ## Function
 
-- Operator function: `aclnnQuantLightningIndexerV3` is the two-level TopK candidate source mode extension API of [aclnnQuantLightningIndexerV2](aclnnQuantLightningIndexerV2.md). In addition to the position-level TopK results, it adds two attributes, candidateTopkBlocks and candidateBlockSize, and two outputs, candidateBlockIndicesOut and candidateBlockLengthOut, to provide candidate logical blocks and the number of valid candidates per row to quant_sparse_lightning_indexer.
+- Operator function: `aclnnQuantLightningIndexerV3` is the two-level TopK candidate source mode extension API of [aclnnQuantLightningIndexerV2](aclnnQuantLightningIndexerV2_en.md). In addition to the position-level TopK results, it adds two attributes, candidateTopkBlocks and candidateBlockSize, and two outputs, candidateBlockIndicesOut and candidateBlockLengthOut, to provide candidate logical blocks and the number of valid candidates per row to quant_sparse_lightning_indexer.
 
 - Two-level TopK candidate source mode:
 

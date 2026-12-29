@@ -233,7 +233,7 @@ Matching CANN, torch_npu, and DSL 0.8.0 are required; the NZ path uses `TensorSp
 
 ## References
 
-- [PyTorch API documentation (Chinese)](docs/torchapi_attn_epilogue.md)
+- [PyTorch API documentation (Chinese)](docs/torchapi_attn_epilogue_en.md)
 - [PyTorch API documentation (English)](docs/torchapi_attn_epilogue_en.md)
 - [Operator unit test](tests/pytest/test_attn_epilogue_dsl.py)
 

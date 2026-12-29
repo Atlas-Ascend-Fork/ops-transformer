@@ -227,7 +227,7 @@ The formulas below cover HiFloat8. HiFloat4 uses the first two rotation modes an
 
 | Calling Method | Calling Sample | Description |
 |----------------|-----------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
-| aclnn invocation | [test_aclnn_partial_rotary_mul_quant](./examples/test_aclnn_partial_rotary_mul_quant.cpp) | Calls the PartialRotaryMulQuant operator through the [aclnnPartialRotaryMulQuant](./docs/aclnnPartialRotaryMulQuant.md) API. |
+| aclnn invocation | [test_aclnn_partial_rotary_mul_quant](./examples/test_aclnn_partial_rotary_mul_quant.cpp) | Calls the PartialRotaryMulQuant operator through the [aclnnPartialRotaryMulQuant](./docs/aclnnPartialRotaryMulQuant_en.md) API. |
 | aclnn invocation (V2) | [test_aclnn_partial_rotary_mul_quant_v2](./examples/test_aclnn_partial_rotary_mul_quant_v2.cpp) | Calls the PartialRotaryMulQuant operator through the [aclnnPartialRotaryMulQuantV2](./docs/aclnnPartialRotaryMulQuantV2_en.md) API, with scale_alg available. |
 | PyTorch API | [test_torch_partial_rotary_mul_quant](./examples/test_torch_partial_rotary_mul_quant.py) | The PyTorch API returns uint8 codes and FLOAT32 scale storage. HiFloat4 packs two values per byte. HiFloat8 has an empty scale output. |
 | Graph mode invocation | [Operator IR](./op_graph/partial_rotary_mul_quant_proto.h) | Select y_dtype and scale_alg for the output type. |

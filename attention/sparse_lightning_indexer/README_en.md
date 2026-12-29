@@ -104,5 +104,5 @@ English | [简体中文](./README.md)
 
 | Calling Method | Sample Code | Description |
 |---------|--------|------|
-| aclnn API | [test_aclnn_sparse_lightning_indexer](examples/test_aclnn_sparse_lightning_indexer.cpp) | Calls the SparseLightningIndexer operator through the [aclnnSparseLightningIndexer](docs/aclnnSparseLightningIndexer.md) API. |
-| PyTorch API | [sparse_lightning_indexer](docs/torchapi_sparse_lightning_indexer.md) | Calls the SparseLightningIndexer operator through the [cann_ops_transformer.sparse_lightning_indexer](docs/torchapi_sparse_lightning_indexer.md) API (used in pair with the lightning_indexer source mode). |
+| aclnn API | [test_aclnn_sparse_lightning_indexer](examples/test_aclnn_sparse_lightning_indexer.cpp) | Calls the SparseLightningIndexer operator through the [aclnnSparseLightningIndexer](docs/aclnnSparseLightningIndexer_en.md) API. |
+| PyTorch API | [sparse_lightning_indexer](docs/torchapi_sparse_lightning_indexer_en.md) | Calls the SparseLightningIndexer operator through the [cann_ops_transformer.sparse_lightning_indexer](docs/torchapi_sparse_lightning_indexer_en.md) API (used in pair with the lightning_indexer source mode). |

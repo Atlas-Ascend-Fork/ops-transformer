@@ -10,7 +10,7 @@ To simplify operator calling, the project provides a set of APIs compatible with
 
 - **Calling Method**
 
-  When the torch_extension API is called, the `cann_ops_transformer` module is required; see the [installation instructions](../../torch_extension/README.md).
+  When the torch_extension API is called, the `cann_ops_transformer` module is required; see the [installation instructions](../../torch_extension/README_en.md).
 
   ```python
   import torch

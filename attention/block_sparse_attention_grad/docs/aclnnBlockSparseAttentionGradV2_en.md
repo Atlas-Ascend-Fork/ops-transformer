@@ -33,7 +33,7 @@
 
 - **Description**: Computes the backward gradients dq, dk, and dv of block sparse attention. blockSparseMaskOptional specifies the KV blocks participating in computation for each Q block. The Q and KV directions are blocked independently.
 
-  Compared with [aclnnBlockSparseAttentionGrad](aclnnBlockSparseAttentionGrad.md), this API adds six Tensor parameters: qDequantScaleOptional, kDequantScaleOptional, vDequantScaleOptional, doDequantScaleOptional, pQuantScaleOptional, and dsQuantScaleOptional, and the quantMode mode parameter. The parameter list of the original API remains unchanged and supports only FP16/BF16. All HiF8 quantization functions are provided through V2.
+  Compared with [aclnnBlockSparseAttentionGrad](aclnnBlockSparseAttentionGrad_en.md), this API adds six Tensor parameters: qDequantScaleOptional, kDequantScaleOptional, vDequantScaleOptional, doDequantScaleOptional, pQuantScaleOptional, and dsQuantScaleOptional, and the quantMode mode parameter. The parameter list of the original API remains unchanged and supports only FP16/BF16. All HiF8 quantization functions are provided through V2.
 
   quantMode=0 uses FP16/BF16, and all six scales are passed as nullptr. quantMode=5 uses HiF8 per-tensor, and all six scales must be passed. The mode must be consistent with the input dtype. quantMode is passed through V2 ACLNN and L0 to the attribute of the same name in the underlying BlockSparseAttentionGrad (default value 0). Tiling verifies that the mode is consistent with the dtype and selects the HiF8 or non-quantized kernel accordingly. The six scales are passed in as Tensor inputs. The original ACLNN internally passes quantMode=0, and the original parameter list remains unchanged. HiF8 is supported only on <term>Ascend 950PR&950DT products</term>.
 
@@ -914,4 +914,4 @@ dq, dk, dv = cann_ops_transformer.block_sparse_attention_grad(
 )
 ```
 
-`ds_quant_scale=[0]` selects task-level dynamic dS quantization; changing it to a finite positive number selects a static multiplier. `p_quant_scale` is always explicitly passed as a finite positive number, without the default 16 behavior of BSA V3. The original [Torch API document](torchapi_block_sparse_attention_grad.md) retains the non-quantized API description.
+`ds_quant_scale=[0]` selects task-level dynamic dS quantization; changing it to a finite positive number selects a static multiplier. `p_quant_scale` is always explicitly passed as a finite positive number, without the default 16 behavior of BSA V3. The original [Torch API document](torchapi_block_sparse_attention_grad_en.md) retains the non-quantized API description.

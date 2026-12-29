@@ -22,7 +22,7 @@ Based on the pytest test framework, this implements the functional verification 
 
 #### Prerequisites
 
-1. Complete the environment installation and environment variable configuration. For details, see [Environment Deployment](../../../../docs/zh/install/quick_install.md).
+1. Complete the environment installation and environment variable configuration. For details, see [Environment Deployment](../../../../docs/en/install/quick_install.md).
 2. Download path of the TorchNPU installation package (replace it with the latest version in time): [Attention Fusion Operator Experimental Usage Instructions](../../../../experimental/attention/Attention融合算子Experimental使用说明.md)
 
 #### custom Package Invocation

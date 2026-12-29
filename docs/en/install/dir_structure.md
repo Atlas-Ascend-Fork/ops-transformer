@@ -6,8 +6,8 @@
 
 > Some directories listed in this chapter are optional. Refer to the actual deliverables. In particular, the deliverables of the **single-operator directory** differ in different use cases. The details are as follows:
 >
-> - If the op_host directory is missing, the implementation of another operator's op_host may be called. For the call logic, see the source code implementation in the op_api or op_graph directory of the operator. Alternatively, the Kernel may not have an Ascend C implementation yet. If needed, developers are welcome to refer to the [contribution guide](../../../CONTRIBUTING.md) to contribute the operator.
-> - If the op_kernel directory is missing, the implementation of another operator's op_kernel may be called. For the call logic, see the source code implementation in the op_api or op_graph directory of the operator. Alternatively, the Kernel may not have an Ascend C implementation yet. If needed, developers are welcome to refer to the [contribution guide](../../../CONTRIBUTING.md) to contribute the operator.
+> - If the op_host directory is missing, the implementation of another operator's op_host may be called. For the call logic, see the source code implementation in the op_api or op_graph directory of the operator. Alternatively, the Kernel may not have an Ascend C implementation yet. If needed, developers are welcome to refer to the [contribution guide](../../../CONTRIBUTING_en.md) to contribute the operator.
+> - If the op_kernel directory is missing, the implementation of another operator's op_kernel may be called. For the call logic, see the source code implementation in the op_api or op_graph directory of the operator. Alternatively, the Kernel may not have an Ascend C implementation yet. If needed, developers are welcome to refer to the [contribution guide](../../../CONTRIBUTING_en.md) to contribute the operator.
 > - If the op_api directory is missing, the operator does not support aclnn calls yet.
 > - If the op_graph directory is missing, the operator does not support graph mode calls yet.
 

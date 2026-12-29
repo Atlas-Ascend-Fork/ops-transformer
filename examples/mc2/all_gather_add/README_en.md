@@ -121,7 +121,7 @@ English | [简体中文](./README.md)
 
 Before invoking this operator, ensure that the code repository has been downloaded locally and that the following basic dependencies, NPU drivers, and firmware have been installed.
 
-The dependencies used for compiling the source code of this project are as follows. Refer to the **Prerequisites** and **Environment Preparation** chapters in the [Operator Invocation](../../../docs/zh/invocation/quick_op_invocation.md) document to complete the download of environment dependencies and the preparation of the CANN package. In the **Environment Preparation** chapter, the **Install the latest CANN ops-math package** part can be skipped.
+The dependencies used for compiling the source code of this project are as follows. Refer to the **Prerequisites** and **Environment Preparation** chapters in the [Operator Invocation](../../../docs/en/invocation/quick_op_invocation.md) document to complete the download of environment dependencies and the preparation of the CANN package. In the **Environment Preparation** chapter, the **Install the latest CANN ops-math package** part can be skipped.
 
 **Compilation and Execution**
 
@@ -164,11 +164,11 @@ This example operator is compiled and executed in the custom operator package mo
 
 **Local Verification**
 
-With the build.sh script in the project root directory, you can quickly invoke the operator and UT cases to verify that the project functions properly. For the build parameters, see [Build Parameter Description](../../../docs/zh/install/build.md).
+With the build.sh script in the project root directory, you can quickly invoke the operator and UT cases to verify that the project functions properly. For the build parameters, see [Build Parameter Description](../../../docs/en/install/build.md).
 
 - **Run the operator sample**
 
-    - Currently, this example operator only supports invoking the operator based on the single-operator API execution mode, that is, the [two-phase aclnn interface](../../../docs/zh/context/two_phase_api.md) invocation. The aclnn interface of this example is defined in the [op_api](../all_gather_add/op_host/op_api) path.
+    - Currently, this example operator only supports invoking the operator based on the single-operator API execution mode, that is, the [two-phase aclnn interface](../../../docs/en/context/two_phase_api.md) invocation. The aclnn interface of this example is defined in the [op_api](../all_gather_add/op_host/op_api) path.
 
       To run this sample operator, perform the following steps:
 

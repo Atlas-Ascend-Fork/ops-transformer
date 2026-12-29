@@ -117,7 +117,7 @@ Operator definition requires two deliverables: `README.md` and ```${op_name}_def
 
 Before developing an operator, determine the function and computation logic of the target operator.
 
-Using the custom `AddExample` operator description as an example, refer to [AddExample Operator Description](../../../examples/add_example/README.md).
+Using the custom `AddExample` operator description as an example, refer to [AddExample Operator Description](../../../examples/add_example/README_en.md).
 
 **Deliverable 2: ${op_name}_def.cpp**
 

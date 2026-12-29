@@ -376,7 +376,7 @@ REG_OP(SparseFlashAttention)
 
 ## Invocation Example
 
-The following sample code is for reference only. For the compilation and execution process in GE graph mode, refer to [Operator Invocation](../../../docs/zh/invocation/quick_op_invocation.md#ge图模式). The complete code is available in [test_geir_sparse_flash_attention](../examples/test_geir_sparse_flash_attention.cpp).
+The following sample code is for reference only. For the compilation and execution process in GE graph mode, refer to [Operator Invocation](../../../docs/en/invocation/quick_op_invocation.md#ge-graph-mode). The complete code is available in [test_geir_sparse_flash_attention](../examples/test_geir_sparse_flash_attention.cpp).
 
 ```c++
 /**

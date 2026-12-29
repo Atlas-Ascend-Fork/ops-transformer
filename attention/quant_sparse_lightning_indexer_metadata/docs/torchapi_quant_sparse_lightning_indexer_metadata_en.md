@@ -25,7 +25,7 @@
 
 ## Function
 
-- Description: This API generates the core-splitting information required for load balancing for [quant_sparse_lightning_indexer](../../quant_sparse_lightning_indexer/docs/torchapi_quant_sparse_lightning_indexer.md). It does not perform scoring or TopK computation within the candidate range.
+- Description: This API generates the core-splitting information required for load balancing for [quant_sparse_lightning_indexer](../../quant_sparse_lightning_indexer/docs/torchapi_quant_sparse_lightning_indexer_en.md). It does not perform scoring or TopK computation within the candidate range.
 - Call flow: Generates metadata based on the sequence information, candidate valid length, and computation attributes, and then passes it into quant_sparse_lightning_indexer. For the passing rules of the candidate valid length, see [Constraints](#constraints).
 
 ## Prototype
@@ -90,7 +90,7 @@ b represents the batch quantity, q_s represents the physical sequence length of 
 ## Constraints
 
 - This API supports single-operator mode call in the inference scenario.
-- This API must be used together with [quant_sparse_lightning_indexer](../../quant_sparse_lightning_indexer/docs/torchapi_quant_sparse_lightning_indexer.md). The generated metadata cannot be mixed with the metadata of the first-level operator.
+- This API must be used together with [quant_sparse_lightning_indexer](../../quant_sparse_lightning_indexer/docs/torchapi_quant_sparse_lightning_indexer_en.md). The generated metadata cannot be mixed with the metadata of the first-level operator.
 - `num_heads_q`, `num_heads_k`, `head_dim`, `topk`, `quant_mode`, layout, `mask_mode`, `cmp_ratio`, `candidate_block_size`, and the sequence information must be consistent with the compute API. After the related information changes, the metadata must be regenerated.
 - When `mask_mode` is 3 and `cmp_ratio` is not 1, `cmp_residual_k` must be passed in.
 

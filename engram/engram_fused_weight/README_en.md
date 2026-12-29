@@ -73,5 +73,5 @@ English | [简体中文](./README.md)
 
 | Calling Method      | Sample Code                 | Description                                                         |
 |--------------|-------------------------|--------------------------------------------------------------|
-| aclnn API | [test_aclnn_engram_fused_weight](examples/test_aclnn_engram_fused_weight.cpp) | Calls the EngramFusedWeight operator through the [aclnnEngramFusedWeight](docs/aclnnEngramFusedWeight.md) API. |
-| PyTorch API | - | Calls the EngramFusedWeight operator through the [torchapi_engram_fused_weight](docs/torchapi_engram_fused_weight.md) API. |
+| aclnn API | [test_aclnn_engram_fused_weight](examples/test_aclnn_engram_fused_weight.cpp) | Calls the EngramFusedWeight operator through the [aclnnEngramFusedWeight](docs/aclnnEngramFusedWeight_en.md) API. |
+| PyTorch API | - | Calls the EngramFusedWeight operator through the [torchapi_engram_fused_weight](docs/torchapi_engram_fused_weight_en.md) API. |

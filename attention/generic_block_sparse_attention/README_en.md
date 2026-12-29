@@ -330,7 +330,7 @@ For INT8 shapes, qHeadNum denotes the Q head count, kvHeadNum the KV head count,
 - `softmaxPrecision`: In non-Union scenarios (maskType=0/1) on <term>Ascend 950PR&950DT products</term>, non-quantized FLOAT16/BFLOAT16 supports 0 or 1, FP8 with `quantType=5` supports 0 or 1, and `A8C8` supports only 0 (FP32 scores and Softmax); value 1 is rejected. In Union scenarios (maskType=3), both non-quantized and FP8 quantization support only 0; on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, non-Union scenarios allow FLOAT16 with 0 or 1 and BFLOAT16 with only 0, and Union scenarios (maskType=3) support only 0.
 - On <term>Ascend 950PR&950DT products</term>, regular FP8 (`quantType=5`, `maskType=1`) with `softmaxPrecision=0` requires `headDim=128` and `1≤groupSize≤16`. Supported Q/KV layouts are `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, and each Q layout paired with `PA_BBND` or `PA_BNBD`. Set `returnSoftmaxlse` to 0 or 1. Low precision (`softmaxPrecision=1`) supports only `TND/PA_BBND` with LSE disabled.
 
-For `A8C8`, Q/K use E8M0 scales per 32 channels along D. V uses per-channel E8M0 scales, repeated by the caller to match the required layout. P uses an external per-tensor scale. For detailed shapes and constraints, see the [A8C8 quantization contract (Chinese)](./docs/aclnnGenericBlockSparseAttention.md#a8c8quanttype6).
+For `A8C8`, Q/K use E8M0 scales per 32 channels along D. V uses per-channel E8M0 scales, repeated by the caller to match the required layout. P uses an external per-tensor scale. For detailed shapes and constraints, see the [A8C8 quantization contract (Chinese)](./docs/aclnnGenericBlockSparseAttention_en.md#a8c8-quanttype6).
 
 ## Invocation Description
 

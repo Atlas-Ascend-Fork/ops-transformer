@@ -149,7 +149,7 @@ Returns `(sparse_indices, sparse_values)`:
 - `cmp_ratio` is strictly validated by this operator's host as (0, 128] and a power of 2; the upstream source operator's host only validates (0, 128], and the configurations on both sides must remain consistent.
 - seqused_q / output_idx_offset / metadata / max_seqlen_q≠-1 are rejected by arch22 host-side validation (keep the default). seqused_k with a non-None value is also rejected by host-side validation when layout_k is TND.
 - Other constraints (layout combinations, PA block_table, N2=1, head_dim=128, etc.) are the same as the upstream operator `lightning_indexer`,
-  see the aclnn document [aclnnSparseLightningIndexer.md](aclnnSparseLightningIndexer.md).
+  see the aclnn document [aclnnSparseLightningIndexer.md](aclnnSparseLightningIndexer_en.md).
 
 ## Deterministic Computation
 

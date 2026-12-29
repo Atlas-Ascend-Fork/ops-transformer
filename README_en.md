@@ -18,7 +18,7 @@ English | [简体中文](./README.md)
 
 ## 🔥Latest News
 
-- [2026/08] The repository integrates the [pre-commit code check framework](docs/zh/develop/pre-commit_guide.md). After configuration, `git commit` automatically checks and fixes format issues, intercepting specification issues at the commit stage and improving code merge efficiency. For details, see the [pre-commit configuration guide](docs/zh/develop/pre-commit_guide.md).
+- [2026/08] The repository integrates the [pre-commit code check framework](docs/en/develop/pre-commit_guide.md). After configuration, `git commit` automatically checks and fixes format issues, intercepting specification issues at the commit stage and improving code merge efficiency. For details, see the [pre-commit configuration guide](docs/en/develop/pre-commit_guide.md).
 - [2026/07] The [quant_flash_attn](attention/quant_flash_attn) operator is newly supported on A5, dedicated to the fully quantized Dense Attention scenario. The experimental directory adds an [operator with the same name](experimental/attention/quant_flash_attn) that supports MxFP4 full quantization on A5. The [chunk_gated_delta_rule](attention/chunk_gated_delta_rule) operator supports A5. A5 adds the DSV4 dense training-stage TopK filtering backward operators [dense_lightning_indexer_grad_kl_loss](attention/dense_lightning_indexer_grad_kl_loss) and [dense_lightning_indexer_softmax_lse](attention/dense_lightning_indexer_softmax_lse). mc2 newly supports the [engram_fetch_grad](mc2/engram_fetch_grad) operator.
 - [2026/06] [sparse_flash_mla](attention/sparse_flash_mla), [mixed_quant_sparse_flash_mla](attention/mixed_quant_sparse_flash_mla), and the corresponding metadata operators are newly supported on A5 for sparse Attention computation in the DSV4 scenario. [lightning_indexer_v2](attention/lightning_indexer_v2), [quant_lightning_indexer_v2](attention/quant_lightning_indexer_v2), and the corresponding metadata operators are added for TopK filtering in the DSV4 scenario. A5 adds the DSV4 sparse training-stage Attention backward operators [sparse_flash_mla_grad](attention/sparse_flash_mla_grad) and [sparse_lightning_indexer_kl_loss_grad](attention/sparse_lightning_indexer_kl_loss_grad). mc2 newly supports the [engram_fetch](mc2/engram_fetch) and [engram_fetch_wait](mc2/engram_fetch_wait) operators.
 - [2026/05] The [fused_infer_attention_score](attention/fused_infer_attention_score) operator supports MxFP8 full quantization on A5. The [flash_attn](attention/flash_attn) operator is newly supported on A5, dedicated to the non-quantized Dense Attention scenario.
@@ -27,12 +27,12 @@ English | [简体中文](./README.md)
 - [2026/02] Newly supported operators: [mhc_post](experimental/mhc/mhc_post), [mhc_pre](experimental/mhc/mhc_pre), and [mhc_res](experimental/mhc/mhc_res).
 - [2026/01] Added the [grouped_matmul<<<>>> invocation example](examples/fast_kernel_launch_example/csrc/grouped_matmul) for convenient customized use.
 - [2026/01] Newly supported operators: [fused_floyd_attention](attention/fused_floyd_attention), [fused_floyd_attention_grad](attention/fused_floyd_attention_grad), and [matmul_allto_all](mc2/matmul_allto_all).
-- [2025/12] Added [QuickStart](docs/QUICKSTART.md), which guides beginners with zero experience through operator project deployment (Docker environment supported), operator development, and the contribution process.
-- [2025/12] Optimized the guide documents, focusing on the [Operator Development Guide](docs/zh/develop/aicore_develop_guide.md), clarifying the minimal deliverables and key sample code, and providing guidance on migrating operators from the [Ascend/samples](https://gitee.com/ascend/samples/tree/master) repository to this project.
+- [2025/12] Added [QuickStart](docs/QUICKSTART_en.md), which guides beginners with zero experience through operator project deployment (Docker environment supported), operator development, and the contribution process.
+- [2025/12] Optimized the guide documents, focusing on the [Operator Development Guide](docs/en/develop/aicore_develop_guide.md), clarifying the minimal deliverables and key sample code, and providing guidance on migrating operators from the [Ascend/samples](https://gitee.com/ascend/samples/tree/master) repository to this project.
 - [2025/12] Supports transformer-type ONNX operator plugins, including [NPUMultiHeadAttention](common/src/framework), [NPUMoeComputeExpertTokens](moe/moe_compute_expert_tokens/framework), and so on.
 - [2025/12] Newly supported operators: [kv_rms_norm_rope_cache](posembedding/kv_rms_norm_rope_cache), [attention_update](attention/attention_update), [attention_worker_scheduler](attention/attention_worker_scheduler), [gather_pa_kv_cache](attention/gather_pa_kv_cache), [kv_quant_sparse_flash_attention](attention/kv_quant_sparse_flash_attention), [lightning_indexer_grad](attention/lightning_indexer_grad), [mla_preprocess](attention/mla_preprocess), [mla_preprocess_v2](attention/mla_preprocess_v2), [grouped_matmul_swiglu_quant_v2](gmm/grouped_matmul_swiglu_quant_v2), [attention_to_ffn](mc2/attention_to_ffn), and [ffn_to_attention](mc2/ffn_to_attention).
-- [2025/12] Open-source operators support development and debugging with the [NPU Simulator](docs/zh/debug/npu_sim.md) simulation tool.
-- [2025/12] Open-source operators support the [Ascend 950PR&950DT products](docs/zh/ascend950_op_list.md)/KirinX90 products.
+- [2025/12] Open-source operators support development and debugging with the [NPU Simulator](docs/en/debug/npu_sim.md) simulation tool.
+- [2025/12] Open-source operators support the [Ascend 950PR&950DT products](docs/en/ascend950_op_list.md)/KirinX90 products.
 - [2025/11] Newly supported operators: [kv_quant_sparse_flash_attention](attention/kv_quant_sparse_flash_attention), [lightning_indexer](attention/lightning_indexer), [quant_lightning_indexer](attention/quant_lightning_indexer), and [sparse_flash_attention](attention/sparse_flash_attention).
 - [2025/11] Added the sample operators [rope_matrix](experimental/posembedding/rope_matrix) and [all_gather_add](examples/mc2/all_gather_add).
 - [2025/11] Added the operator development project template [NpuOpsTransformerExt](experimental/npu_ops_transformer_ext), which seamlessly integrates PyTorch tensor operations and supports automatic differentiation and a unified GPU/NPU interface.
@@ -62,7 +62,7 @@ Note that to ensure smooth customized development of your source code, select a 
 
 ## 🛠️Environment Preparation
 
-[Environment deployment](docs/zh/install/quick_install.md) is the prerequisite for experiencing the capabilities of this project. Complete the NPU driver and CANN package installation first to ensure that the environment works properly.
+[Environment deployment](docs/en/install/quick_install.md) is the prerequisite for experiencing the capabilities of this project. Complete the NPU driver and CANN package installation first to ensure that the environment works properly.
 
 ## ⬇️Source Code Download
 
@@ -77,8 +77,8 @@ git clone -b 9.0.0 https://atomgit.com/cann/ops-transformer.git
 
 ## 📖Learning Tutorials
 
-- [Quick Start](docs/QUICKSTART.md): Quickly experience the core basic capabilities of the project from scratch, covering source code compilation, operator invocation, development, debugging, and other operations.
-- [Advanced Tutorials](docs/README.md): If you need to learn more about project compilation and deployment, operator invocation, development, debugging and tuning, and other capabilities, see the documentation center for detailed guidance.
+- [Quick Start](docs/QUICKSTART_en.md): Quickly experience the core basic capabilities of the project from scratch, covering source code compilation, operator invocation, development, debugging, and other operations.
+- [Advanced Tutorials](docs/README_en.md): If you need to learn more about project compilation and deployment, operator invocation, development, debugging and tuning, and other capabilities, see the documentation center for detailed guidance.
 
 ## 📘Sample Practice
 
@@ -92,8 +92,8 @@ To learn high-performance practical cases in the operator domain, see the [cann-
 
 ## 💬Related Information
 
-- [Directory Structure](docs/zh/install/dir_structure.md)
-- [Operator Index](docs/zh/op_list.md)
+- [Directory Structure](docs/en/install/dir_structure.md)
+- [Operator Index](docs/en/op_list.md)
 - [aclnn API Index](docs/en/op_api_list.md)
 - [torch API Index](docs/en/torch_api_list.md)
 - [Contribution Guide](CONTRIBUTING_en.md)

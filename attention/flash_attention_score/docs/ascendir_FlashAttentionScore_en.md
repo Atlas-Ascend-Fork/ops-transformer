@@ -567,7 +567,7 @@ For new applications using non-quantized GQA, use [`flash_attn`](https://gitcode
 
 ## Calling Example
 
-The following sample code is for reference only. For the compilation and execution process in GE graph mode, see [Operator Invocation](../../../docs/zh/invocation/quick_op_invocation.md#ge图模式). For the complete code, see [test_geir_flash_attention_score](../examples/test_geir_flash_attention_score.cpp).
+The following sample code is for reference only. For the compilation and execution process in GE graph mode, see [Operator Invocation](../../../docs/en/invocation/quick_op_invocation.md#ge-graph-mode). For the complete code, see [test_geir_flash_attention_score](../examples/test_geir_flash_attention_score.cpp).
 
 ```c++
 /**

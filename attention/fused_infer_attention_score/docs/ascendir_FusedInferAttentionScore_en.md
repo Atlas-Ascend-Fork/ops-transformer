@@ -688,7 +688,7 @@ REG_OP(FusedInferAttentionScore)
 
 ## Calling Example
 
-The following sample code is for reference only. For the compilation and execution process in GE graph mode, see [Operator Invocation](../../../docs/zh/invocation/quick_op_invocation.md#ge图模式). For the complete code, see [test_geir_fused_infer_attention_score](../examples/test_geir_fused_infer_attention_score.cpp).
+The following sample code is for reference only. For the compilation and execution process in GE graph mode, see [Operator Invocation](../../../docs/en/invocation/quick_op_invocation.md#ge-graph-mode). For the complete code, see [test_geir_fused_infer_attention_score](../examples/test_geir_fused_infer_attention_score.cpp).
 
 > **Note**: key/value are dynamic inputs. Use `create_dynamic_input_byindex_key/value` to register the input instances at the positions (1/2) defined by the IR. Do not use `create_dynamic_input_key/value` (its push_back semantics place the dynamic inputs after the static inputs, causing the input slots to misalign with the IR definition).
 

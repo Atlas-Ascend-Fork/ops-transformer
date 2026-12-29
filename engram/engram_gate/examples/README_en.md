@@ -53,7 +53,7 @@ The GE IR example uses FLOAT16 and BFLOAT16, both `save_for_backward` values, an
 | 2 | 4 | 5120 | Network model shape |
 | 2 | 4 | 32768 | Chunked computation over D |
 
-See [aclnnEngramGate](../docs/aclnnEngramGate.md) and [EngramGate](../README_en.md) for the interfaces, formulas, and full constraints.
+See [aclnnEngramGate](../docs/aclnnEngramGate_en.md) and [EngramGate](../README_en.md) for the interfaces, formulas, and full constraints.
 
 ## Constraints
 

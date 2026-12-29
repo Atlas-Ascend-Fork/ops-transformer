@@ -86,8 +86,8 @@ The `dot` output contains `raw_dot`, before normalization.
 
 | Method | Sample | Description |
 | :--- | :--- | :--- |
-| aclnn API | [test_aclnn_engram_gate.cpp](./examples/test_aclnn_engram_gate.cpp) | Calls the operator through [aclnnEngramGate](./docs/aclnnEngramGate.md). |
+| aclnn API | [test_aclnn_engram_gate.cpp](./examples/test_aclnn_engram_gate.cpp) | Calls the operator through [aclnnEngramGate](./docs/aclnnEngramGate_en.md). |
 | GE graph | [test_geir_engram_gate.cpp](./examples/test_geir_engram_gate.cpp) | Builds and executes a graph with the [EngramGate GE IR prototype](./op_graph/engram_gate_proto.h). |
-| PyTorch API | - | Calls the operator through [engram_gate](./docs/torchapi_engram_gate.md). |
+| PyTorch API | - | Calls the operator through [engram_gate](./docs/torchapi_engram_gate_en.md). |
 
 See [EngramGate invocation samples](./examples/README_en.md) for build and run instructions.

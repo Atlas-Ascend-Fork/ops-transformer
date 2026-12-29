@@ -104,4 +104,4 @@ English | [简体中文](./README.md)
 | ---- | ---- | ---- |
 | Graph mode invocation | [test_geir_attention_worker_combine.cpp](examples/test_geir_attention_worker_combine.cpp) | Invokes the AttentionWorkerCombine operator by constructing the graph through the [operator IR](op_graph/attention_worker_combine_proto.h). |
 | aclnn interface | [test_aclnn_attention_worker_combine.cpp](examples/test_aclnn_attention_worker_combine.cpp) | Invokes the AttentionWorkerCombine operator through the [aclnnAttentionWorkerCombine](docs/aclnnAttentionWorkerCombine_en.md) interface. |
-| PyTorch interface | [torchapi_attention_worker_combine.md](docs/torchapi_attention_worker_combine.md) | Invoked through `cann_ops_transformer.attention_worker_combine`, supporting the non-quantized and MXFP dequantization scenarios. |
+| PyTorch interface | [torchapi_attention_worker_combine.md](docs/torchapi_attention_worker_combine_en.md) | Invoked through `cann_ops_transformer.attention_worker_combine`, supporting the non-quantized and MXFP dequantization scenarios. |

@@ -62,7 +62,7 @@ The `docs` directory structure is described as follows:
 | [Standard Operator Development](en/develop/aicore_develop_guide.md)       | Introduces how to define operator prototypes and implement Tiling and Kernel based on the standard project. Such operators are called "standard operators".<br>Standard operators support aclnn and graph mode calls. |
 | [AI CPU Operator Development Guide](en/develop/aicore_develop_guide.md)     | Describes how to define an AI CPU operator prototype and implement Kernel based on the standard project. Such operators are called "AI CPU operators".<br>AI CPU operators support aclnn and graph mode calls. |
 | [Metadata Operator Development Guide](en/develop/metadata_develop_guide.md) | Describes the development method of metadata-type pre-slicing operators (running on AI CPU) and how they work with the main operator (metadata as an optional input). |
-| [Simple Operator Development](../examples/fast_kernel_launch_example/README.md) | Introduces how to implement fast_kernel_launch based on the simple project, that is, the `<<<>>>` method. Such operators are called "simple operators".<br>Simple operators support only PyTorch calls. |
+| [Simple Operator Development](../examples/fast_kernel_launch_example/README_en.md) | Introduces how to implement fast_kernel_launch based on the simple project, that is, the `<<<>>>` method. Such operators are called "simple operators".<br>Simple operators support only PyTorch calls. |
 | [Operator Debugging and Tuning](en/debug/op_debug_prof.md)                    | Introduces common operator function debugging and performance tuning methods (such as data collection and simulation pipeline). |
 
 ### API Documentation

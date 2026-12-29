@@ -18,7 +18,7 @@ English | [简体中文](./README.md)
 
 - Operator function: `QuantLightningIndexerV2Metadata` is a preceding operator of the `QuantLightningIndexerV2` operator and generates a load-balanced task partition scheme. This operator does not perform the actual LightningIndexer computation. Instead, it computes on the AI CPU the start and end ranges that each AI Core should process based on the input parameters, thereby maximizing the utilization of computing resources and preventing unbalanced loads among Cores.
 
-- API organization: [aclnnQuantLightningIndexerV2Metadata](./docs/aclnnQuantLightningIndexerV2Metadata_en.md) is used with the V2 computation interface, and [aclnnQuantLightningIndexerV3Metadata](./docs/aclnnQuantLightningIndexerV3Metadata.md) is used with the V3 computation interface. At the PyTorch layer, `quant_lightning_indexer_metadata` provides a unified interface. The two-level TopK candidate source mode requires both `candidate_topk_blocks` and `candidate_block_size`; the return value remains a single metadata Tensor.
+- API organization: [aclnnQuantLightningIndexerV2Metadata](./docs/aclnnQuantLightningIndexerV2Metadata_en.md) is used with the V2 computation interface, and [aclnnQuantLightningIndexerV3Metadata](./docs/aclnnQuantLightningIndexerV3Metadata_en.md) is used with the V3 computation interface. At the PyTorch layer, `quant_lightning_indexer_metadata` provides a unified interface. The two-level TopK candidate source mode requires both `candidate_topk_blocks` and `candidate_block_size`; the return value remains a single metadata Tensor.
 
 ## Parameters
 
@@ -217,7 +217,7 @@ English | [简体中文](./README.md)
   - When layout_k is BSND, the seqlen is preferentially obtained from the elements in seqused_k; if seqused_k is not passed in, the seqlen is obtained from max_seqlen_k.
   - When layout_k is TND, the seqlen is preferentially obtained from the elements in seqused_k; if seqused_k is not passed in, the seqlen is obtained from the elements in cu_seqlens_k.
 
-- Candidate parameters, sequence information, head configuration, and computation attributes must match the V3 computation interface. Metadata from the V2 base interface cannot be reused. For detailed constraints, see [aclnnQuantLightningIndexerV3Metadata](./docs/aclnnQuantLightningIndexerV3Metadata.md).
+- Candidate parameters, sequence information, head configuration, and computation attributes must match the V3 computation interface. Metadata from the V2 base interface cannot be reused. For detailed constraints, see [aclnnQuantLightningIndexerV3Metadata](./docs/aclnnQuantLightningIndexerV3Metadata_en.md).
 
 ## Invocation Example
 
@@ -225,4 +225,4 @@ English | [简体中文](./README.md)
 | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | PyTorch API | [test_torch_quant_lightning_indexer_v2_metadata](./examples/test_torch_quant_lightning_indexer_v2_metadata.py) | Calls the QuantLightningIndexerV2Metadata operator through the [quant_lightning_indexer_metadata](../quant_lightning_indexer_v2/docs/torchapi_quant_lightning_indexer_en.md) API |
 | aclnn API | [test_aclnn_quant_lightning_indexer_v2_metadata](./examples/test_aclnn_quant_lightning_indexer_v2_metadata.cpp) | Calls the QuantLightningIndexerV2Metadata operator through the [aclnnQuantLightningIndexerV2Metadata](./docs/aclnnQuantLightningIndexerV2Metadata_en.md) API |
-| aclnn API (candidate) | [test_aclnn_quant_lightning_indexer_v3_metadata](./examples/test_aclnn_quant_lightning_indexer_v3_metadata.cpp) | Generates metadata for the two-level TopK candidate source mode through the [aclnnQuantLightningIndexerV3Metadata](./docs/aclnnQuantLightningIndexerV3Metadata.md) API. |
+| aclnn API (candidate) | [test_aclnn_quant_lightning_indexer_v3_metadata](./examples/test_aclnn_quant_lightning_indexer_v3_metadata.cpp) | Generates metadata for the two-level TopK candidate source mode through the [aclnnQuantLightningIndexerV3Metadata](./docs/aclnnQuantLightningIndexerV3Metadata_en.md) API. |

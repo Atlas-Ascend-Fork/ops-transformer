@@ -25,7 +25,7 @@
 
 ## Function
 
-`cann_ops_transformer.ops.chunk_kda_fwd` performs KDA chunked forward computation based on `aclnnChunkKdaFwd`, and returns the attention output, the final state, and optional reverse computation intermediate quantities. For the formula, layout definitions, and complete parameter constraints, see [ChunkKdaFwd](../README.md).
+`cann_ops_transformer.ops.chunk_kda_fwd` performs KDA chunked forward computation based on `aclnnChunkKdaFwd`, and returns the attention output, the final state, and optional reverse computation intermediate quantities. For the formula, layout definitions, and complete parameter constraints, see [ChunkKdaFwd](../README_en.md).
 
 ## Prototype
 

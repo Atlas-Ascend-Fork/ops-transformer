@@ -237,5 +237,5 @@ For `HIFLOAT4` inputs, ACLNN V5 uses `expandedXScaleOptional` to dequantize `exp
 | ---------------- | --------------------------- | --------------------------------------------------- |
 | aclnn API  | [test_aclnn_moe_finalize_routing_v2.cpp](examples/test_aclnn_moe_finalize_routing_v2.cpp) | Calls the MoeFinalizeRoutingV2 operator through the [aclnnMoeFinalizeRoutingV2](docs/aclnnMoeFinalizeRoutingV2_en.md) API. |
 | aclnn V4 API | - | Calls the operator through [aclnnMoeFinalizeRoutingV4](docs/aclnnMoeFinalizeRoutingV4_en.md) API. |
-| aclnn V5 API | - | Calls the operator through the [aclnnMoeFinalizeRoutingV5](docs/aclnnMoeFinalizeRoutingV5.md) API. |
+| aclnn V5 API | - | Calls the operator through the [aclnnMoeFinalizeRoutingV5](docs/aclnnMoeFinalizeRoutingV5_en.md) API. |
 | PyTorch API | - | Calls the moe_finalize_routing operator through the [moe_finalize_routing](docs/torchapi_moe_finalize_routing_en.md) API. |

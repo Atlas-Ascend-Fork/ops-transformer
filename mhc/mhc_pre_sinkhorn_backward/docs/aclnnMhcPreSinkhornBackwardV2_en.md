@@ -28,7 +28,7 @@
 
 ## Function
 
-- **Description**: aclnnMhcPreSinkhornBackwardV2 is the backward API of [aclnnMhcPreSinkhornV2](../../mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhornV2.md). It computes the corresponding gradient backward propagation.
+- **Description**: aclnnMhcPreSinkhornBackwardV2 is the backward API of [aclnnMhcPreSinkhornV2](../../mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhornV2_en.md). It computes the corresponding gradient backward propagation.
 
   - **Cube computation mode**: This API uses the HF32 computation mode in Cube by default (consistent with the behavior before the premix capability was merged).
     <!-- npu="A3,910b" id8 -->

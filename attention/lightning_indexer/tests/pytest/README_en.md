@@ -22,7 +22,7 @@ This framework verifies the functions of the lightning_indexer operator based on
 
 #### Prerequisites
 
-1. Complete the environment installation and environment variable configuration. For details, see [Environment Deployment](../../../../docs/zh/install/quick_install.md).
+1. Complete the environment installation and environment variable configuration. For details, see [Environment Deployment](../../../../docs/en/install/quick_install.md).
 2. TorchNPU installation package download path (replace it with the latest version in time): [Attention Fusion Operators Experimental Usage Instructions](../../../../experimental/attention/Attention融合算子Experimental使用说明.md)
 
 #### Custom Package Invocation

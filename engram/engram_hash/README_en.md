@@ -95,5 +95,5 @@ English | [简体中文](./README.md)
 
 | Calling Method      | Sample Code                 | Description                                                         |
 |--------------|-------------------------|--------------------------------------------------------------|
-| aclnn API | [test_aclnn_engram_hash](examples/test_aclnn_engram_hash.cpp) | Calls the EngramHash operator through the [aclnnEngramHash](docs/aclnnEngramHash.md) API. |
-| PyTorch API | - | Calls the EngramHash operator through the [torchapi_engram_hash](docs/torchapi_engram_hash.md) API. |
+| aclnn API | [test_aclnn_engram_hash](examples/test_aclnn_engram_hash.cpp) | Calls the EngramHash operator through the [aclnnEngramHash](docs/aclnnEngramHash_en.md) API. |
+| PyTorch API | - | Calls the EngramHash operator through the [torchapi_engram_hash](docs/torchapi_engram_hash_en.md) API. |

@@ -48,7 +48,7 @@ This method requires no call project setup (that is, no compile/run scripts need
   - \$\{pkg_mode\}: Indicates the package mode. Currently, only cust (custom operator package) is supported.
   - \$\{example_name\} (optional): Indicates the example name to run. It is the file name in the examples folder of each operator, with the `test_aclnn_` prefix and `.cpp` suffix removed.
   - \$\{vendor\_name\} (optional): Must be consistent with the built custom operator package setting. The default name is custom.
-  - \$\{soc_version\} (optional): Indicates the NPU model. The default is "ascend910b". When set to "ascend950", the example files in the "arch35" directory are run. For the values corresponding to product names, see [SoC Value Mapping Table](../../QUICKSTART.md#soc-version-mapping). Pass the parameter based on the actual use case.
+  - \$\{soc_version\} (optional): Indicates the NPU model. The default is "ascend910b". When set to "ascend950", the example files in the "arch35" directory are run. For the values corresponding to product names, see [SoC Value Mapping Table](../../QUICKSTART_en.md#soc-version-mapping). Pass the parameter based on the actual use case.
   - \$\{simulator\} (optional): Indicates the simulation mode. Currently, it is supported only in the eager (aclnn call) use case. In simulation mode, the corresponding simulation library is linked based on soc_version.
   - \$\{experimental\} (optional): Indicates running operators saved by users in the experimental contribution directory.
 
@@ -64,7 +64,7 @@ This method requires no call project setup (that is, no compile/run scripts need
 
   - \$\{op\}: Indicates the operator to run. The operator name is in lowercase with underscores, such as flash_attention_score.
   - \$\{mode\}: Indicates the operator execution mode. Currently, eager (aclnn call) and graph (graph mode call) are supported.
-  - \$\{soc_version\} (optional): Indicates the NPU model. The default is "ascend910b". When set to "ascend950", the example files in the "arch35" directory are run. For the values corresponding to product names, see [SoC Value Mapping Table](../../QUICKSTART.md#soc-version-mapping). Pass the parameter based on the actual use case.
+  - \$\{soc_version\} (optional): Indicates the NPU model. The default is "ascend910b". When set to "ascend950", the example files in the "arch35" directory are run. For the values corresponding to product names, see [SoC Value Mapping Table](../../QUICKSTART_en.md#soc-version-mapping). Pass the parameter based on the actual use case.
 
 - Run operator examples based on the **ops-transformer static library**:
 
@@ -147,7 +147,7 @@ Different call methods correspond to different build projects. Currently, PyTorc
 
 This method registers the operator kernel with the native PyTorch framework to call operators in a way similar to native Torch APIs.
 
-For the specific call principle and process, see [examples/fast_kernel_launch_example](../../../examples/fast_kernel_launch_example/README.md).
+For the specific call principle and process, see [examples/fast_kernel_launch_example](../../../examples/fast_kernel_launch_example/README_en.md).
 
 ### aclnn API
 

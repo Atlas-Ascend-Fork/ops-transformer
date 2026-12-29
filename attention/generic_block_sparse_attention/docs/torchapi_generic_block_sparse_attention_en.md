@@ -1032,7 +1032,7 @@ Use `quant_mode=QuantMode.INT8_FULL_QUANT` (7) for INT8 Q/K/V; pass the same val
 
 In `PA_BBND` and `PA_BNBD`, the A8C8 K, V, K scale, and V scale share the physical page table. Each of the four tensors can set its own first-axis stride, and the axes within a page must be contiguous. The stride is measured in elements of the corresponding tensor and must cover at least one page. The K/V stride must align to `Nkv × D`, the K scale to `Nkv × D/32`, and the V scale to `Nkv × D × 2`.
 
-For `quant_mode=6`, explicitly set `softmax_precision=0` in both Metadata and Attention. Value 1 is rejected; the general Python default remains 1 for compatibility with other modes. `return_softmax_lse=True` returns FP32 LSE with shape `[Tq,Nq,1]` for TND or `[B,Nq,Sq,1]` for BSND/BNSD. LSE uses dequantized Q/K before P quantization; empty rows and padding contain `-FLT_MAX`. Disabling LSE returns an empty Tensor. See the [A8C8 contract](./aclnnGenericBlockSparseAttention.md#a8c8quanttype6).
+For `quant_mode=6`, explicitly set `softmax_precision=0` in both Metadata and Attention. Value 1 is rejected; the general Python default remains 1 for compatibility with other modes. `return_softmax_lse=True` returns FP32 LSE with shape `[Tq,Nq,1]` for TND or `[B,Nq,Sq,1]` for BSND/BNSD. LSE uses dequantized Q/K before P quantization; empty rows and padding contain `-FLT_MAX`. Disabling LSE returns an empty Tensor. See the [A8C8 contract](./aclnnGenericBlockSparseAttention_en.md#a8c8-quanttype6).
 
 <a name="a4c4quantmode4"></a>
 

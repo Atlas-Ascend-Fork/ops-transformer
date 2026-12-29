@@ -113,4 +113,4 @@ Defaults below are from the public PyTorch schemas.
 
 | Invocation method | Example | Description |
 | --- | --- | --- |
-| PyTorch API | [PyTorch example (Chinese)](./docs/torchapi_flash_mla.md#调用示例) | First call `cann_ops_transformer.ops.flash_mla_metadata` to generate `metadata`. Then call `cann_ops_transformer.ops.flash_mla`, passing the returned tensor as `metadata=metadata`. |
+| PyTorch API | [PyTorch example (Chinese)](./docs/torchapi_flash_mla_en.md#example) | First call `cann_ops_transformer.ops.flash_mla_metadata` to generate `metadata`. Then call `cann_ops_transformer.ops.flash_mla`, passing the returned tensor as `metadata=metadata`. |

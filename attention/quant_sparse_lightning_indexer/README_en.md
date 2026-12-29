@@ -1,6 +1,6 @@
 # QuantSparseLightningIndexer
 
-The **second stage** operator (consumer, candidate-consuming) of the two-level TopK scheme (coarse block-level screening followed by fine-grained selection inside the candidate blocks). It must be used together with the first-stage operator [QuantLightningIndexerV2](../quant_lightning_indexer_v2/README.md): the first stage selects candidate blocks at block granularity from the whole sequence and outputs the block-level index `candidate_block_indices`, and this operator performs token-level TopK within the set of candidate blocks.
+The **second stage** operator (consumer, candidate-consuming) of the two-level TopK scheme (coarse block-level screening followed by fine-grained selection inside the candidate blocks). It must be used together with the first-stage operator [QuantLightningIndexerV2](../quant_lightning_indexer_v2/README_en.md): the first stage selects candidate blocks at block granularity from the whole sequence and outputs the block-level index `candidate_block_indices`, and this operator performs token-level TopK within the set of candidate blocks.
 
 ## Product Support
 
@@ -117,5 +117,5 @@ The **second stage** operator (consumer, candidate-consuming) of the two-level T
 
 | Calling method | Example | Description |
 |----------------|---------|-------------|
-| PyTorch API | [test_torch_quant_sparse_lightning_indexer](examples/test_torch_quant_sparse_lightning_indexer.py) | Call through [quant_sparse_lightning_indexer](docs/torchapi_quant_sparse_lightning_indexer.md). |
-| aclnn API | [test_aclnn_quant_sparse_lightning_indexer](examples/test_aclnn_quant_sparse_lightning_indexer.cpp) | Call this operator through the two-phase interface [aclnnQuantSparseLightningIndexer](docs/aclnnQuantSparseLightningIndexer.md). |
+| PyTorch API | [test_torch_quant_sparse_lightning_indexer](examples/test_torch_quant_sparse_lightning_indexer.py) | Call through [quant_sparse_lightning_indexer](docs/torchapi_quant_sparse_lightning_indexer_en.md). |
+| aclnn API | [test_aclnn_quant_sparse_lightning_indexer](examples/test_aclnn_quant_sparse_lightning_indexer.cpp) | Call this operator through the two-phase interface [aclnnQuantSparseLightningIndexer](docs/aclnnQuantSparseLightningIndexer_en.md). |

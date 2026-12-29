@@ -154,4 +154,4 @@ The two groups of optional parameters are independent. `nullptr` omits the corre
 
 | Method | Example | Description |
 | :--- | :--- | :--- |
-| aclnn call | [Interface example](./docs/aclnnTextGatedResidualGrad.md#调用示例) | Create input and output tensors, then call the two-stage interface to prepare and execute the computation. |
+| aclnn call | [Interface example](./docs/aclnnTextGatedResidualGrad_en.md#examples) | Create input and output tensors, then call the two-stage interface to prepare and execute the computation. |

@@ -28,7 +28,7 @@
 
 ## Function
 
-- Operator function: aclnnLightningIndexerV3 is the candidate (two-level TopK candidate source) extension API of [aclnnLightningIndexerV2](./aclnnLightningIndexerV2.md). It adds two attributes, `candidateTopkBlocks` and `candidateBlockSize`, and two outputs, `candidateBlockIndices` and `candidateBlockLength`, on top of the V2 prototype. The basic computation process is consistent with V2: the top-k position indices corresponding to each token are obtained through a series of operations.
+- Operator function: aclnnLightningIndexerV3 is the candidate (two-level TopK candidate source) extension API of [aclnnLightningIndexerV2](./aclnnLightningIndexerV2_en.md). It adds two attributes, `candidateTopkBlocks` and `candidateBlockSize`, and two outputs, `candidateBlockIndices` and `candidateBlockLength`, on top of the V2 prototype. The basic computation process is consistent with V2: the top-k position indices corresponding to each token are obtained through a series of operations.
 
 - Two-level TopK candidate source mode:
 

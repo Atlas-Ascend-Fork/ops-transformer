@@ -696,7 +696,7 @@ REG_OP(FlashAttentionScoreGrad)
 
 ## Calling Example
 
-The following is the example code for reference only. For details about the compilation and execution process in GE graph mode, see [Operator Invocation](../../../docs/zh/invocation/quick_op_invocation.md#ge图模式). For the complete code, see [test_geir_flash_attention_score_grad](../examples/test_geir_flash_attention_score_grad.cpp).
+The following is the example code for reference only. For details about the compilation and execution process in GE graph mode, see [Operator Invocation](../../../docs/en/invocation/quick_op_invocation.md#ge-graph-mode). For the complete code, see [test_geir_flash_attention_score_grad](../examples/test_geir_flash_attention_score_grad.cpp).
 
 ```c++
 /**

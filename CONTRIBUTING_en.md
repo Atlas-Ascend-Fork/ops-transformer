@@ -84,9 +84,9 @@ experimental/${op_class}          # Operator classification (under the experimen
 | Type | Requirement | Reference |
 |------|------|---------|
 | Code deliverables | Provide the operator kernel implementation and the operator test file | [fast_kernel_launch_example](examples/fast_kernel_launch_example/README_en.md) |
-| Documentation deliverables | The operator README document is required; other documents are optional depending on the situation | [Documentation Contribution Guide](docs/CONTRIBUTING_DOCS.md) |
+| Documentation deliverables | The operator README document is required; other documents are optional depending on the situation | [Documentation Contribution Guide](docs/CONTRIBUTING_DOCS_en.md) |
 | Precision requirement | Newly contributed operators must meet the precision standard | [Open-source precision standard for ecosystem operators](https://atomgit.com/cann/opbase/blob/master/docs/zh/ops_precision_standard/mixed_tolerance_standard.md) |
-| Coverage requirement | The operator test file must cover the core functions and main branches of the operator and meet the UT coverage requirements. Locally, you can run `bash build.sh --experimental -u --cov` to generate an lcov coverage report for self-check. On the CI side, coverage is calculated according to the configuration in [tests/test_config.yaml](tests/test_config.yaml) | [Build and test instructions](docs/zh/install/build.md) |
+| Coverage requirement | The operator test file must cover the core functions and main branches of the operator and meet the UT coverage requirements. Locally, you can run `bash build.sh --experimental -u --cov` to generate an lcov coverage report for self-check. On the CI side, coverage is calculated according to the configuration in [tests/test_config.yaml](tests/test_config.yaml) | [Build and test instructions](docs/en/install/build.md) |
 | Example guarding requirement | Provide an operator example to guard the basic scenario of the operator. The example must be compilable and executable (locally, you can run `bash build.sh --experimental --run_example ${op_name} eager` to compile and run it for verification; for running modes and optional parameters, see `bash build.sh --help`). CI will trigger example verification according to the configuration in [tests/test_config.yaml](tests/test_config.yaml) | [fast_kernel_launch_example](examples/fast_kernel_launch_example/README_en.md) |
 | Case submission requirement | For an ecosystem operator customized for specific networks and scenarios, its customized scenario cases (function and precision verification cases under typical network shapes and typical configurations) must be committed to the operator `tests` directory together with the code to ensure sustainable regression verification of the operator. For the case generation rules, refer to the open-source precision standard for ecosystem operators | [Open-source precision standard for ecosystem operators](https://atomgit.com/cann/opbase/blob/master/docs/zh/ops_precision_standard/mixed_tolerance_standard.md) |
 
@@ -95,7 +95,7 @@ experimental/${op_class}          # Operator classification (under the experimen
 - [ ] Does the code comply with the [C++ Coding Standards](https://atomgit.com/cann/community/blob/master/contributor/coding-standards/C++%20Coding%20standards.md)?
 - [ ] Does the code compile successfully?
 - [ ] Does the Markdown document syntax comply with the specifications?
-- [ ] Before committing code with git, you can refer to the [pre-commit tool usage guide](docs/zh/develop/pre-commit_guide.md) to make your code submission more compliant and efficient
+- [ ] Before committing code with git, you can refer to the [pre-commit tool usage guide](docs/en/develop/pre-commit_guide.md) to make your code submission more compliant and efficient
 
 **Submission specifications:**
 
@@ -143,7 +143,7 @@ You can follow the [Issue submission/handling guide](https://atomgit.com/cann/co
 
 ## 4. Documentation Corrections
 
-If you find description errors in some operator documents in this project, you are welcome to create an Issue for feedback and fixes. For documentation specifications, refer to the [Documentation Contribution Guide](docs/CONTRIBUTING_DOCS.md).
+If you find description errors in some operator documents in this project, you are welcome to create an Issue for feedback and fixes. For documentation specifications, refer to the [Documentation Contribution Guide](docs/CONTRIBUTING_DOCS_en.md).
 
 You can follow the [Issue submission/handling guide](https://atomgit.com/cann/community#提交Issue处理Issue任务) to create a `Documentation|文档反馈` type Issue that points out the problems in the corresponding document.
 
@@ -193,7 +193,7 @@ ${op_class}                           # Operator classification
 │       └── ut                        # Operator UT test files
 ```
 
-For the complete operator directory structure (including all optional deliverables), see [Project Directory Structure](docs/zh/install/dir_structure.md#项目目录).
+For the complete operator directory structure (including all optional deliverables), see [Project Directory Structure](docs/en/install/dir_structure.md#project-directory).
 
 > **Description**: For Tiling implementation files in the op_host directory that participate in compilation, the file name must contain the `_tiling` identifier (such as `${op_name}_tiling.cpp` or `${op_name}_tiling_${sub_case}.cpp`). Otherwise, the compilation system will not recognize them. When splitting the Tiling implementation for sub-scenarios (such as a specific architecture like arch35), follow this naming rule.
 
@@ -203,8 +203,8 @@ For the complete operator directory structure (including all optional deliverabl
 
 | Type | Requirement | Reference |
 |------|------|---------|
-| Code deliverables | Provide the operator Tiling implementation in op_host, the operator kernel implementation in op_kernel, and the operator UT test files | [Operator Development Guide](docs/zh/develop/aicore_develop_guide.md) |
-| Documentation deliverables | The operator README document is required; other documents are optional depending on the situation | [Documentation Contribution Guide](docs/CONTRIBUTING_DOCS.md) |
+| Code deliverables | Provide the operator Tiling implementation in op_host, the operator kernel implementation in op_kernel, and the operator UT test files | [Operator Development Guide](docs/en/develop/aicore_develop_guide.md) |
+| Documentation deliverables | The operator README document is required; other documents are optional depending on the situation | [Documentation Contribution Guide](docs/CONTRIBUTING_DOCS_en.md) |
 
 **Compliance checks:**
 
