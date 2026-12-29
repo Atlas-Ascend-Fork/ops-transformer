@@ -10,7 +10,7 @@
 
 /*!
  * \file load_balance_common.h
- * \brief
+ * \brief 负载均衡接口公共函数和结构体定义
  */
 
 #ifndef LOAD_BALANCE_COMMON_H
@@ -22,7 +22,7 @@
 #include <functional>
 #include <unordered_map>
 
-namespace load_balance {
+namespace LoadBalance {
 
 /******************************** CLASS DEF  ********************************/
 
@@ -213,5 +213,5 @@ static inline uint32_t GetDataTypeByteSize(DataType type)
     }
 }
 
-} // namespace load_balance
+} // namespace LoadBalance
 #endif

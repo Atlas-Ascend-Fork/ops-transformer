@@ -988,8 +988,8 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
     baseInfo.layoutQuery = ConvertToLayout(layoutQ_);
     baseInfo.layoutKv = ConvertToLayout(layoutKv_);
     if (quantMode_ == 1 || quantMode_ == 6 || quantMode_ == 0) {
-        baseInfo.queryType = load_balance::DataType::FP8_E4M3FN;
-        baseInfo.kvType = load_balance::DataType::FP8_E4M3FN;
+        baseInfo.queryType = LoadBalance::DataType::FP8_E4M3FN;
+        baseInfo.kvType = LoadBalance::DataType::FP8_E4M3FN;
     }
     uint32_t sOuterFactor = 0;
     uint32_t sInnerFactor = 0;
@@ -1045,7 +1045,7 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
                 maxWork = std::max(maxWork, work);
             }
             const bool bsndVarlen =
-                baseInfo.layoutQuery == load_balance::Layout::BSND && baseInfo.layoutKv == load_balance::Layout::BSND;
+                baseInfo.layoutQuery == LoadBalance::Layout::BSND && baseInfo.layoutKv == LoadBalance::Layout::BSND;
             const bool oneBatchDominant = bsndVarlen && totalWork > 0 && maxWork * 100 >= totalWork * 85;
             // 基线取 5 个满块的行固定开销，直接按调度 costFunc 公式折算为 v0Cost（单位与调度成本一致）
             const int64_t fullBlockCost = 6 * static_cast<int64_t>(CeilDiv<uint32_t>(mBaseSize_, 16U)) +
@@ -1096,7 +1096,7 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
             QfaSectionShape sectionShape;
             sectionShape.kvReusableInL2 = kvReusableInL2;
             sectionShape.multiRowPerHead = (maxRowsPerHead >= 2);
-            sectionShape.tndLayout = (baseInfo.layoutQuery == load_balance::Layout::TND);
+            sectionShape.tndLayout = (baseInfo.layoutQuery == LoadBalance::Layout::TND);
             sectionShape.noMask = (maskMode_ == 0);
             sectionShape.totalQTokens = totalQTokens;
             sectionShape.totalKvBytes = qfaKvBytes;
@@ -1122,9 +1122,9 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
     }
     if (quantMode_ == 1 || quantMode_ == 10) { // 1: FP8量化模式; 10: HiF4量化模式
         param.kernelSplitMode =
-            isDecode ? load_balance::KernelSplitMode::BN2_S1G_S2 : load_balance::KernelSplitMode::BN1_S1_S2;
+            isDecode ? LoadBalance::KernelSplitMode::BN2_S1G_S2 : LoadBalance::KernelSplitMode::BN1_S1_S2;
     } else {
-        param.kernelSplitMode = load_balance::KernelSplitMode::BN1_S1_S2;
+        param.kernelSplitMode = LoadBalance::KernelSplitMode::BN1_S1_S2;
     }
 
     if (isGradEnabled_) {
@@ -1725,7 +1725,8 @@ uint32_t QuantFlashAttnMetadataCpuKernel::GetS2SeqSize(uint32_t bIdx)
 
 bool QuantFlashAttnMetadataCpuKernel::BalanceSchedule(SectionStreamKResult& splitRes)
 {
-    return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+    return LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+           LoadBalance::SECTION_STREAM_K_SUCCESS;
 }
 
 bool QuantFlashAttnMetadataCpuKernel::CheckNeedInitOutput()

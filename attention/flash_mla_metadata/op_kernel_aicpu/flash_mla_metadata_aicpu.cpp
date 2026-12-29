@@ -34,7 +34,7 @@ uint32_t FlashMlaMetadataCpuKernel::Compute(CpuKernelContext& ctx)
     bool success = Prepare(ctx);
     KERNEL_CHECK_FALSE(success, FA_KERNEL_STATUS_PARAM_INVALID, "Prepare data failed!");
 
-    load_balance::SectionStreamKResult splitRes{};
+    LoadBalance::SectionStreamKResult splitRes{};
     success = BalanceSchedule(splitRes);
     KERNEL_CHECK_FALSE(success, FA_KERNEL_STATUS_PARAM_INVALID, "Schedule load balance failed!");
 
@@ -270,29 +270,30 @@ void FlashMlaMetadataCpuKernel::InitBaseInfo()
     baseInfo.kvHeadNum = numHeadsKv_;
     baseInfo.headDimQk = static_cast<uint32_t>(headDimQk_);
     baseInfo.headDimV = static_cast<uint32_t>(headDimV_);
-    load_balance::SparseMode maskMode = load_balance::SparseMode::BUTT;
+    LoadBalance::SparseMode maskMode = LoadBalance::SparseMode::BUTT;
     if (maskMode_ != 0) {
-        maskMode = static_cast<load_balance::SparseMode>(maskMode_);
+        maskMode = static_cast<LoadBalance::SparseMode>(maskMode_);
     }
-    baseInfo.attenMaskFlag = (maskMode != load_balance::SparseMode::BUTT);
+    baseInfo.attenMaskFlag = (maskMode != LoadBalance::SparseMode::BUTT);
     baseInfo.sparseMode = static_cast<uint32_t>(maskMode);
     baseInfo.preToken = winLeft_ == -1 ? std::numeric_limits<uint32_t>::max() : static_cast<uint32_t>(winLeft_);
     baseInfo.nextToken = winRight_ == -1 ? std::numeric_limits<uint32_t>::max() : static_cast<uint32_t>(winRight_);
-    baseInfo.layoutQuery = load_balance::ConvertToLayout(layoutQ_);
-    baseInfo.queryType = load_balance::DataType::FP16;
-    baseInfo.kvType = load_balance::DataType::FP16;
+    baseInfo.layoutQuery = LoadBalance::ConvertToLayout(layoutQ_);
+    baseInfo.queryType = LoadBalance::DataType::FP16;
+    baseInfo.kvType = LoadBalance::DataType::FP16;
     baseInfo.isCumulativeKvSeq = isActualSeqlenKvAccum_;
     baseInfo.actualKvSeqSize = actualSeqlenKv_;
     baseInfo.isCumulativeQuerySeq = isActualSeqlenQAccum_;
     baseInfo.actualQuerySeqSize = actualSeqlenQ_;
 }
 
-bool FlashMlaMetadataCpuKernel::BalanceSchedule(load_balance::SectionStreamKResult& splitRes)
+bool FlashMlaMetadataCpuKernel::BalanceSchedule(LoadBalance::SectionStreamKResult& splitRes)
 {
-    return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+    return LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+           LoadBalance::SECTION_STREAM_K_SUCCESS;
 }
 
-bool FlashMlaMetadataCpuKernel::GenMetadata(load_balance::SectionStreamKResult& splitRes)
+bool FlashMlaMetadataCpuKernel::GenMetadata(LoadBalance::SectionStreamKResult& splitRes)
 {
     detail::FaMetadata faMetadata(metadata_->GetData(), splitRes.sectionNum, static_cast<uint32_t>(aicCoreNum_),
                                   static_cast<uint32_t>(aivCoreNum_));
@@ -305,13 +306,13 @@ bool FlashMlaMetadataCpuKernel::GenMetadata(load_balance::SectionStreamKResult& 
     faMetadata.SetHeadMetadata(HEAD_AIC_NUM_INDEX, static_cast<FA_METADATA_T>(aicCoreNum_));
     faMetadata.SetHeadMetadata(HEAD_AIV_NUM_INDEX, static_cast<FA_METADATA_T>(aivCoreNum_));
     faMetadata.SetHeadMetadata(HEAD_OUTPUT_LAYOUT_INDEX,
-                               static_cast<FA_METADATA_T>(load_balance::KernelSplitMode::BN2_S1G_S2));
+                               static_cast<FA_METADATA_T>(LoadBalance::KernelSplitMode::BN2_S1G_S2));
     if (std::any_of(splitRes.sectionFdResult.begin(), splitRes.sectionFdResult.end(),
-                    [](load_balance::SectionStreamKFdResult result) { return result.usedVecNum > 0U; })) {
+                    [](LoadBalance::SectionStreamKFdResult result) { return result.usedVecNum > 0U; })) {
         faMetadata.SetHeadMetadata(HEAD_IS_FD_INDEX, 1U);
     }
 
-    load_balance::SectionStreamKFaResult dummyHead{static_cast<uint32_t>(aicCoreNum_)}; // all zeror dummy head
+    LoadBalance::SectionStreamKFaResult dummyHead{static_cast<uint32_t>(aicCoreNum_)}; // all zeror dummy head
     for (uint32_t secIdx = 0; secIdx < splitRes.sectionNum; ++secIdx) {
         auto& faRes = splitRes.sectionFaResult[secIdx];
         for (uint32_t aicIdx = 0; aicIdx < faRes.usedCoreNum; ++aicIdx) {

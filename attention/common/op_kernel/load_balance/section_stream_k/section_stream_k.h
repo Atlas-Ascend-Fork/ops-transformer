@@ -21,7 +21,7 @@
 #include "section_stream_k_def.h"
 #include "section_stream_k_impl.h"
 
-namespace load_balance {
+namespace LoadBalance {
 
 class SectionStreamK {
 public:
@@ -44,7 +44,7 @@ inline uint32_t SectionStreamK::Compute(const DeviceInfo& deviceInfo, const IBas
 
     auto implResult = impl.Compute(deviceInfo, baseInfo);
 
-    result.sectionNum = implResult.size();
+    result.sectionNum = static_cast<uint32_t>(implResult.size());
     for (size_t i = 0; i < result.sectionNum; ++i) {
         SectionStreamKFaResult tmpFa(deviceInfo.aicCoreMaxNum);
         tmpFa.usedCoreNum = implResult[i].usedCoreNum;
@@ -69,6 +69,6 @@ inline uint32_t SectionStreamK::Compute(const DeviceInfo& deviceInfo, const IBas
     return SECTION_STREAM_K_SUCCESS;
 }
 
-} // namespace load_balance
+} // namespace LoadBalance
 
 #endif

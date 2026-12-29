@@ -743,10 +743,8 @@ __simd_vf__ void AntiquantVFImplFP4_d64(__ubuf__ uint8_t* ubSrcAddr, __ubuf__ Q_
     Reg::RegTensor<fp4x2_e2m1_t> w_nd_f4;
     Reg::RegTensor<bfloat16_t> w_nd_bf16;
     Reg::RegTensor<half> w_nd_f16;
-    Reg::RegTensor<half> w_nd_f16_1;
     Reg::RegTensor<bfloat16_t> v_mul_res;
     Reg::RegTensor<bfloat16_t> scale;
-    Reg::RegTensor<half> offset;
 
     Reg::MaskReg preg_0;
     Reg::MaskReg preg_tmp;
@@ -757,7 +755,6 @@ __simd_vf__ void AntiquantVFImplFP4_d64(__ubuf__ uint8_t* ubSrcAddr, __ubuf__ Q_
     preg_tmp = Reg::CreateMask<Q_T, Reg::MaskPattern::ALL>();
 
     Reg::Xor(preg_next_64, preg_prev_64, preg_tmp, preg_0);
-    uint32_t dealElementSize = 128; // 一次寄存器能处理的元素个数
     uint32_t blockStride = dealRowCount + 1;
     uint32_t repeatStride = 2;
     uint16_t loopCnt = static_cast<uint16_t>((dealRowCount + 1) / 2); // 加1是为了处理奇数行
@@ -1032,8 +1029,6 @@ __simd_vf__ void AntiqScaleByVFImpl(__ubuf__ uint8_t* ub_src_addr, __ubuf__ half
     Reg::RegTensor<uint8_t> w_nd_s8;
     Reg::RegTensor<bfloat16_t> w_nd_bf16;
     Reg::RegTensor<bfloat16_t> w_nd_bf16_1;
-    Reg::RegTensor<half> w_nd_f16;
-    Reg::RegTensor<half> w_nd_f16_1;
     Reg::RegTensor<half> e8m0_zero, e8m0_nan;
     Reg::RegTensor<int16_t> b16_zero, b16_nan;
     Reg::MaskReg preg_135;
@@ -1117,9 +1112,6 @@ __simd_vf__ void AntiqScalePerTokenGroupByVFImpl(__ubuf__ uint8_t* ub_src_addr, 
 {
     Reg::RegTensor<uint8_t> w_nd_s8;
     Reg::RegTensor<bfloat16_t> w_nd_bf16;
-    Reg::RegTensor<bfloat16_t> w_nd_bf16_1;
-    Reg::RegTensor<half> w_nd_f16;
-    Reg::RegTensor<half> w_nd_f16_1;
     Reg::RegTensor<int16_t> b16_zero, b16_nan;
     Reg::RegTensor<half> e8m0_zero, e8m0_nan;
     Reg::MaskReg preg_135;

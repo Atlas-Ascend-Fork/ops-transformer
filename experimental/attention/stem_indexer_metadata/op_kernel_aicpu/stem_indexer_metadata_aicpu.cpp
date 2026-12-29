@@ -130,12 +130,13 @@ bool StemIndexerMetadataCpuKernel::BalanceSchedule(SectionStreamKResult& result)
 {
     DeviceInfo deviceInfo{};
     StemIndexerBaseInfo baseInfo{};
-    load_balance::SectionStreamKParam param{};
+    LoadBalance::SectionStreamKParam param{};
     auto success = GenerateDeviceInfo(deviceInfo) && GenerateBaseInfo(baseInfo) && GenerateSectionStreamKParam(param);
     if (!success) {
         return KERNEL_STATUS_PARAM_INVALID;
     }
-    return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, result) == SECTION_STREAM_K_SUCCESS;
+    return LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, result) ==
+           LoadBalance::SECTION_STREAM_K_SUCCESS;
 }
 
 bool StemIndexerMetadataCpuKernel::GenerateDeviceInfo(DeviceInfo& deviceInfo)
@@ -165,21 +166,21 @@ bool StemIndexerMetadataCpuKernel::GenerateBaseInfo(StemIndexerBaseInfo& baseInf
     baseInfo.headDimQk = headDim_;
     baseInfo.headDimV = headDim_;
     baseInfo.attenMaskFlag = causal_;
-    baseInfo.sparseMode = (causal_) ? static_cast<uint32_t>(load_balance::SparseMode::RIGHT_DOWN_CAUSAL) :
-                                      static_cast<uint32_t>(load_balance::SparseMode::BUTT);
+    baseInfo.sparseMode = (causal_) ? static_cast<uint32_t>(LoadBalance::SparseMode::RIGHT_DOWN_CAUSAL) :
+                                      static_cast<uint32_t>(LoadBalance::SparseMode::BUTT);
     baseInfo.preToken = -1;
     baseInfo.nextToken = -1;
-    baseInfo.layoutQuery = load_balance::Layout::BUTT;
-    baseInfo.layoutKv = load_balance::Layout::BUTT;
-    baseInfo.queryType = load_balance::DataType::FP16;
-    baseInfo.kvType = load_balance::DataType::FP16;
+    baseInfo.layoutQuery = LoadBalance::Layout::BUTT;
+    baseInfo.layoutKv = LoadBalance::Layout::BUTT;
+    baseInfo.queryType = LoadBalance::DataType::FP16;
+    baseInfo.kvType = LoadBalance::DataType::FP16;
     baseInfo.isCumulativeQuerySeq = false;
     baseInfo.isCumulativeKvSeq = false;
     baseInfo.actualQuerySeqSize = GetTensorDataAsInt64(qSeqLens_, batchSize);
     baseInfo.actualKvSeqSize = GetTensorDataAsInt64(kvSeqLens_, batchSize);
     for (size_t i = 0; i < batchSize; ++i) {
-        baseInfo.actualQuerySeqSize[i] = load_balance::CeilDiv(baseInfo.actualQuerySeqSize[i], stemBlockSize_);
-        baseInfo.actualKvSeqSize[i] = load_balance::CeilDiv(baseInfo.actualKvSeqSize[i], stemBlockSize_);
+        baseInfo.actualQuerySeqSize[i] = LoadBalance::CeilDiv(baseInfo.actualQuerySeqSize[i], stemBlockSize_);
+        baseInfo.actualKvSeqSize[i] = LoadBalance::CeilDiv(baseInfo.actualKvSeqSize[i], stemBlockSize_);
     }
     // New
     baseInfo.tailSize = windowSize_;
@@ -187,13 +188,13 @@ bool StemIndexerMetadataCpuKernel::GenerateBaseInfo(StemIndexerBaseInfo& baseInf
     return true;
 }
 
-bool StemIndexerMetadataCpuKernel::GenerateSectionStreamKParam(load_balance::SectionStreamKParam& param)
+bool StemIndexerMetadataCpuKernel::GenerateSectionStreamKParam(LoadBalance::SectionStreamKParam& param)
 {
     param.l2Byte = 96U * 1024U * 1024U;
     param.mBaseSize = STEM_M_BASE_SIZE;
     param.s2BaseSize = STEM_S2_BASE_SIZE;
     param.fdOn = false;
-    param.kernelSplitMode = load_balance::KernelSplitMode::BN2_S1G_S2;
+    param.kernelSplitMode = LoadBalance::KernelSplitMode::BN2_S1G_S2;
     return true;
 }
 
@@ -215,7 +216,7 @@ bool StemIndexerMetadataCpuKernel::GenMetadata(SectionStreamKResult& result)
 
     sliMetadata.SetHeadMetadata(optiling::HEAD_SECTION_NUM_INDEX, result.sectionNum);
 
-    load_balance::SectionStreamKFaResult dummyHead{static_cast<uint32_t>(aicCoreNum_)};
+    LoadBalance::SectionStreamKFaResult dummyHead{static_cast<uint32_t>(aicCoreNum_)};
     for (uint32_t secIdx = 0; secIdx < result.sectionNum; ++secIdx) {
         auto& faRes = result.sectionFaResult[secIdx];
         for (uint32_t aicIdx = 0; aicIdx < faRes.usedCoreNum; ++aicIdx) {

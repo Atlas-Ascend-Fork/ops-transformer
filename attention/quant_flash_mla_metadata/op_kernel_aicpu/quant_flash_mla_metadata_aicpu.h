@@ -28,7 +28,7 @@
 
 using namespace optiling;
 using namespace std;
-using namespace load_balance;
+using namespace LoadBalance;
 
 namespace aicpu::qfmla_metadata {
 
@@ -79,9 +79,9 @@ private:
     uint32_t mBaseSize_ = 0;
     uint32_t s2BaseSize_ = 0;
     bool needInitOutput_ = false;
-    load_balance::DeviceInfo deviceInfo;
-    load_balance::BaseInfo baseInfo;
-    load_balance::SectionStreamKParam param;
+    LoadBalance::DeviceInfo deviceInfo;
+    LoadBalance::BaseInfo baseInfo;
+    LoadBalance::SectionStreamKParam param;
 
 private:
     enum class ParamId : uint32_t {

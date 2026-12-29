@@ -32,8 +32,8 @@ public:
 
 private:
     bool Prepare(CpuKernelContext& ctx);
-    bool BalanceSchedule(load_balance::SectionStreamKResult& splitRes);
-    bool GenMetadata(load_balance::SectionStreamKResult& splitRes);
+    bool BalanceSchedule(LoadBalance::SectionStreamKResult& splitRes);
+    bool GenMetadata(LoadBalance::SectionStreamKResult& splitRes);
 
     bool ParamsCheck();
     bool CheckAttrs();
@@ -74,9 +74,9 @@ private:
 
     uint32_t mBaseSize_ = 64;   // 64: default value
     uint32_t s2BaseSize_ = 128; // 128: default value
-    load_balance::DeviceInfo deviceInfo;
-    load_balance::BaseInfo baseInfo;
-    load_balance::SectionStreamKParam param;
+    LoadBalance::DeviceInfo deviceInfo;
+    LoadBalance::BaseInfo baseInfo;
+    LoadBalance::SectionStreamKParam param;
 
 private:
     enum class ParamId : uint32_t {

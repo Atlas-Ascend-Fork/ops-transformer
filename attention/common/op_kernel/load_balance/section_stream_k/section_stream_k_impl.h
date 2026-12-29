@@ -21,7 +21,7 @@
 #include "section_stream_k_def.h"
 #include "../load_balance_common.h"
 
-namespace load_balance {
+namespace LoadBalance {
 
 class SectionStreamKImpl {
 public:
@@ -1032,5 +1032,5 @@ inline void SectionStreamKImpl::AssignByBlock(AssignContext& assignContext)
     }
 }
 
-} // namespace load_balance
+} // namespace LoadBalance
 #endif

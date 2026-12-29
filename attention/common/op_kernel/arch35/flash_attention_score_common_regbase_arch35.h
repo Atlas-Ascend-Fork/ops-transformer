@@ -100,9 +100,9 @@ enum class ImplModeEnum {
 
 namespace BaseApi {
 struct CubeCoordInfo {
-    uint32_t curBIdx;
-    uint32_t s1Coord;
-    uint32_t s2Coord;
+    uint32_t curBIdx = 0U;
+    uint32_t s1Coord = 0U;
+    uint32_t s2Coord = 0U;
 };
 
 static constexpr uint32_t FA_BYTE_BLOCK = 32;

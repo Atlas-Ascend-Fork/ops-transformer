@@ -10,7 +10,7 @@
 
 /*!
  * \file base_info.h
- * \brief
+ * \brief Shape基本信息接口类
  */
 
 #ifndef BASE_INFO_H
@@ -21,7 +21,7 @@
 #include "load_balance_common.h"
 #include <unordered_map>
 
-namespace load_balance {
+namespace LoadBalance {
 
 /**
  * This interface provides basic shape info for Balancer
@@ -226,5 +226,5 @@ public:
     DataType kvType{DataType::FP16};
 };
 
-} // namespace load_balance
+} // namespace LoadBalance
 #endif // BASE_INFO_H

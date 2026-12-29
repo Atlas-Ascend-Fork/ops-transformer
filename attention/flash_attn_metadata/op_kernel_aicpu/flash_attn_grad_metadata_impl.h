@@ -22,7 +22,7 @@
 #include "status.h"
 
 namespace aicpu::fa_metadata {
-uint32_t FlashAttnMetadataCpuKernel::ComputeFagMetadata(const load_balance::SectionStreamKResult& splitRes)
+uint32_t FlashAttnMetadataCpuKernel::ComputeFagMetadata(const LoadBalance::SectionStreamKResult& splitRes)
 {
     // ===== FAG metadata start =====
     // Re-read seqused tensors right before FAG via direct int32 access.

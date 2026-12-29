@@ -212,11 +212,11 @@ bool MixedQuantFlashAttnMetadataCpuKernel::ParamsInit()
     baseInfo.nextToken = winRight_ == -1 ? std::numeric_limits<uint32_t>::max() : winRight_;
     baseInfo.layoutQuery = ConvertToLayout(layoutQ_);
     baseInfo.layoutKv = ConvertToLayout(layoutKv_);
-    baseInfo.queryType = load_balance::DataType::FP16; // anti-quant 场景下 Q 固定 位宽（2 bytes）
+    baseInfo.queryType = LoadBalance::DataType::FP16; // anti-quant 场景下 Q 固定 位宽（2 bytes）
     // KV 按量化模式选择数据类型，此处 DataType 仅用于表达元素位宽：
     //   quantMode_ == 1 → INT4（0.5 byte，4-bit 量化）
     //   quantMode_ != 1 → INT8（1 byte，8-bit 量化）
-    baseInfo.kvType = quantMode_ == 1 ? load_balance::DataType::INT4 : load_balance::DataType::INT8;
+    baseInfo.kvType = quantMode_ == 1 ? LoadBalance::DataType::INT4 : LoadBalance::DataType::INT8;
     // param
     if (numHeadsKv_ == 0) {
         numHeadsKv_ = numHeadsQ_;
@@ -239,7 +239,6 @@ bool MixedQuantFlashAttnMetadataCpuKernel::ParamsInit()
     param.mBaseSize = mBaseSize_;
     param.s2BaseSize = s2BaseSize_;
     param.costFunc = CalcCost;
-    // param.outputLayout = load_balance::OutputLayout::BN1_S1;
     param.l2Byte = 0U; // Set sectionNum to 1
     param.v0Cost = 116;
     param.fdTolerance = 10;
@@ -250,7 +249,8 @@ bool MixedQuantFlashAttnMetadataCpuKernel::ParamsInit()
 
 bool MixedQuantFlashAttnMetadataCpuKernel::BalanceSchedule(SectionStreamKResult& splitRes)
 {
-    return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+    return LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+           LoadBalance::SECTION_STREAM_K_SUCCESS;
 }
 
 bool MixedQuantFlashAttnMetadataCpuKernel::GenMetaData(SectionStreamKResult& splitRes)
@@ -260,7 +260,7 @@ bool MixedQuantFlashAttnMetadataCpuKernel::GenMetaData(SectionStreamKResult& spl
         return false;
     }
     uint32_t sectionNum = splitRes.sectionNum;
-    bool isS1G = (param.kernelSplitMode == load_balance::KernelSplitMode::BN2_S1G_S2);
+    bool isS1G = (param.kernelSplitMode == LoadBalance::KernelSplitMode::BN2_S1G_S2);
     detail::FaMetaData faMetadata(metaData_->GetData(), sectionNum, static_cast<uint32_t>(aicCoreNum_),
                                   static_cast<uint32_t>(aivCoreNum_));
     faMetadata.SetHeadMetadata(optiling::HEAD_AIC_CORE_NUM_INDEX, static_cast<uint32_t>(aicCoreNum_));

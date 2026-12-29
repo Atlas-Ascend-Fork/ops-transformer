@@ -29,7 +29,7 @@
 
 using namespace optiling;
 using namespace std;
-using namespace load_balance;
+using namespace LoadBalance;
 
 namespace aicpu {
 
@@ -116,9 +116,9 @@ private:
     uint32_t mBaseSize_ = NUM_64;
     uint32_t s2BaseSize_ = NUM_128;
     bool needInitOutput_ = false;
-    load_balance::DeviceInfo deviceInfo;
-    load_balance::BaseInfo baseInfo;
-    load_balance::SectionStreamKParam param;
+    LoadBalance::DeviceInfo deviceInfo;
+    LoadBalance::BaseInfo baseInfo;
+    LoadBalance::SectionStreamKParam param;
 
 private:
     enum class ParamId : uint32_t {

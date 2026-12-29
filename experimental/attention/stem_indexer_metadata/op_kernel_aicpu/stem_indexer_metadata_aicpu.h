@@ -29,23 +29,23 @@
 
 using namespace optiling;
 using namespace std;
-using namespace load_balance;
+using namespace LoadBalance;
 
 namespace aicpu::stem_indexer_metadata {
 
-struct StemIndexerBaseInfo : load_balance::BaseInfo {
+struct StemIndexerBaseInfo : LoadBalance::BaseInfo {
 public:
     [[nodiscard]] int64_t GetNextTokenLeftUp(uint32_t querySeq, uint32_t kvSeq) const override
     {
         auto mode = GetSparseMode();
         switch (mode) {
-            case load_balance::SparseMode::DEFAULT_MASK:
-            case load_balance::SparseMode::ALL_MASK:
-            case load_balance::SparseMode::LEFT_UP_CAUSAL:
+            case LoadBalance::SparseMode::DEFAULT_MASK:
+            case LoadBalance::SparseMode::ALL_MASK:
+            case LoadBalance::SparseMode::LEFT_UP_CAUSAL:
                 return nextToken - tailSize;
-            case load_balance::SparseMode::RIGHT_DOWN_CAUSAL:
+            case LoadBalance::SparseMode::RIGHT_DOWN_CAUSAL:
                 return static_cast<int64_t>(kvSeq) - static_cast<int64_t>(querySeq) - tailSize;
-            case load_balance::SparseMode::BAND:
+            case LoadBalance::SparseMode::BAND:
                 return static_cast<int64_t>(kvSeq) - static_cast<int64_t>(querySeq) + nextToken - tailSize;
             default:
                 return nextToken - tailSize;
@@ -66,7 +66,7 @@ private:
     bool Prepare(CpuKernelContext& ctx);
     bool GenerateDeviceInfo(DeviceInfo& deviceInfo);
     bool GenerateBaseInfo(StemIndexerBaseInfo& baseInfo);
-    bool GenerateSectionStreamKParam(load_balance::SectionStreamKParam& param);
+    bool GenerateSectionStreamKParam(LoadBalance::SectionStreamKParam& param);
     bool BalanceSchedule(SectionStreamKResult& balanceResult);
     std::vector<int64_t> GetTensorDataAsInt64(Tensor* tensor, size_t size);
     bool GenMetadata(SectionStreamKResult& result);

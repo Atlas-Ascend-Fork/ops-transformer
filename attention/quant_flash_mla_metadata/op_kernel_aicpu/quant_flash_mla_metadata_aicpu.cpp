@@ -289,9 +289,9 @@ bool QuantFlashMlaMetadataCpuKernel::ParamsInit()
     // KV cache为PA布局, 分核侧统一按BSND处理
     baseInfo.layoutKv = ConvertToLayout("BSND");
     // MLA量化场景: quantMode 1=FP8_E4M3, 0=HIFLOAT8, 按量化模式设置分核代价估算的数据类型(均为1字节)
-    load_balance::DataType quantDtype = (quantMode_ == 1) ? load_balance::DataType::FP8_E4M3FN :
-                                        (quantMode_ == 0) ? load_balance::DataType::HIFP8 :
-                                                            load_balance::DataType::INT8;
+    LoadBalance::DataType quantDtype = (quantMode_ == 1) ? LoadBalance::DataType::FP8_E4M3FN :
+                                       (quantMode_ == 0) ? LoadBalance::DataType::HIFP8 :
+                                                           LoadBalance::DataType::INT8;
     baseInfo.queryType = quantDtype;
     baseInfo.kvType = quantDtype;
 
@@ -301,7 +301,7 @@ bool QuantFlashMlaMetadataCpuKernel::ParamsInit()
     param.l2Byte = 96 * 1024 * 1024;
     param.fdOn = true;
     // MLA的M轴为GS1合轴(n2=1, g=numHeadsQ), 与FA kernel的M轴遍历方式一致
-    param.kernelSplitMode = load_balance::KernelSplitMode::BN2_S1G_S2;
+    param.kernelSplitMode = LoadBalance::KernelSplitMode::BN2_S1G_S2;
     if (socVersion_.find("Ascend960") != std::string::npos) {
         s2BaseSize_ = NUM_256; // SInner
         mBaseSize_ = NUM_64;   // SOuter * cvRatio
@@ -343,7 +343,8 @@ bool QuantFlashMlaMetadataCpuKernel::ParamsInitArch22()
 
 bool QuantFlashMlaMetadataCpuKernel::BalanceSchedule(SectionStreamKResult& splitRes)
 {
-    auto ret = load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+    auto ret = LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+               LoadBalance::SECTION_STREAM_K_SUCCESS;
     return ret;
 }
 
@@ -421,7 +422,8 @@ void QuantFlashMlaMetadataCpuKernel::SelectFdStrategyOn960()
     trialParam.fdOn = false;
 
     SectionStreamKResult trialRes{};
-    if (load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, trialParam, trialRes) != SECTION_STREAM_K_SUCCESS) {
+    if (LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, trialParam, trialRes) !=
+        LoadBalance::SECTION_STREAM_K_SUCCESS) {
         finishL2Byte();
         return;
     }

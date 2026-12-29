@@ -30,14 +30,14 @@ constexpr int64_t L2_CACHE_BYTES = 96LL * 1024 * 1024;
 constexpr int64_t METADATA_DIM_NUM = 2;
 
 namespace {
-bool UseSingleSectionForCausalDecode(const load_balance::BaseInfo& info, uint32_t aicCount)
+bool UseSingleSectionForCausalDecode(const LoadBalance::BaseInfo& info, uint32_t aicCount)
 {
     constexpr uint32_t BATCH_SIZE = 32;
     constexpr uint32_t QUERY_TOKENS = 8;
     constexpr uint32_t QUERY_HEADS = qfmla_a16c4::kFiaDecodeHeads;
     constexpr uint32_t KV_TOKENS = 32U * qfmla_a16c4::kKiB;
     constexpr uint32_t AIC_COUNT = 28;
-    if (info.layoutQuery != load_balance::Layout::TND || info.batchSize != BATCH_SIZE ||
+    if (info.layoutQuery != LoadBalance::Layout::TND || info.batchSize != BATCH_SIZE ||
         info.queryHeadNum != QUERY_HEADS || info.kvHeadNum != 1 || aicCount != AIC_COUNT ||
         info.headDimQk != qfmla_a16c4::kQkDim || info.headDimV != qfmla_a16c4::kValueDim ||
         info.actualQuerySeqSize.size() != BATCH_SIZE || info.actualKvSeqSize.size() != BATCH_SIZE) {
@@ -56,13 +56,13 @@ bool UseSingleSectionForCausalDecode(const load_balance::BaseInfo& info, uint32_
 // （共 B 个 section），每个请求都要付出一次完整的跨核 FlashDecode（FD）归约和一次同步排空。
 // 这些 shape 的流式工作集仍能放入 L2，所以合并为单个 section，由通用 SectionStreamK
 // 负载均衡器将合并后的 block 网格分给 28 个 AIC，只执行一次 FD 归约而非 B 次。
-bool UseSingleSectionForTndM12(const load_balance::BaseInfo& info, uint32_t aicCount)
+bool UseSingleSectionForTndM12(const LoadBalance::BaseInfo& info, uint32_t aicCount)
 {
     constexpr uint32_t QUERY_TOKENS = 8;
     constexpr uint32_t QUERY_HEADS = qfmla_a16c4::kFiaDecodeHeads;
     constexpr uint32_t KV_TOKENS = 32U * qfmla_a16c4::kKiB;
     constexpr uint32_t AIC_COUNT = 28;
-    if (info.layoutQuery != load_balance::Layout::TND || info.queryHeadNum != QUERY_HEADS || info.kvHeadNum != 1 ||
+    if (info.layoutQuery != LoadBalance::Layout::TND || info.queryHeadNum != QUERY_HEADS || info.kvHeadNum != 1 ||
         aicCount != AIC_COUNT || info.headDimQk != qfmla_a16c4::kQkDim || info.headDimV != qfmla_a16c4::kValueDim ||
         info.actualQuerySeqSize.size() != info.batchSize || info.actualKvSeqSize.size() != info.batchSize) {
         return false;
@@ -88,14 +88,14 @@ bool UseSingleSectionForTndM12(const load_balance::BaseInfo& info, uint32_t aicC
 // 或 B=32 且每 batch 4 token）时，单波尾部占比变大且耗时会呈双峰分布，因此这些场景
 // 仍保留按请求隔离 section；合并阈值上限为 96 个 M-tile（例如 B=8 且每 batch 8 token，
 // 或 B=16 且每 batch 4 token）。
-bool UseSingleSectionForTndH96(const load_balance::BaseInfo& info, uint32_t aicCount)
+bool UseSingleSectionForTndH96(const LoadBalance::BaseInfo& info, uint32_t aicCount)
 {
     constexpr uint32_t QUERY_HEADS = 96;
     constexpr uint32_t KV_TOKENS = 32U * qfmla_a16c4::kKiB;
     constexpr uint32_t AIC_COUNT = 28;
     constexpr uint64_t MAX_TOTAL_M_TILES = 96;
     constexpr uint64_t GROUP_SIZE = QUERY_HEADS; // kvHeadNum == 1 for MLA
-    if (info.layoutQuery != load_balance::Layout::TND || info.queryHeadNum != QUERY_HEADS || info.kvHeadNum != 1 ||
+    if (info.layoutQuery != LoadBalance::Layout::TND || info.queryHeadNum != QUERY_HEADS || info.kvHeadNum != 1 ||
         aicCount != AIC_COUNT || info.headDimQk != qfmla_a16c4::kQkDim || info.headDimV != qfmla_a16c4::kValueDim ||
         info.actualQuerySeqSize.size() != info.batchSize || info.actualKvSeqSize.size() != info.batchSize) {
         return false;
@@ -124,7 +124,7 @@ bool UseSingleSectionForTndH96(const load_balance::BaseInfo& info, uint32_t aicC
 // 返回值是让调度器每 section 恰好输出 GROUP_BATCHES 个 batch 所需的 L2 预算：
 // 当累计的每 batch BF16 估算占用超过 l2Byte 时调度器即切分 section。
 // 返回值必须不小于“每 section 批数 × 每 batch 估算占用”，否则单个 batch 就会自行切分。
-int64_t H96GroupedL2Byte(const load_balance::BaseInfo& info, uint32_t aicCount)
+int64_t H96GroupedL2Byte(const LoadBalance::BaseInfo& info, uint32_t aicCount)
 {
     constexpr uint32_t QUERY_HEADS = 96;
     constexpr uint32_t KV_TOKENS = 32U * qfmla_a16c4::kKiB;
@@ -133,7 +133,7 @@ int64_t H96GroupedL2Byte(const load_balance::BaseInfo& info, uint32_t aicCount)
     // 宽分组每 section 7 个 batch 用于 B=32 且每 batch 8 个 token：section 更少且仍在 96MB L2 内。
     constexpr uint32_t GROUP_BATCHES = 4U;
     constexpr uint32_t GROUP_BATCHES_WIDE = 7U;
-    if (info.layoutQuery != load_balance::Layout::TND || info.queryHeadNum != QUERY_HEADS || info.kvHeadNum != 1 ||
+    if (info.layoutQuery != LoadBalance::Layout::TND || info.queryHeadNum != QUERY_HEADS || info.kvHeadNum != 1 ||
         aicCount != AIC_COUNT || info.headDimQk != qfmla_a16c4::kQkDim || info.headDimV != qfmla_a16c4::kValueDim ||
         info.actualQuerySeqSize.size() != info.batchSize || info.actualKvSeqSize.size() != info.batchSize) {
         return -1;
@@ -381,12 +381,12 @@ bool MixedQuantFlashMlaMetadataCpuKernel::ParamsInit()
     // Plan full KV ranges in both modes. For mask_mode=3 the vector kernel
     // clips each Query row; existing FA/FD records still cover all KV tiles.
     baseInfo.attenMaskFlag = false;
-    baseInfo.sparseMode = static_cast<uint32_t>(load_balance::SparseMode::DEFAULT_MASK);
+    baseInfo.sparseMode = static_cast<uint32_t>(LoadBalance::SparseMode::DEFAULT_MASK);
     baseInfo.layoutQuery = ConvertToLayout(layoutQ_);
     // KV cache为PA布局, 分核侧统一按BSND处理
     baseInfo.layoutKv = ConvertToLayout("BSND");
-    baseInfo.queryType = load_balance::DataType::BF16;
-    baseInfo.kvType = load_balance::DataType::BF16;
+    baseInfo.queryType = LoadBalance::DataType::BF16;
+    baseInfo.kvType = LoadBalance::DataType::BF16;
     mBaseSize_ = qfmla_a16c4::kMRows;
     s2BaseSize_ = qfmla_a16c4::kKvTileRows;
     const uint64_t m = static_cast<uint64_t>(baseInfo.querySeqSize) * baseInfo.GetGroupSize();
@@ -402,7 +402,7 @@ bool MixedQuantFlashMlaMetadataCpuKernel::ParamsInit()
     param.s2BaseSize = s2BaseSize_;
     // 在实测的均匀负载（每个 batch M=96 行：8 个 query token × 12 个 query head）下，
     // 避免为每个请求执行一次 FlashDecode 的跨核同步。
-    constexpr uint32_t RIGHT_DOWN_CAUSAL = static_cast<uint32_t>(load_balance::SparseMode::RIGHT_DOWN_CAUSAL);
+    constexpr uint32_t RIGHT_DOWN_CAUSAL = static_cast<uint32_t>(LoadBalance::SparseMode::RIGHT_DOWN_CAUSAL);
     constexpr uint32_t DISABLE_SECTION_SPLIT = 0;
     const bool singleSection =
         (maskMode_ == RIGHT_DOWN_CAUSAL && UseSingleSectionForCausalDecode(baseInfo, aicCoreNum_)) ||
@@ -410,7 +410,7 @@ bool MixedQuantFlashMlaMetadataCpuKernel::ParamsInit()
     const int64_t groupedL2 = singleSection ? DISABLE_SECTION_SPLIT : H96GroupedL2Byte(baseInfo, aicCoreNum_);
     param.l2Byte = singleSection ? DISABLE_SECTION_SPLIT : (groupedL2 > 0 ? groupedL2 : L2_CACHE_BYTES);
     // MLA的M轴为GS1合轴(n2=1, g=numHeadsQ), 与FA kernel的M轴遍历方式一致
-    param.kernelSplitMode = load_balance::KernelSplitMode::BN2_S1G_S2;
+    param.kernelSplitMode = LoadBalance::KernelSplitMode::BN2_S1G_S2;
 
     // Preserve the existing Q-length requirement. Zero KV length is handled by
     // the shared scheduler and output initialization, as in QuantFlashAttn.
@@ -426,7 +426,8 @@ bool MixedQuantFlashMlaMetadataCpuKernel::ParamsInit()
 
 bool MixedQuantFlashMlaMetadataCpuKernel::BalanceSchedule(SectionStreamKResult& splitRes)
 {
-    auto ret = load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+    auto ret = LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+               LoadBalance::SECTION_STREAM_K_SUCCESS;
     if (!ret || quantMode_ != qfmla_a16c4::kQuantMode || splitRes.sectionNum != 1 || batchSize_ != 1 ||
         maskMode_ != 0 || needInitOutput_ || baseInfo.actualQuerySeqSize.size() != 1 ||
         baseInfo.actualKvSeqSize.size() != 1 || baseInfo.kvHeadNum != 1) {
@@ -545,7 +546,7 @@ bool MixedQuantFlashMlaMetadataCpuKernel::UsePairSchedule() const
     using namespace qfmla_a16c4;
     constexpr uint32_t kvLen = kPairPages * kKvTileRows;
     if (quantMode_ != kQuantMode || (maskMode_ != 0 && maskMode_ != 3) || needInitOutput_ ||
-        baseInfo.layoutQuery != load_balance::Layout::TND || batchSize_ != kPairBatches || numHeadsQ_ != kPairQHeads ||
+        baseInfo.layoutQuery != LoadBalance::Layout::TND || batchSize_ != kPairBatches || numHeadsQ_ != kPairQHeads ||
         numHeadsKv_ != 1U || headDimQk_ != kQkDim || headDimV_ != kValueDim || maxSeqlenQ_ != kPairQRows ||
         maxSeqlenKv_ != kvLen || aicCoreNum_ != kPairAicCount || aivCoreNum_ != kPairAicCount * kCvRatio ||
         !param.fdOn || cuSeqlensQ_ == nullptr || cuSeqlensQ_->GetData() == nullptr ||

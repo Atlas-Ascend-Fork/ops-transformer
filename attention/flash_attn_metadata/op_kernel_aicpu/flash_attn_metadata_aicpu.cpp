@@ -89,7 +89,7 @@ uint32_t FlashAttnMetadataCpuKernel::Compute(CpuKernelContext& ctx)
     bool success = Prepare(ctx);
     KERNEL_CHECK_FALSE(success, FA_KERNEL_STATUS_PARAM_INVALID, "Prepare data failed!");
 
-    load_balance::SectionStreamKResult splitRes{};
+    LoadBalance::SectionStreamKResult splitRes{};
     success = BalanceSchedule(splitRes);
     KERNEL_CHECK_FALSE(success, FA_KERNEL_STATUS_PARAM_INVALID, "Schedule load balance failed!");
 
@@ -902,8 +902,8 @@ int64_t FlashAttnMetadataCpuKernel::CostFunc(uint32_t basicM, uint32_t basicS2)
     const float s2Coef = 0.11f;
     const float constant = 3.45f;
 
-    float alignBasicM = static_cast<float>(load_balance::CeilDiv(basicM, mAlignCoef));
-    float alignBasicS2 = static_cast<float>(load_balance::CeilDiv(basicS2, s2AlignCoef));
+    float alignBasicM = static_cast<float>(LoadBalance::CeilDiv(basicM, mAlignCoef));
+    float alignBasicS2 = static_cast<float>(LoadBalance::CeilDiv(basicS2, s2AlignCoef));
 
     return static_cast<int64_t>(mCoef * alignBasicM + s2Coef * alignBasicS2 + constant);
 }
@@ -970,7 +970,7 @@ void FlashAttnMetadataCpuKernel::InitLoadBalanceParams()
     // 一致性模式下，每个 query 行的 KV 归约由一个核完成。
     param.fdOn = !batchHeadConsistency_;
     param.kernelSplitMode =
-        dnUnmergedRouted ? load_balance::KernelSplitMode::BN1_S1_S2 : load_balance::KernelSplitMode::BN2_S1G_S2;
+        dnUnmergedRouted ? LoadBalance::KernelSplitMode::BN1_S1_S2 : LoadBalance::KernelSplitMode::BN2_S1G_S2;
     KERNEL_LOG_DEBUG("InitLoadBalanceParams: mBaseSize=%u, s2BaseSize=%u, kernelSplitMode=%u", param.mBaseSize,
                      param.s2BaseSize, static_cast<uint32_t>(param.kernelSplitMode));
 }
@@ -984,18 +984,18 @@ void FlashAttnMetadataCpuKernel::InitBaseInfo()
     baseInfo.kvHeadNum = numHeadsKv_;
     baseInfo.headDimQk = headDim_;
     baseInfo.headDimV = headDimV_;
-    load_balance::SparseMode maskMode = load_balance::SparseMode::BUTT;
+    LoadBalance::SparseMode maskMode = LoadBalance::SparseMode::BUTT;
     if (maskMode_ != 0) {
-        maskMode = static_cast<load_balance::SparseMode>(maskMode_);
+        maskMode = static_cast<LoadBalance::SparseMode>(maskMode_);
     }
-    baseInfo.attenMaskFlag = (maskMode != load_balance::SparseMode::BUTT);
+    baseInfo.attenMaskFlag = (maskMode != LoadBalance::SparseMode::BUTT);
     baseInfo.sparseMode = static_cast<uint32_t>(maskMode);
     baseInfo.preToken = (winLeft_ == -1) ? static_cast<int64_t>(std::numeric_limits<uint32_t>::max()) : winLeft_;
     baseInfo.nextToken = (winRight_ == -1) ? static_cast<int64_t>(std::numeric_limits<uint32_t>::max()) : winRight_;
-    baseInfo.layoutQuery = load_balance::ConvertToLayout(layoutQ_);
-    baseInfo.layoutKv = load_balance::ConvertToLayout(layoutKv_);
-    baseInfo.queryType = load_balance::DataType::FP16;
-    baseInfo.kvType = load_balance::DataType::FP16;
+    baseInfo.layoutQuery = LoadBalance::ConvertToLayout(layoutQ_);
+    baseInfo.layoutKv = LoadBalance::ConvertToLayout(layoutKv_);
+    baseInfo.queryType = LoadBalance::DataType::FP16;
+    baseInfo.kvType = LoadBalance::DataType::FP16;
     baseInfo.isCumulativeKvSeq = isActualSeqlenKvAccum_;
     baseInfo.actualKvSeqSize = actualSeqlenKv_;
     baseInfo.isCumulativeQuerySeq = isActualSeqlenQAccum_;
@@ -1013,15 +1013,15 @@ void FlashAttnMetadataCpuKernel::InitBaseInfo()
                      static_cast<int32_t>(baseInfo.isCumulativeKvSeq));
 }
 
-bool FlashAttnMetadataCpuKernel::BalanceSchedule(load_balance::SectionStreamKResult& splitRes)
+bool FlashAttnMetadataCpuKernel::BalanceSchedule(LoadBalance::SectionStreamKResult& splitRes)
 {
-    bool success =
-        load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+    bool success = LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+                   LoadBalance::SECTION_STREAM_K_SUCCESS;
     KERNEL_LOG_DEBUG("BalanceSchedule: sectionNum=%u", splitRes.sectionNum);
     return success;
 }
 
-bool FlashAttnMetadataCpuKernel::GenMetadata(load_balance::SectionStreamKResult& splitRes)
+bool FlashAttnMetadataCpuKernel::GenMetadata(LoadBalance::SectionStreamKResult& splitRes)
 {
     const auto shape = metadata_->GetTensorShape();
     const int64_t words = shape != nullptr && shape->GetDims() == 1 ? shape->GetDimSize(0) : 0;
@@ -1074,10 +1074,10 @@ bool FlashAttnMetadataCpuKernel::CheckNeedInitOutput(uint32_t& uniformQLen) cons
         if (kvLen == 0) {
             return true;
         }
-        if (maskMode_ == static_cast<int32_t>(load_balance::SparseMode::RIGHT_DOWN_CAUSAL) && qLen > kvLen) {
+        if (maskMode_ == static_cast<int32_t>(LoadBalance::SparseMode::RIGHT_DOWN_CAUSAL) && qLen > kvLen) {
             return true;
         }
-        if (maskMode_ == static_cast<int32_t>(load_balance::SparseMode::BAND) && winRight_ != -1 &&
+        if (maskMode_ == static_cast<int32_t>(LoadBalance::SparseMode::BAND) && winRight_ != -1 &&
             qLen - kvLen > winRight_) {
             return true;
         }
@@ -1088,7 +1088,7 @@ bool FlashAttnMetadataCpuKernel::CheckNeedInitOutput(uint32_t& uniformQLen) cons
 bool FlashAttnMetadataCpuKernel::ShouldDisableKvL2() const
 {
     // Unmerged query heads reuse the same K/V across separate tasks.
-    if (param.kernelSplitMode != load_balance::KernelSplitMode::BN2_S1G_S2) {
+    if (param.kernelSplitMode != LoadBalance::KernelSplitMode::BN2_S1G_S2) {
         return false;
     }
     const uint32_t group = baseInfo.GetGroupSize();
@@ -1106,7 +1106,7 @@ bool FlashAttnMetadataCpuKernel::ShouldDisableKvL2() const
     return hasWork;
 }
 
-void FlashAttnMetadataCpuKernel::SetMetadataHead(const load_balance::SectionStreamKResult& splitRes,
+void FlashAttnMetadataCpuKernel::SetMetadataHead(const LoadBalance::SectionStreamKResult& splitRes,
                                                  detail::FaMetadata& faMetadata)
 {
     faMetadata.SetHeadMetadata(HEAD_SECTION_NUM_INDEX, splitRes.sectionNum);
@@ -1123,7 +1123,7 @@ void FlashAttnMetadataCpuKernel::SetMetadataHead(const load_balance::SectionStre
     faMetadata.SetHeadMetadata(HEAD_M_BASE_SIZE_INDEX, mBaseSize_);
     faMetadata.SetHeadMetadata(HEAD_S2_BASE_SIZE_INDEX, s2BaseSize_);
     if (std::any_of(splitRes.sectionFdResult.begin(), splitRes.sectionFdResult.end(),
-                    [](load_balance::SectionStreamKFdResult result) { return result.usedVecNum > 0U; })) {
+                    [](LoadBalance::SectionStreamKFdResult result) { return result.usedVecNum > 0U; })) {
         faMetadata.SetHeadMetadata(HEAD_IS_FD_INDEX, 1U);
         KERNEL_LOG_INFO("FlashDecode is enabled.");
     }
@@ -1132,10 +1132,10 @@ void FlashAttnMetadataCpuKernel::SetMetadataHead(const load_balance::SectionStre
     faMetadata.SetHeadMetadata(HEAD_OUTPUT_LAYOUT_INDEX, static_cast<FA_METADATA_T>(param.kernelSplitMode));
 }
 
-void FlashAttnMetadataCpuKernel::SetMetadataFa(const load_balance::SectionStreamKResult& splitRes,
+void FlashAttnMetadataCpuKernel::SetMetadataFa(const LoadBalance::SectionStreamKResult& splitRes,
                                                detail::FaMetadata& faMetadata)
 {
-    load_balance::SectionStreamKFaResult dummyHead{static_cast<uint32_t>(aicCoreNum_)}; // all zeror dummy head
+    LoadBalance::SectionStreamKFaResult dummyHead{static_cast<uint32_t>(aicCoreNum_)}; // all zeror dummy head
     for (uint32_t secIdx = 0; secIdx < splitRes.sectionNum; ++secIdx) {
         auto& faRes = splitRes.sectionFaResult[secIdx];
         for (uint32_t aicIdx = 0; aicIdx < faRes.usedCoreNum; ++aicIdx) {
@@ -1157,7 +1157,7 @@ void FlashAttnMetadataCpuKernel::SetMetadataFa(const load_balance::SectionStream
     }
 }
 
-void FlashAttnMetadataCpuKernel::SetMetadataFd(const load_balance::SectionStreamKResult& splitRes,
+void FlashAttnMetadataCpuKernel::SetMetadataFd(const LoadBalance::SectionStreamKResult& splitRes,
                                                detail::FaMetadata& faMetadata)
 {
     for (uint32_t secIdx = 0; secIdx < splitRes.sectionNum; ++secIdx) {

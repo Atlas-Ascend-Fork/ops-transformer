@@ -225,8 +225,8 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInitDefault()
     baseInfo.layoutQuery = ConvertToLayout(layoutQ_);
     baseInfo.layoutKv = ConvertToLayout(layoutKv_);
     if (quantMode_ == 1 || quantMode_ == 2) {
-        baseInfo.queryType = load_balance::DataType::INT8;
-        baseInfo.kvType = load_balance::DataType::INT8;
+        baseInfo.queryType = LoadBalance::DataType::INT8;
+        baseInfo.kvType = LoadBalance::DataType::INT8;
     }
 
     // param
@@ -343,8 +343,8 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInitMxfp8SoftmaxFp16()
     baseInfo.layoutQuery = ConvertToLayout(layoutQ_);
     baseInfo.layoutKv = ConvertToLayout(layoutKv_);
     if (quantMode_ == 1 || quantMode_ == 6 || quantMode_ == 0) {
-        baseInfo.queryType = load_balance::DataType::INT8;
-        baseInfo.kvType = load_balance::DataType::INT8;
+        baseInfo.queryType = LoadBalance::DataType::INT8;
+        baseInfo.kvType = LoadBalance::DataType::INT8;
     }
     uint32_t sOuterFactor = 0;
     uint32_t sInnerFactor = 0;
@@ -370,7 +370,7 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInitMxfp8SoftmaxFp16()
     param.l2Byte = 0U;
     if (socVersion_.find("Ascend960") != std::string::npos) {
         const bool isTndLayout =
-            (baseInfo.layoutQuery == load_balance::Layout::TND || baseInfo.layoutQuery == load_balance::Layout::NTD);
+            (baseInfo.layoutQuery == LoadBalance::Layout::TND || baseInfo.layoutQuery == LoadBalance::Layout::NTD);
         const bool isPagedKv = layoutKv_.rfind("PA_", 0) == 0;
         const bool useSection = (headDim_ == 256) ? (baseInfo.sparseMode == 0U) : (isTndLayout && !isPagedKv);
         if (useSection && baseInfo.batchSize * baseInfo.kvHeadNum >= 128U) {
@@ -379,7 +379,7 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInitMxfp8SoftmaxFp16()
     }
     param.fdTolerance = 300;
     param.fdOn = 0;
-    param.kernelSplitMode = load_balance::KernelSplitMode::BN2_S1G_S2;
+    param.kernelSplitMode = LoadBalance::KernelSplitMode::BN2_S1G_S2;
 
     if (isGradEnabled_) {
         fagDeterMaxRound_ = CalDeterMaxRound();
@@ -453,13 +453,15 @@ bool QuantFlashAttnMetadataCpuKernel::BalanceSchedule(SectionStreamKResult& spli
     if (quantMode_ == QFA_QUANT_MODE_MXFP8_SOFTMAX_FP16 && socVersion_.find("Ascend960") != std::string::npos) {
         return BalanceScheduleMxfp8SoftmaxFp16(splitRes);
     }
-    return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+    return LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+           LoadBalance::SECTION_STREAM_K_SUCCESS;
 }
 
 bool QuantFlashAttnMetadataCpuKernel::BalanceScheduleMxfp8SoftmaxFp16(SectionStreamKResult& splitRes)
 {
     const uint32_t origL2Byte = param.l2Byte;
-    if (load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) != SECTION_STREAM_K_SUCCESS) {
+    if (LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) !=
+        LoadBalance::SECTION_STREAM_K_SUCCESS) {
         return false;
     }
     if (baseInfo.sparseMode != 0U || baseInfo.kvHeadNum != numHeadsQ_ || splitRes.sectionNum <= 1U ||
@@ -479,7 +481,8 @@ bool QuantFlashAttnMetadataCpuKernel::BalanceScheduleMxfp8SoftmaxFp16(SectionStr
         param.l2Byte = 0U;
         splitRes.sectionFaResult.clear();
         splitRes.sectionFdResult.clear();
-        return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+        return LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+               LoadBalance::SECTION_STREAM_K_SUCCESS;
     }
     // 段数只能取 ceil(单元数/每段单元数), 枚举每段单元数找"每核整行"利用率最高的档位
     const uint64_t units = static_cast<uint64_t>(baseInfo.batchSize) * static_cast<uint64_t>(baseInfo.kvHeadNum);
@@ -511,14 +514,16 @@ bool QuantFlashAttnMetadataCpuKernel::BalanceScheduleMxfp8SoftmaxFp16(SectionStr
     param.l2Byte = static_cast<uint32_t>(newL2Byte);
     splitRes.sectionFaResult.clear();
     splitRes.sectionFdResult.clear();
-    if (load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS &&
+    if (LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+            LoadBalance::SECTION_STREAM_K_SUCCESS &&
         splitRes.sectionNum > 1U && SectionRowScore(totalRows, splitRes.sectionNum, cores) > origScore) {
         return true;
     }
     param.l2Byte = static_cast<uint32_t>(origL2Byte);
     splitRes.sectionFaResult.clear();
     splitRes.sectionFdResult.clear();
-    return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+    return LoadBalance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) ==
+           LoadBalance::SECTION_STREAM_K_SUCCESS;
 }
 
 bool QuantFlashAttnMetadataCpuKernel::CheckNeedInitOutput()

@@ -10,7 +10,7 @@
 
 /*!
  * \file aicpu_common.h
- * \brief
+ * \brief AICPU算子的公共函数头文件
  */
 
 #ifndef AICPU_COMMON_H
@@ -24,19 +24,6 @@
 #include "cpu_context.h"
 
 namespace aicpu {
-template <typename T>
-static auto AlignUp(T num1, T num2) -> T
-{
-    static_assert(std::is_integral_v<T>, "must be integer type");
-    if (num2 == 0) {
-        return 0;
-    }
-    if (num1 < 0) {
-        return -(-num1 / num2) * num2;
-    }
-    return (num1 + num2 - 1) / num2 * num2;
-}
-
 template <typename T>
 inline typename std::enable_if<std::is_integral_v<T>, bool>::type GetAttrValue(CpuKernelContext& ctx,
                                                                                const std::string& name, T& value)
@@ -112,6 +99,10 @@ inline std::vector<int64_t> GetTensorDataAsInt64(const Tensor* tensor)
     }
 
     int64_t size = tensor->NumElements();
+    if (size <= 0) {
+        return result;
+    }
+
     result.resize(size);
 
     void* data = tensor->GetData();
@@ -140,6 +131,8 @@ inline std::vector<int64_t> GetTensorDataAsInt64(const Tensor* tensor)
                            [](uint16_t v) { return static_cast<int64_t>(v); });
             break;
         default:
+            KERNEL_LOG_ERROR("Tensor is unable to cast to int64_t, the datatype is : %u",
+                             static_cast<uint32_t>(tensor->GetDataType()));
             break;
     }
     return result;

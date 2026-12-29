@@ -41,8 +41,8 @@ public:
 
 private:
     bool Prepare(CpuKernelContext& ctx);
-    bool BalanceSchedule(load_balance::SectionStreamKResult& splitRes);
-    bool GenMetadata(load_balance::SectionStreamKResult& splitRes);
+    bool BalanceSchedule(LoadBalance::SectionStreamKResult& splitRes);
+    bool GenMetadata(LoadBalance::SectionStreamKResult& splitRes);
 
     bool ParamsCheck();
     bool CheckActualQuerySeq();
@@ -56,9 +56,9 @@ private:
     void LoadActualKvSeq();
     static int64_t CostFunc(uint32_t basicM, uint32_t basicS2);
 
-    void SetMetadataHead(const load_balance::SectionStreamKResult& splitRes, optiling::detail::FaMetadata& faMetadata);
-    void SetMetadataFa(const load_balance::SectionStreamKResult& splitRes, optiling::detail::FaMetadata& faMetadata);
-    void SetMetadataFd(const load_balance::SectionStreamKResult& splitRes, optiling::detail::FaMetadata& faMetadata);
+    void SetMetadataHead(const LoadBalance::SectionStreamKResult& splitRes, optiling::detail::FaMetadata& faMetadata);
+    void SetMetadataFa(const LoadBalance::SectionStreamKResult& splitRes, optiling::detail::FaMetadata& faMetadata);
+    void SetMetadataFd(const LoadBalance::SectionStreamKResult& splitRes, optiling::detail::FaMetadata& faMetadata);
 
 private:
     CpuKernelContext* context_ = nullptr;
@@ -99,9 +99,9 @@ private:
     uint32_t mBaseSize_ = 64;      // 64: default value
     uint32_t s2BaseSize_ = 128;    // 128: default value
     uint32_t maxUsedAicCores_ = 0; // used AIC num from load balance params
-    load_balance::DeviceInfo deviceInfo;
-    load_balance::BaseInfo baseInfo;
-    load_balance::SectionStreamKParam param;
+    LoadBalance::DeviceInfo deviceInfo;
+    LoadBalance::BaseInfo baseInfo;
+    LoadBalance::SectionStreamKParam param;
 
     // FAG split params (Flash Attn Grad metadata)
     int64_t fagS1Inner_ = 64;

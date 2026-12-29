@@ -20,12 +20,12 @@
 #include "../base_info.h"
 #include "../load_balance_common.h"
 
-namespace load_balance {
+namespace LoadBalance {
 
 /******************************** RETURN CODE ********************************/
-#define SECTION_STREAM_K_SUCCESS 0
-#define SECTION_STREAM_K_ERROR_INVALID_PARAM 1
-#define SECTION_STREAM_K_ERROR_AIV_LESS_THAN_AIC 2
+inline constexpr uint32_t SECTION_STREAM_K_SUCCESS = 0;
+inline constexpr uint32_t SECTION_STREAM_K_ERROR_INVALID_PARAM = 1;
+inline constexpr uint32_t SECTION_STREAM_K_ERROR_AIV_LESS_THAN_AIC = 2;
 /****************************************************************************/
 
 struct SectionStreamKParam : GeneralBalanceParam {
@@ -79,6 +79,6 @@ struct SectionStreamKResult {
     std::vector<SectionStreamKFdResult> sectionFdResult{};
 };
 
-} // namespace load_balance
+} // namespace LoadBalance
 
 #endif
