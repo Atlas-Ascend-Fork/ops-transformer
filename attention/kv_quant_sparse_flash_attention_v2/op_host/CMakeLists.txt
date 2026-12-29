@@ -29,4 +29,5 @@ add_ops_compile_options(
 
 if (NOT BUILD_OPS_RTY_KERNEL)
     add_modules_sources(OPTYPE kv_quant_sparse_flash_attention_v2 ACLNNTYPE aclnn)
+    include("${CMAKE_CURRENT_LIST_DIR}/../op_dsl/CMakeLists.txt")
 endif()
