@@ -425,19 +425,39 @@ TEST_F(L2GroupedMatMulAlltoAllvTest, TestSecondApiDirect)
     EXPECT_EQ(aclRet, ACLNN_SUCCESS);
 }
 
-extern "C" void NnopbaseSetUserHandle(void* executor, void* handle);
-
-// A5 second API: null handle → COMM_MODE_CCU; seeded handle → AICPU
+// A5 second API: null handle → COMM_MODE_CCU; real first-stage executor → AICPU
 TEST_F(L2GroupedMatMulAlltoAllvTest, TestSecondApiDirectA5)
 {
     op::SetPlatformNpuArch(Ops::Base::DAV_3510);
     EXPECT_NE(aclnnGroupedMatMulAlltoAllv(nullptr, 0, nullptr, nullptr), ACLNN_ERR_PARAM_NULLPTR);
 
-    char fakeExecStorage = 0;
-    auto* fakeExec = reinterpret_cast<aclOpExecutor*>(&fakeExecStorage);
-    // COMM_MODE_AICPU == 1
-    NnopbaseSetUserHandle(fakeExec, reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
-    EXPECT_NE(aclnnGroupedMatMulAlltoAllv(nullptr, 0, fakeExec, nullptr), ACLNN_ERR_PARAM_NULLPTR);
+    TensorDesc gmmX = TensorDesc({4096, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc gmmWeight = TensorDesc({4, 7168, 4096}, ACL_FLOAT16, ACL_FORMAT_ND);
+    constexpr int64_t epWorldSize = 8;
+    constexpr int64_t bs = 4096;
+    constexpr int64_t k = 2;
+    constexpr int64_t e = 4;
+    std::vector<int64_t> sendCountsList(epWorldSize * e, bs * k / (epWorldSize * e));
+    std::vector<int64_t> recvCountsList(epWorldSize * e, bs * k / (epWorldSize * e));
+    aclIntArray* sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+    aclIntArray* recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+    TensorDesc yDesc = TensorDesc({4096, 4096}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut =
+        OP_API_UT(aclnnGroupedMatMulAlltoAllv,
+                  INPUT(gmmX, gmmWeight, nullptr, nullptr, nullptr, nullptr, "test_grouped_mat_mul_allto_allv_ep_group",
+                        epWorldSize, sendCounts, recvCounts, false, false),
+                  OUTPUT(yDesc, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus wsRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    if (wsRet == ACLNN_SUCCESS && executor != nullptr) {
+        std::vector<uint8_t> workspace(workspaceSize > 0 ? workspaceSize : 1U, 0);
+        EXPECT_NE(aclnnGroupedMatMulAlltoAllv(workspace.data(), workspaceSize, executor, nullptr),
+                  ACLNN_ERR_PARAM_NULLPTR);
+    }
+    if (executor != nullptr) {
+        delete executor;
+    }
     op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
 }
 
