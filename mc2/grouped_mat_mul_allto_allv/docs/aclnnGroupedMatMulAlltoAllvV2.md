@@ -126,7 +126,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>gmmX(aclTensor*)</td>
     <td>输入</td>
     <td>GroupedMatMul计算的左矩阵。</td>
-    <td><ul><li>数据类型与gmmWeight保持一致。</li><li>支持2维，shape为(A, H1)。</li></ul></td>
+    <td><ul><li>数据类型与gmmWeight保持一致。</li><li>支持2维，shape为(A, H1)。</li><li>空Tensor支持：不支持。</li></ul></td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
     <td>2</td>
@@ -277,7 +277,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>输出</td>
     <td>返回需要在Device侧申请的workspace大小。</td>
     <td>-</td>
-    <td>UINT64</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -285,9 +285,9 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <tr>
     <td>executor(aclOpExecutor**)</td>
     <td>输出</td>
-    <td>返回op执行器，包含了算子的计算流程。</td>
+    <td>返回算子执行器，包含了算子计算流程。</td>
     <td>-</td>
-    <td>aclOpExecutor*</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -320,8 +320,8 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     </colgroup>
     <thead>
     <tr>
-    <th>返回值</th>
-    <th>错误码</th>
+    <th>返回码</th>
+    <th>码值</th>
     <th>描述</th>
     </tr></thead>
     <tbody>

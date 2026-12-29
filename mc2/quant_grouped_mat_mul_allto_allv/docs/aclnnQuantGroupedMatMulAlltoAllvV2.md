@@ -54,7 +54,7 @@
 
 ## 函数原型
 
-该算子分为两段式接口，必须先调用`aclnnQuantGroupedMatMulAlltoAllvV2GetWorkspaceSize`接口获取入参并根据计算流程计算所需workspace大小以及包含了算子计算流程的执行器，再调用`aclnnQuantGroupedMatMulAlltoAllvV2`接口执行计算。
+该算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用`aclnnQuantGroupedMatMulAlltoAllvV2GetWorkspaceSize`接口获取入参并根据计算流程计算所需workspace大小以及包含了算子计算流程的执行器，再调用`aclnnQuantGroupedMatMulAlltoAllvV2`接口执行计算。
 
 ```cpp
 aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2GetWorkspaceSize(
@@ -254,8 +254,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>必须传入量化模式，当前支持1（pertensor量化）和6（mx量化）。</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- gmmWeightQuantMode -->
             <tr>
@@ -265,8 +265,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>必须传入量化模式，当前支持1（pertensor量化）和6（mx量化）。</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- mmXQuantMode -->
             <tr>
@@ -276,8 +276,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>mmX非空，则必须传入量化模式，当前支持1（pertensor量化）和6（mx量化）。</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- mmWeightQuantMode -->
             <tr>
@@ -287,8 +287,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>mmWeight不为空，则必须传入量化模式，当前支持1（pertensor量化）和6（mx量化）。</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- commQuantMode -->
             <tr>
@@ -298,8 +298,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>当前低比特功能预留，必须传入0，表示不量化。</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- commQuantDtypeOptional -->
             <tr>
@@ -309,8 +309,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>当前低比特功能预留，必须传入-1。</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- groupSize（新增）-->
             <tr>
@@ -383,9 +383,9 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>transGmmWeight</td>
                 <td>输入</td>
                 <td>gmm的右矩阵是否转置。</td>
-                <td>必须传入，无默认值。</td>
+                <td>必须传入，true表示需要转置，false表示不转置。</td>
                 <td>BOOL</td>
-                <td>ND</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -394,9 +394,9 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>transMmWeight</td>
                 <td>输入</td>
                 <td>mm的右矩阵是否转置。</td>
-                <td>必须传入，无默认值。</td>
+                <td>必须传入，true表示需要转置，false表示不转置。</td>
                 <td>BOOL</td>
-                <td>ND</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -428,8 +428,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>输出</td>
                 <td>返回需要在Device侧申请的workspace大小。</td>
                 <td>-</td>
-                <td>UINT64</td>
-                <td>ND</td>
+                <td>-</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -437,10 +437,10 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
             <tr>
                 <td>executor</td>
                 <td>输出</td>
-                <td>返回op执行器，包含了算子计算流程。</td>
+                <td>返回算子执行器，包含了算子计算流程。</td>
                 <td>-</td>
-                <td>aclOpExecutor*</td>
-                <td>ND</td>
+                <td>-</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -470,8 +470,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
     </colgroup>
     <thead>
     <tr>
-    <th>返回值</th>
-    <th>错误码</th>
+    <th>返回码</th>
+    <th>码值</th>
     <th>描述</th>
     </tr></thead>
     <tbody>
@@ -599,7 +599,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
 
 ## 调用示例
 
-示例代码如下，仅供参考，具体编译和执行过程请参考编译与运行样例。
+示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考[<<HCCL API (C)>>](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)。
 

@@ -37,339 +37,228 @@ English | [简体中文](./README.md)
   <table style="undefined;table-layout: fixed; width: 1200px">
       <colgroup>
           <col style="width: 188px">
-          <col style="width: 85px">
-          <col style="width: 220px">
-          <col style="width: 280px">
+          <col style="width: 120px">
+          <col style="width: 640px">
           <col style="width: 200px">
-          <col style="width: 90px">
-          <col style="width: 100px">
           <col style="width: 80px">
       </colgroup>
       <thead>
           <tr>
               <th>Parameter Name</th>
-              <th>Input/Output</th>
+              <th>Input/Output/Attribute</th>
               <th>Description</th>
-              <th>Usage Instructions</th>
               <th>Data Type</th>
               <th>Data Format</th>
-              <th>Dimensions(shape)</th>
-              <th>Non-contiguous Tensor</th>
           </tr>
       </thead>
       <tbody>
-          <!-- gmmX -->
           <tr>
-              <td>gmmX</td>
+              <td>gmm_x</td>
               <td>Input</td>
-              <td>Input gmmX in the formula.</td>
-              <td>Shape (A, H1).</td>
+              <td>Input gmm_x in the formula. Shape (A, H1).</td>
               <td>HIFLOAT8, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1</td>
               <td>ND</td>
-              <td>2</td>
-              <td>x</td>
           </tr>
-          <!-- gmmWeight -->
           <tr>
-              <td>gmmWeight</td>
+              <td>gmm_weight</td>
               <td>Input</td>
-              <td>Input gmmWeight in the formula.</td>
-              <td>Shape (e, H1, N1). e is the number of experts deployed on each card, H1 is the hidden size, and N1 is the intermediate dimension of the routed-expert FFN.</td>
+              <td>Input gmm_weight in the formula. Shape (e, H1, N1). e is the number of experts deployed on each card, H1 is the hidden size, and N1 is the intermediate dimension of the routed-expert FFN.</td>
               <td>HIFLOAT8, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1</td>
               <td>ND</td>
-              <td>3</td>
-              <td>x</td>
           </tr>
-          <!-- gmmXScale -->
           <tr>
-              <td>gmmXScale</td>
+              <td>gmm_x_scale</td>
               <td>Input</td>
-              <td>Quantization factor of gmmX.</td>
-              <td><li>pertensor quantization: shape (1).</li><li>mx quantization: shape (A, ceil(H1/64), 2)</li></td>
+              <td>Quantization factor of gmm_x. pertensor quantization: shape (1); mx quantization: shape (A, ceil(H1/64), 2).</td>
               <td>FLOAT32, FLOAT8_E8M0</td>
               <td>ND</td>
-              <td><li>pertensor quantization: 1</li><li>mx quantization: 3</li></td>
-              <td>x</td>
           </tr>
-          <!-- gmmWeightScale -->
           <tr>
-              <td>gmmWeightScale</td>
+              <td>gmm_weight_scale</td>
               <td>Input</td>
-              <td>Quantization factor of gmmWeight.</td>
-              <td><li>pertensor quantization: shape (1).</li><li>mx quantization: shape (e, N1, ceil(H1/64), 2), or (e, ceil(H1/64), N1, 2) when the weight is transposed</li></td>
+              <td>Quantization factor of gmm_weight. pertensor quantization: shape (1); mx quantization: shape (e, N1, ceil(H1/64), 2), or (e, ceil(H1/64), N1, 2) when the weight is transposed.</td>
               <td>FLOAT32, FLOAT8_E8M0</td>
               <td>ND</td>
-              <td><li>pertensor quantization: 1</li><li>mx quantization: 3</li></td>
-              <td>x</td>
           </tr>
-          <!-- sendCountsTensorOptional -->
           <tr>
-              <td>sendCountsTensorOptional</td>
-              <td>Input</td>
-              <td>send count used by AlltoAllv.</td>
-              <td>Only empty is supported currently. Shape (e * ep, ). e is the number of experts deployed on each card, and ep is the size of the EP domain.</td>
+              <td>send_counts_tensor</td>
+              <td>Optional Input</td>
+              <td>send count used by AlltoAllv. Only empty is supported currently (by default, nullptr is passed). Shape (e * ep, ). e is the number of experts deployed on each card, and ep is the size of the EP domain.</td>
               <td>INT64</td>
               <td>ND</td>
-              <td>1</td>
-              <td>x</td>
           </tr>
-          <!-- recvCountsTensorOptional -->
           <tr>
-              <td>recvCountsTensorOptional</td>
-              <td>Input</td>
-              <td>recv count used by AlltoAllv.</td>
-              <td>An empty tensor is passed by default. Shape (e * ep, ). e is the number of experts deployed on each card, and ep is the size of the EP domain.</td>
+              <td>recv_counts_tensor</td>
+              <td>Optional Input</td>
+              <td>recv count used by AlltoAllv. An empty tensor is passed by default. Shape (e * ep, ). e is the number of experts deployed on each card, and ep is the size of the EP domain.</td>
               <td>INT64</td>
               <td>ND</td>
-              <td>1</td>
-              <td>x</td>
           </tr>
-          <!-- mmXOptional -->
           <tr>
-              <td>mmXOptional</td>
-              <td>Input</td>
-              <td>Input mmX in the formula.</td>
-              <td>Shape (bs, H2). bs is the number of experts deployed on each card, and H2 is the hidden size.</td>
+              <td>mm_x</td>
+              <td>Optional Input</td>
+              <td>Input mm_x in the formula. Shape (bs, H2). bs is the number of experts deployed on each card, and H2 is the hidden size.</td>
               <td>HIFLOAT8, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1</td>
               <td>ND</td>
-              <td>2</td>
-              <td>x</td>
           </tr>
-          <!-- mmWeightOptional -->
           <tr>
-              <td>mmWeightOptional</td>
-              <td>Input</td>
-              <td>Input mmWeight in the formula.</td>
-              <td>Shape (H2, N2). H2 is the hidden size, and N2 is the intermediate dimension of the shared-expert FFN.</td>
+              <td>mm_weight</td>
+              <td>Optional Input</td>
+              <td>Input mm_weight in the formula. Shape (H2, N2). H2 is the hidden size, and N2 is the intermediate dimension of the shared-expert FFN.</td>
               <td>HIFLOAT8, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1</td>
               <td>ND</td>
-              <td>2</td>
-              <td>x</td>
           </tr>
-          <!-- mmXScaleOptional -->
           <tr>
-              <td>mmXScaleOptional</td>
-              <td>Input</td>
-              <td>Quantization factor of mmX.</td>
-              <td><li>pertensor quantization: shape (1).</li><li>mx quantization: shape (BS, ceil(H2/64), 2)</li></td>
+              <td>mm_x_scale</td>
+              <td>Optional Input</td>
+              <td>Quantization factor of mm_x. pertensor quantization: shape (1); mx quantization: shape (BS, ceil(H2/64), 2).</td>
               <td>FLOAT32, FLOAT8_E8M0</td>
               <td>ND</td>
-              <td><li>pertensor quantization: 1</li><li>mx quantization: 3</li></td>
-              <td>x</td>
           </tr>
-          <!-- mmWeightScaleOptional -->
           <tr>
-              <td>mmWeightScaleOptional</td>
-              <td>Input</td>
-              <td>Quantization factor of mmWeight.</td>
-              <td><li>pertensor quantization: shape(1).</li><li>mx quantization: shape (N2, ceil(H2/64), 2), or (ceil(H2/64), N2, 2) when the weight is transposed</li></td>
+              <td>mm_weight_scale</td>
+              <td>Optional Input</td>
+              <td>Quantization factor of mm_weight. pertensor quantization: shape (1); mx quantization: shape (N2, ceil(H2/64), 2), or (ceil(H2/64), N2, 2) when the weight is transposed.</td>
               <td>FLOAT32, FLOAT8_E8M0</td>
               <td>ND</td>
-              <td><li>pertensor quantization: 1</li><li>mx quantization: 3</li></td>
-              <td>x</td>
           </tr>
-          <!-- commQuantScaleOptional -->
           <tr>
-              <td>commQuantScaleOptional</td>
-              <td>Input</td>
-              <td>Quantization factor for low-bit communication.</td>
-              <td>Reserved parameter. Only empty is supported currently.</td>
+              <td>comm_quant_scale</td>
+              <td>Optional Input</td>
+              <td>Quantization factor for low-bit communication. Reserved parameter. Only empty is supported currently (by default, nullptr is passed).</td>
               <td>FLOAT32</td>
               <td>ND</td>
-              <td>1</td>
-              <td>x</td>
           </tr>
-          <!-- gmmXQuantMode -->
-          <tr>
-              <td>gmmXQuantMode</td>
-              <td>Input</td>
-              <td>Quantization mode of gmmX.</td>
-              <td>The quantization mode must be passed. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported.</td>
-              <td>INT64</td>
-              <td>-</td>
-              <td>1</td>
-              <td>x</td>
-          </tr>
-          <!-- gmmWeightQuantMode -->
-          <tr>
-              <td>gmmWeightQuantMode</td>
-              <td>Input</td>
-              <td>Quantization mode of gmmWeight.</td>
-              <td>The quantization mode must be passed. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported.</td>
-              <td>INT64</td>
-              <td>-</td>
-              <td>1</td>
-              <td>x</td>
-          </tr>
-          <!-- mmXQuantMode -->
-          <tr>
-              <td>mmXQuantMode</td>
-              <td>Input</td>
-              <td>Quantization mode of mmX.</td>
-              <td>If mmX is not empty, the quantization mode must be passed. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported.</td>
-              <td>INT64</td>
-              <td>-</td>
-              <td>1</td>
-              <td>x</td>
-          </tr>
-          <!-- mmWeightQuantMode -->
-          <tr>
-              <td>mmWeightQuantMode</td>
-              <td>Input</td>
-              <td>Quantization mode of mmWeight.</td>
-              <td>If mmWeight is not empty, the quantization mode must be passed. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported.</td>
-              <td>INT64</td>
-              <td>-</td>
-              <td>1</td>
-              <td>x</td>
-          </tr>
-          <!-- commQuantMode -->
-          <tr>
-              <td>commQuantMode</td>
-              <td>Input</td>
-              <td>Quantization mode for low-bit communication.</td>
-              <td>The low-bit feature is reserved currently. 0 must be passed, indicating no quantization.</td>
-              <td>INT64</td>
-              <td>-</td>
-              <td>1</td>
-              <td>x</td>
-          </tr>
-          <!-- commQuantDtypeOptional -->
-          <tr>
-              <td>commQuantDtypeOptional</td>
-              <td>Input</td>
-              <td>Data type for low-bit communication.</td>
-              <td>The low-bit feature is reserved currently. -1 must be passed.</td>
-              <td>INT64</td>
-              <td>-</td>
-              <td>1</td>
-              <td>x</td>
-          </tr>
-          <!-- groupSize (new)-->
-          <tr>
-              <td>groupSize</td>
-              <td>Input</td>
-              <td>PerGroup quantization group size.</td>
-              <td>Group sizes along the three dimensions used for the Matmul computation. This is a reserved parameter, and only 0 can be configured. The value does not take effect. The groupSize input is composed of the three values groupSizeM, groupSizeN, and groupSizeK concatenated. Each value occupies 16 bits, occupying the lower 48 bits of the int64_t type groupSize (the upper 16 bits are invalid). The computation formula is: groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32.</td>
-              <td>INT64</td>
-              <td>-</td>
-              <td>-</td>
-              <td>-</td>
-          </tr>
-          <!-- group -->
-          <tr>
-              <td>group</td>
-              <td>Input</td>
-              <td>Communicator identifier.</td>
-              <td>The string length must be greater than 0 and less than 128.</td>
-              <td>char*</td>
-              <td>-</td>
-              <td>-</td>
-              <td>-</td>
-          </tr>
-          <!-- epWorldSize -->
-          <tr>
-              <td>epWorldSize</td>
-              <td>Input</td>
-              <td>Size of the communicator.</td>
-              <td>2/4/8/16/32/64/128/256 are supported.</td>
-              <td>INT64</td>
-              <td>-</td>
-              <td>-</td>
-              <td>-</td>
-          </tr>
-          <!-- sendCounts -->
-          <tr>
-              <td>sendCounts</td>
-              <td>Input</td>
-              <td>send count used by AlltoAllv. Indicates the number of tokens sent by other ranks to each expert on the current rank.</td>
-              <td>The supported dimension is e * ep. It is flattened into one dimension as <code>sendCounts[fromRank][expertId]</code>. For example, when e=3, the order is <code>e0,e1,e2,e0,e1,e2, ...</code></td>
-              <td>aclIntArray* (element type INT64)</td>
-              <td>ND</td>
-              <td>-</td>
-              <td>-</td>
-          </tr>
-          <!-- recvCounts -->
-          <tr>
-              <td>recvCounts</td>
-              <td>Input</td>
-              <td>recv count used by AlltoAllv. Indicates the number of tokens that the current card needs to receive after AlltoAllv.</td>
-              <td>The supported dimension is e * ep. It is flattened into one dimension as <code>recvCounts[fromRank][expertId]</code>. For example, when e=3, the order is <code>e0,e1,e2,e0,e1,e2, ...</code></td>
-              <td>aclIntArray* (element type INT64)</td>
-              <td>ND</td>
-              <td>-</td>
-              <td>-</td>
-          </tr>
-          <!-- transGmmWeight -->
-          <tr>
-              <td>transGmmWeight</td>
-              <td>Input</td>
-              <td>Whether the right matrix of GroupedMatMul is transposed.</td>
-              <td>Must be passed. There is no default value.</td>
-              <td>BOOL</td>
-              <td>ND</td>
-              <td>-</td>
-              <td>-</td>
-          </tr>
-          <!-- transMmWeight -->
-          <tr>
-              <td>transMmWeight</td>
-              <td>Input</td>
-              <td>Whether the right matrix of MatMul is transposed.</td>
-              <td>Must be passed. There is no default value.</td>
-              <td>BOOL</td>
-              <td>ND</td>
-              <td>-</td>
-              <td>-</td>
-          </tr>
-          <!-- y -->
           <tr>
               <td>y</td>
               <td>Output</td>
-              <td>Output of the grouped matmul computation.</td>
-              <td>Empty tensors are not supported. Shape (BSK, N1).</td>
+              <td>Output of the grouped matmul computation. Empty tensors are not supported. Shape (BSK, N1).</td>
               <td>FLOAT16, BFLOAT16</td>
               <td>ND</td>
-              <td>2</td>
-              <td>x</td>
           </tr>
-          <!-- mmYOptional -->
           <tr>
-              <td>mmYOptional</td>
-              <td>Output</td>
-              <td>Output of the matmul computation.</td>
-              <td>Shape (bs, N2).</td>
+              <td>mm_y</td>
+              <td>Optional Output</td>
+              <td>Output of the matmul computation. Shape (bs, N2).</td>
               <td>FLOAT16, BFLOAT16</td>
               <td>ND</td>
-              <td>2</td>
-              <td>x</td>
           </tr>
-          <!-- workspaceSize -->
           <tr>
-              <td>workspaceSize</td>
-              <td>Output</td>
-              <td>Returns the size of the workspace to be requested on the device.</td>
-              <td>-</td>
-              <td>UINT64</td>
-              <td>ND</td>
-              <td>-</td>
+              <td>group</td>
+              <td>Attribute</td>
+              <td>Communicator identifier. The string length must be greater than 0 and less than 128.</td>
+              <td>STRING</td>
               <td>-</td>
           </tr>
-          <!-- executor -->
           <tr>
-              <td>executor</td>
-              <td>Output</td>
-              <td>Returns the op executor, which contains the operator computation process.</td>
+              <td>ep_world_size</td>
+              <td>Attribute</td>
+              <td>Size of the communicator. 2/4/8/16/32/64/128/256 are supported.</td>
+              <td>INT64</td>
               <td>-</td>
-              <td>aclOpExecutor*</td>
-              <td>ND</td>
+          </tr>
+          <tr>
+              <td>send_counts</td>
+              <td>Attribute</td>
+              <td>send count used by AlltoAllv. Indicates the number of tokens sent by other ranks to each expert on the current rank. The supported dimension is e * ep, flattened into one dimension as sendCounts[fromRank][expertId]. For example, when e=3, the order is e0,e1,e2,e0,e1,e2, ....</td>
+              <td>aclIntArray* (element type INT64)</td>
               <td>-</td>
+          </tr>
+          <tr>
+              <td>recv_counts</td>
+              <td>Attribute</td>
+              <td>recv count used by AlltoAllv. Indicates the number of tokens that the current card needs to receive after AlltoAllv. The supported dimension is e * ep, flattened into one dimension as recvCounts[fromRank][expertId]. For example, when e=3, the order is e0,e1,e2,e0,e1,e2, ....</td>
+              <td>aclIntArray* (element type INT64)</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>gmm_x_quant_mode</td>
+              <td>Attribute</td>
+              <td>Quantization mode of gmm_x. The quantization mode must be passed. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported.</td>
+              <td>INT64</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>gmm_weight_quant_mode</td>
+              <td>Attribute</td>
+              <td>Quantization mode of gmm_weight. The quantization mode must be passed. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported.</td>
+              <td>INT64</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>trans_gmm_weight</td>
+              <td>Optional Attribute</td>
+              <td>Whether the right matrix of GroupedMatMul is transposed. Must be passed. The default value is false (not transposed).</td>
+              <td>BOOL</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>trans_mm_weight</td>
+              <td>Optional Attribute</td>
+              <td>Whether the right matrix of MatMul is transposed. Must be passed. The default value is false (not transposed).</td>
+              <td>BOOL</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>mm_x_quant_mode</td>
+              <td>Optional Attribute</td>
+              <td>Quantization mode of mm_x. If mm_x is not empty, the quantization mode must be passed. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported. The default value is 0.</td>
+              <td>INT64</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>mm_weight_quant_mode</td>
+              <td>Optional Attribute</td>
+              <td>Quantization mode of mm_weight. If mm_weight is not empty, the quantization mode must be passed. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported. The default value is 0.</td>
+              <td>INT64</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>comm_quant_mode</td>
+              <td>Optional Attribute</td>
+              <td>Quantization mode for low-bit communication. The low-bit feature is reserved currently. 0 must be passed, indicating no quantization. The default value is 0.</td>
+              <td>INT64</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>group_size</td>
+              <td>Optional Attribute</td>
+              <td>PerGroup quantization group size. Group sizes along the three dimensions used for the Matmul computation. This is a reserved parameter, and only 0 can be configured. The value does not take effect. The default value is 0. The group_size input is composed of the three values groupSizeM, groupSizeN, and groupSizeK concatenated. Each value occupies 16 bits, occupying the lower 48 bits of the int64_t type group_size (the upper 16 bits are invalid). The computation formula is: group_size = groupSizeK | groupSizeN &lt;&lt; 16 | groupSizeM &lt;&lt; 32.</td>
+              <td>INT64</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>y_dtype</td>
+              <td>Optional Attribute</td>
+              <td>Output data type of y. The default value is DT_UNDEFINED (derived by the API based on the inputs).</td>
+              <td>INT64</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>mm_dtype</td>
+              <td>Optional Attribute</td>
+              <td>Output data type of mm_y. The default value is DT_UNDEFINED (derived by the API based on the inputs).</td>
+              <td>INT64</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>comm_quant_dtype</td>
+              <td>Optional Attribute</td>
+              <td>Data type for low-bit communication. The low-bit feature is reserved currently. -1 must be passed. The default value is 0.</td>
+              <td>INT64</td>
+              <td>-</td>
+          </tr>
+          <tr>
+              <td>comm_mode</td>
+              <td>Optional Attribute</td>
+              <td>Communication engine type. "ai_cpu" and "ccu" are supported. The default value is an empty string.</td>
+              <td>STRING</td>
               <td>-</td>
           </tr>
       </tbody>
   </table>
 
-  The relationship between the enumerated values of gmmXQuantMode, gmmWeightQuantMode, mmXQuantMode, mmWeightQuantMode, and commQuantMode and the [quantization modes](../../docs/en/context/quant_mode_introduction.md) is as follows:
+  The relationship between the enumerated values of gmm_x_quant_mode, gmm_weight_quant_mode, mm_x_quant_mode, mm_weight_quant_mode, and comm_quant_mode and the [quantization modes](../../docs/en/context/quant_mode_introduction.md) is as follows:
 
   * 0: no quantization -- not supported currently
   * 1: pertensor
@@ -445,4 +334,4 @@ English | [简体中文](./README.md)
 
 | Calling Method   | Sample Code                                  | Description                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
-| aclnn API | [test_aclnn_quant_grouped_mat_mul_allto_allv.cpp](./examples/test_aclnn_quant_grouped_mat_mul_allto_allv.cpp) | Calls the quant_grouped_mat_mul_allto_allv operator in the quantization scenario through the [aclnnQuantGroupedMatMulAlltoAllv](docs/aclnnQuantGroupedMatMulAlltoAllv_en.md) API. |
+| aclnn API | [test_aclnn_quant_grouped_mat_mul_allto_allv.cpp](./examples/test_aclnn_quant_grouped_mat_mul_allto_allv.cpp) | Calls the QuantGroupedMatMulAlltoAllv operator in the quantization scenario through the [aclnnQuantGroupedMatMulAlltoAllv](docs/aclnnQuantGroupedMatMulAlltoAllv_en.md) API. |

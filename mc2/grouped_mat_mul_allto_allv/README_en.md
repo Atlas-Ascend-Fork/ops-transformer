@@ -45,109 +45,116 @@ English | [简体中文](./README.md)
  <thead>
   <tr>
    <th>Parameter Name</th>
-   <th>Input/Output</th>
+   <th>Input/Output/Attribute</th>
    <th>Description</th>
    <th>Data Type</th>
    <th>Data Format</th>
   </tr></thead>
  <tbody>
   <tr>
-   <td>gmmX</td>
+   <td>gmm_x</td>
    <td>Input</td>
    <td>This input undergoes AlltoAllv communication, and the result after communication serves as the left matrix of the GroupedMatMul calculation. 2 dimensions are supported, with shape (A, H1).</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>gmmWeight</td>
+   <td>gmm_weight</td>
    <td>Input</td>
-   <td>Right matrix of the GroupedMatMul calculation. The data type is the same as that of gmmX. 3 dimensions are supported, with shape (e, H1, N1).</td>
+   <td>Right matrix of the GroupedMatMul calculation. The data type is the same as that of gmm_x. 3 dimensions are supported, with shape (e, H1, N1).</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>sendCountsTensorOptional</td>
-   <td>Input</td>
-    <td>Optional input with shape (e * epWorldSize,). Not yet supported in the current version. Pass nullptr.</td>
+   <td>send_counts_tensor</td>
+   <td>Optional Input</td>
+   <td>Optional input with shape (e * ep_world_size,). Not yet supported in the current version. By default, nullptr is passed.</td>
    <td>INT32, INT64</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>recvCountsTensorOptional</td>
-   <td>Input</td>
-    <td>Optional input with shape (e * epWorldSize,). Not yet supported in the current version. Pass nullptr.</td>
+   <td>recv_counts_tensor</td>
+   <td>Optional Input</td>
+   <td>Optional input with shape (e * ep_world_size,). Not yet supported in the current version. By default, nullptr is passed.</td>
    <td>INT32, INT64</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>mmXOptional</td>
-   <td>Input</td>
-   <td>Optional input, the left matrix in the shared expert MatMul calculation. It must be passed together with mmWeightOptional, or both must be nullptr. The data type is the same as that of gmmX. 2 dimensions are supported, with shape (BS, H2).</td>
+   <td>mm_x</td>
+   <td>Optional Input</td>
+   <td>Optional input, the left matrix in the shared expert MatMul calculation. It must be passed together with mm_weight, or both must be nullptr (not passed by default). The data type is the same as that of gmm_x. 2 dimensions are supported, with shape (BS, H2).</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>mmWeightOptional</td>
-   <td>Input</td>
-   <td>Optional input, the right matrix in the shared expert MatMul calculation. It must be passed together with mmXOptional, or both must be nullptr. The data type is the same as that of gmmX. 2 dimensions are supported, with shape (H2, N2).</td>
+   <td>mm_weight</td>
+   <td>Optional Input</td>
+   <td>Optional input, the right matrix in the shared expert MatMul calculation. It must be passed together with mm_x, or both must be nullptr (not passed by default). The data type is the same as that of gmm_x. 2 dimensions are supported, with shape (H2, N2).</td>
    <td>FLOAT16, BFLOAT16</td>
-   <td>ND</td>
-  </tr>
-  <tr>
-   <td>group</td>
-   <td>Input</td>
-   <td>Communicator for expert parallelism. The string length must be in (0, 128).</td>
-   <td>STRING</td>
-   <td>ND</td>
-  </tr>
-  <tr>
-   <td>epWorldSize</td>
-   <td>Input</td>
-   <td>Size of the EP communicator: <br><term>Atlas A2 products</term> support 2, 4, and 8; <br><term>Atlas A3 products</term> support 8, 16, 32, 64, and 128; <br><term>Ascend 950DT products</term> support 2, 4, 8, 16, 32, 64, 128, and 256; <br><term>Ascend 960DT products</term> support 2, 4, 8, 16, 32, 64, 128, and 256.</td>
-   <td>INT64</td>
-   <td>ND</td>
-  </tr>
-  <tr>
-   <td>sendCounts</td>
-   <td>Input</td>
-   <td>Number of tokens sent to other cards. The data type is INT64, the value size is e * epWorldSize, the maximum is 1024 for AIV communication, and the maximum is 256 for other communication engines.</td>
-   <td>aclIntArray* (element type INT64)</td>
-   <td>ND</td>
-  </tr>
-  <tr>
-   <td>recvCounts</td>
-   <td>Input</td>
-   <td>Number of tokens received from other cards. The data type is INT64, the value size is e * epWorldSize, the maximum is 1024 for AIV communication, and the maximum is 256 for other communication engines.</td>
-   <td>aclIntArray* (element type INT64)</td>
-   <td>ND</td>
-  </tr>
-  <tr>
-   <td>transGmmWeight</td>
-   <td>Input</td>
-   <td>Whether gmmWeight needs to be transposed. true indicates that transposition is required, and false indicates that no transposition is performed.</td>
-   <td>BOOL</td>
-   <td>ND</td>
-  </tr>
-  <tr>
-   <td>transMmWeight</td>
-   <td>Input</td>
-   <td>Whether the shared expert mmWeightOptional needs to be transposed. true indicates that transposition is required, and false indicates that no transposition is performed.</td>
-   <td>BOOL</td>
    <td>ND</td>
   </tr>
   <tr>
    <td>y</td>
    <td>Output</td>
-   <td>Final calculation result. The data type is the same as that of the input gmmX. 2 dimensions are supported, with shape (BSK, N1).</td>
+   <td>Final calculation result. The data type is the same as that of the input gmm_x. 2 dimensions are supported, with shape (BSK, N1).</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>mmYOptional</td>
-   <td>Output</td>
-   <td>Output of the shared expert MatMul. The data type is the same as that of mmXOptional. 2 dimensions are supported, with shape (BS, N2). It is output only when both mmXOptional and mmWeightOptional are passed.</td>
+   <td>mm_y</td>
+   <td>Optional Output</td>
+   <td>Output of the shared expert MatMul. The data type is the same as that of mm_x. 2 dimensions are supported, with shape (BS, N2). It is output only when both mm_x and mm_weight are passed.</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
+  </tr>
+  <tr>
+   <td>group</td>
+   <td>Attribute</td>
+   <td>Communicator for expert parallelism. The string length must be in (0, 128).</td>
+   <td>STRING</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>ep_world_size</td>
+   <td>Attribute</td>
+   <td>Size of the EP communicator.</td>
+   <td>INT64</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>send_counts</td>
+   <td>Attribute</td>
+   <td>Number of tokens sent to other cards. The data type is INT64, the value size is e * ep_world_size, the maximum is 1024 for AIV communication, and the maximum is 256 for other communication engines.</td>
+   <td>aclIntArray* (element type INT64)</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>recv_counts</td>
+   <td>Attribute</td>
+   <td>Number of tokens received from other cards. The data type is INT64, the value size is e * ep_world_size, the maximum is 1024 for AIV communication, and the maximum is 256 for other communication engines.</td>
+   <td>aclIntArray* (element type INT64)</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>trans_gmm_weight</td>
+   <td>Optional Attribute</td>
+   <td>Whether gmm_weight needs to be transposed. true indicates that transposition is required, and false indicates that no transposition is performed. The default value is false (not transposed).</td>
+   <td>BOOL</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>trans_mm_weight</td>
+   <td>Optional Attribute</td>
+   <td>Whether the shared expert mm_weight needs to be transposed. true indicates that transposition is required, and false indicates that no transposition is performed. The default value is false (not transposed).</td>
+   <td>BOOL</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>comm_mode</td>
+   <td>Optional Attribute</td>
+   <td>Communication engine type. The default value is "ai_cpu".</td>
+   <td>STRING</td>
+   <td>-</td>
   </tr>
  </tbody></table>
 
@@ -161,6 +168,12 @@ English | [简体中文](./README.md)
 
 - CCU communication volume constraints (<term>Ascend 950DT products</term>, <term>Ascend 960DT products</term>):
   - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication (each batch holds an even share of CeilDiv(e, 8) experts, with the tail batch absorbing the remainder). In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AllToAllv(y) volume is calculated as max(A, BSK) * N1 * sizeof(y_dtype) and must not exceed the number of communication rounds * epWorldSize * 256MB, where the number of communication rounds is at most 8. Due to uneven token distribution across experts, the actually supported total volume may be less than this limit.
+
+- ep_world_size product-specific constraints:
+  - <term>Atlas A2 products</term>: Supports 2, 4, and 8.
+  - <term>Atlas A3 products</term>: Supports 8, 16, 32, 64, and 128.
+  - <term>Ascend 950DT products</term>: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
+  - <term>Ascend 960DT products</term>: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
 
 - Variables used in shapes in the parameter description:
   - BSK: Number of tokens received by the current card, which is the sum of the recvCounts parameter. The value range is (0, 52428800).
@@ -182,4 +195,4 @@ English | [简体中文](./README.md)
 
 | Calling Method  | Sample Code                                  | Description                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
-| aclnn API | [test_aclnn_grouped_mat_mul_allto_allv.cpp](./examples/test_aclnn_grouped_mat_mul_allto_allv.cpp) | Calls the grouped_mat_mul_allto_allv operator through the [aclnnGroupedMatMulAlltoAllv](docs/aclnnGroupedMatMulAlltoAllv_en.md) API. |
+| aclnn API | [test_aclnn_grouped_mat_mul_allto_allv.cpp](./examples/test_aclnn_grouped_mat_mul_allto_allv.cpp) | Calls the GroupedMatMulAlltoAllv operator through the [aclnnGroupedMatMulAlltoAllv](docs/aclnnGroupedMatMulAlltoAllv_en.md) API. |

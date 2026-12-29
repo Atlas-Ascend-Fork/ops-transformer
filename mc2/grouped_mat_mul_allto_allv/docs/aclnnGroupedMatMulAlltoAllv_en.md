@@ -108,7 +108,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>gmmX(aclTensor*)</td>
     <td>Input</td>
     <td>The left matrix of the GroupedMatMul computation.</td>
-    <td><ul><li>The data type must be the same as that of gmmWeight.</li><li>Supports two dimensions, with the shape (A, H1).</li></ul></td>
+    <td><ul><li>The data type must be the same as that of gmmWeight.</li><li>Supports two dimensions, with the shape (A, H1).</li><li>Empty tensor support: Not supported.</li></ul></td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
     <td>2</td>
@@ -249,7 +249,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>Output</td>
     <td>Returns the workspace size to be allocated on the Device.</td>
     <td>-</td>
-    <td>UINT64</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -257,9 +257,9 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <tr>
     <td>executor(aclOpExecutor**)</td>
     <td>Output</td>
-    <td>Returns the op executor, which contains the computation flow of the operator.</td>
+    <td>Returns the operator executor, which contains the operator computation flow.</td>
     <td>-</td>
-    <td>aclOpExecutor*</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -279,8 +279,8 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     </colgroup>
     <thead>
     <tr>
-    <th>Return Values</th>
-    <th>Error Codes</th>
+    <th>Return Code</th>
+    <th>Code Value</th>
     <th>Description</th>
     </tr></thead>
     <tbody>

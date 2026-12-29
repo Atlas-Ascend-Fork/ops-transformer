@@ -56,7 +56,7 @@ Compared with the `aclnnQuantGroupedMatMulAlltoAllv` API, changes in this API ar
 
 ## Function Prototype
 
-This operator is a two-phase API. Call the `aclnnQuantGroupedMatMulAlltoAllvV2GetWorkspaceSize` API first to obtain the input parameters and calculate the required workspace size and the executor that contains the operator computation flow based on the computation flow. Then call the `aclnnQuantGroupedMatMulAlltoAllvV2` API to execute the computation.
+This operator is a [two-phase API](../../../docs/en/context/two_phase_api.md). Call the `aclnnQuantGroupedMatMulAlltoAllvV2GetWorkspaceSize` API first to obtain the input parameters and calculate the required workspace size and the executor that contains the operator computation flow based on the computation flow. Then call the `aclnnQuantGroupedMatMulAlltoAllvV2` API to execute the computation.
 
 ```cpp
 aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2GetWorkspaceSize(
@@ -256,8 +256,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>The quantization mode must be passed in. Currently supports 1 (pertensor quantization) and 6 (mx quantization).</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- gmmWeightQuantMode -->
             <tr>
@@ -267,8 +267,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>The quantization mode must be passed in. Currently supports 1 (pertensor quantization) and 6 (mx quantization).</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- mmXQuantMode -->
             <tr>
@@ -278,8 +278,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>If mmX is not empty, the quantization mode must be passed in. Currently only 1 (pertensor quantization) and 6 (mx quantization) are supported.</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- mmWeightQuantMode -->
             <tr>
@@ -289,8 +289,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>If mmWeight is not empty, the quantization mode must be passed in. Currently supports 1 (pertensor quantization) and 6 (mx quantization).</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- commQuantMode -->
             <tr>
@@ -300,8 +300,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>Currently reserved for the low-bit feature. 0 must be passed in, indicating no quantization.</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- commQuantDtypeOptional -->
             <tr>
@@ -311,8 +311,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>Currently reserved for the low-bit feature. -1 must be passed in.</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- groupSize (newly added) -->
             <tr>
@@ -385,9 +385,9 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>transGmmWeight</td>
                 <td>Input</td>
                 <td>Whether the right matrix of gmm is transposed.</td>
-                <td>Must be passed in, with no default value.</td>
+                <td>Must be passed in. true indicates transposition is required, and false indicates no transposition.</td>
                 <td>BOOL</td>
-                <td>ND</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -396,9 +396,9 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>transMmWeight</td>
                 <td>Input</td>
                 <td>Whether the right matrix of mm is transposed.</td>
-                <td>Must be passed in. No default value.</td>
+                <td>Must be passed in. true indicates transposition is required, and false indicates no transposition.</td>
                 <td>BOOL</td>
-                <td>ND</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -430,8 +430,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>Output</td>
                 <td>Returns the size of the workspace that needs to be applied on the Device side.</td>
                 <td>-</td>
-                <td>UINT64</td>
-                <td>ND</td>
+                <td>-</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -439,10 +439,10 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
             <tr>
                 <td>executor</td>
                 <td>Output</td>
-                <td>Returns the op executor, which contains the operator computation flow.</td>
+                <td>Returns the operator executor, which contains the operator computation flow.</td>
                 <td>-</td>
-                <td>aclOpExecutor*</td>
-                <td>ND</td>
+                <td>-</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -472,8 +472,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
     </colgroup>
     <thead>
     <tr>
-    <th>Return Value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Code Value</th>
     <th>Description</th>
     </tr></thead>
     <tbody>
@@ -601,7 +601,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
 
 ## Example
 
-The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
+The following is sample code for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 NOTE: The sample code calls some HCCL collective communication library APIs, including HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 

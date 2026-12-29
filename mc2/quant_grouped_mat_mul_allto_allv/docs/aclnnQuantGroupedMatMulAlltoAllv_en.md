@@ -47,7 +47,7 @@
 
 ## Function Prototype
 
-This operator consists of a two-phase API. Call the `aclnnQuantGroupedMatMulAlltoAllvGetWorkspaceSize` API first to obtain the input parameters, calculate the required workspace size based on the computation process, and obtain the executor that contains the operator computation process. Then, call the `aclnnQuantGroupedMatMulAlltoAllv` API to perform the computation.
+This operator consists of a [two-phase API](../../../docs/en/context/two_phase_api.md). Call the `aclnnQuantGroupedMatMulAlltoAllvGetWorkspaceSize` API first to obtain the input parameters, calculate the required workspace size based on the computation process, and obtain the executor that contains the operator computation process. Then, call the `aclnnQuantGroupedMatMulAlltoAllv` API to perform the computation.
 
 ```cpp
 aclnnStatus aclnnQuantGroupedMatMulAlltoAllvGetWorkspaceSize(
@@ -246,8 +246,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>The quantization mode must be passed in. Currently, 1 (per-tensor quantization) and 6 (MX quantization) are supported.</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- gmmWeightQuantMode -->
             <tr>
@@ -257,8 +257,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>The quantization mode must be passed in. Currently, 1 (per-tensor quantization) and 6 (MX quantization) are supported.</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- mmXQuantMode -->
             <tr>
@@ -268,8 +268,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>If mmX is not empty, the quantization mode must be passed in. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported.</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- mmWeightQuantMode -->
             <tr>
@@ -279,30 +279,30 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>If mmWeight is not empty, the quantization mode must be passed in. Currently, 1 (pertensor quantization) and 6 (mx quantization) are supported.</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- commQuantMode -->
             <tr>
                 <td>commQuantMode</td>
                 <td>Input</td>
-                <td>Low-bit communication quantization mode.</td>
-                <td>The low-bit feature is reserved. The value must be 0, indicating no quantization.</td>
+                <td>Quantization mode for low-bit communication.</td>
+                <td>The low-bit feature is reserved currently. 0 must be passed, indicating no quantization.</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- commQuantDtypeOptional -->
             <tr>
                 <td>commQuantDtypeOptional</td>
                 <td>Input</td>
-                <td>Data type of low-bit communication.</td>
-                <td>Currently reserved for the low-bit function. The value must be -1.</td>
+                <td>Data type for low-bit communication.</td>
+                <td>The low-bit feature is reserved currently. -1 must be passed.</td>
                 <td>INT64</td>
                 <td>-</td>
-                <td>1</td>
-                <td>x</td>
+                <td>-</td>
+                <td>-</td>
             </tr>
             <!-- groupSize (new) -->
             <tr>
@@ -364,9 +364,9 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>transGmmWeight</td>
                 <td>Input</td>
                 <td>Whether the right matrix of gmm is transposed.</td>
-                <td>Must be specified. No default value.</td>
+                <td>Must be specified. true indicates transposition is required, and false indicates no transposition.</td>
                 <td>BOOL</td>
-                <td>ND</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -375,9 +375,9 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>transMmWeight</td>
                 <td>Input</td>
                 <td>Whether the right matrix of mm is transposed.</td>
-                <td>Required. No default value.</td>
+                <td>Required. true indicates transposition is required, and false indicates no transposition.</td>
                 <td>BOOL</td>
-                <td>ND</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -409,8 +409,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>Output</td>
                 <td>Returns the size of the workspace to be allocated on the Device.</td>
                 <td>-</td>
-                <td>UINT64</td>
-                <td>ND</td>
+                <td>-</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -418,10 +418,10 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
             <tr>
                 <td>executor</td>
                 <td>Output</td>
-                <td>Returns the op executor, which contains the operator computation flow.</td>
+                <td>Returns the operator executor, which contains the operator computation flow.</td>
                 <td>-</td>
-                <td>aclOpExecutor*</td>
-                <td>ND</td>
+                <td>-</td>
+                <td>-</td>
                 <td>-</td>
                 <td>-</td>
             </tr>
@@ -451,8 +451,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
     </colgroup>
     <thead>
     <tr>
-    <th>Return Value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Code Value</th>
     <th>Description</th>
     </tr></thead>
     <tbody>
@@ -574,7 +574,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
 
 ## Example
 
-The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
+The following is sample code for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 <!-- npu="950,960" id8 -->
 - NOTE: Because the quantization APIs support only <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>, the following example is implemented based on this product series. This sample code uses two devices as an example. Modify EP_WORLD_SIZE based on the actual number of devices in the environment.
