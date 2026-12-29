@@ -15,6 +15,7 @@ import torch
 
 __spec__ = {
     "aclnnMoeTokenPermute": "AclnnMoeTokenPermuteTestSpec",
+    "torch.ops.cann_ops_transformer.moe_token_permute": "TorchMoeTokenPermuteTestSpec",
 }
 
 
@@ -91,3 +92,39 @@ class AclnnMoeTokenPermuteTestSpec:
         expanded_x = input_x[selected_indices]
 
         return [expanded_x.to(x_dtype), expanded_row_idx]
+
+
+class TorchMoeTokenPermuteTestSpec:
+    """E2E 通路 — torch.ops.cann_ops_transformer.moe_token_permute。"""
+
+    tolerance = _TOLERANCE
+
+    @staticmethod
+    def golden(
+        tokens,
+        indices,
+        num_out_tokens=None,
+        padded_mode=False,
+        quant_mode=-1,
+        *args,
+        **kwargs,
+    ):
+        flatten_size = int(indices.numel())
+        n_req = 0 if num_out_tokens is None else int(num_out_tokens)
+        if n_req > 0:
+            actual_num = min(n_req, flatten_size)
+        else:
+            actual_num = max(n_req + flatten_size, 0)
+
+        x_dtype = tokens.dtype
+        input_x = tokens.to(torch.float32)
+        k = indices.shape[-1] if indices.dim() == 2 else 1
+        sorted_row_idx = torch.argsort(indices.reshape(-1), dim=-1, stable=True)
+        expanded_row_idx = torch.zeros_like(sorted_row_idx, dtype=torch.int32)
+        expanded_row_idx[sorted_row_idx] = torch.arange(
+            sorted_row_idx.shape[0], dtype=torch.int32, device=sorted_row_idx.device
+        )
+        selected_indices = sorted_row_idx[:actual_num] // k
+        expanded_x = input_x[selected_indices].to(x_dtype)
+        expanded_scale = torch.empty((0,), dtype=torch.float32, device=tokens.device)
+        return [expanded_x, expanded_row_idx, expanded_scale]
