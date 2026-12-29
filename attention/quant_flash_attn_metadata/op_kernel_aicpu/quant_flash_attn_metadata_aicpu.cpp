@@ -1018,7 +1018,8 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
     // quant_mode 0 为 HIF8、1 为 MXFP8、10 为 HiF4 decode；是否真正沿 S2 切分仍由 SectionStreamK 成本模型决定。
     // MXFP8 全平台开启 FD（arch92/Ascend960 的 L2 容量按 128MiB 计）；HIF8 仅非 Ascend960 平台支持 FD；
     // HiF4 decode (N2TGD) 与 MXFP8 同走 BN2_S1G_S2 调度，同口径开启 FD。
-    if (quantMode_ == 1 || quantMode_ == 10 || (quantMode_ == 0 && !isAscend960)) { // 1: FP8量化模式; 10: HiF4量化模式
+    if (quantMode_ == 1 || (quantMode_ == 10 && isDecode) ||
+        (quantMode_ == 0 && !isAscend960)) { // 1: FP8量化模式; 10: HiF4量化模式
         // 调度成本模型使用的 L2 字节容量：arch92 为 128 MiB，其他既有平台保持 96 MiB。
         // 两次乘 1024 将 MiB 转为字节，不改变输入数据或 workspace 的计量单位。
         param.l2Byte = isAscend960 ? 128U * 1024U * 1024U : 96U * 1024U * 1024U;
