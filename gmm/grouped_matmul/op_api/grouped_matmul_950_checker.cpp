@@ -1023,40 +1023,44 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckMxSplitKDimValue(const Ten
         xMDimValue == pertokenMDimValue,
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
             GetAclnnOpName(), xName_.c_str(), ViewShapeToString(GetInputTensor(gmmParams_.x, tensorIndex.x)),
-            "axis M of x must be equal to axis M of perTokenScale [" + std::to_string(pertokenMDimValue) +
-                "], but the current value is " + std::to_string(xMDimValue)));
-    GMM_CHECK_REPORT(weightNDimValue == scaleNDimValue,
-                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                         GetAclnnOpName(), weightName_.c_str(),
-                         ViewShapeToString(GetInputTensor(gmmParams_.weight, tensorIndex.weight)),
-                         "axis N of weight must be equal to axis N of scale [" + std::to_string(scaleNDimValue) +
-                             "], but the current value is " + std::to_string(weightNDimValue)));
+            "axis M of " + xName_ + " must be equal to axis M of " + perTokenScaleName_ + " [" +
+                std::to_string(pertokenMDimValue) + "], but the current value is " + std::to_string(xMDimValue)));
+    GMM_CHECK_REPORT(
+        weightNDimValue == scaleNDimValue,
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(GetAclnnOpName(), weightName_.c_str(),
+                                              ViewShapeToString(GetInputTensor(gmmParams_.weight, tensorIndex.weight)),
+                                              "axis N of " + weightName_ + " must be equal to axis N of " + scaleName_ +
+                                                  " [" + std::to_string(scaleNDimValue) +
+                                                  "], but the current value is " + std::to_string(weightNDimValue)));
+    const auto scaleKReason = [this, xKDimValue, groupNum](const std::string& name, int64_t actual) {
+        return "axis K of " + name + " is " + std::to_string(actual) + ", expected " +
+               std::to_string(xKDimValue / MXFP_DIVISOR_SIZE + groupNum) + " (floor(K / " +
+               std::to_string(MXFP_DIVISOR_SIZE) + ") + E). K is axis K of " + xName_ + " (" +
+               std::to_string(xKDimValue) + ") and E is the length of " + groupTensorName_ + " (" +
+               std::to_string(groupNum) + ")";
+    };
     GMM_CHECK_REPORT(pertokenKDimValue == (xKDimValue / MXFP_DIVISOR_SIZE + groupNum),
                      OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                          GetAclnnOpName(), perTokenScaleName_.c_str(),
                          ViewShapeToString(GetInputTensor(gmmParams_.perTokenScaleOptional, tensorIndex.perTokenScale)),
-                         "axis K of perTokenScale must be equal to axis K of x divided by 64, plus groupSize [" +
-                             std::to_string(xKDimValue / MXFP_DIVISOR_SIZE + groupNum) +
-                             "], but the current value is " + std::to_string(pertokenKDimValue)));
+                         scaleKReason(perTokenScaleName_, pertokenKDimValue)));
     GMM_CHECK_REPORT(scaleKDimValue == (xKDimValue / MXFP_DIVISOR_SIZE + groupNum),
                      OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                          GetAclnnOpName(), scaleName_.c_str(),
                          ViewShapeToString(GetInputTensor(gmmParams_.scaleOptional, tensorIndex.scale)),
-                         "axis K of scale must be equal to axis K of x divided by 64, plus groupSize [" +
-                             std::to_string(xKDimValue / MXFP_DIVISOR_SIZE + groupNum) +
-                             "], but the current value is " + std::to_string(scaleKDimValue)));
+                         scaleKReason(scaleName_, scaleKDimValue)));
     GMM_CHECK_REPORT(scaleLastDimValue == MXFP_MULTI_BASE_SIZE,
                      OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                          GetAclnnOpName(), scaleName_.c_str(),
                          ViewShapeToString(GetInputTensor(gmmParams_.scaleOptional, tensorIndex.scale)),
-                         "when split K in MX quant mode, current scale last axis is " +
+                         "when split K in MX quant mode, current " + scaleName_ + " last axis is " +
                              std::to_string(scaleLastDimValue) + ", expected " + std::to_string(MXFP_MULTI_BASE_SIZE)));
     GMM_CHECK_REPORT(
         pertokenLastDimValue == MXFP_MULTI_BASE_SIZE,
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
             GetAclnnOpName(), perTokenScaleName_.c_str(),
             ViewShapeToString(GetInputTensor(gmmParams_.perTokenScaleOptional, tensorIndex.perTokenScale)),
-            "when split K in MX quant mode, current perTokenScale last axis is " +
+            "when split K in MX quant mode, current " + perTokenScaleName_ + " last axis is " +
                 std::to_string(pertokenLastDimValue) + ", expected " + std::to_string(MXFP_MULTI_BASE_SIZE)));
     return ACLNN_SUCCESS;
 }
@@ -1138,12 +1142,13 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulMxScaleTransp
                                                                "each scale and weight tensor must be non-null"));
         bool transposeScale = IsTransposeForMxShape(scaleTensor);
         if (!IsSpecialMXCase(gmmParams_.scaleOptional)) {
-            GMM_CHECK_REPORT(transposeScale == gmmParams_.transposeWeight,
-                             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                                 GetAclnnOpName(), "scale and weight",
-                                 scaleName_ + "=" + ViewShapeToString(scaleTensor) + ", " + weightName_ + "=" +
-                                     ViewShapeToString(weightTensor),
-                                 "in mx case, the values of scale and weight transposition must be the same"));
+            GMM_CHECK_REPORT(
+                transposeScale == gmmParams_.transposeWeight,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(GetAclnnOpName(), scaleName_ + " and " + weightName_,
+                                                       scaleName_ + "=" + ViewShapeToString(scaleTensor) + ", " +
+                                                           weightName_ + "=" + ViewShapeToString(weightTensor),
+                                                       "in mx case, the values of " + scaleName_ + " and " +
+                                                           weightName_ + " transposition must be the same"));
         }
     }
     const auto tensorIndex = GetTensorIndexInfo();
@@ -1154,12 +1159,13 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulMxScaleTransp
                                                            "each perTokenScale and x tensor must be non-null"));
     bool transposePerTokenScale = IsTransposeForMxShape(perTokenScaleTensor);
     if (!IsSpecialMXCase(gmmParams_.perTokenScaleOptional)) {
-        GMM_CHECK_REPORT(transposePerTokenScale == gmmParams_.transposeX,
-                         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                             GetAclnnOpName(), "perTokenScale and x",
-                             perTokenScaleName_ + "=" + ViewShapeToString(perTokenScaleTensor) + ", " + xName_ + "=" +
-                                 ViewShapeToString(xTensor),
-                             "in mx case, the values of perTokenScale and x transposition must be the same"));
+        GMM_CHECK_REPORT(
+            transposePerTokenScale == gmmParams_.transposeX,
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(GetAclnnOpName(), perTokenScaleName_ + " and " + xName_,
+                                                   perTokenScaleName_ + "=" + ViewShapeToString(perTokenScaleTensor) +
+                                                       ", " + xName_ + "=" + ViewShapeToString(xTensor),
+                                                   "in mx case, the values of " + perTokenScaleName_ + " and " +
+                                                       xName_ + " transposition must be the same"));
     }
     return ACLNN_SUCCESS;
 }
@@ -1236,7 +1242,7 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulMxfp4() const
                 int64_t nDim = weightTensor->GetViewShape().GetDim(weightTensor->GetViewShape().GetDimNum() - 1);
                 GMM_CHECK_REPORT(
                     !(kDim == 1 && (mDim == 2 || nDim == 2)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(GetAclnnOpName(), "x and weight",
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(GetAclnnOpName(), xName_ + " and " + weightName_,
                                                            xName_ + "=" + ViewShapeToString(xTensor) + ", " +
                                                                weightName_ + "=" + ViewShapeToString(weightTensor),
                                                            "when groupType is 2 (split k) and in mxfp4, "
@@ -1354,22 +1360,23 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulFp4MxDimValue
         // 2：检查打包轴是否为偶数
         auto aPackedDimModValue = aPackedDimValue % 2;
         if (!gmmParams_.transposeWeight) {
-            GMM_CHECK_REPORT(weightNDimModValue == 0,
-                             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                                 GetAclnnOpName(), weightName_.c_str(), ViewShapeToString(weightTensor),
-                                 "when the weight is not transposed, axis N of weight must be an even number, but the "
-                                 "current value is " +
-                                     std::to_string(weightNDimValue)));
+            GMM_CHECK_REPORT(
+                weightNDimModValue == 0,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    GetAclnnOpName(), weightName_.c_str(), ViewShapeToString(weightTensor),
+                    "when the " + weightName_ + " is not transposed, axis N of " + weightName_ +
+                        " must be an even number, but the current value is " + std::to_string(weightNDimValue)));
         }
-        GMM_CHECK_REPORT(aPackedDimModValue == 0,
-                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                             GetAclnnOpName(), xName_.c_str(), ViewShapeToString(xTensor),
-                             isSplitK ? "when groupType is 2 (split K) and the dtypes of x and weight are fp4, axis M "
-                                        "of x must be an even number, but the current value is " +
-                                            std::to_string(aPackedDimValue) :
-                                        "when the dtypes of x and weight inputs are fp4, axis K of x must be an even "
-                                        "number, but the current value is " +
-                                            std::to_string(aPackedDimValue)));
+        GMM_CHECK_REPORT(
+            aPackedDimModValue == 0,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                GetAclnnOpName(), xName_.c_str(), ViewShapeToString(xTensor),
+                isSplitK ? "when groupType is 2 (split K) and the dtypes of " + xName_ + " and " + weightName_ +
+                               " are fp4, axis M of " + xName_ + " must be an even number, but the current value is " +
+                               std::to_string(aPackedDimValue) :
+                           "when the dtypes of x and weight inputs are fp4, axis K of x must be an even "
+                           "number, but the current value is " +
+                               std::to_string(aPackedDimValue)));
         if (!isSplitK) {
             GMM_CHECK_REPORT(xKDimValue != 2 && weightKDimValue != 2,
                              OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(

@@ -37,8 +37,8 @@ private:
     gmm::GroupedMatmulParamsBase<T> gmmParams_;
     std::string xName_ = "x1";
     std::string weightName_ = "x2";
-    std::string scaleName_ = "scale1Optional";
-    std::string perTokenScaleName_ = "scale2";
+    std::string scaleName_ = "scale2";
+    std::string perTokenScaleName_ = "scale1Optional";
     std::string groupTensorName_ = "groupList";
     std::string biasName_ = "bias";
     std::string yName_ = "yRef";

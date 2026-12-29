@@ -1699,7 +1699,11 @@ static aclnnStatus CheckFunctionParams(const gmm::GroupedMatmulParams& gmmParams
                        " activation is not supported in other scenarios;"
                        " activeType[%ld] is not supported.",
                        gmmParams.activeType);
-            return gmm::AclnnGroupedMatmulDAV3510Checker<aclTensorList>(gmmParams).CheckGroupedMatmulDAV3510();
+            gmm::AclnnGroupedMatmulDAV3510Checker<aclTensorList> checker(gmmParams);
+            if (gmmParams.apiVersion == gmm::GMMApiVersion::V5 && gmmParams.groupType == gmm::SPLIT_K) {
+                checker.SetInputName("x", "weight", "perTokenScaleOptional", "scaleOptional", "groupListOptional");
+            }
+            return checker.CheckGroupedMatmulDAV3510();
         } else if (IsWeightQuant(gmmParams.xDtype, weightDtype)) {
             CHECK_COND(isNoActivation, ACLNN_ERR_PARAM_INVALID,
                        "Activation is not supported in weight quant mode now."

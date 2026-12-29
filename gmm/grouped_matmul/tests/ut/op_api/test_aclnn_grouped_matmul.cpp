@@ -27,6 +27,7 @@
 #include "../../../op_api/aclnn_grouped_matmul_v5.h"
 #include "../../../op_api/aclnn_grouped_matmul_weight_nz.h"
 #include "../../../op_api/grouped_matmul_weight_quant_950_checker.h"
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "op_api_ut_common/array_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "op_api_ut_common/tensor_desc.h"
@@ -1195,6 +1196,44 @@ TEST_F(GroupedMatmulOptionalTensorListTest, LegacyV5NzFormatRemainsSupported)
         op::SetPlatformSocVersion(soc);
         EXPECT_EQ(GetWorkspaceSize(gmm::GMMApiVersion::V5, {}, ACL_FORMAT_FRACTAL_NZ), ACLNN_SUCCESS);
     }
+}
+
+void CheckV5MxSplitKError(const string& perTokenShape, const string& scaleShape, const string& name,
+                          const string& invalidShape)
+{
+    auto x = BuildAclTensorListDesc("4:64#1:4#64:4", "FLOAT8_E5M2", "ND").ToAclType();
+    auto weight = BuildAclTensorListDesc("64:64", "FLOAT8_E5M2", "ND").ToAclType();
+    auto perTokenScale = BuildAclTensorListDesc(perTokenShape, "FLOAT8_E8M0", "ND").ToAclType();
+    auto scale = BuildAclTensorListDesc(scaleShape, "FLOAT8_E8M0", "ND").ToAclType();
+    auto groupList = TensorDesc({1}, ACL_INT64, ACL_FORMAT_ND).ToAclType();
+    auto out = BuildAclTensorListDesc("1:4:64", "BF16", "ND").ToAclType();
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    auto ret = aclnnGroupedMatmulV5GetWorkspaceSize(
+        x.get(), weight.get(), nullptr, scale.get(), nullptr, nullptr, nullptr, perTokenScale.get(), groupList.get(),
+        nullptr, nullptr, nullptr, 3, 2, 0, 0, nullptr, out.get(), nullptr, nullptr, &workspaceSize, &executor);
+    if (executor != nullptr) {
+        aclDestroyAclOpExecutor(executor);
+    }
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+    const auto errors = ErrorManager::GetInstance().GetRawErrorMessages();
+    const string expected = "Parameter " + name + " of aclnnGroupedMatmulV5GetWorkspaceSize has incorrect shape " +
+                            invalidShape + ". Reason: axis K of " + name + " is 1, expected 2 (floor(K / 64) + E). " +
+                            "K is axis K of x (64) and E is the length of groupListOptional (1)";
+    EXPECT_TRUE(std::any_of(errors.begin(), errors.end(), [&expected](const auto& error) {
+        return error.error_message.find(expected) != string::npos;
+    })) << expected;
+}
+
+TEST_F(GroupedMatmulOptionalTensorListTest, V5MxSplitKRejectsInvalidPerTokenScaleK)
+{
+    CheckV5MxSplitKError("4:1:2#2:8:1#1:4:2", "2:64:2", "perTokenScaleOptional", "4, 1, 2");
+}
+
+TEST_F(GroupedMatmulOptionalTensorListTest, V5MxSplitKRejectsInvalidScaleK)
+{
+    CheckV5MxSplitKError("4:2:2#2:8:1#2:4:2", "1:64:2", "scaleOptional", "1, 64, 2");
 }
 
 TEST_F(GroupedMatmulOptionalTensorListTest, A5RejectsNullElementsAcrossPublicApis)

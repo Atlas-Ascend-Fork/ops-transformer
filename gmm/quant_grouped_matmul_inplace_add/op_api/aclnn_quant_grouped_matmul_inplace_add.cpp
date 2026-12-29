@@ -101,8 +101,8 @@ static aclnnStatus CheckNotNull(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddPara
                                               "the value of yRef cannot be nullptr"));
     QGMM_INPLACE_ADD_CHECK_REPORT(
         params.scale1Optional != nullptr, return ACLNN_ERR_PARAM_NULLPTR,
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1", "nullptr",
-                                              "the value of scale1 cannot be nullptr"));
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional", "nullptr",
+                                              "the value of scale1Optional cannot be nullptr"));
     return ACLNN_SUCCESS;
 }
 
@@ -134,7 +134,7 @@ static aclnnStatus CheckFormat(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddParam
     }
     if (!(params.scale1Optional->GetStorageFormat() == Format::FORMAT_ND ||
           params.scale1Optional->GetStorageFormat() == Format::FORMAT_NCL)) {
-        OP_LOGE_FOR_INVALID_FORMAT(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1",
+        OP_LOGE_FOR_INVALID_FORMAT(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional",
                                    op::ToString(params.scale1Optional->GetStorageFormat()).GetString(), "ND or NCL");
         return ACLNN_ERR_PARAM_INVALID;
     }
@@ -151,15 +151,15 @@ static aclnnStatus IsMxQuantDim(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddPara
                                      std::to_string(gmm::MX_SPLIT_K_SCALE_DIM)));
     QGMM_INPLACE_ADD_CHECK_REPORT(
         x1ScaleDimNum == gmm::MX_SPLIT_K_PER_TOKEN_SCALE_DIM, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1", std::to_string(x1ScaleDimNum),
+        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional", std::to_string(x1ScaleDimNum),
                                      std::to_string(gmm::MX_SPLIT_K_PER_TOKEN_SCALE_DIM)));
     auto scale1LastDimValue = params.scale1Optional->GetViewShape().GetDim(gmm::MX_SPLIT_K_PER_TOKEN_SCALE_DIM - 1);
     auto scale2LastDimValue = params.scale2->GetViewShape().GetDim(gmm::MX_SPLIT_K_SCALE_DIM - 1);
     QGMM_INPLACE_ADD_CHECK_REPORT(
         scale1LastDimValue == 2, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1",
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional",
                                               ViewShapeToString(params.scale1Optional),
-                                              "in mx quant mode, last dim of scale1 must be equal to 2"));
+                                              "in mx quant mode, last dim of scale1Optional must be equal to 2"));
     QGMM_INPLACE_ADD_CHECK_REPORT(scale2LastDimValue == 2, return ACLNN_ERR_PARAM_INVALID,
                                   OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                                       QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale2", ViewShapeToString(params.scale2),
@@ -177,15 +177,15 @@ static aclnnStatus CheckHiF4QuantDim(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAd
                                      std::to_string(gmm::MX_SPLIT_K_SCALE_DIM)));
     QGMM_INPLACE_ADD_CHECK_REPORT(
         x1ScaleDimNum == gmm::MX_SPLIT_K_PER_TOKEN_SCALE_DIM, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1", std::to_string(x1ScaleDimNum),
+        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional", std::to_string(x1ScaleDimNum),
                                      std::to_string(gmm::MX_SPLIT_K_PER_TOKEN_SCALE_DIM)));
     auto scale1LastDimValue = params.scale1Optional->GetViewShape().GetDim(gmm::MX_SPLIT_K_PER_TOKEN_SCALE_DIM - 1);
     auto scale2LastDimValue = params.scale2->GetViewShape().GetDim(gmm::MX_SPLIT_K_SCALE_DIM - 1);
     QGMM_INPLACE_ADD_CHECK_REPORT(
         scale1LastDimValue == 1, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1",
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional",
                                               ViewShapeToString(params.scale1Optional),
-                                              "in HIFLOAT4 quant mode, last dim of scale1 must be equal to 1"));
+                                              "in HIFLOAT4 quant mode, last dim of scale1Optional must be equal to 1"));
     QGMM_INPLACE_ADD_CHECK_REPORT(scale2LastDimValue == 1, return ACLNN_ERR_PARAM_INVALID,
                                   OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                                       QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale2", ViewShapeToString(params.scale2),
@@ -269,7 +269,7 @@ static aclnnStatus CheckMxFp8Fp4ScaleDim(const QGmmInPlaceAdd::QuantGroupedMatmu
                                      std::to_string(gmm::MX_SPLIT_K_SCALE_DIM)));
     QGMM_INPLACE_ADD_CHECK_REPORT(
         x1ScaleDimNum == gmm::MX_SPLIT_K_PER_TOKEN_SCALE_DIM, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1", std::to_string(x1ScaleDimNum),
+        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional", std::to_string(x1ScaleDimNum),
                                      std::to_string(gmm::MX_SPLIT_K_PER_TOKEN_SCALE_DIM)));
 
     const bool isHiF4 = params.x2->GetDataType() == Ops::Transformer::DT_HIFLOAT4;
@@ -277,9 +277,9 @@ static aclnnStatus CheckMxFp8Fp4ScaleDim(const QGmmInPlaceAdd::QuantGroupedMatmu
     auto scale2LastDimValue = params.scale2->GetViewShape().GetDim(gmm::MX_SPLIT_K_SCALE_DIM - 1);
     QGMM_INPLACE_ADD_CHECK_REPORT(
         scale1LastDimValue == gmm::MXFP_MULTI_BASE_SIZE, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1",
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional",
                                               ViewShapeToString(params.scale1Optional),
-                                              "in mx quant mode, last dim of scale1 must be equal to 2"));
+                                              "in mx quant mode, last dim of scale1Optional must be equal to 2"));
     QGMM_INPLACE_ADD_CHECK_REPORT(
         scale2LastDimValue == (isHiF4 ? gmm::HIF4_SCALE_LAST_DIM_SIZE : gmm::MXFP_MULTI_BASE_SIZE),
         return ACLNN_ERR_PARAM_INVALID,
@@ -299,7 +299,7 @@ static aclnnStatus CheckMxFp8Fp4Shape(const QGmmInPlaceAdd::QuantGroupedMatmulIn
     QGMM_INPLACE_ADD_CHECK_REPORT(
         groups <= gmm::MAX_GROUP_LIST_SIZE_TENSOR, return ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-            QGMM_INPLACE_ADD_ACLNN_OP_NAME, "groupNum", std::to_string(groups),
+            QGMM_INPLACE_ADD_ACLNN_OP_NAME, "groupList", std::to_string(groups),
             "group number cannot be greater than " + std::to_string(gmm::MAX_GROUP_LIST_SIZE_TENSOR)));
     QGMM_INPLACE_ADD_CHECK_REPORT(
         n % gmm::MXFP_DIVISOR_SIZE == 0, return ACLNN_ERR_PARAM_INVALID,
@@ -313,8 +313,8 @@ static aclnnStatus CheckMxFp8Fp4Shape(const QGmmInPlaceAdd::QuantGroupedMatmulIn
     const op::Shape expectedScale2{scaleRows, n, isHiF4 ? gmm::HIF4_SCALE_LAST_DIM_SIZE : gmm::MXFP_MULTI_BASE_SIZE};
     QGMM_INPLACE_ADD_CHECK_REPORT(
         params.scale1Optional->GetViewShape() == expectedScale1, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_SHAPE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1", ViewShapeToString(params.scale1Optional),
-                                  op::ToString(expectedScale1).GetString()));
+        OP_LOGE_FOR_INVALID_SHAPE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional",
+                                  ViewShapeToString(params.scale1Optional), op::ToString(expectedScale1).GetString()));
     QGMM_INPLACE_ADD_CHECK_REPORT(
         params.scale2->GetViewShape() == expectedScale2, return ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_SHAPE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale2", ViewShapeToString(params.scale2),
@@ -327,7 +327,8 @@ static aclnnStatus CheckMxFp8Fp4Shape(const QGmmInPlaceAdd::QuantGroupedMatmulIn
         (scaleRows <= 1 || scale1Strides[gmm::MX_PER_TOKEN_SCALE_S_AXIS] == m * gmm::MXFP_MULTI_BASE_SIZE);
     QGMM_INPLACE_ADD_CHECK_REPORT(
         scale1IsTransposed, return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_STRIDE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1", op::ToString(scale1Strides).GetString(),
+        OP_LOGE_FOR_INVALID_STRIDE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional",
+                                   op::ToString(scale1Strides).GetString(),
                                    "[" + std::to_string(gmm::MXFP_MULTI_BASE_SIZE) + ", " +
                                        std::to_string(m * gmm::MXFP_MULTI_BASE_SIZE) + ", 1]"));
     return ACLNN_SUCCESS;
@@ -371,7 +372,7 @@ static aclnnStatus CheckDtype(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddParams
                    "Check CheckMxFp8Fp4ScaleDim failed.");
         QGMM_INPLACE_ADD_CHECK_REPORT(
             params.scale1Optional->GetDataType() == DataType::DT_FLOAT8_E8M0, return ACLNN_ERR_PARAM_INVALID,
-            OP_LOGE_FOR_INVALID_DTYPE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1",
+            OP_LOGE_FOR_INVALID_DTYPE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional",
                                       op::ToString(params.scale1Optional->GetDataType()).GetString(), "FLOAT8_E8M0"));
         const bool isHiF4 = x2Dtype == Ops::Transformer::DT_HIFLOAT4;
         QGMM_INPLACE_ADD_CHECK_REPORT(
@@ -402,7 +403,7 @@ static aclnnStatus CheckDtype(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddParams
                                   OP_LOGE_FOR_INVALID_DTYPE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale2",
                                                             op::ToString(scale2Dtype).GetString(), expectedScaleName));
     QGMM_INPLACE_ADD_CHECK_REPORT(scale1Dtype == expectedScaleDtype, return ACLNN_ERR_PARAM_INVALID,
-                                  OP_LOGE_FOR_INVALID_DTYPE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1",
+                                  OP_LOGE_FOR_INVALID_DTYPE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1Optional",
                                                             op::ToString(scale1Dtype).GetString(), expectedScaleName));
     return ACLNN_SUCCESS;
 }

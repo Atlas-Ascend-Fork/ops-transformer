@@ -114,8 +114,7 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckGeneralQuan
             yTensor->GetViewShape().GetDim(0) == groupNum, return ACLNN_ERR_PARAM_INVALID,
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 QGMM_INPLACE_ADD_ACLNN_OP_NAME, yName_, ViewShapeToString(yTensor),
-                "when the value of groupType is 2 (split K), first dim of y must be equal to axis 0 of groupList [" +
-                    std::to_string(groupNum) + "]"));
+                "first dim of yRef must be equal to the length of groupList [" + std::to_string(groupNum) + "]"));
         // y shape dim num must 3
         QGMM_INPLACE_ADD_CHECK_REPORT(
             GetInputTensor(gmmParams_.y, i)->GetViewShape().GetDimNum() == 3, return ACLNN_ERR_PARAM_INVALID,
@@ -127,14 +126,14 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckGeneralQuan
             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                 QGMM_INPLACE_ADD_ACLNN_OP_NAME, yName_ + " and " + xName_,
                 yName_ + "=" + ViewShapeToString(yTensor) + ", " + xName_ + "=" + ViewShapeToString(xTensor),
-                "axis M of y must be equal to axis M of x"));
+                "axis M of yRef must be equal to axis M of x1"));
         QGMM_INPLACE_ADD_CHECK_REPORT(
             yTensor->GetViewShape().GetDim(yNIndex) == weightTensor->GetViewShape().GetDim(weightNIndex),
             return ACLNN_ERR_PARAM_INVALID,
             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                 QGMM_INPLACE_ADD_ACLNN_OP_NAME, yName_ + " and " + weightName_,
                 yName_ + "=" + ViewShapeToString(yTensor) + ", " + weightName_ + "=" + ViewShapeToString(weightTensor),
-                "axis N of y must be equal to axis N of weight"));
+                "axis N of yRef must be equal to axis N of x2"));
     }
     return ACLNN_SUCCESS;
 }
@@ -184,15 +183,15 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckHif8QuantPa
             perTokenFirstDim == groupNum, return ACLNN_ERR_PARAM_INVALID,
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 QGMM_INPLACE_ADD_ACLNN_OP_NAME, perTokenScaleName_, ViewShapeToString(perTokenScaleTensor),
-                "in T-T/T-C mode, first dim of perTokenScale must be equal to group num [" + std::to_string(groupNum) +
+                "in T-T/T-C mode, first dim of scale1Optional must be equal to group num [" + std::to_string(groupNum) +
                     "]"));
         if (perTokenDimNumber == DIM_NUM_2D) {
             auto perTokenLastDim = GetInputTensor(gmmParams_.perTokenScaleOptional, i)->GetViewShape().GetDim(1);
             QGMM_INPLACE_ADD_CHECK_REPORT(
                 perTokenLastDim == 1, return ACLNN_ERR_PARAM_INVALID,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, perTokenScaleName_,
-                                                      ViewShapeToString(perTokenScaleTensor),
-                                                      "in T-T/T-C mode, last dim of perTokenScale must be equal to 1"));
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    QGMM_INPLACE_ADD_ACLNN_OP_NAME, perTokenScaleName_, ViewShapeToString(perTokenScaleTensor),
+                    "in T-T/T-C mode, last dim of scale1Optional must be equal to 1"));
         }
 
         if (!(scaleDimNumber == 1 || scaleDimNumber == DIM_NUM_2D)) {
@@ -205,7 +204,7 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckHif8QuantPa
             scaleFirstDim == groupNum, return ACLNN_ERR_PARAM_INVALID,
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 QGMM_INPLACE_ADD_ACLNN_OP_NAME, scaleName_, ViewShapeToString(scaleTensor),
-                "in T-T mode, first dim of scale must be equal to group num [" + std::to_string(groupNum) + "]"));
+                "in T-T/T-C mode, first dim of scale2 must be equal to group num [" + std::to_string(groupNum) + "]"));
         if (scaleDimNumber == DIM_NUM_2D) {
             auto n = GetInputTensor(gmmParams_.weight, i)->GetViewShape().GetDim(1);
             auto scaleLastDim = GetInputTensor(gmmParams_.scaleOptional, i)->GetViewShape().GetDim(1);
@@ -213,7 +212,7 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckHif8QuantPa
                 scaleLastDim == 1 || scaleLastDim == n, return ACLNN_ERR_PARAM_INVALID,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     QGMM_INPLACE_ADD_ACLNN_OP_NAME, scaleName_, ViewShapeToString(scaleTensor),
-                    "in T-T/T-C mode, last dim of scale must be equal to 1 or n [" + std::to_string(n) + "]"));
+                    "in T-T/T-C mode, last dim of scale2 must be equal to 1 or n [" + std::to_string(n) + "]"));
         }
     }
     return ACLNN_SUCCESS;
@@ -229,7 +228,7 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckHif8QuantPa
     QGMM_INPLACE_ADD_CHECK_REPORT(
         gmmParams_.perTokenScaleOptional != nullptr, return ACLNN_ERR_PARAM_NULLPTR,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, perTokenScaleName_, "nullptr",
-                                              "in hifloat8 case, the value of perTokenScale cannot be nullptr"));
+                                              "in hifloat8 case, the value of scale1Optional cannot be nullptr"));
     DataType perTokenScaleDtype = GetInputTensor(gmmParams_.perTokenScaleOptional)->GetDataType();
     QGMM_INPLACE_ADD_CHECK_REPORT(perTokenScaleDtype == DataType::DT_FLOAT, return ACLNN_ERR_PARAM_INVALID,
                                   OP_LOGE_FOR_INVALID_DTYPE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, perTokenScaleName_,
@@ -241,7 +240,7 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckHif8QuantPa
     QGMM_INPLACE_ADD_CHECK_REPORT(
         gmmParams_.y != nullptr, return ACLNN_ERR_PARAM_NULLPTR,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, yName_, "nullptr",
-                                              "in hifloat8 case, the value of y cannot be nullptr"));
+                                              "in hifloat8 case, the value of yRef cannot be nullptr"));
     DataType yDtype = GetInputTensor(gmmParams_.y)->GetDataType();
     QGMM_INPLACE_ADD_CHECK_REPORT(
         yDtype == DataType::DT_FLOAT, return ACLNN_ERR_PARAM_INVALID,
@@ -257,12 +256,12 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckQuantGroupe
     QGMM_INPLACE_ADD_CHECK_REPORT(
         gmmParams_.weight != nullptr, return ACLNN_ERR_PARAM_NULLPTR,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, weightName_, "nullptr",
-                                              "in quant case, the value of weight cannot be nullptr"));
+                                              "in quant case, the value of x2 cannot be nullptr"));
     DataType weightDtype = GetInputTensor(gmmParams_.weight)->GetDataType();
     QGMM_INPLACE_ADD_CHECK_REPORT(
         gmmParams_.scaleOptional != nullptr, return ACLNN_ERR_PARAM_NULLPTR,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, scaleName_, "nullptr",
-                                              "in quant case, the value of scale cannot be nullptr"));
+                                              "in quant case, the value of scale2 cannot be nullptr"));
     QGMM_INPLACE_ADD_CHECK_REPORT(
         gmmParams_.groupTensorOptional != nullptr, return ACLNN_ERR_PARAM_NULLPTR,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, groupTensorName_, "nullptr",
@@ -294,7 +293,7 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckQuantGroupe
         OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(QGMM_INPLACE_ADD_ACLNN_OP_NAME, xName_ + " and " + weightName_,
                                                xName_ + "=" + op::ToString(xDtype).GetString() + ", " + weightName_ +
                                                    "=" + op::ToString(weightDtype).GetString(),
-                                               "the dtypes of x and weight must be within the range {both HIFLOAT8}");
+                                               "the dtypes of x1 and x2 must be within the range {both HIFLOAT8}");
         return ACLNN_ERR_PARAM_INVALID;
     }
 }
