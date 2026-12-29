@@ -6,10 +6,6 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-
-from .flash_gdn_grad import (
-    flash_gdn_grad,
-    flash_gdn_grad_metadata,
-)
+from .flash_gdn_grad import flash_gdn_grad, flash_gdn_grad_metadata
 
 __all__ = ["flash_gdn_grad", "flash_gdn_grad_metadata"]

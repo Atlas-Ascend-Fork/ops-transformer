@@ -6,423 +6,383 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Standalone FlashGDN backward using CANNBotDSL SIMT on the Ascend AIV."""
+"""FlashGDNGrad Persistent 顶层编排入口（公共状态与 Chunk 原语已拆分至 state/chunk 等模块）。"""
 
-import math
-from functools import lru_cache
+from __future__ import annotations
 
-import cannbotdsl as dsl
-import torch
-from cannbotdsl import TensorSpec, dtypes
-from cannbotdsl.lang.host import host
+from cannbotdsl import (
+    Buffer,
+    Constexpr,
+    MemLoc,
+    PIPE,
+    const_expr,
+    dtypes,
+    make_layout,
+)
 from cannbotdsl.lang.jit import jit
-from cannbotdsl.lang.kernel import kernel
-from cannbotdsl.lang.vf import vf
-from cannbotdsl.ops import simt
-from cannbotdsl.ops.arch import get_block_idx
+from cannbotdsl.ops.sync import (
+    vec_sync_all,
+    vec_sync_block_wait,
+)
 
-
-CHUNK_SIZE = 64
-THREADS = 128
-
-
-@jit
-def _read(tensor, index):
-    return simt.l2cache_load(tensor.ptr((index,)))
-
-
-@jit
-def _write(tensor, index, value):
-    simt.l2cache_store(tensor.ptr((index,)), value)
-
-
-@jit
-def _add(tensor, index, value):
-    simt.atomic_add(tensor.ptr((index,)), value)
-
-
-@jit
-def _sigmoid(x):
-    z = simt.exp(-simt.abs(x))
-    value = z / (1.0 + z)
-    if x >= 0.0:
-        value = 1.0 / (1.0 + z)
-    return value
-
-
-@jit
-def _gate(g, a_log, bias, token, head, fused, has_bias):
-    raw = _read(g, token)
-    shifted = raw
-    rate = dtypes.float32(0.0)
-    step = raw
-    if fused:
-        if has_bias:
-            shifted = raw + _read(bias, head)
-        rate = -simt.exp(_read(a_log, head))
-        magnitude = simt.exp(-simt.abs(shifted))
-        softplus = simt.log(1.0 + magnitude)
-        # Preserve small positive softplus values when 1 + magnitude rounds.
-        if magnitude < 0.0001:
-            softplus = magnitude
-        if shifted > 0.0:
-            softplus = softplus + shifted
-        step = rate * softplus
-    return step, shifted, rate
-
-
-@kernel
-class _FlashGDNBackward:
-    def __init__(self, config):
-        self.config = config
-
-    def __call__(
-        self,
-        q,
-        k,
-        v,
-        g,
-        beta,
-        do,
-        dht,
-        h0,
-        a_log,
-        bias,
-        work,
-        dq,
-        dk,
-        dv,
-        dg,
-        dbeta,
-        dh,
-        da,
-        dbias,
-    ):
-        (
-            batch,
-            tokens,
-            heads,
-            hv,
-            key_dim,
-            value_dim,
-            scale,
-            fused,
-            has_bias,
-            activate,
-            blocks,
-        ) = self.config
-        chunks = (tokens + CHUNK_SIZE - 1) // CHUNK_SIZE
-        matrix = key_dim * value_dim
-        block = get_block_idx()
-        with vf(mode="simt", thread=THREADS):
-            first = dtypes.int64(block) * THREADS + dtypes.int64(simt.thread_idx()[0])
-            for lane in range(first, batch * hv * value_dim, THREADS * blocks):
-                owner = lane // value_dim
-                col = lane % value_dim
-                head = owner % hv
-                batch_id = owner // hv
-                q_head = head // (hv // heads)
-                h_offset = owner * matrix + col
-                checkpoint = owner * (chunks + CHUNK_SIZE + 1) * matrix + col
-                scratch = checkpoint + chunks * matrix
-
-                for row in range(key_dim):
-                    off = row * value_dim
-                    _write(work, checkpoint + off, _read(h0, h_offset + off))
-                    _write(dh, h_offset + off, _read(dht, h_offset + off))
-
-                # Save chunk boundaries, then reconstruct one chunk at a time
-                # in reverse. Each lane owns one value column of the state.
-                for phase in range(2):
-                    count = chunks - 1
-                    if phase == 1:
-                        count = chunks
-                    for index in range(count):
-                        chunk = index
-                        if phase == 1:
-                            chunk = chunks - 1 - index
-                        start = chunk * CHUNK_SIZE
-                        length = tokens - start
-                        if length > CHUNK_SIZE:
-                            length = CHUNK_SIZE
-                        for row in range(key_dim):
-                            off = row * value_dim
-                            _write(
-                                work,
-                                scratch + off,
-                                _read(work, checkpoint + chunk * matrix + off),
-                            )
-
-                        for pos in range(length):
-                            token = batch_id * tokens + start + pos
-                            scalar = token * hv + head
-                            qk = (token * heads + q_head) * key_dim
-                            val = scalar * value_dim + col
-                            prev = scratch + pos * matrix
-                            step, shifted, rate = _gate(
-                                g, a_log, bias, scalar, head, fused, has_bias
-                            )
-                            decay = simt.exp(step)
-                            b = _read(beta, scalar)
-                            if activate:
-                                b = _sigmoid(b)
-                            prediction = dtypes.float32(0.0)
-                            for row in range(key_dim):
-                                prediction = prediction + _read(k, qk + row) * _read(
-                                    work, prev + row * value_dim
-                                )
-                            correction = b * (_read(v, val) - decay * prediction)
-                            for row in range(key_dim):
-                                off = row * value_dim
-                                state = (
-                                    decay * _read(work, prev + off)
-                                    + _read(k, qk + row) * correction
-                                )
-                                _write(work, prev + matrix + off, state)
-
-                        if phase == 0:
-                            for row in range(key_dim):
-                                off = row * value_dim
-                                _write(
-                                    work,
-                                    checkpoint + (chunk + 1) * matrix + off,
-                                    _read(work, scratch + length * matrix + off),
-                                )
-                        else:
-                            for reverse in range(length):
-                                pos = length - 1 - reverse
-                                token = batch_id * tokens + start + pos
-                                scalar = token * hv + head
-                                qk = (token * heads + q_head) * key_dim
-                                val = scalar * value_dim + col
-                                prev = scratch + pos * matrix
-                                step, shifted, rate = _gate(
-                                    g, a_log, bias, scalar, head, fused, has_bias
-                                )
-                                decay = simt.exp(step)
-                                b = _read(beta, scalar)
-                                if activate:
-                                    b = _sigmoid(b)
-                                upstream = _read(do, val) * scale
-                                prediction = dtypes.float32(0.0)
-                                d_correction = dtypes.float32(0.0)
-                                for row in range(key_dim):
-                                    off = row * value_dim
-                                    key = _read(k, qk + row)
-                                    state_grad = _read(
-                                        dh, h_offset + off
-                                    ) + upstream * _read(q, qk + row)
-                                    prediction = prediction + key * _read(
-                                        work, prev + off
-                                    )
-                                    d_correction = d_correction + key * state_grad
-                                residual = _read(v, val) - decay * prediction
-                                correction = b * residual
-                                d_residual = b * d_correction
-                                _write(dv, val, d_residual)
-                                gate_grad = dtypes.float32(0.0)
-                                for row in range(key_dim):
-                                    off = row * value_dim
-                                    state = _read(work, prev + off)
-                                    state_grad = _read(
-                                        dh, h_offset + off
-                                    ) + upstream * _read(q, qk + row)
-                                    prev_grad = decay * (
-                                        state_grad - _read(k, qk + row) * d_residual
-                                    )
-                                    gate_grad = gate_grad + prev_grad * state
-                                    _write(dh, h_offset + off, prev_grad)
-                                    _add(
-                                        dq,
-                                        qk + row,
-                                        upstream * _read(work, prev + matrix + off),
-                                    )
-                                    _add(
-                                        dk,
-                                        qk + row,
-                                        correction * state_grad
-                                        - decay * state * d_residual,
-                                    )
-                                b_grad = residual * d_correction
-                                if activate:
-                                    b_grad = b_grad * b * (1.0 - b)
-                                _add(dbeta, scalar, b_grad)
-                                if fused:
-                                    _add(da, head, gate_grad * step)
-                                    gate_grad = gate_grad * rate * _sigmoid(shifted)
-                                    if has_bias:
-                                        _add(dbias, head, gate_grad)
-                                _add(dg, scalar, gate_grad)
-
-
-class _Launcher:
-    def __init__(self, config):
-        self.config = config
-
-    @host
-    def run(
-        self,
-        q,
-        k,
-        v,
-        g,
-        beta,
-        do,
-        dht,
-        h0,
-        a_log,
-        bias,
-        work,
-        dq,
-        dk,
-        dv,
-        dg,
-        dbeta,
-        dh,
-        da,
-        dbias,
-    ):
-        _FlashGDNBackward(self.config)[self.config[-1]](
-            q,
-            k,
-            v,
-            g,
-            beta,
-            do,
-            dht,
-            h0,
-            a_log,
-            bias,
-            work,
-            dq,
-            dk,
-            dv,
-            dg,
-            dbeta,
-            dh,
-            da,
-            dbias,
-        )
-
-
-@lru_cache(maxsize=None)
-def _compile(device_index, config, sizes):
-    specs = [TensorSpec((size,), dtypes.float32, stride=(1,)) for size in sizes]
-    return dsl.compile(_Launcher(config).run, *specs)
-
-
-@torch.no_grad()
-def flash_gdn_grad_npu(
-    q,
-    k,
-    v,
-    g,
-    beta,
-    do,
-    dht,
-    initial_state=None,
-    A_log=None,
-    dt_bias=None,
-    *,
-    scale=None,
-    use_beta_sigmoid_in_kernel=True,
-):
-    """BSND GDN backward with FP32 accumulation and optional head-wise gates.
-
-    q/k are [B,T,H,K], v/do are [B,T,HV,V], g/beta are [B,T,HV].
-    States are [B,HV,K,V]; A_log and dt_bias are [HV]. Without A_log,
-    g is already the per-token log decay. Returns dq, dk, dv, dh0, dg,
-    dbeta, dA_log, dBias. An absent parameter has a None gradient.
-    """
-    if q.ndim != 4 or q.shape != k.shape or v.ndim != 4 or q.shape[:2] != v.shape[:2]:
-        raise ValueError("expected q/k [B,T,H,K] and v [B,T,HV,V]")
-    batch, tokens, heads, key_dim = q.shape
-    hv, value_dim = v.shape[2:]
-    if min(batch, heads, hv, key_dim, value_dim) < 1 or hv % heads:
-        raise ValueError("dimensions must be positive and HV must be a multiple of H")
-    if g.shape != v.shape[:3] or beta.shape != g.shape or do.shape != v.shape:
-        raise ValueError("expected g/beta [B,T,HV] and do shaped like v")
-    state_shape = (batch, hv, key_dim, value_dim)
-    if dht.shape != state_shape or (
-        initial_state is not None and initial_state.shape != state_shape
-    ):
-        raise ValueError("expected dht and initial_state [B,HV,K,V]")
-    if A_log is not None and A_log.shape != (hv,):
-        raise ValueError("A_log must be [HV]")
-    if dt_bias is not None and (A_log is None or dt_bias.shape != (hv,)):
-        raise ValueError("dt_bias must be [HV] and requires A_log")
-    for tensor in (q, k, v, g, beta, do, dht, initial_state, A_log, dt_bias):
-        if tensor is not None and (
-            q.device.type != "npu"
-            or tensor.device != q.device
-            or tensor.dtype not in (torch.bfloat16, torch.float32)
-        ):
-            raise ValueError("expected FP32 or BF16 tensors on one NPU")
-    scale = key_dim**-0.5 if scale is None else float(scale)
-    if not math.isfinite(scale):
-        raise ValueError("scale must be finite")
-
-    def zeros(shape):
-        return torch.zeros(shape, device=q.device, dtype=torch.float32)
-
-    dq, dk, dv = zeros(q.shape), zeros(k.shape), zeros(v.shape)
-    dg, dbeta = zeros(g.shape), zeros(beta.shape)
-    da, dbias = zeros((hv,)), zeros((hv,))
-    dh = dht.float().contiguous()
-    if tokens:
-        chunks = (tokens + CHUNK_SIZE - 1) // CHUNK_SIZE
-        h0 = zeros(state_shape) if initial_state is None else initial_state
-        dh = torch.empty(state_shape, device=q.device, dtype=torch.float32)
-        work = torch.empty(
-            (batch * hv * (chunks + CHUNK_SIZE + 1) * key_dim * value_dim,),
-            device=q.device,
-            dtype=torch.float32,
-        )
-        inputs = (
-            q,
-            k,
-            v,
-            g,
-            beta,
-            do,
-            dht,
-            h0,
-            da if A_log is None else A_log,
-            dbias if dt_bias is None else dt_bias,
-        )
-        args = [tensor.float().contiguous().view(-1) for tensor in inputs]
-        args.extend(
-            tensor.view(-1) for tensor in (work, dq, dk, dv, dg, dbeta, dh, da, dbias)
-        )
-        blocks = min(32, (batch * hv * value_dim + THREADS - 1) // THREADS)
-        config = (
-            batch,
-            tokens,
-            heads,
-            hv,
-            key_dim,
-            value_dim,
-            scale,
-            A_log is not None,
-            dt_bias is not None,
-            use_beta_sigmoid_in_kernel,
-            blocks,
-        )
-        with torch.npu.device(q.device):
-            program = _compile(
-                q.device.index, config, tuple(tensor.numel() for tensor in args)
-            )
-            stream = torch.npu.current_stream()
-            for tensor in args:
-                tensor.record_stream(stream)
-            program(*args)
-    return (
-        dq.to(q.dtype),
-        dk.to(k.dtype),
-        dv.to(v.dtype),
-        dh,
-        dg.to(g.dtype),
-        dbeta.to(beta.dtype),
-        da.to(A_log.dtype) if A_log is not None else None,
-        dbias.to(dt_bias.dtype) if dt_bias is not None else None,
+if __package__:
+    from . import flash_gdn_grad as _flash_gdn_grad
+    from .flash_gdn_grad_chunk import _finish_masked_track_chunk
+    from .flash_gdn_grad_state import (
+        StageTwoPersistentState,
+        _finish_track_chunk,
+        _prepare_native_aqk,
+        _prepare_track_chunk,
     )
+else:
+    import flash_gdn_grad as _flash_gdn_grad
+    from flash_gdn_grad_chunk import _finish_masked_track_chunk
+    from flash_gdn_grad_state import (
+        StageTwoPersistentState,
+        _finish_track_chunk,
+        _prepare_native_aqk,
+        _prepare_track_chunk,
+    )
+
+
+@jit
+def run_persistent_flash_gdn_grad(
+    stage_two_gm_Aqk,
+    stage_two_gm_w,
+    stage_two_gm_v_new,
+    stage_two_gm_g_cumsum,
+    stage_two_gm_chunk_states,
+    stage_two_gm_output_gradient,
+    stage_two_gm_final_state_gradient,
+    stage_two_gm_task_metadata,
+    stage_two_gm_sequence_lengths,
+    stage_two_gm_d_v_new,
+    stage_two_gm_d_Aqk,
+    stage_two_gm_d_qg,
+    stage_two_gm_d_kg,
+    stage_two_gm_d_w,
+    stage_two_gm_d_gate_last,
+    stage_two_gm_dh0,
+    stage_two_gm_state_gradients,
+    stage_two_gm_masked_aqk,
+    stage_two_gm_masked_key,
+    stage_two_gm_masked_v_new,
+    stage_two_gm_masked_output_gradient,
+    stage_two_gm_d_v_new_output,
+    stage_two_gm_d_kg_scratch,
+    stage_two_gm_d_v_new_scratch,
+    stage_two_gm_d_v_new_low,
+    stage_two_gm_d_qg_scratch,
+    stage_two_gm_d_w_scratch,
+    stage_two_gm_state_high,
+    stage_two_gm_saved_state_high,
+    stage_one_gm_effective_query,
+    stage_one_gm_effective_key,
+    stage_one_gm_value,
+    stage_one_gm_activated_beta,
+    stage_one_gm_Akk,
+    stage_one_gm_g_cumsum,
+    stage_one_gm_stage_two_d_v_new,
+    stage_one_gm_stage_two_d_w,
+    stage_one_gm_stage_two_d_qg,
+    stage_one_gm_stage_two_d_kg,
+    stage_one_gm_stage_two_d_Aqk,
+    stage_one_gm_stage_two_d_gate_last,
+    stage_one_gm_task_metadata,
+    stage_one_gm_public_d_value,
+    stage_one_gm_public_d_beta,
+    stage_one_gm_raw_gate,
+    stage_one_gm_A_log,
+    stage_one_gm_dt_bias,
+    stage_one_gm_q_rstd,
+    stage_one_gm_k_rstd,
+    stage_one_gm_public_d_query,
+    stage_one_gm_public_d_key,
+    stage_one_gm_public_d_gate,
+    stage_one_gm_public_dA,
+    stage_one_gm_public_dBias,
+    stage_one_gm_inverse,
+    stage_one_gm_values,
+    stage_one_gm_keys,
+    stage_one_gm_gamma,
+    stage_one_gm_beta,
+    stage_one_gm_d_v_new_low,
+    stage_one_gm_d_w_low,
+    stage_one_gm_weighted_v,
+    stage_one_gm_weighted_k,
+    stage_one_gm_d_beta_v,
+    stage_one_gm_d_beta_k,
+    stage_one_gm_d_beta_wy,
+    stage_one_gm_d_lower_unmasked,
+    stage_one_gm_d_qg,
+    stage_one_gm_d_kg,
+    stage_one_gm_d_gate_last,
+    stage_one_gm_d_query_base,
+    stage_one_gm_d_key_base,
+    stage_one_gm_d_gate_base,
+    stage_one_gm_query,
+    stage_one_gm_d_Aqk,
+    stage_one_gm_d_beta_matrix,
+    stage_one_gm_d_query_pair,
+    stage_one_gm_d_key_pair,
+    stage_one_gm_d_gate_pair,
+    stage_one_gm_d_beta_pair,
+    stage_one_gm_d_value,
+    stage_one_gm_d_beta,
+    stage_one_fused_beta: dtypes.int64,
+    stage_one_heads_per_key_head: dtypes.int64,
+    stage_one_fused_gate: dtypes.int64,
+    stage_one_has_bias: dtypes.int64,
+    stage_one_use_l2norm: dtypes.int64,
+    stage_one_softplus: dtypes.int64,
+    padded_layout: dtypes.int64,
+    stage_two_scale: dtypes.float32,
+    stage_one_scale: dtypes.float32,
+    stage_one_inverse_factor: dtypes.float32,
+    stage_one_lower_bound: dtypes.float32,
+    recomputed: Constexpr[bool],
+    gm_owner_schedule,
+):
+    state_bytes = (
+        (_flash_gdn_grad.VALUE_DIM // 2)
+        * _flash_gdn_grad.KEY_DIM
+        * _flash_gdn_grad.FP32_ELEMENT_BYTES
+    )
+    # 融合重算和反向共用 16 个跨核同步编号。两路单缓冲、UB 两项合并和 L1 系数合并各省一个。
+    with _flash_gdn_grad._RetainedUBScope(
+        state_bytes,
+        compact_sync=recomputed,
+    ):
+        if const_expr(not recomputed):
+            _flash_gdn_grad._initialize_backward_gradients(
+                stage_one_gm_public_dA,
+                stage_one_gm_public_dBias,
+                stage_one_fused_gate,
+                stage_one_gm_public_d_gate,
+            )
+        task_count = (
+            stage_two_gm_task_metadata[_flash_gdn_grad.HEADER_BATCH]
+            * stage_two_gm_task_metadata[_flash_gdn_grad.HEADER_VALUE_HEADS]
+        )
+        if (
+            stage_two_gm_task_metadata[_flash_gdn_grad.HEADER_STATUS]
+            != _flash_gdn_grad.STATUS_OK
+            or stage_two_gm_task_metadata[_flash_gdn_grad.HEADER_MAGIC]
+            != _flash_gdn_grad.MAGIC
+            or stage_two_gm_task_metadata[_flash_gdn_grad.HEADER_ABI_VERSION]
+            != _flash_gdn_grad.ABI_VERSION
+        ):
+            task_count = 0
+        # 一个任务归属核负责一个序列/QK-head 组，dh0 在步骤间传递 FP32 逆向状态。
+        groups = task_count // stage_one_heads_per_key_head
+        # 每个 AIV 在 UB 起始位置保留 64×128 个 FP32 状态元素，跨 chunk 复用。
+        _flash_gdn_grad.onchip_rewind(reset_sync_id=True)
+        persistent_state_cache = Buffer(
+            MemLoc.UB,
+            dtypes.float32,
+            make_layout((_flash_gdn_grad.VALUE_DIM // 2, _flash_gdn_grad.KEY_DIM)),
+        )
+        _flash_gdn_grad._state_cache_rewind(reset_sync_id=True)
+        begin, end, step = _flash_gdn_grad._owner_loop_bounds(gm_owner_schedule, groups)
+        for slot in range(begin, end, step):
+            owner = _flash_gdn_grad._scheduled_owner(gm_owner_schedule, slot)
+            first_task = owner * stage_one_heads_per_key_head
+            chunks = _flash_gdn_grad._metadata._task_info(
+                stage_two_gm_task_metadata, stage_two_gm_sequence_lengths, first_task
+            )[3]
+            # 空任务仍需传递 dht 并清零 padded 输出行。
+            for reverse_index in range(max(chunks, 1)):
+                chunk = max(chunks - reverse_index - 1, 0)
+                for local_head in range(stage_one_heads_per_key_head):
+                    task = first_task + local_head
+                    # 逆序首块可能带尾行，后续块都完整。只有相邻两次迭代属于同一 head 才能复用预计算。
+                    ahead_ready = (
+                        stage_two_gm_g_cumsum.shape[-1] == 1
+                        and stage_one_heads_per_key_head == 1
+                        and chunk < chunks - 1
+                    )
+                    if not ahead_ready:
+                        _prepare_track_chunk(
+                            stage_two_gm_Aqk,
+                            stage_one_gm_effective_query,
+                            stage_two_gm_g_cumsum,
+                            stage_two_gm_v_new,
+                            stage_two_gm_output_gradient,
+                            stage_two_gm_task_metadata,
+                            stage_two_gm_sequence_lengths,
+                            stage_two_gm_d_v_new,
+                            stage_two_gm_d_Aqk,
+                            stage_two_gm_state_gradients,
+                            stage_two_gm_masked_v_new,
+                            stage_two_gm_masked_output_gradient,
+                            padded_layout,
+                            task,
+                            chunk,
+                            caller_handoff=True,
+                        )
+                    if ahead_ready:
+                        # 预计算的两个结果只由 Cube 发布，上一轮 AIV 已完成配对交接。
+                        _flash_gdn_grad.cube_sync_all()
+                        _flash_gdn_grad.cube_sync_block_arrive(PIPE.MTE3, 8, mode=2)
+                        vec_sync_block_wait(PIPE.MTE2, 8, mode=2)
+                        _flash_gdn_grad._state_cache_rewind(reset_sync_id=False)
+                    else:
+                        _flash_gdn_grad._sync_cube_vector_handoff(0)
+                    state_step = StageTwoPersistentState(
+                        stage_two_scale,
+                        retain_state=True,
+                        state_cache=persistent_state_cache,
+                    )
+                    state_step.run(
+                        stage_one_gm_effective_key,
+                        stage_two_gm_w,
+                        stage_two_gm_g_cumsum,
+                        stage_two_gm_d_v_new,
+                        stage_two_gm_final_state_gradient,
+                        stage_two_gm_task_metadata,
+                        stage_two_gm_sequence_lengths,
+                        stage_two_gm_state_gradients,
+                        stage_two_gm_dh0,
+                        stage_two_gm_Aqk,
+                        stage_two_gm_output_gradient,
+                        stage_two_gm_masked_aqk,
+                        stage_two_gm_masked_output_gradient,
+                        stage_two_gm_masked_key,
+                        stage_two_gm_masked_v_new,
+                        stage_two_gm_d_v_new_output,
+                        padded_layout,
+                        task,
+                        chunk,
+                    )
+                    # 阶段 2 收尾只读 L1 中的 dH/dV，跨 AIV 的 GM 交接延迟到阶段 1 前。
+                    vec_sync_all()
+                    _flash_gdn_grad._state_cache_rewind()
+                    # 为仍在消费的阶段2 L1操作数保留此前分配的地址区间。
+                    retained_l1_prefix = Buffer(
+                        MemLoc.L1,
+                        dtypes.uint8,
+                        make_layout((262144,)),
+                        data_format="nd",
+                    )
+                    _finish_track_chunk(
+                        stage_two_gm_v_new,
+                        stage_two_gm_chunk_states,
+                        stage_two_gm_output_gradient,
+                        stage_two_gm_task_metadata,
+                        stage_two_gm_sequence_lengths,
+                        stage_two_gm_d_v_new,
+                        stage_two_gm_d_qg,
+                        stage_two_gm_d_kg,
+                        stage_two_gm_d_w,
+                        stage_two_gm_d_gate_last,
+                        stage_two_gm_state_gradients,
+                        stage_two_gm_masked_v_new,
+                        stage_two_gm_masked_output_gradient,
+                        stage_two_gm_d_v_new_scratch,
+                        stage_two_gm_d_v_new_low,
+                        stage_two_gm_d_kg_scratch,
+                        stage_two_gm_d_qg_scratch,
+                        stage_two_gm_d_w_scratch,
+                        stage_two_gm_state_high,
+                        stage_two_gm_saved_state_high,
+                        stage_two_scale,
+                        padded_layout,
+                        task,
+                        chunk,
+                        caller_handoff=True,
+                        resident_state_high=state_step.retained_state_high,
+                        resident_dv_low=state_step.retained_dv_low,
+                        carry_dw=True,
+                    )
+                    # 下方统一交接已等待当前阶段完成，无需在此重复往返与重置。
+
+                    # 等待状态梯度写入完成，再复用片上存储。
+                    _flash_gdn_grad._sync_cube_vector_handoff(2, reset_sync_id=True)
+                    with _flash_gdn_grad._StageOneScratchScope(
+                        compact_output=True,
+                        carry_dw=True,
+                    ):
+                        _finish_masked_track_chunk(
+                            stage_one_gm_effective_query,
+                            stage_one_gm_effective_key,
+                            stage_one_gm_value,
+                            stage_one_gm_activated_beta,
+                            stage_one_gm_Akk,
+                            stage_two_gm_v_new,
+                            stage_two_gm_chunk_states,
+                            stage_two_gm_saved_state_high,
+                            stage_one_gm_g_cumsum,
+                            stage_one_gm_stage_two_d_v_new,
+                            stage_one_gm_stage_two_d_w,
+                            stage_one_gm_stage_two_d_qg,
+                            stage_one_gm_stage_two_d_kg,
+                            stage_one_gm_stage_two_d_Aqk,
+                            stage_one_gm_stage_two_d_gate_last,
+                            stage_one_gm_task_metadata,
+                            stage_two_gm_sequence_lengths,
+                            stage_one_gm_public_d_value,
+                            stage_one_gm_public_d_beta,
+                            stage_one_gm_raw_gate,
+                            stage_one_gm_A_log,
+                            stage_one_gm_dt_bias,
+                            stage_one_gm_q_rstd,
+                            stage_one_gm_k_rstd,
+                            stage_one_gm_public_d_query,
+                            stage_one_gm_public_d_key,
+                            stage_one_gm_public_d_gate,
+                            stage_one_gm_public_dA,
+                            stage_one_gm_public_dBias,
+                            stage_one_gm_inverse,
+                            stage_one_gm_values,
+                            stage_one_gm_keys,
+                            stage_one_gm_gamma,
+                            stage_one_gm_beta,
+                            stage_one_gm_d_v_new_low,
+                            stage_one_gm_d_w_low,
+                            stage_one_gm_weighted_v,
+                            stage_one_gm_weighted_k,
+                            stage_one_gm_d_beta_v,
+                            stage_one_gm_d_beta_k,
+                            stage_one_gm_d_beta_wy,
+                            stage_one_gm_d_lower_unmasked,
+                            stage_one_gm_d_qg,
+                            stage_one_gm_d_kg,
+                            stage_one_gm_d_gate_last,
+                            stage_one_gm_d_query_base,
+                            stage_one_gm_d_key_base,
+                            stage_one_gm_d_gate_base,
+                            stage_one_gm_query,
+                            stage_one_gm_d_Aqk,
+                            stage_one_gm_d_beta_matrix,
+                            stage_one_gm_d_query_pair,
+                            stage_one_gm_d_key_pair,
+                            stage_one_gm_d_gate_pair,
+                            stage_one_gm_d_beta_pair,
+                            stage_one_gm_d_value,
+                            stage_one_gm_d_beta,
+                            stage_one_scale,
+                            stage_one_fused_beta,
+                            stage_one_inverse_factor,
+                            stage_one_heads_per_key_head,
+                            stage_one_fused_gate,
+                            stage_one_has_bias,
+                            stage_one_use_l2norm,
+                            stage_one_softplus,
+                            stage_one_lower_bound,
+                            padded_layout,
+                            False,
+                            task,
+                            chunk,
+                            carry_dv=True,
+                            pack_partials=recomputed,
+                            prefetch_sources=(
+                                (
+                                    stage_two_gm_output_gradient,
+                                    stage_two_gm_state_gradients,
+                                )
+                                if stage_two_gm_g_cumsum.shape[-1] == 1
+                                else None
+                            ),
+                        )
+        # 任务循环结束后，epilogue 开始新的无条件地址分配阶段。
+        _flash_gdn_grad._sync_cube_vector_handoff(3, reset_sync_id=True)

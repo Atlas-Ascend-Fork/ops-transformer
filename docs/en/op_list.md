@@ -240,6 +240,16 @@ All operator categories and operators provided by the project are as follows:
   </tr>
   <tr>
     <td>attention</td>
+    <td><a href="../../attention/flash_gdn_grad/README_en.md">flash_gdn_grad</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>Computes gradients for Gated DeltaNet (GDN) using saved forward caches or recomputation. Supports variable-length sequences and grouped query attention (GQA). The operator uses CANNBot DSL and provides a PyTorch interface.</td>
+  </tr>
+  <tr>
+    <td>attention</td>
     <td><a href="../../attention/flash_attention_score_grad/README_en.md">flash_attention_score_grad</a></td>
     <td>✓</td>
     <td>✓</td>

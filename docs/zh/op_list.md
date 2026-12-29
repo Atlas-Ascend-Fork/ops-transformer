@@ -245,6 +245,16 @@
   </tr>
   <tr>
     <td>attention</td>
+    <td><a href="../../attention/flash_gdn_grad/README.md">flash_gdn_grad</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>计算门控Delta网络（GDN）的反向梯度，支持变长序列、分组查询注意力（GQA）、保存缓存和重算。基于CANNBot DSL实现，通过PyTorch接口调用。</td>
+  </tr>
+  <tr>
+    <td>attention</td>
     <td><a href="../../attention/flash_kda/README.md">flash_kda</a></td>
     <td>✓</td>
     <td>✓</td>
