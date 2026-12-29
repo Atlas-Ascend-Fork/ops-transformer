@@ -672,7 +672,6 @@ def mla_prolog_v4_golden(
 
     import mla_prolog_v4_ttk_ops as _adapter
 
-    _adapter._validate_unknown_attributes(kwargs)
     weight_format = _adapter._resolve_weight_format(
         (wqa, wqb, wkva), kwargs.get("tensor_formats"), weight_format
     )

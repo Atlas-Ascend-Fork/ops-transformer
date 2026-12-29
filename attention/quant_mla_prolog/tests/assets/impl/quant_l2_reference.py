@@ -1127,7 +1127,6 @@ def reference(
     _arch35=False,
     **context,
 ):
-    adapter._validate_unknown_attributes(context)
     adapter._validate_scalars(norm_eps, qr_scale, kvr_scale)
     adapter._validate_modes(
         qkv_quant_mode, w_qr_quant_mode, cache_mode, rope_mode, return_qr

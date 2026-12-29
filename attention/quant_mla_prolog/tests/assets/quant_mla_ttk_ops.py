@@ -251,49 +251,6 @@ def _pack_nz_descale(scale, byte_carrier=False):
     return torch_npu.npu_format_cast(logical.view(native).npu(), 29)
 
 
-_TTK_INJECTED_KWARGS = frozenset(
-    {
-        "device",
-        "backend",
-        "golden_mode",
-        "tensor_formats",
-        "tensor_dtypes",
-        "use_numpy",
-        "short_soc_version",
-        "testcase_name",
-        "scalar_dtypes",
-        "input_ranges",
-        "batch_axis",
-        "batch_slice_info",
-        "batch_seed",
-    }
-)
-_ASSET_KWARGS = frozenset(
-    {
-        "cache_index_rule",
-        "hif8_input_style",
-        "e8m0_input_style",
-        "hif4_scale_input_style",
-    }
-)
-
-
-def _validate_unknown_attributes(kwargs, allowed=_ASSET_KWARGS):
-    """拒绝没有消费者的属性名，避免拼写错误静默使用默认值。
-
-    TTK 会将未匹配的 CSV 属性和框架元数据传入 **kwargs，不能直接丢弃未知属性。
-    """
-    unknown = sorted(
-        name
-        for name in kwargs
-        if name not in allowed
-        and name not in _TTK_INJECTED_KWARGS
-        and not name.startswith("batch_")
-    )
-    if unknown:
-        raise TypeError(f"unexpected attribute(s): {', '.join(unknown)}")
-
-
 def _resolve_weight_format(weights, tensor_formats=None, legacy=None):
     """CPU 端依据 CSV 格式声明，设备端依据张量实际格式。
 

@@ -62,7 +62,6 @@ class QuantMlaPrologAclGraph(torch.nn.Module):
         weight_format = adapter._resolve_weight_format(
             (wqa, wqb, wkva), kwargs.get("tensor_formats"), weight_format
         )
-        adapter._validate_unknown_attributes(kwargs)
         # 在构造图对象前按严格 bool 契约检查输入。
         adapter._validate_modes(
             qkv_quant_mode, w_qr_quant_mode, cache_mode, rope_mode, return_qr

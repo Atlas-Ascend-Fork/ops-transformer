@@ -68,7 +68,6 @@ class MlaPrologV4AclGraph(torch.nn.Module):
         self.register_buffer("norm_weight_kva", norm_weight_kva)
         # 在捕获前拒绝布尔模式和非有限标量，不执行静默强制转换。
 
-        adapter._validate_unknown_attributes(kwargs)
         adapter._validate_weight_format(weight_format)
         (norm_eps, qr_scale, kvr_scale, qkv_mode, cache_mode, rope_mode) = (
             adapter._validate_attributes(

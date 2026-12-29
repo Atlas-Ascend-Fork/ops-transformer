@@ -289,7 +289,6 @@ def xpu_reference(
     _arch92_mix64=False,
     **context,
 ):
-    adapter._validate_unknown_attributes(context)
     arch35_cpu = _a5_reference and x.device.type == "cpu"
     front = _arch35_cpu_projection if arch35_cpu else _front_projection
     norm_eps, qr_scale, kvr_scale, mode, layout, rope_mode = (

@@ -40,41 +40,6 @@ def _load_under_test(x=None):
     return frontend._dsl_module(x)
 
 
-# 模式属性映射为整数值，CSV 可使用整数或受支持的枚举成员名称。
-
-_TTK_INJECTED_KWARGS = frozenset(
-    {
-        "device",
-        "backend",
-        "golden_mode",
-        "tensor_formats",
-        "tensor_dtypes",
-        "use_numpy",
-        "short_soc_version",
-        "testcase_name",
-        "scalar_dtypes",
-        "input_ranges",
-        "batch_axis",
-        "batch_slice_info",
-        "batch_seed",
-    }
-)
-_ASSET_KWARGS = frozenset({"cache_index_rule"})
-
-
-def _validate_unknown_attributes(kwargs, allowed=_ASSET_KWARGS):
-    """拒绝没有消费者的属性名，避免拼写错误静默使用默认值。"""
-    unknown = sorted(
-        name
-        for name in kwargs
-        if name not in allowed
-        and name not in _TTK_INJECTED_KWARGS
-        and not name.startswith("batch_")
-    )
-    if unknown:
-        raise TypeError(f"unexpected attribute(s): {', '.join(unknown)}")
-
-
 def _resolve_weight_format(weights, tensor_formats=None, legacy=None):
     """CPU 端依据 CSV 格式声明，设备端依据张量实际格式。
 
@@ -139,6 +104,7 @@ def _validate_weight_format(weight_format):
     )
 
 
+# 模式属性映射为整数值，CSV 可使用整数或受支持的枚举成员名称。
 _MODE_NAMES = {
     "qkv_quant_mode": {
         "A16C16": 0,

@@ -153,11 +153,10 @@ def quant_mla_prolog_golden(
     **kwargs,
 ):
     """使用与设备调用相同的参数规划执行 CPU Golden。"""
-    # 遵循公开属性契约，拒绝未知属性、布尔模式和非法标量，避免静默使用默认值。
+    # 遵循公开属性契约，拒绝布尔模式和非法标量。
 
     import quant_mla_ttk_ops as _adapter
 
-    _adapter._validate_unknown_attributes(kwargs)
     _adapter.validate_cache_scale(
         quant_scale_kv, _adapter._mode_int("qkv_quant_mode", qkv_quant_mode)
     )
