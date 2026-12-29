@@ -163,15 +163,14 @@ extern "C" aclnnStatus AlltoAllMatmulV2GetWorkspaceSize(
     }
 
     bool transposeX2 = true; // required by tiling
-    auto transX2 = x2;
-    bool notContiguous = IsTransposeLastTwoDims(x2);
-    if (notContiguous) {
-        transX2 = TransX2Tensor(x2);
-        if (transX2 == nullptr) {
-            OP_LOGE_WITH_INVALID_INPUT("AlltoAllMatmulV2", "transX2");
-            return ACLNN_ERR_INNER_NULLPTR;
-        }
+    if (!IsTransposeLastTwoDims(x2)) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            "AlltoAllMatmulV2", "x2", op::ToString(x2->GetViewShape()).GetString(),
+            "x2 only supports transposed view (non-contiguous): construct (N, H*world_size) then call .t()");
+        return ACLNN_ERR_PARAM_INVALID;
     }
+    auto transX2 = TransX2Tensor(x2);
+    CHECK_RET(transX2 != nullptr, ACLNN_ERR_INNER_NULLPTR);
 
     const char* effectiveCommMode = commMode != nullptr ? commMode : "aiv_urma";
     if (strcmp(effectiveCommMode, "aiv_urma") != 0) {

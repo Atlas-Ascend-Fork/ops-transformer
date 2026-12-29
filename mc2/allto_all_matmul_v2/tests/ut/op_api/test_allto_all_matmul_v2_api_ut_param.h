@@ -47,7 +47,7 @@ struct AlltoAllMatmulV2ApiUtParam {
         this->x1 = GetTensorACL(csvMap, "x1_shape", "x1_dtype", "x1_format");
         this->x2 = GetTensorACL(csvMap, "x2_shape", "x2_dtype", "x2_format");
         {
-            // 非连续转置 x2：view 为 [N, K]，storage 为 [K, N]，用于覆盖 aclnn 层 TransX2Tensor
+            // 非连续转置 x2：view 为 [K, N]，storage 为 [N, K]，用于覆盖 aclnn 层 TransX2Tensor
             std::string x2StrideStr = ReadMap(csvMap, "x2_stride");
             if (!x2StrideStr.empty()) {
                 aclDataType dtype = ReadMap(ACL_DTYPE, ReadMap(csvMap, "x2_dtype"), ACL_DT_UNDEFINED);
