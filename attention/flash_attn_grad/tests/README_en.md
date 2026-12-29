@@ -10,7 +10,9 @@ tests/
 │   ├── spec.py          # TTK registration for both execution paths
 │   ├── impl/            # Inputs, Golden, low-precision reference, comparison, metadata
 │   ├── case_converter/  # Convert business cases to TTK CSV/JSON
-│   └── testcase/        # Smoke, core, and deterministic case tables
+│   └── testcase/
+│       └── manual/      # Smoke, core, and deterministic case tables
+├── st/                  # PR TTK smoke cases (Ascend 950)
 ├── pytests/             # Python integration self-tests
 ├── ut/                  # Original FAG C++ tiling UT, preserved unchanged
 ├── CMakeLists.txt
@@ -63,7 +65,7 @@ cd "$FAG_RESULTS"
 FAG_TTK_METRICS_DIR="$FAG_RESULTS/core_e2e_metrics" \
 NPU_DUMP_PATH="$FAG_RESULTS/core_e2e_dump" \
 python -B -m ttk e2e --backend npu \
-  -i "$FAG_TESTS/assets/testcase/fag_core_e2e.csv" \
+  -i "$FAG_TESTS/assets/testcase/manual/fag_core_e2e.csv" \
   --plugin "$FAG_TESTS/assets/spec.py" \
   --devices 0 --pc 1 --golden-mode Enable --task-prof=false \
   --dump-on-fail --dl 0 --run 1 -o "$FAG_RESULTS/core_e2e.csv"
@@ -71,7 +73,7 @@ python -B -m ttk e2e --backend npu \
 FAG_TTK_METRICS_DIR="$FAG_RESULTS/core_aclnn_metrics" \
 NPU_DUMP_PATH="$FAG_RESULTS/core_aclnn_dump" \
 python -B -m ttk aclnn \
-  -i "$FAG_TESTS/assets/testcase/fag_core_aclnn.csv" \
+  -i "$FAG_TESTS/assets/testcase/manual/fag_core_aclnn.csv" \
   --plugin "$FAG_TESTS/assets/spec.py" \
   --devices 0 --pc 1 --golden-mode Enable --task-prof=false \
   --dump-on-fail --dl 0 --run 1 -o "$FAG_RESULTS/core_aclnn.csv"
@@ -89,7 +91,8 @@ Run the following from the repository's `attention/flash_attn_grad` directory. T
 cd /path/to/kjc_ops/attention/flash_attn_grad
 python -B tests/assets/case_converter/convert.py \
   --suite core --mode e2e \
-  --output tests/assets/testcase/fag_core_e2e.csv --force
+  --output tests/assets/testcase/manual/fag_core_e2e.csv \
+  --json-output tests/assets/testcase/fag_core_e2e.cases.json --force
 ```
 
 `--suite` accepts `smoke/core/deterministic/all` and generates the filtered subset above by default; `--mode` accepts `e2e/aclnn`. A `.cases.json` file with the same base name is also generated. Overwriting is rejected by default and requires an explicit `--force`. The known failure list is fixed in `SEED42_EXCLUDED_CASE_NAMES` in `case_converter/case_schema.py` and applies only to built-in suites. When `--input` reads canonical CSV/XLSX/JSON, it retains all input cases without filtering against this list or changing the seed automatically.

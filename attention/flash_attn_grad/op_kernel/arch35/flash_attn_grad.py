@@ -30,6 +30,7 @@ import sys
 import pypto_pro.language as pl
 
 _KERNEL_DIR = os.path.dirname(os.path.abspath(__file__))
+
 if _KERNEL_DIR not in sys.path:
     sys.path.insert(0, _KERNEL_DIR)
 

@@ -10,7 +10,9 @@ tests/
 │   ├── spec.py          # TTK 两通路注册
 │   ├── impl/            # 输入、Golden、低精度参考、比较、metadata
 │   ├── case_converter/  # 业务用例转 TTK CSV/JSON
-│   └── testcase/        # 冒烟、核心、确定性用例表
+│   └── testcase/
+│       └── manual/      # 冒烟、核心、确定性用例表
+├── st/                  # PR TTK 冒烟用例（Ascend 950）
 ├── pytests/             # Python 适配层自测
 ├── ut/                  # 原 FAG 的 C++ tiling UT，原样保留
 ├── CMakeLists.txt
@@ -53,7 +55,7 @@ cd "$FAG_RESULTS"
 FAG_TTK_METRICS_DIR="$FAG_RESULTS/core_e2e_metrics" \
 NPU_DUMP_PATH="$FAG_RESULTS/core_e2e_dump" \
 python -B -m ttk e2e --backend npu \
-  -i "$FAG_TESTS/assets/testcase/fag_core_e2e.csv" \
+  -i "$FAG_TESTS/assets/testcase/manual/fag_core_e2e.csv" \
   --plugin "$FAG_TESTS/assets/spec.py" \
   --devices 0 --pc 1 --golden-mode Enable --task-prof=false \
   --dump-on-fail --dl 0 --run 1 -o "$FAG_RESULTS/core_e2e.csv"
@@ -61,7 +63,7 @@ python -B -m ttk e2e --backend npu \
 FAG_TTK_METRICS_DIR="$FAG_RESULTS/core_aclnn_metrics" \
 NPU_DUMP_PATH="$FAG_RESULTS/core_aclnn_dump" \
 python -B -m ttk aclnn \
-  -i "$FAG_TESTS/assets/testcase/fag_core_aclnn.csv" \
+  -i "$FAG_TESTS/assets/testcase/manual/fag_core_aclnn.csv" \
   --plugin "$FAG_TESTS/assets/spec.py" \
   --devices 0 --pc 1 --golden-mode Enable --task-prof=false \
   --dump-on-fail --dl 0 --run 1 -o "$FAG_RESULTS/core_aclnn.csv"
@@ -89,7 +91,8 @@ PYTHONPATH="tests:${PYTHONPATH:-}" python -B -m unittest discover -s tests/pytes
 cd /path/to/kjc_ops/attention/flash_attn_grad
 python -B tests/assets/case_converter/convert.py \
   --suite core --mode e2e \
-  --output tests/assets/testcase/fag_core_e2e.csv --force
+  --output tests/assets/testcase/manual/fag_core_e2e.csv \
+  --json-output tests/assets/testcase/fag_core_e2e.cases.json --force
 ```
 
 `--suite` 可选 `smoke/core/deterministic/all`，默认生成上述筛选子集；`--mode` 可选 `e2e/aclnn`。同时生成同名 `.cases.json`；默认拒绝覆盖，显式 `--force` 才覆盖。已知失败名单固定在 `case_converter/case_schema.py` 的 `SEED42_EXCLUDED_CASE_NAMES` 中，仅作用于内置套件。`--input` 读取规范 CSV/XLSX/JSON 时保留全部输入用例，不按该名单筛选，也不自动改变 seed。

@@ -181,7 +181,9 @@ class CaseConverterTests(unittest.TestCase):
                         self.assertEqual(load_cases(path), cases)
                         self.assertEqual(
                             path.read_text(encoding="utf-8"),
-                            (shipped / path.name).read_text(encoding="utf-8"),
+                            (shipped / "manual" / path.name).read_text(
+                                encoding="utf-8"
+                            ),
                         )
                         self.assertEqual(
                             path.with_suffix(".cases.json").read_text(encoding="utf-8"),
