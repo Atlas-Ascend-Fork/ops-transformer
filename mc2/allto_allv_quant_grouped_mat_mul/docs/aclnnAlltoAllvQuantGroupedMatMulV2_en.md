@@ -452,8 +452,8 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
     </colgroup>
     <thead>
     <tr>
-    <th>Return Value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Value</th>
     <th>Description</th>
     </tr></thead>
     <tbody>

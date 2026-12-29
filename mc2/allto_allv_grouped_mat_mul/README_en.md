@@ -9,7 +9,7 @@ English | [简体中文](./README.md)
 | <term>Ascend 960DT products</term>                             |    √     |
 | <term>Ascend 950DT products</term>                             |    √     |
 | <term>Atlas A3 products</term>     |    √     |
-| <term>Atlas A2 products</term> |    ×     |
+| <term>Atlas A2 products</term> |    √     |
 | <term>Atlas 200I/500 A2 inference products</term>                      |    ×     |
 | <term>Atlas inference products</term>                             |    ×     |
 | <term>Atlas training products</term>                              |    ×     |
@@ -52,116 +52,123 @@ English | [简体中文](./README.md)
     </tr></thead>
     <tbody>
     <tr>
-        <td>gmmX</td>
+        <td>gmm_x</td>
         <td>Input</td>
         <td>After AlltoAllv communication and Permute operations are performed on this input, the result is used as the left matrix of the GroupedMatMul computation.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>gmmWeight</td>
+        <td>gmm_weight</td>
         <td>Input</td>
         <td>Right matrix of the GroupedMatMul computation.</td>
-        <td>The same as gmmX</td>
+        <td>The same as gmm_x</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>sendCountsTensorOptional</td>
-        <td>Input</td>
+        <td>send_counts_tensor</td>
+        <td>Optional Input</td>
         <td>Reserved parameter. In the current version, only nullptr can be passed.</td>
         <td>-</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>recvCountsTensorOptional</td>
-        <td>Input</td>
+        <td>recv_counts_tensor</td>
+        <td>Optional Input</td>
         <td>Reserved parameter. In the current version, only nullptr can be passed.</td>
         <td>-</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>mmXOptional</td>
-        <td>Input</td>
+        <td>mm_x</td>
+        <td>Optional Input</td>
         <td>Optional input. Left matrix in the shared-expert MatMul computation.</td>
-        <td>The same as gmmX</td>
+        <td>The same as gmm_x</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>mmWeightOptional</td>
-        <td>Input</td>
+        <td>mm_weight</td>
+        <td>Optional Input</td>
         <td>Optional input. Right matrix in the shared-expert MatMul computation.</td>
-        <td>The same as gmmX</td>
+        <td>The same as gmm_x</td>
+        <td>ND</td>
+    </tr>
+    <tr>
+        <td>gmm_y</td>
+        <td>Output</td>
+        <td>Output of the routed-expert computation.</td>
+        <td>The same as gmm_x</td>
+        <td>ND</td>
+    </tr>
+    <tr>
+        <td>mm_y</td>
+        <td>Optional Output</td>
+        <td>Output of the shared-expert computation.</td>
+        <td>The same as mm_x</td>
+        <td>ND</td>
+    </tr>
+    <tr>
+        <td>permute_out</td>
+        <td>Optional Output</td>
+        <td>Output after permute.</td>
+        <td>The same as gmm_x</td>
         <td>ND</td>
     </tr>
     <tr>
         <td>group</td>
-        <td>Input</td>
+        <td>Attribute</td>
         <td>Communicator name for expert parallelism. The string length must be in the range (0, 128).</td>
         <td>STRING</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>epWorldSize</td>
-        <td>Input</td>
+        <td>ep_world_size</td>
+        <td>Attribute</td>
         <td>Size of the ep communicator.</td>
         <td>INT64</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>sendCounts</td>
-        <td>Input</td>
+        <td>send_counts</td>
+        <td>Attribute</td>
         <td>Number of tokens sent to other cards.</td>
         <td>aclIntArray* (element type INT64)</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>recvCounts</td>
-        <td>Input</td>
+        <td>recv_counts</td>
+        <td>Attribute</td>
         <td>Number of tokens received from other cards.</td>
         <td>aclIntArray* (element type INT64)</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>transGmmWeight</td>
-        <td>Input</td>
+        <td>trans_gmm_weight</td>
+        <td>Optional Attribute</td>
         <td>Indicates whether the right matrix of GroupedMatMul needs to be transposed.</td>
         <td>BOOL</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>transMmWeight</td>
-        <td>Input</td>
+        <td>trans_mm_weight</td>
+        <td>Optional Attribute</td>
         <td>Indicates whether the right matrix of the shared-expert MatMul needs to be transposed.</td>
         <td>BOOL</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>permuteOutFlag</td>
-        <td>Input</td>
-        <td>Indicates whether permuteOutOptional needs to be output.</td>
+        <td>permute_out_flag</td>
+        <td>Optional Attribute</td>
+        <td>Indicates whether permute_out needs to be output.</td>
         <td>BOOL</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>gmmY</td>
-        <td>Output</td>
-        <td>Output of the routed-expert computation.</td>
-        <td>The same as gmmX</td>
-        <td>ND</td>
-    </tr>
-    <tr>
-        <td>mmYOptional</td>
-        <td>Output</td>
-        <td>Output of the shared-expert computation.</td>
-        <td>The same as mmXOptional</td>
-        <td>ND</td>
-    </tr>
-    <tr>
-        <td>permuteOutOptional</td>
-        <td>Output</td>
-        <td>Output after permute.</td>
-        <td>The same as gmmX</td>
-        <td>ND</td>
+        <td>comm_mode</td>
+        <td>Optional Attribute</td>
+        <td>Communication mode. The default value is ai_cpu. For details about the optional values and product support, see Constraints.</td>
+        <td>STRING</td>
+        <td>-</td>
     </tr>
     </tbody></table>
 
@@ -185,7 +192,7 @@ English | [简体中文](./README.md)
   - BSK: Number of tokens sent by the local card. It is the sum of the sendCounts parameter. The value range is (0, 52428800).
   - H1: Hidden layer size (hidden size) of the routed experts. The value range is (0, 65536).
   - H2: Hidden layer size (hidden size) of the shared experts. The value range is (0, 12288].
-  - e: Number of experts on a single card. e<=512, and e \* epWorldSize supports a maximum of 1024. For details about interface-, product-, and communication-mode-specific constraints, see Constraints.
+  - e: Number of experts on a single card. For details about interface-, product-, and communication-mode-specific constraints, see Constraints.
   - N1: head_num of the routed experts. The value range is (0, 65536).
   - N2: head_num of the shared experts. The value range is (0, 65536).
   - BS: batch sequence size.
@@ -194,7 +201,9 @@ English | [简体中文](./README.md)
   - The sum of the A parameter of all cards in the ep communicator equals the sum of the BSK parameter of all cards.
 
 - Current reserved implementation of the AIV mode (only for the `aclnnAlltoAllvGroupedMatMulV2` API):
-  - For Atlas A2, epWorldSize supports 2, 4, and 8; for Atlas A3, epWorldSize supports 2, 4, 8, 16, 32, 64, and 128. gmmX, gmmWeight, and gmmY must be of the same FLOAT16 or BFLOAT16 type and in ND format.
+  - <term>Atlas A2 products</term>: epWorldSize supports 2, 4, and 8.
+  - <term>Atlas A3 products</term>: epWorldSize supports 2, 4, 8, 16, 32, 64, and 128.
+  - gmm_x, gmm_weight, and gmm_y must be of the same FLOAT16 or BFLOAT16 type and in ND format.
   - In the AIV mode, the value range of BSK/A is [1, 5000000], and the value range of H1/N1 is [1, 65535]. The number of local experts e does not exceed 512, and `epWorldSize * e` does not exceed 1024.
   - The interface attributes of sendCounts and recvCounts are still INT64 direct count arrays, laid out as `[rank][localExpert]`. The Host side verifies that each item is non-negative and does not exceed the corresponding local card input/output M, and verifies that the sum of sendCounts equals BSK and the sum of recvCounts equals A.
 
@@ -206,10 +215,10 @@ English | [简体中文](./README.md)
 
 | Invocation Method | Sample Code                                  | Description                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
-| aclnn API | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/test_aclnn_allto_allv_grouped_mat_mul.cpp). | Invokes the allto_allv_grouped_mat_mul operator through the [aclnnAlltoAllvGroupedMatMul](docs/aclnnAlltoAllvGroupedMatMul_en.md) API. |
+| aclnn API | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/test_aclnn_allto_allv_grouped_mat_mul.cpp). | Invokes the AlltoAllvGroupedMatMul operator through the [aclnnAlltoAllvGroupedMatMul](docs/aclnnAlltoAllvGroupedMatMul_en.md) API. |
 
 - <term>Ascend 950DT products</term>, <term>Ascend 960DT products</term>:
 
 | Invocation Method | Sample Code                                  | Description                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
-| aclnn API | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/arch35/test_aclnn_allto_allv_grouped_mat_mul.cpp). | Invokes the allto_allv_grouped_mat_mul operator through the [aclnnAlltoAllvGroupedMatMul](docs/aclnnAlltoAllvGroupedMatMul_en.md) API. |
+| aclnn API | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/arch35/test_aclnn_allto_allv_grouped_mat_mul.cpp). | Invokes the AlltoAllvGroupedMatMul operator through the [aclnnAlltoAllvGroupedMatMul](docs/aclnnAlltoAllvGroupedMatMul_en.md) API. |

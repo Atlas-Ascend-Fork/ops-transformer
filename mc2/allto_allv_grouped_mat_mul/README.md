@@ -50,116 +50,123 @@
     </tr></thead>
     <tbody>
     <tr>
-        <td>gmmX</td>
+        <td>gmm_x</td>
         <td>输入</td>
         <td>该输入进行AlltoAllv通信与Permute操作后结果作为GroupedMatMul计算的左矩阵。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>gmmWeight</td>
+        <td>gmm_weight</td>
         <td>输入</td>
         <td>GroupedMatMul计算的右矩阵。</td>
-        <td>与gmmX保持一致</td>
+        <td>与gmm_x保持一致</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>sendCountsTensorOptional</td>
-        <td>输入</td>
+        <td>send_counts_tensor</td>
+        <td>可选输入</td>
         <td>预留参数，当前版本仅支持传nullptr。</td>
         <td>-</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>recvCountsTensorOptional</td>
-        <td>输入</td>
+        <td>recv_counts_tensor</td>
+        <td>可选输入</td>
         <td>预留参数，当前版本仅支持传nullptr。</td>
         <td>-</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>mmXOptional</td>
-        <td>输入</td>
+        <td>mm_x</td>
+        <td>可选输入</td>
         <td>可选输入，共享专家MatMul计算中的左矩阵。</td>
-        <td>与gmmX保持一致</td>
+        <td>与gmm_x保持一致</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>mmWeightOptional</td>
-        <td>输入</td>
+        <td>mm_weight</td>
+        <td>可选输入</td>
         <td>可选输入，共享专家MatMul计算中的右矩阵。</td>
-        <td>与gmmX保持一致</td>
+        <td>与gmm_x保持一致</td>
+        <td>ND</td>
+    </tr>
+    <tr>
+        <td>gmm_y</td>
+        <td>输出</td>
+        <td>路由专家计算的输出。</td>
+        <td>与gmm_x保持一致</td>
+        <td>ND</td>
+    </tr>
+    <tr>
+        <td>mm_y</td>
+        <td>可选输出</td>
+        <td>共享专家计算的输出。</td>
+        <td>与mm_x保持一致</td>
+        <td>ND</td>
+    </tr>
+    <tr>
+        <td>permute_out</td>
+        <td>可选输出</td>
+        <td>permute之后的输出。</td>
+        <td>与gmm_x保持一致</td>
         <td>ND</td>
     </tr>
     <tr>
         <td>group</td>
-        <td>输入</td>
+        <td>属性</td>
         <td>专家并行的通信域名，字符串长度要求(0, 128)。</td>
         <td>STRING</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>epWorldSize</td>
-        <td>输入</td>
+        <td>ep_world_size</td>
+        <td>属性</td>
         <td>ep通信域的大小。</td>
         <td>INT64</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>sendCounts</td>
-        <td>输入</td>
+        <td>send_counts</td>
+        <td>属性</td>
         <td>表示发送给其他卡的token数。</td>
         <td>aclIntArray*（元素类型INT64）</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>recvCounts</td>
-        <td>输入</td>
+        <td>recv_counts</td>
+        <td>属性</td>
         <td>表示接收其他卡的token数。</td>
         <td>aclIntArray*（元素类型INT64）</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>transGmmWeight</td>
-        <td>输入</td>
+        <td>trans_gmm_weight</td>
+        <td>可选属性</td>
         <td>GroupedMatMul的右矩阵是否需要转置。</td>
         <td>BOOL</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>transMmWeight</td>
-        <td>输入</td>
+        <td>trans_mm_weight</td>
+        <td>可选属性</td>
         <td>共享专家MatMul的右矩阵是否需要转置。</td>
         <td>BOOL</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>permuteOutFlag</td>
-        <td>输入</td>
-        <td>permuteOutOptional是否需要输出。</td>
+        <td>permute_out_flag</td>
+        <td>可选属性</td>
+        <td>permute_out是否需要输出。</td>
         <td>BOOL</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>gmmY</td>
-        <td>输出</td>
-        <td>路由专家计算的输出。</td>
-        <td>与gmmX保持一致</td>
-        <td>ND</td>
-    </tr>
-    <tr>
-        <td>mmYOptional</td>
-        <td>输出</td>
-        <td>共享专家计算的输出。</td>
-        <td>与mmXOptional保持一致</td>
-        <td>ND</td>
-    </tr>
-    <tr>
-        <td>permuteOutOptional</td>
-        <td>输出</td>
-        <td>permute之后的输出。</td>
-        <td>与gmmX保持一致</td>
-        <td>ND</td>
+        <td>comm_mode</td>
+        <td>可选属性</td>
+        <td>通信模式，默认值为ai_cpu，可选值及产品支持情况见约束说明。</td>
+        <td>STRING</td>
+        <td>-</td>
     </tr>
     </tbody></table>
 
@@ -183,7 +190,7 @@
   - BSK：本卡发送的token数，是sendCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家hidden size隐藏层大小，取值范围(0, 65536)。
   - H2：表示共享专家hidden size隐藏层大小，取值范围(0, 12288]。
-  - e：表示单卡上专家个数。e<=512，e \* epWorldSize最大支持1024，具体接口、芯片及通信模式约束参考约束说明。
+  - e：表示单卡上专家个数。具体接口、芯片及通信模式约束参考约束说明。
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。
@@ -204,10 +211,10 @@
 
 | 调用方式  | 样例代码                                  | 说明                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
-| aclnn接口 | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/test_aclnn_allto_allv_grouped_mat_mul.cpp)。 | 通过[aclnnAlltoAllvGroupedMatMul](./docs/aclnnAlltoAllvGroupedMatMul.md)接口方式调用allto_allv_grouped_mat_mul算子。 |
+| aclnn接口 | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/test_aclnn_allto_allv_grouped_mat_mul.cpp)。 | 通过[aclnnAlltoAllvGroupedMatMul](./docs/aclnnAlltoAllvGroupedMatMul.md)接口方式调用AlltoAllvGroupedMatMul算子。 |
 
 - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>:
 
 | 调用方式  | 样例代码                                  | 说明                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
-| aclnn接口 | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/arch35/test_aclnn_allto_allv_grouped_mat_mul.cpp)。 | 通过[aclnnAlltoAllvGroupedMatMul](./docs/aclnnAlltoAllvGroupedMatMul.md)接口方式调用allto_allv_grouped_mat_mul算子。 |
+| aclnn接口 | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/arch35/test_aclnn_allto_allv_grouped_mat_mul.cpp)。 | 通过[aclnnAlltoAllvGroupedMatMul](./docs/aclnnAlltoAllvGroupedMatMul.md)接口方式调用AlltoAllvGroupedMatMul算子。 |

@@ -433,8 +433,8 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
     </colgroup>
     <thead>
     <tr>
-    <th>Return Value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Value</th>
     <th>Description</th>
     </tr></thead>
     <tbody>
@@ -791,6 +791,10 @@ int LaunchOneThreadAlltoAllvQuantGroupedMatMul(Args &args)
     if (mmXScaleDeviceAddr != nullptr) aclrtFree(mmXScaleDeviceAddr);
     if (mmWScaleDeviceAddr != nullptr) aclrtFree(mmWScaleDeviceAddr);
     if (workspaceSize > 0) aclrtFree(workspaceAddr);
+    if (sendCounts != nullptr)
+        aclDestroyIntArray(sendCounts);
+    if (recvCounts != nullptr)
+        aclDestroyIntArray(recvCounts);
 
     HcclCommDestroy(args.hcclComm);
     aclrtDestroyStream(args.stream);
@@ -801,7 +805,6 @@ int LaunchOneThreadAlltoAllvQuantGroupedMatMul(Args &args)
 
 int main(int argc, char *argv[])
 {
-    // This sample is implemented based on Ascend 950DT products.
     int ret = aclInit(nullptr);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclInit failed. ret = %d \n", ret); return ret);
 

@@ -338,8 +338,8 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
     </colgroup>
     <thead>
     <tr>
-    <th>Return Value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Value</th>
     <th>Description</th>
     </tr></thead>
     <tbody>
@@ -456,7 +456,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   - BSK: the number of tokens sent by the current card, which is the cumulative sum of the sendCounts parameter. Value range: (0, 52428800).
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: number of experts per card. e <= 512 and e \* epWorldSize <= 1024. For details about product- and communication-mode-specific constraints, see Constraints.
+  - e: number of experts per card. For details about product- and communication-mode-specific constraints, see Constraints.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.

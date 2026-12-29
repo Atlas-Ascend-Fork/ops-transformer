@@ -298,8 +298,8 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
     </colgroup>
     <thead>
     <tr>
-    <th>返回值</th>
-    <th>错误码</th>
+    <th>返回码</th>
+    <th>码值</th>
     <th>描述</th>
     </tr></thead>
     <tbody>
@@ -390,7 +390,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
   - BSK：本卡发送的token数，是sendCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家hidden size隐藏层大小，取值范围(0, 65536)。
   - H2：表示共享专家hidden size隐藏层大小，取值范围(0, 12288]。
-  - e：表示单卡上专家个数。e <= 64且e \* epWorldSize <= 512，具体芯片约束参考约束说明。
+  - e：表示单卡上专家个数。具体芯片约束参考约束说明。
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。

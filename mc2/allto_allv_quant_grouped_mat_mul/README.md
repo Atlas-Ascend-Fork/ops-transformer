@@ -55,179 +55,200 @@
     </tr></thead>
     <tbody>
     <tr>
-        <td>gmmX</td>
+        <td>gmm_x</td>
         <td>输入</td>
         <td>该输入进行AlltoAllv通信后结果作为GroupedMatMul计算的左矩阵。</td>
         <td>HIFLOAT8、FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>gmmWeight</td>
+        <td>gmm_weight</td>
         <td>输入</td>
         <td>GroupedMatMul计算的右矩阵。</td>
         <td>HIFLOAT8、FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>gmmXScale</td>
+        <td>gmm_x_scale</td>
         <td>输入</td>
-        <td>gmmX的量化系数。</td>
+        <td>gmm_x的量化系数。</td>
         <td>FLOAT32、FLOAT8_E8M0</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>gmmWeightScale</td>
+        <td>gmm_weight_scale</td>
         <td>输入</td>
-        <td>gmmWeight的量化系数。</td>
+        <td>gmm_weight的量化系数。</td>
         <td>FLOAT32、FLOAT8_E8M0</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>sendCountsTensorOptional</td>
-        <td>输入</td>
+        <td>send_counts_tensor</td>
+        <td>可选输入</td>
         <td>预留参数，当前版本仅支持传nullptr。</td>
         <td>-</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>recvCountsTensorOptional</td>
-        <td>输入</td>
+        <td>recv_counts_tensor</td>
+        <td>可选输入</td>
         <td>预留参数，当前版本仅支持传nullptr。</td>
         <td>-</td>
         <td>-</td>
     </tr>
     <tr>
-        <td>mmXOptional</td>
-        <td>输入</td>
+        <td>mm_x</td>
+        <td>可选输入</td>
         <td>可选输入，共享专家MatMul计算中的左矩阵。</td>
-        <td>与gmmX保持一致</td>
+        <td>与gmm_x保持一致</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>mmWeightOptional</td>
-        <td>输入</td>
+        <td>mm_weight</td>
+        <td>可选输入</td>
         <td>可选输入，共享专家MatMul计算中的右矩阵。</td>
-        <td>与gmmWeight保持一致</td>
+        <td>与gmm_weight保持一致</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>mmXScaleOptional</td>
-        <td>输入</td>
-        <td>可选输入，mmX的量化系数。</td>
+        <td>mm_x_scale</td>
+        <td>可选输入</td>
+        <td>可选输入，mm_x的量化系数。</td>
         <td>FLOAT32、FLOAT8_E8M0</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>mmWeightScaleOptional</td>
-        <td>输入</td>
-        <td>可选输入，mmWeight的量化系数。</td>
+        <td>mm_weight_scale</td>
+        <td>可选输入</td>
+        <td>可选输入，mm_weight的量化系数。</td>
         <td>FLOAT32、FLOAT8_E8M0</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>gmmXQuantMode</td>
-        <td>输入</td>
-        <td>gmmX的量化模式。</td>
-        <td>INT64</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>gmmWeightQuantMode</td>
-        <td>输入</td>
-        <td>gmmWeight的量化模式。</td>
-        <td>INT64</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>mmXQuantMode</td>
-        <td>输入</td>
-        <td>mmX的量化模式。</td>
-        <td>INT64</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>mmWeightQuantMode</td>
-        <td>输入</td>
-        <td>mmWeight的量化模式。</td>
-        <td>INT64</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>group</td>
-        <td>输入</td>
-        <td>专家并行的通信域名，字符串长度要求(0, 128)。</td>
-        <td>STRING</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>epWorldSize</td>
-        <td>输入</td>
-        <td>ep通信域大小。</td>
-        <td>INT64</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>sendCounts</td>
-        <td>输入</td>
-        <td>表示发送给其他卡的token数。</td>
-        <td>aclIntArray*（元素类型INT64）</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>recvCounts</td>
-        <td>输入</td>
-        <td>表示接收其他卡的token数。</td>
-        <td>aclIntArray*（元素类型INT64）</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>transGmmWeight</td>
-        <td>输入</td>
-        <td>GroupedMatMul的右矩阵是否需要转置。</td>
-        <td>BOOL</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>transMmWeight</td>
-        <td>输入</td>
-        <td>共享专家MatMul的右矩阵是否需要转置。</td>
-        <td>BOOL</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>groupSize</td>
-        <td>输入</td>
-        <td>用于表示量化中gmmXScale/gmmWeightScale/mmXScale/mmWeightScale输入的一个数在其所在的对应维度方向上可以用于该方向gmmX/gmmWeight/mmX/mmWeight输入的多少个数的量化。</td>
-        <td>INT64</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>permuteOutFlag</td>
-        <td>输入</td>
-        <td>permuteOutOptional是否需要输出。</td>
-        <td>BOOL</td>
-        <td>-</td>
-    </tr>
-    <tr>
-        <td>gmmY</td>
+        <td>gmm_y</td>
         <td>输出</td>
         <td>路由专家计算的输出。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>mmYOptional</td>
-        <td>输出</td>
+        <td>mm_y</td>
+        <td>可选输出</td>
         <td>共享专家计算的输出。</td>
-        <td>与gmmY保持一致</td>
+        <td>与gmm_y保持一致</td>
         <td>ND</td>
     </tr>
     <tr>
-        <td>permuteOutOptional</td>
-        <td>输出</td>
+        <td>permute_out</td>
+        <td>可选输出</td>
         <td>permute之后的输出。</td>
-        <td>与gmmX保持一致</td>
+        <td>与gmm_x保持一致</td>
         <td>ND</td>
+    </tr>
+    <tr>
+        <td>group</td>
+        <td>属性</td>
+        <td>专家并行的通信域名，字符串长度要求(0, 128)。</td>
+        <td>STRING</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>ep_world_size</td>
+        <td>属性</td>
+        <td>ep通信域大小。</td>
+        <td>INT64</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>send_counts</td>
+        <td>属性</td>
+        <td>表示发送给其他卡的token数。</td>
+        <td>aclIntArray*（元素类型INT64）</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>recv_counts</td>
+        <td>属性</td>
+        <td>表示接收其他卡的token数。</td>
+        <td>aclIntArray*（元素类型INT64）</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>gmm_x_quant_mode</td>
+        <td>属性</td>
+        <td>gmm_x的量化模式。</td>
+        <td>INT64</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>gmm_weight_quant_mode</td>
+        <td>属性</td>
+        <td>gmm_weight的量化模式。</td>
+        <td>INT64</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>trans_gmm_weight</td>
+        <td>可选属性</td>
+        <td>GroupedMatMul的右矩阵是否需要转置。</td>
+        <td>BOOL</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>trans_mm_weight</td>
+        <td>可选属性</td>
+        <td>共享专家MatMul的右矩阵是否需要转置。</td>
+        <td>BOOL</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>permute_out_flag</td>
+        <td>可选属性</td>
+        <td>permute_out是否需要输出。</td>
+        <td>BOOL</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>mm_x_quant_mode</td>
+        <td>属性</td>
+        <td>mm_x的量化模式。</td>
+        <td>INT64</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>mm_weight_quant_mode</td>
+        <td>属性</td>
+        <td>mm_weight的量化模式。</td>
+        <td>INT64</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>group_size</td>
+        <td>可选属性</td>
+        <td>用于表示量化中gmm_x_scale/gmm_weight_scale/mm_x_scale/mm_weight_scale输入的一个数在其所在的对应维度方向上可以用于该方向gmm_x/gmm_weight/mm_x/mm_weight输入的多少个数的量化。</td>
+        <td>INT64</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>y_dtype</td>
+        <td>可选属性</td>
+        <td>输出gmm_y的数据类型，默认值为DT_UNDEFINED(28)，此时输出类型跟随gmm_x；支持FLOAT16(1)、BFLOAT16(27)。</td>
+        <td>INT64</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>mm_dtype</td>
+        <td>可选属性</td>
+        <td>输出mm_y的数据类型，默认值为DT_UNDEFINED(28)，此时输出类型跟随gmm_x；支持FLOAT16(1)、BFLOAT16(27)。</td>
+        <td>INT64</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>comm_mode</td>
+        <td>可选属性</td>
+        <td>通信模式，默认值为ai_cpu，可选值及产品支持情况见约束说明。</td>
+        <td>STRING</td>
+        <td>-</td>
     </tr>
     </tbody></table>
 
