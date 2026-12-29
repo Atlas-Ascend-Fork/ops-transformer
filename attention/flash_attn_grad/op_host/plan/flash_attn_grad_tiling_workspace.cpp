@@ -267,8 +267,22 @@ bool BuildWorkspacePlan(const FagParsedInfo& info, const FagKernelPlan& kernel, 
 
     size_t alignRowBytes = 0;
     if (!CheckedMul(FAG_WS_ALIGN_ROWS * FP32_SIZE, std::max(d, dv), alignRowBytes) ||
-        !CheckedAdd(cursor, alignRowBytes, cursor) ||
-        !AppendSegment(static_cast<size_t>(info.aivNum), static_cast<size_t>(info.n1), 1, cursor, plan.dsink)) {
+        !CheckedAdd(cursor, alignRowBytes, cursor)) {
+        return false;
+    }
+
+    // Match bn2_dense_sink_partials() and the mask/drop bits in EncodeTilingKey.
+    // Each fixed, single-tile head owns two FP32 values per batch. Keep the
+    // payload contiguous and place the following segment on the next GM boundary.
+    const bool denseSink = kernel.tmpl == TMPL_BN2 && kernel.isBn2MultiBlk == 0 && kernel.bn2NeedZero == 0 &&
+                           !info.isTnd && info.hasSinks && !info.hasAttenMask && !(info.keepProb < 1.0F);
+    if (denseSink) {
+        if (!CheckedAdd(plan.libapiSize, AlignUp(cursor - plan.libapiSize, GM_ALIGN), cursor) ||
+            !AppendSegment(static_cast<size_t>(info.b), static_cast<size_t>(info.n1), 2, cursor, plan.dsink) ||
+            !CheckedAdd(cursor, GM_ALIGN - plan.dsink.size % GM_ALIGN, cursor)) {
+            return false;
+        }
+    } else if (!AppendSegment(static_cast<size_t>(info.aivNum), static_cast<size_t>(info.n1), 1, cursor, plan.dsink)) {
         return false;
     }
 

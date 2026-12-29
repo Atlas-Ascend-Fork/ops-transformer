@@ -315,6 +315,9 @@ def pre_gs_gradients(
         if ci.wholeDkvOwner:
             dk_elems = 0
             dv_elems = 0
+        if use_gs_d256_dense_swizzle() and input_dtype == pl.DT_BF16:
+            if ci.directDvOwner:
+                dv_elems = 0
         count = pl.min(PRE_ELEMS[d_align], pl.max(dq_elems, pl.max(dk_elems, dv_elems)))
         fill_zero_vf(zero, (count + VF_LANES - 1) // VF_LANES)
         if sink == 1:
@@ -368,6 +371,32 @@ def post_gs_gradients(
         process_dense_dq_rows(ci, cuq, cuk, dq_ws, dq, qs, qe, f32, f16, True, chunk)
         process_dense_dk_rows(ci, cuq, cuk, dk_ws, dk, ks, ke, f32, f16, True, chunk)
         process_dense_dv_rows(ci, cuq, cuk, dv_ws, dv, ks, ke, f32, f16, True, chunk)
+    elif use_gs_d256_dense_swizzle() and ci.s1Size > 64 and ci.s2Size > 64:
+        process_post(
+            dq_ws,
+            dq,
+            f32,
+            f16,
+            ci.scaleValue,
+            qs * ci.dSize,
+            (qe - qs) * ci.dSize,
+            False,
+            True,
+        )
+        process_post(
+            dk_ws,
+            dk,
+            f32,
+            f16,
+            ci.scaleValue,
+            ks * ci.dSize,
+            (ke - ks) * ci.dSize,
+            False,
+            True,
+        )
+        process_post(
+            dv_ws, dv, f32, f16, 1.0, ks * ci.dvSize, (ke - ks) * ci.dvSize, True, True
+        )
     else:
         process_post(
             dq_ws, dq, f32, f16, ci.scaleValue, qs * ci.dSize, (qe - qs) * ci.dSize
@@ -375,16 +404,47 @@ def post_gs_gradients(
         process_post(
             dk_ws, dk, f32, f16, ci.scaleValue, ks * ci.dSize, (ke - ks) * ci.dSize
         )
-        process_post(
-            dv_ws,
-            dv,
-            f32,
-            f16,
-            1.0,
-            ks * ci.dvSize,
-            (ke - ks) * ci.dvSize,
-            template == Tmpl.BN2GS1S2 and has_drop == 0,
-        )
+        if not ci.directDvOwner:
+            process_post(
+                dv_ws,
+                dv,
+                f32,
+                f16,
+                1.0,
+                ks * ci.dvSize,
+                (ke - ks) * ci.dvSize,
+                # ASC post scales only dQ/dK. Reuse the BF16 D192 dropout key gate for dV.
+                (template == Tmpl.BN2GS1S2 and has_drop == 0)
+                or use_deter_drop_d192_locks(),
+            )
+
+
+def post_head_major_d128(ci, ws, output, f32, f16, heads):
+    """Read [B,N,S,D] partial sums and scatter directly into BSND at cast time."""
+    # Long causal GQA uses head-major dQ only. Strides must reflect
+    # each output independently, including a short last sequence panel.
+    n = pl.astype(heads, pl.DT_INT64)
+    s = pl.astype(ci.s1Size, pl.DT_INT64)
+    panels = (s + 63) // 64
+    out = pl.make_tensor(
+        output, [ci.bSize, s, n, 128], [s * n * 128, n * 128, 128, 1], dtype=input_dtype
+    )
+    for tile in pl.range(pl.get_block_idx(), ci.bSize * panels * n, ci.aivCount):
+        head = tile % n
+        seq_panel = tile // n
+        batch = seq_panel // panels
+        row = (seq_panel % panels) * 64
+        off = ((batch * n + head) * s + row) * 128
+        src = f32.next()
+        dst = f16.next()
+        rows = pl.min(64, s - row)
+        pl.set_validshape(src, [1, rows * 128])
+        pl.set_validshape(dst, [1, rows * 128])
+        pl.load(src, ws, [0, off])
+        muls_cast_vf(dst, src, ci.scaleValue, rows * 128 // VECTOR_BASEN)
+        panel = pl.reinterpret(dst, shape=[64, 128])
+        pl.set_validshape(panel, [rows, 128])
+        pl.store(out, panel, [batch, row, head, 0], order=[1, 3])
 
 
 def flash_attn_grad_preload3(
@@ -597,10 +657,19 @@ def flash_attn_grad_preload3(
             dv_workspace, [1, dvWsElems], [dvWsElems, 1], dtype=pl.DT_FP32
         )
     else:
+        # Use a compact [B*N,S,1,D] view for large-stride dQ only.
+        # At lower head counts contiguous post-processing wins.
+        wsQD0 = constInfo.viewD0Q
+        wsQD2 = viewD2Q
+        if use_swizzle_d128_stages() and layout == 0 and mask_mode == 3:
+            if constInfo.packDq128:
+                wsQD0 = constInfo.bSize * constInfo.n1Size
+                wsQD2 = 1
+        wsQRow = wsQD2 * dQ
         tensor_dq_ws = pl.make_tensor(
             dq_workspace,
-            [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dQ],
-            [s1ndQ, d2dQ, dQ, 1],
+            [wsQD0, constInfo.s1ViewSize, wsQD2, dQ],
+            [constInfo.s1ViewSize * wsQRow, wsQRow, dQ, 1],
             dtype=pl.DT_FP32,
         )
         tensor_dk_ws = pl.make_tensor(
@@ -786,7 +855,30 @@ def flash_attn_grad_preload3(
         dv_acc0 = make_dv_l0c_chunk0()
         dk_acc1 = make_dk_l0c_chunk1()
         dv_acc1 = make_dv_l0c_chunk1()
-        runInfos = make_run_infos()
+        tensor_dv_direct = tensor_dv_ws
+        if (
+            template == Tmpl.BN2GS1S2
+            and layout == 0
+            and swizzle == 1
+            and d_align == 128
+            and dv_align == 128
+            and input_dtype == pl.DT_FP16
+            and mask_mode == 0
+            and deter == 0
+            and has_drop == 0
+            and sink == 0
+            and nz_out == 0
+        ):
+            tensor_dv_direct = pl.make_tensor(
+                dv,
+                [constInfo.viewD0KV, constInfo.s2ViewSize, viewD2KV, dV],
+                [s2ndKVv, d2dKVv, dV, 1],
+                dtype=input_dtype,
+            )
+        if use_swizzle_d128_stages():
+            runInfos = make_swizzle_run_infos()
+        else:
+            runInfos = make_run_infos()
         sched = pl.make_tuple(
             meta=meta,
             fagOff=fagOff,
@@ -809,6 +901,7 @@ def flash_attn_grad_preload3(
             tensor_dq_ws=tensor_dq_ws,
             tensor_dk_ws=tensor_dk_ws,
             tensor_dv_ws=tensor_dv_ws,
+            tensor_dv_direct=tensor_dv_direct,
         )
         buf = pl.make_tuple(
             mm1_res=mm1_res,
@@ -941,6 +1034,36 @@ def flash_attn_grad_preload3(
                 tensor_dv_ws_flat,
                 tensor_dv_out,
             )
+        elif (
+            use_swizzle_d128_stages()
+            and layout == 0
+            and mask_mode == 3
+            and constInfo.packDq128
+        ):
+            postF32 = make_post_f32_buffer()
+            postF16 = make_post_f16_buffer()
+            post_head_major_d128(
+                constInfo, tensor_dq_ws_flat, dq, postF32, postF16, constInfo.n1Size
+            )
+            process_post(
+                tensor_dk_ws_flat,
+                tensor_dk_out,
+                postF32,
+                postF16,
+                constInfo.scaleValue,
+                dkvRowStartP * dQ,
+                (dkvRowEndP - dkvRowStartP) * dQ,
+            )
+            process_post(
+                tensor_dv_ws_flat,
+                tensor_dv_out,
+                postF32,
+                postF16,
+                1.0,
+                dkvRowStartP * dV,
+                (dkvRowEndP - dkvRowStartP) * dV,
+                True,
+            )
         else:
             post_gs_gradients(
                 constInfo,
@@ -970,6 +1093,68 @@ def flash_attn_grad_preload3(
                     sink_row_ub,
                     constInfo.aivCount,
                 )
+
+
+def skip_empty_bn2_causal():
+    return (
+        template == Tmpl.BN2
+        and layout == 1
+        and is_bn2_multiblk == 0
+        and bn2_need_zero == 1
+        and mask_mode == 3
+        and has_drop == 0
+        and d_align == 64
+        and dv_align == 64
+        and input_dtype == pl.DT_BF16
+        and sink == 0
+        and swizzle == 0
+        and nz_out == 0
+        and deter == 0
+    )
+
+
+def use_gqa_causal_workspace():
+    return (
+        template == Tmpl.BN2GS1S2
+        and layout == 0
+        and mask_mode == 3
+        and swizzle == 1
+        and d_align == 256
+        and dv_align == 256
+        and input_dtype == pl.DT_BF16
+        and deter == 0
+        and sink == 0
+        and has_drop == 0
+        and nz_out == 0
+    )
+
+
+def post_head_major_d256(ci, ws, output, f32, f16, heads):
+    """Read [B,N,S,D] partial sums and scatter directly into BSND at cast time."""
+    # GQA stores dQ with N1 heads, dK with N2. Strides must reflect
+    # each output independently, including a short last sequence panel.
+    n = pl.astype(heads, pl.DT_INT64)
+    s = pl.astype(ci.s1Size, pl.DT_INT64)
+    panels = (s + 63) // 64
+    out = pl.make_tensor(
+        output, [ci.bSize, s, n, 256], [s * n * 256, n * 256, 256, 1], dtype=input_dtype
+    )
+    for tile in pl.range(pl.get_block_idx(), ci.bSize * panels * n, ci.aivCount):
+        head = tile % n
+        seq_panel = tile // n
+        batch = seq_panel // panels
+        row = (seq_panel % panels) * 64
+        off = ((batch * n + head) * s + row) * 256
+        src = f32.next()
+        dst = f16.next()
+        rows = pl.min(64, s - row)
+        pl.set_validshape(src, [1, rows * 256])
+        pl.set_validshape(dst, [1, rows * 256])
+        pl.load(src, ws, [0, off])
+        muls_cast_vf(dst, src, ci.scaleValue, rows * 256 // VECTOR_BASEN)
+        panel = pl.reinterpret(dst, shape=[64, 256])
+        pl.set_validshape(panel, [rows, 256])
+        pl.store(out, panel, [batch, row, head, 0], order=[1, 3])
 
 
 def flash_attn_grad_preload2(
@@ -1009,7 +1194,7 @@ def flash_attn_grad_preload2(
     store 到 fp32 workspace；进循环前清 workspace，循环后再 scale+cast。
     不含 BN2 的 UB 直出（v5/v6）。
     ``Tmpl.BN2``：一个核独占整个 (b, n2) head；不跑全局 workspace pre/post
-    （仅 ``bn2_need_zero`` 清 16-bit out，带 sink 时另清 dsink）。
+    （仅 ``bn2_need_zero`` 清 16-bit out，采用原子累加时另清 dsink）。
     ``d_align<=128`` 的结果在 UB 里 Muls+Cast 直出；``d_align>128``（wide）只有
     经 4D fp32 workspace 的那部分由 vector 逐 D 分块读回 cast：除 D192 单块直出 UB 外，dQ 都走
     workspace；dK 仅 256/768 走（192 驻留 L0C，flush 时搬 UB 再 cast）；dV 仅
@@ -1218,16 +1403,50 @@ def flash_attn_grad_preload2(
                 dtype=input_dtype,
             )
         else:
+            # C3 and C4 write an FP32 partial per score tile. For aligned BSND
+            # MHA, use unit row stride (in vectors) within each head instead
+            # of skipping N-1 heads per row. Pre still clears the same spans.
+            wsQRow = d2dQ
+            wsKRow = d2dKV
+            wsHead = dQ
+            headMajorDqk = False
+            if (
+                use_gs_d256_dense_swizzle() or use_gqa_causal_workspace()
+            ) and input_dtype == pl.DT_BF16:
+                headMajorDqk = (
+                    constInfo.coefN2 == 1
+                    and constInfo.dSize == 256
+                    and constInfo.dvSize == 256
+                    and constInfo.s1Size == constInfo.s2Size
+                    and constInfo.s1Size >= 4096
+                    and (
+                        (
+                            mask_mode == 0
+                            and constInfo.gSize == 1
+                            and constInfo.s1Size % CUBE_BASEM == 0
+                        )
+                        or (
+                            mask_mode == 3
+                            and constInfo.gSize == 16
+                            and constInfo.s1Size >= 32768
+                        )
+                    )
+                    and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
+                )
+                if headMajorDqk:
+                    wsQRow = dQ
+                    wsKRow = dQ
+                    wsHead = constInfo.s1Size * dQ
             tensor_dq_ws = pl.make_tensor(
                 dq_workspace,
                 [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dQ],
-                [s1ndQ, d2dQ, dQ, 1],
+                [s1ndQ, wsQRow, wsHead, 1],
                 dtype=pl.DT_FP32,
             )
             tensor_dk_ws = pl.make_tensor(
                 dk_workspace,
                 [viewD0KV, constInfo.s2ViewSize, viewD2KV, dQ],
-                [s2ndKV, d2dKV, dQ, 1],
+                [s2ndKV, wsKRow, wsHead, 1],
                 dtype=pl.DT_FP32,
             )
             tensor_dv_ws = pl.make_tensor(
@@ -1261,12 +1480,18 @@ def flash_attn_grad_preload2(
     else:
         tensor_mask = tensor_lse
 
-    dsink_workspace = pl.addptr(
-        ws_ptr,
-        dqWsElems + dkWsElems + dvWsElems + 128 * wsPadCols,
-    )
+    dsinkOffset = dqWsElems + dkWsElems + dvWsElems + 128 * wsPadCols
+    if bn2_dense_sink_partials():
+        # Match BuildWorkspacePlan in FP32 elements. ASC uses a packed
+        # [N1, B, 2] payload followed by the next 512-byte GM boundary.
+        dsinkOffset = (dsinkOffset + 127) // 128 * 128
+        dsinkElems = constInfo.n1Size * constInfo.bSize * 2
+        dsinkSpan = (dsinkElems + 128) // 128 * 128
+    else:
+        dsinkElems = constInfo.aivCount * constInfo.n1Size
+        dsinkSpan = dsinkElems
+    dsink_workspace = pl.addptr(ws_ptr, dsinkOffset)
     tensor_sinks = pl.make_tensor(sinks, [constInfo.n1Size], [1], dtype=pl.DT_FP32)
-    dsinkElems = constInfo.aivCount * constInfo.n1Size
     tensor_dsink_ws = pl.make_tensor(
         dsink_workspace, [1, dsinkElems], [dsinkElems, 1], dtype=pl.DT_FP32
     )
@@ -1289,7 +1514,7 @@ def flash_attn_grad_preload2(
     else:
         sfmgElems = n1Size * constInfo.t1Size
         tensor_sfmg_ws = pl.make_tensor(
-            pl.addptr(dsink_workspace, dsinkElems),
+            pl.addptr(dsink_workspace, dsinkSpan),
             [1, sfmgElems],
             [sfmgElems, 1],
             dtype=pl.DT_FP32,
@@ -1321,7 +1546,31 @@ def flash_attn_grad_preload2(
     if template == Tmpl.BN2:
         # skip_invalid 不写整行/整列无效 tile，out GM 会留脏数据。
         # 三个 out 都清，不分行/列；不清 MultiBlk workspace。
-        if bn2_need_zero == 1:
+        # ASC BN2 only runs pre for sink. Packed TND also needs pre for
+        # one-sided empty batches. V1 with no orphan bits proves no such rows.
+        pairedBn2 = False
+        if (
+            layout == 1
+            and is_bn2_multiblk == 0
+            and bn2_need_zero == 1
+            and sink == 0
+            and deter == 0
+            and swizzle == 0
+            and nz_out == 0
+            and input_dtype == pl.DT_BF16
+            and d_align == 64
+            and dv_align == 64
+            and (
+                (mask_mode == 3 and has_drop == 0) or (mask_mode == 4 and has_drop == 1)
+            )
+        ):
+            # Read the same immutable fields on every AIC/AIV, including
+            # cores with no tasks. Missing/legacy tags retain clear and sync.
+            if fagOff >= 16 and constInfo.metadataWordCount >= fagOff + 416:
+                mode = pl.getval(meta, fagOff + META_FAG_FIXED_GS_MODE_bn2s2)
+                tag = pl.getval(meta, fagOff + META_FAG_FIXED_GS_Q_TILES_bn2s2)
+                pairedBn2 = mode == 0 and tag == 4
+        if bn2_need_zero == 1 and not pairedBn2:
             with pl.section_vector():
                 n1Size = constInfo.n2Size * constInfo.gSize
                 dqElems = constInfo.t1Size * n1Size * constInfo.dSize
@@ -1371,14 +1620,15 @@ def flash_attn_grad_preload2(
         else:
             # No output pre-clear and no sink: BN2 needs no pre barrier.
             if sink == 1:
-                with pl.section_vector():
-                    sink_zero_ub = make_pre_zero_buffer_f32()
-                    process_sink_zero(
-                        tensor_dsink_ws,
-                        constInfo,
-                        sink_zero_ub.current(),
-                        pl.get_block_idx(),
-                    )
+                if not bn2_dense_sink_partials():
+                    with pl.section_vector():
+                        sink_zero_ub = make_pre_zero_buffer_f32()
+                        process_sink_zero(
+                            tensor_dsink_ws,
+                            constInfo,
+                            sink_zero_ub.current(),
+                            pl.get_block_idx(),
+                        )
                 pl.system.sync_all()
         # BN2（含 multiblk）不做 sfmg 前移：对齐 fasg enablePreSfmg 的
         # splitAxis 门（仅 BN2GS1S2 / BN2S2；FAG 无 BN2S2）。BN2 的 rowsum
@@ -1451,16 +1701,26 @@ def flash_attn_grad_preload2(
         pl.system.sync_all()
 
     with pl.section_cube():
-        q_l1 = make_q_l1()
-        k_l1 = make_k_l1()
-        k_l1_n = make_k_nd_l1()
-        v_l1 = make_v_l1()
-        do_l1 = make_do_l1()
-        left = make_l0a()
-        right = make_l0b()
-        # 192 档 L0C 的两套布局由工厂内部按 template/d_align 选（BN2 用 dK/dV
-        # 常驻 256KB，GS1S2 用 acc 双槽 224KB）；其它档两套指向同一份布局。
-        acc = make_l0c_acc()
+        if use_deter_gs_common_l1():
+            # The two common banks end at 384 KiB, below GS dS/P at 448/480 KiB.
+            # The wide N loop locks the plan L0A IDs through its read alias.
+            common = make_plan_common_l1_bn2s2()
+            common_t = make_plan_common_zn_l1_bn2s2()
+            left = make_l0a(True)
+            left_read = make_wide_l0a_reader_bn2s2()
+            right = make_l0b_bn2s2()
+            acc = make_plan_acc_bn2s2()
+        else:
+            q_l1 = make_q_l1()
+            k_l1 = make_k_l1()
+            k_l1_n = make_k_nd_l1()
+            v_l1 = make_v_l1()
+            do_l1 = make_do_l1()
+            left = make_l0a()
+            right = make_l0b()
+            # 192 档 L0C 的两套布局由工厂内部按 template/d_align 选（BN2 用 dK/dV
+            # 常驻 256KB，GS1S2 用 acc 双槽 224KB）；其它档两套指向同一份布局。
+            acc = make_l0c_acc()
         if template == Tmpl.BN2:
             # dK/dV 每个 D 分块一个槽（c0 = 第 0 块、c1 = 第 1 块）；64/128/768 只有
             # 一个分块，c1 别名到 c0、trace 期剪掉。L0C 占用（单位 KB，额 256KB）：
@@ -1531,20 +1791,10 @@ def flash_attn_grad_preload2(
                 ds_t_l1=ds_t_l1,
                 p_t_l1=p_t_l1,
             )
-            _run_preload2_cube_bn2(constInfo, sched, gm, buf, runInfos)
+            # ASC Process skips blockEnds[core] == 0 after required pre.
+            if not skip_empty_bn2_causal() or blockEnd != 0:
+                _run_preload2_cube_bn2(constInfo, sched, gm, buf, runInfos)
         elif deter == 1:
-            q_l1_dk = make_q_lag_view()
-            do_l1_dv = make_do_lag_view()
-            acc_n64 = acc
-            if has_drop and d_align == 192 and dv_align == 128:
-                acc_n64 = make_l0c_acc_n64()
-            dk_acc0 = acc
-            dk_acc1 = acc
-            if has_drop and (d_align <= 128 or (d_align == 192 and dv_align == 128)):
-                dk_acc0 = make_dk_l0c_chunk0()
-                dk_acc1 = make_dk_l0c_chunk1()
-            dv_acc0 = make_dv_l0c_chunk0()
-            dv_acc1 = make_dv_l0c_chunk1()
             runInfos = make_run_infos_2()
             sched = pl.make_tuple(
                 meta=meta,
@@ -1565,28 +1815,57 @@ def flash_attn_grad_preload2(
                 tensor_dk_ws=tensor_dk_ws,
                 tensor_dv_ws=tensor_dv_ws,
             )
-            buf = pl.make_tuple(
-                mm1_res=mm1_res,
-                mm2_res=mm2_res,
-                q_l1=q_l1,
-                k_l1=k_l1,
-                k_l1_n=k_l1_n,
-                v_l1=v_l1,
-                do_l1=do_l1,
-                q_l1_dk=q_l1_dk,
-                do_l1_dv=do_l1_dv,
-                acc_n64=acc_n64,
-                dk_acc0=dk_acc0,
-                dk_acc1=dk_acc1,
-                dv_acc0=dv_acc0,
-                dv_acc1=dv_acc1,
-                left=left,
-                right=right,
-                acc=acc,
-                ds_l1=ds_l1,
-                ds_t_l1=ds_t_l1,
-                p_t_l1=p_t_l1,
-            )
+            if use_deter_gs_common_l1():
+                buf = pl.make_tuple(
+                    mm1_res=mm1_res,
+                    mm2_res=mm2_res,
+                    common=common,
+                    common_t=common_t,
+                    left=left,
+                    left_read=left_read,
+                    right=right,
+                    acc=acc,
+                    ds_l1=ds_l1,
+                    ds_t_l1=ds_t_l1,
+                    p_t_l1=p_t_l1,
+                )
+            else:
+                q_l1_dk = make_q_lag_view()
+                do_l1_dv = make_do_lag_view()
+                acc_n64 = acc
+                if has_drop and d_align == 192 and dv_align == 128:
+                    acc_n64 = make_l0c_acc_n64()
+                dk_acc0 = acc
+                dk_acc1 = acc
+                if has_drop and (
+                    d_align <= 128 or (d_align == 192 and dv_align == 128)
+                ):
+                    dk_acc0 = make_dk_l0c_chunk0()
+                    dk_acc1 = make_dk_l0c_chunk1()
+                dv_acc0 = make_dv_l0c_chunk0()
+                dv_acc1 = make_dv_l0c_chunk1()
+                buf = pl.make_tuple(
+                    mm1_res=mm1_res,
+                    mm2_res=mm2_res,
+                    q_l1=q_l1,
+                    k_l1=k_l1,
+                    k_l1_n=k_l1_n,
+                    v_l1=v_l1,
+                    do_l1=do_l1,
+                    q_l1_dk=q_l1_dk,
+                    do_l1_dv=do_l1_dv,
+                    acc_n64=acc_n64,
+                    dk_acc0=dk_acc0,
+                    dk_acc1=dk_acc1,
+                    dv_acc0=dv_acc0,
+                    dv_acc1=dv_acc1,
+                    left=left,
+                    right=right,
+                    acc=acc,
+                    ds_l1=ds_l1,
+                    ds_t_l1=ds_t_l1,
+                    p_t_l1=p_t_l1,
+                )
             _run_preload2_cube_gs_deter(constInfo, sched, gm, buf, runInfos)
         else:
             acc_n64 = acc
@@ -1600,6 +1879,14 @@ def flash_attn_grad_preload2(
             dv_acc0 = make_dv_l0c_chunk0()
             dv_acc1 = make_dv_l0c_chunk1()
             runInfos = make_run_infos_2()
+            tensor_dv_direct = tensor_dv_ws
+            if use_gs_d256_dense_swizzle() and input_dtype == pl.DT_BF16:
+                tensor_dv_direct = pl.make_tensor(
+                    dv,
+                    [viewD0KV, constInfo.s2ViewSize, viewD2KV, dV],
+                    [s2ndKVv, d2dKVv, dV, 1],
+                    dtype=input_dtype,
+                )
             sched = pl.make_tuple(
                 meta=meta,
                 fagOff=fagOff,
@@ -1621,6 +1908,7 @@ def flash_attn_grad_preload2(
                 tensor_v=tensor_v,
                 tensor_dq_ws=tensor_dq_ws,
                 tensor_dk_ws=tensor_dk_ws,
+                tensor_dv_direct=tensor_dv_direct,
                 tensor_dv_ws=tensor_dv_ws,
             )
             buf = pl.make_tuple(
@@ -1643,7 +1931,39 @@ def flash_attn_grad_preload2(
                 ds_t_l1=ds_t_l1,
                 p_t_l1=p_t_l1,
             )
-            _run_preload2_cube_gs_normal(constInfo, sched, gm, buf, runInfos)
+            # Choose the shared C1-C4 L0C/FIX handshake once per launch.
+            # Long GQA also benefits from automatic synchronization, but it
+            # shares KV across Q heads: keep dV on its existing reduction path.
+            if (
+                use_gs_d256_dense_swizzle()
+                and input_dtype == pl.DT_BF16
+                and (
+                    (constInfo.directDvOwner and constInfo.s1Outer >= 32 * coreNum)
+                    or (
+                        constInfo.gSize > 1
+                        and constInfo.dSize == 256
+                        and constInfo.dvSize == 256
+                        and constInfo.s1Size == constInfo.s2Size
+                        and constInfo.s1Outer >= 8 * coreNum
+                        # Keep phased C1-C4 synchronization for partial-row
+                        # BSND GQA sweeps (G=6). In the single-KV-head case,
+                        # use automatic sync once ten full waves are available.
+                        and (
+                            constInfo.coefN2 != 1
+                            or constInfo.gSize != 6
+                            or constInfo.s1Size % CUBE_BASEM == 0
+                            or constInfo.s1Outer >= 12 * coreNum
+                            or (
+                                constInfo.n2Size == 1
+                                and constInfo.s1Outer >= 10 * coreNum
+                            )
+                        )
+                    )
+                )
+            ):
+                _run_preload2_cube_gs_normal(constInfo, sched, gm, buf, runInfos, True)
+            else:
+                _run_preload2_cube_gs_normal(constInfo, sched, gm, buf, runInfos, False)
 
     with pl.section_vector():
         subIdx = pl.get_subblock_idx()
@@ -1774,7 +2094,8 @@ def flash_attn_grad_preload2(
                 ds_l1=ds_l1,
                 p_l1=p_l1,
             )
-            _run_preload2_vector_bn2(constInfo, sched, gm, buf, runInfos, sink)
+            if not skip_empty_bn2_causal() or blockEnd != 0:
+                _run_preload2_vector_bn2(constInfo, sched, gm, buf, runInfos, sink)
         elif deter == 1:
             y_ub = make_y_ub(v1w)
             dy_ub = make_dy_ub(v1w)
@@ -1908,6 +2229,32 @@ def flash_attn_grad_preload2(
                     tensor_dv_ws_flat,
                     tensor_dv_out,
                 )
+            elif (
+                (use_gs_d256_dense_swizzle() or use_gqa_causal_workspace())
+                and input_dtype == pl.DT_BF16
+                and headMajorDqk
+            ):
+                postF32 = make_post_f32_buffer()
+                postF16 = make_post_f16_buffer()
+                post_head_major_d256(
+                    constInfo, tensor_dq_ws_flat, dq, postF32, postF16, constInfo.n1Size
+                )
+                post_head_major_d256(
+                    constInfo, tensor_dk_ws_flat, dk, postF32, postF16, constInfo.n2Size
+                )
+                # The direct owner already stored dV in the public BSND tensor.
+                if not constInfo.directDvOwner:
+                    process_post(
+                        tensor_dv_ws_flat,
+                        tensor_dv_out,
+                        postF32,
+                        postF16,
+                        1.0,
+                        dkvRowStartP * dV,
+                        (dkvRowEndP - dkvRowStartP) * dV,
+                        True,
+                        True,
+                    )
             else:
                 post_gs_gradients(
                     constInfo,
@@ -1943,7 +2290,23 @@ def flash_attn_grad_preload2(
         if sink == 1:
             pl.system.sync_all()
             with pl.section_vector():
-                if pl.get_block_idx() == 0:
+                if bn2_dense_sink_partials():
+                    source = make_post_f32_buffer()
+                    total = make_sink_red_post_ub(d_align)
+                    factor = (
+                        constInfo.n1Size + constInfo.aivCount - 1
+                    ) // constInfo.aivCount
+                    reduce_sink_heads(
+                        pl.get_block_idx(),
+                        factor,
+                        constInfo.n1Size,
+                        constInfo.bSize * 2,
+                        tensor_dsink_ws,
+                        tensor_dsink_out,
+                        source,
+                        total.current(),
+                    )
+                elif pl.get_block_idx() == 0:
                     sink_red_ub = make_sink_red_post_ub(HEAD_DIM_ALIGN)
                     sink_row_ub = make_sink_row_post_ub(HEAD_DIM_ALIGN)
                     process_sink_reduce(
@@ -2194,16 +2557,32 @@ def process_bn2s2(
     wsRowsKV = constInfo.t2Size * constInfo.n2Size
     pass
     dq_workspace = ws_ptr
-    tensor_dq_ws = pl.make_tensor(
-        dq_workspace,
-        [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dQ],
-        [s1ndQ, d2dQ, dQ, 1],
-        dtype=pl.DT_FP32,
+    paddedDqKey = (
+        template == Tmpl.BN2S2
+        and layout == 1
+        and deter == 0
+        and swizzle == 1
+        and has_drop == 0
+        and mask_mode == 0
+        and sink == 0
+        and nz_out == 0
+        and d_align == 128
+        and dv_align == 128
+        and input_dtype == pl.DT_BF16
     )
+    dqPitch = dQ
+    if not paddedDqKey:
+        tensor_dq_ws = pl.make_tensor(
+            dq_workspace,
+            [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dQ],
+            [s1ndQ, d2dQ, dQ, 1],
+            dtype=pl.DT_FP32,
+        )
     dqElems = constInfo.t1Size * n1Size * dQ
-    tensor_dq_ws_flat = pl.make_tensor(
-        dq_workspace, [1, dqElems], [dqElems, 1], dtype=pl.DT_FP32
-    )
+    if not paddedDqKey:
+        tensor_dq_ws_flat = pl.make_tensor(
+            dq_workspace, [1, dqElems], [dqElems, 1], dtype=pl.DT_FP32
+        )
     tensor_dq_out = pl.make_tensor(dq, [1, dqElems], [dqElems, 1], dtype=input_dtype)
     tensor_dk_out4d = pl.make_tensor(
         dk,
@@ -2303,6 +2682,34 @@ def process_bn2s2(
     fagOff = pl.getval(meta, META_HEAD_FAG_START_INDEX_bn2s2) * one64
     if layout == 1:
         fbGs = pl.getval(meta, fagOff + META_FAG_FALLBACK_TO_GS_bn2s2)
+    # Normal narrow TND retires dK/dV directly; the GS fallback still owns
+    # its full workspace. Never spill a padded dQ row into live KV storage.
+    if paddedDqKey:
+        if (
+            fbGs == 0
+            and dQ > 64
+            and dQ < 80
+            and dQ == dV
+            and use_compact_dense_columns_bn2s2(constInfo)
+            and wsRowsQ >= 4096 * constInfo.aivCount
+            and wsRowsQ * (80 - dQ) <= wsRowsKV * dQ
+            and not (
+                pl.getval(meta, fagOff + META_FAG_FIXED_GS_MODE_bn2s2) == 0
+                and pl.getval(meta, fagOff + META_FAG_FIXED_GS_Q_TILES_bn2s2) == 4
+            )
+        ):
+            dqPitch = pl.const(80, pl.DT_INT64)
+        dqPlane = constInfo.s1ViewSize * viewD2Q * dqPitch
+        tensor_dq_ws = pl.make_tensor(
+            dq_workspace,
+            [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dqPitch],
+            [dqPlane, viewD2Q * dqPitch, dqPitch, 1],
+            dtype=pl.DT_FP32,
+        )
+        dqWsCount = wsRowsQ * dqPitch
+        tensor_dq_ws_flat = pl.make_tensor(
+            dq_workspace, [1, dqWsCount], [dqWsCount, 1], dtype=pl.DT_FP32
+        )
     blockStart = (
         pl.getval(meta, fagOff + META_FAG_BLOCK_STARTS_OFFSET_bn2s2 + cBlockIdx) * one64
     )
@@ -2326,6 +2733,25 @@ def process_bn2s2(
                     constInfo.wideKvSlots = 1
             else:
                 constInfo.completeKvOwner = 1
+    if use_d192_v128_slots_key_bn2s2() and mask_mode == 4:
+        # ASC LEFT_UP_CAUSAL assigns a whole KV column to one core. For BAND,
+        # kind 1 proves Q >= KV per batch. Equal totals then imply Q == KV.
+        columnSw = make_normal_swizzle_bn2s2(meta, constInfo)
+        if (
+            fbGs == 0
+            and columnSw.active == 1
+            and columnSw.kind == 1
+            and columnSw.pre >= constInfo.s1Size
+            and columnSw.nxt == 0
+            and constInfo.gSize == 1
+            and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
+            and constInfo.t1Size == constInfo.t2Size
+            and dQ == 192
+            and dV == 128
+            and wsRowsKV * dV >= coreNum * 128 * d_align
+        ):
+            constInfo.completeKvOwner = 1
+            constInfo.wideKvSlots = 1
     if use_d192_scratch_key_bn2s2():
         configure_d192_scratch_bn2s2(
             constInfo,
@@ -2381,6 +2807,32 @@ def process_bn2s2(
                     ) // 128
                     if qBlocks != kBlocks or qBlocks == 0:
                         ownsColumn = 0
+            if (
+                template == Tmpl.BN2S2
+                and swizzle == 1
+                and mask_mode == 3
+                and sink == 1
+                and has_drop == 0
+                and input_dtype == pl.DT_FP16
+                and d_align == 256
+                and dv_align == 256
+            ):
+                # ASC right-down causal swizzle folds each pair of heads
+                # into M+1 columns. On equal square grids each output column
+                # occupies one contiguous run on one core, including the ends.
+                if (
+                    sw.kind == 1
+                    and dQ == 256
+                    and dV == 256
+                    and constInfo.n1Size % 2 == 0
+                    and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
+                    and constInfo.s1Size > 0
+                    and constInfo.s1Size == constInfo.s2Size
+                    and constInfo.s1Size % 128 == 0
+                    and constInfo.t1Size == constInfo.bSize * constInfo.s1Size
+                    and constInfo.t2Size == constInfo.bSize * constInfo.s2Size
+                ):
+                    ownsColumn = 1
         if (
             fbGs == 0
             and ownsColumn == 1
@@ -2434,7 +2886,13 @@ def process_bn2s2(
                 clearKvWs = fbGs
             elif deter == 0 and d_align >= 256:
                 clearKvWs = 1 - constInfo.wideKvSlots
-            elif deter == 0 and d_align == 192 and (mask_mode == 0 or mask_mode == 3):
+            elif (
+                deter == 0
+                and d_align == 192
+                and (
+                    mask_mode == 0 or mask_mode == 3 or use_d192_v128_slots_key_bn2s2()
+                )
+            ):
                 clearKvWs = 1 - constInfo.completeKvOwner
             else:
                 clearKvWs = 1
@@ -2457,7 +2915,23 @@ def process_bn2s2(
                     clearKvWs == 0
                     and not allPaired
                     and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
-                    and (d_align >= 256 or (dQ % 16 == 0 and dV % 16 == 0))
+                    and (
+                        d_align >= 256
+                        or (dQ % 16 == 0 and dV % 16 == 0)
+                        # Both pre and post round worker cuts to 16 physical
+                        # rows. This also aligns the cuts for odd head widths.
+                        or (
+                            d_align == 128
+                            and dv_align == 128
+                            and dQ == dV
+                            and has_drop == 0
+                            and sink == 0
+                            and swizzle == 1
+                            and input_dtype == pl.DT_BF16
+                            and constInfo.gSize == 1
+                            and constInfo.bSize >= coreNum
+                        )
+                    )
                 )
             if (
                 template == Tmpl.BN2S2
@@ -2514,6 +2988,7 @@ def process_bn2s2(
                     tensor_dv_out,
                     zero_ub.current(),
                     dense_zero16.current(),
+                    dqPitch,
                 )
             elif fallbackEmpty:
                 pre_fallback_dense_tnd_bn2s2(
@@ -2600,6 +3075,73 @@ def process_bn2s2(
                                 narrow_sw.active,
                                 1,
                             )
+                        elif (
+                            template == Tmpl.BN2S2
+                            and deter == 0
+                            and swizzle == 1
+                            and sink == 1
+                            and has_drop == 0
+                            and mask_mode == 3
+                            and nz_out == 0
+                            and d_align == dv_align
+                            and (
+                                (d_align == 128 and input_dtype == pl.DT_BF16)
+                                or (
+                                    d_align == 256
+                                    and (
+                                        input_dtype == pl.DT_BF16
+                                        or input_dtype == pl.DT_FP16
+                                    )
+                                )
+                            )
+                        ):
+                            # ASC BN2S2 pre leaves fully written dK/dV outputs alone.
+                            # Keep the original clear for empty or truncated batches.
+                            if (
+                                fbGs == 0
+                                and constInfo.gSize == 1
+                                and constInfo.sequsedQOptional
+                                + constInfo.sequsedKvOptional
+                                == 0
+                                and constInfo.s1Size > 0
+                                and constInfo.s1Size == constInfo.s2Size
+                                and constInfo.t1Size
+                                == constInfo.bSize * constInfo.s1Size
+                                and constInfo.t2Size
+                                == constInfo.bSize * constInfo.s2Size
+                            ):
+                                if d_align == 128:
+                                    sink_sw = make_normal_swizzle_bn2s2(meta, constInfo)
+                                    if (
+                                        sink_sw.active == 1
+                                        and sink_sw.kind == 1
+                                        and constInfo.n1Size % 2 == 0
+                                        and dQ == dV
+                                        and dQ > 80
+                                        and dQ <= 96
+                                    ):
+                                        covered = 1
+                                elif (
+                                    constInfo.wideKvSlots == 1
+                                    and dQ == 256
+                                    and dV == 256
+                                    and constInfo.s1Size % 128 == 0
+                                    and (
+                                        sw.active == 0
+                                        or (sw.kind == 1 and constInfo.n1Size % 2 == 0)
+                                    )
+                                ):
+                                    covered = 1
+                                # Check interior boundaries as well as both totals.
+                                if covered == 1:
+                                    for split in pl.range(1, constInfo.bSize):
+                                        if (
+                                            pl.getval(cu_q_tensor, split)
+                                            != split * constInfo.s1Size
+                                            or pl.getval(cu_kv_tensor, split)
+                                            != split * constInfo.s2Size
+                                        ):
+                                            covered = 0
                         if covered == 0:
                             process_pre_kv_out_zero_bn2s2(
                                 meta,
@@ -2965,20 +3507,37 @@ def process_bn2s2(
                     dqRowEndP = pl.min(
                         (dqRowEndP + 15) // 16 * 16, constInfo.t1Size * constInfo.n1Size
                     )
-                process_dense_dq_rows(
-                    constInfo,
-                    cu_q_tensor,
-                    cu_kv_tensor,
-                    tensor_dq_ws_flat,
-                    tensor_dq_out,
-                    dqRowStartP,
-                    dqRowEndP,
-                    post_f32,
-                    post_f16,
-                    True,
-                    POST_ELEMS_bn2s2[d_align],
-                    fallbackEmpty,
-                )
+                if paddedDqKey and dqPitch != dQ:
+                    matrix = pl.make_tensor(
+                        dq, [wsRowsQ, dQ], [dQ, 1], dtype=input_dtype
+                    )
+                    post_dq_pitch80_bn2s2(
+                        constInfo,
+                        cu_q_tensor,
+                        cu_kv_tensor,
+                        tensor_dq_ws_flat,
+                        tensor_dq_out,
+                        matrix,
+                        dqRowStartP,
+                        dqRowEndP,
+                        post_f32,
+                        post_f16,
+                    )
+                else:
+                    process_dense_dq_rows(
+                        constInfo,
+                        cu_q_tensor,
+                        cu_kv_tensor,
+                        tensor_dq_ws_flat,
+                        tensor_dq_out,
+                        dqRowStartP,
+                        dqRowEndP,
+                        post_f32,
+                        post_f16,
+                        True,
+                        POST_ELEMS_bn2s2[d_align],
+                        fallbackEmpty,
+                    )
             else:
                 process_post(
                     tensor_dq_ws_flat,
@@ -3035,7 +3594,37 @@ def process_bn2s2(
                 pl.getval(meta, fagOff + META_FAG_DKV_ROW_ENDS_bn2s2 + vBlockIdxP)
                 * one64
             )
-            if fallbackEmpty:
+            oneKvPair = False
+            if (
+                layout == 1
+                and deter == 0
+                and mask_mode == 0
+                and has_drop == 0
+                and swizzle == 1
+                and sink == 0
+                and d_align == 128
+                and dv_align == 128
+                and input_dtype == pl.DT_FP16
+            ):
+                oneKvPair = (
+                    fallbackEmpty
+                    and sharedKvOnly
+                    and constInfo.singleFallbackBatch >= 0
+                )
+            if oneKvPair:
+                post_single_kv_bn2s2(
+                    constInfo,
+                    cu_kv_tensor,
+                    tensor_dk_ws_flat,
+                    tensor_dv_ws_flat,
+                    tensor_dk_out,
+                    tensor_dv_out,
+                    dkvRowStartP,
+                    dkvRowEndP,
+                    post_f32,
+                    post_f16,
+                )
+            elif fallbackEmpty:
                 process_dense_dk_rows(
                     constInfo,
                     cu_q_tensor,

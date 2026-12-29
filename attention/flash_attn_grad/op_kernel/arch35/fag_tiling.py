@@ -387,7 +387,7 @@ class FlashAttnGradTilingKey:
         if template == Tmpl.BN2:
             # Equal-length TND retains its direct BN2 route. Short variable-length
             # TND uses the upstream single-block route with bn2_need_zero=1;
-            # host/metadata gate the bounded lengths and exclude real BAND.
+            # host/metadata gate the bounded lengths and valid band windows.
             # BN2 禁 swizzle。所有 D 档都编：64/128 走 16-bit 直出（mm1/mm2 UB
             # + v5/v6）；192/256/768 走 BN2 自己的 per-D 分块 workspace + 内联
             # cast（不用 GS1S2 的全局 pre/post）：192 只有 dQ 走 workspace
@@ -515,7 +515,17 @@ def bn2_no_dropout():
 
 
 def bn2_live_rows():
-    """Keep the existing dense D256 dropout split alongside non-dropout BN2."""
+    """Use ASC's actual M split without changing the dropout cast path."""
+    if (
+        template == Tmpl.BN2
+        and layout == 1
+        and is_bn2_multiblk == 0
+        and bn2_need_zero == 1
+        and d_align <= 128
+        and has_drop == 1
+        and sink == 0
+    ):
+        return True
     return bn2_no_dropout() or (
         template == Tmpl.BN2
         and d_align == 256
@@ -529,16 +539,47 @@ def bn2_live_rows():
     )
 
 
+def bn2_single_tnd_drop():
+    """Single-tile packed TND. Keep the dropout P cast and its mask live."""
+    return (
+        template == Tmpl.BN2
+        and layout == 1
+        and is_bn2_multiblk == 0
+        and bn2_need_zero == 1
+        and d_align <= 128
+        and dv_align == d_align
+        and has_drop == 1
+        and sink == 0
+        and (mask_mode == 0 or mask_mode == 4)
+    )
+
+
 def narrow_bn2():
     """Four Q/dO L1 slots and a 128-column FIX-to-UB gradient tile."""
-    return bn2_no_dropout() and d_align <= 128
+    return (bn2_no_dropout() and d_align <= 128) or bn2_single_tnd_drop()
+
+
+def bn2_single_tnd_d256_drop():
+    # ASC permits K reuse through D256. Keep the wide two-slot Q/dO path.
+    return (
+        bn2_live_rows()
+        and layout == 1
+        and d_align == 256
+        and has_drop == 1
+        and bn2_need_zero == 0
+    )
 
 
 def bn2_use_unitflag():
     """C1/C2 and C3 share L0C slots. Each multi-block dQ partial is final in L0C."""
-    return narrow_bn2()
+    return narrow_bn2() or bn2_single_tnd_d256_drop()
 
 
 def reuse_score_k():
     """C2 and C3 can share a two-slot K ring only when the full head fits L1."""
-    return d_align <= 256 and (template == Tmpl.BN2GS1S2 or bn2_no_dropout())
+    return d_align <= 256 and (
+        template == Tmpl.BN2GS1S2
+        or bn2_no_dropout()
+        or bn2_single_tnd_drop()
+        or bn2_single_tnd_d256_drop()
+    )

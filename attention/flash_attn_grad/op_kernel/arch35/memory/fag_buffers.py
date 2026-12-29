@@ -220,7 +220,7 @@ def make_p_t_l1(resource_bn2s2=False):
 def make_ds_l1_no_sync():
     """单槽 dS 的 Cube 只读 NZ 别名；生命周期由 CV ready/free 保证。
 
-    只供普通 D192/Dv128 SW1 causal 特化使用，不改变 Vector writer。
+    用于显式保留跨核 ready/free 的单槽 Cube 消费路径。
     不配置 mutex，避免在显式跨核同步之外再给 L1 消费操作插入核内锁。"""
     return pl.make_tile_group(
         type=pl.TileType(
@@ -300,8 +300,24 @@ def make_q_l1(resource_bn2s2=False):
     return _make_query_l1(False, resource_bn2s2)
 
 
+def use_swizzle_d128_stages():
+    """Normal BF16 GS swizzle with resident dK/dV and four Q/dO slots."""
+    return (
+        template == Tmpl.BN2GS1S2
+        and d_align == 128
+        and dv_align == 128
+        and input_dtype == pl.DT_BF16
+        and swizzle == 1
+        and deter == 0
+        and (mask_mode == 3 or (layout == 0 and mask_mode == 0))
+        and has_drop == 0
+        and sink == 0
+        and nz_out == 0
+    )
+
+
 def make_k_l1(resource_bn2s2=False):
-    """K^T ZN[D,S2]; GS keeps two slots shared by C2 and delayed C3."""
+    """K^T ZN[D,S2]; C2 and C3 share two or three K slots."""
     return pl.make_tile_group(
         type=pl.TileType(
             shape=[D_PHYS_W_bn2s2[d_align], CUBE_BASEN_bn2s2]
@@ -314,11 +330,15 @@ def make_k_l1(resource_bn2s2=False):
         ),
         addrs=[mem.L1_K_ADDR_bn2s2[d_align]]
         if resource_bn2s2
+        else mem.L1_K_SW_ADDRS
+        if use_swizzle_d128_stages()
         else mem.L1_K_REUSE_ADDRS[d_align]
         if reuse_score_k()
         else [mem.L1_K_ADDR[d_align]],
         mutex_ids=mem.MTX_L1_K_bn2s2[d_align]
         if resource_bn2s2
+        else mem.L1_K_SW_MUTEX
+        if use_swizzle_d128_stages()
         else mem.L1_K_REUSE_MUTEX[d_align]
         if reuse_score_k()
         else mem.MTX_L1_K[d_align],
@@ -331,7 +351,8 @@ def make_k_nd_l1(resource_bn2s2=False):
     GS uses the same addresses/mutex ids as K^T ZN[D,S2]. Both cursors
     advance only when their own task has loadKV=1, preserving repeated KV tiles.
     One-ahead pipelines keep current/previous K live, including the selected
-    normal D192/Dv128 causal swizzle path. Other swizzle preload3 paths retain
+    normal D192/Dv128 causal swizzle path. D128 SW issues C2 first and needs three slots.
+    Other swizzle preload3 paths retain
     their two-round delay but consume the old C3 before issuing the current C2,
     so two K slots also suffice. Empty deterministic rounds advance neither
     cursor. Narrow single-block BN2 uses the same two-slot lifetime."""
@@ -349,11 +370,15 @@ def make_k_nd_l1(resource_bn2s2=False):
         ),
         addrs=[mem.L1_KND_ADDR_bn2s2[d_align]]
         if resource_bn2s2
+        else mem.L1_K_SW_ADDRS
+        if use_swizzle_d128_stages()
         else mem.L1_K_REUSE_ADDRS[d_align]
         if reuse_score_k()
         else [mem.L1_KND_ADDR[d_align]],
         mutex_ids=mem.MTX_L1_K_ND_bn2s2[d_align]
         if resource_bn2s2
+        else mem.L1_K_SW_MUTEX
+        if use_swizzle_d128_stages()
         else mem.L1_K_REUSE_MUTEX[d_align]
         if reuse_score_k()
         else mem.MTX_L1_K_ND[d_align],
@@ -438,7 +463,7 @@ def make_l0a(resource_bn2s2=False):
 
 
 def make_cube_manual_slot_state():
-    """Explicit allocation state for the aligned D192/Dv128 pipelines.
+    """Explicit allocation state for aligned D192/Dv128 and D256 pipelines.
 
     l0a_slot advances at each original L0A allocation, never per task/MMAD.
     k_slots records the writer's physical K slot for each live task in the ring."""
@@ -452,6 +477,63 @@ def make_cube_manual_slot_state():
         do_ids=mem.L1_DO_MUTEX[d_align],
         v_id=mem.MTX_L1_V[d_align][0],
         k_ids=mem.L1_K_REUSE_MUTEX[d_align],
+    )
+
+
+def make_swizzle_d128_slot_state():
+    """Match the four Q/dO slots and the three K slots of preload3."""
+    return pl.struct(
+        "SwizzleD128SlotState",
+        k_writer_slot=2,
+        k_slots=[0, 0, 0, 0],
+        q_ids=mem.L1_Q_MUTEX[d_align],
+        do_ids=mem.L1_DO_MUTEX[d_align],
+        k_ids=mem.L1_K_SW_MUTEX,
+        v_id=mem.MTX_L1_V[d_align][0],
+    )
+
+
+def make_qdo_d128_swizzle_no_sync(gradient=False):
+    """Q/dO consumer with the four original SW1 slots."""
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[CUBE_BASEM, D_PHYS_W[d_align]],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Mat,
+            compact=1,
+        ),
+        addrs=mem.L1_DO_ADDRS[d_align] if gradient else mem.L1_Q_ADDRS[d_align],
+        depth=4,
+    )
+
+
+def make_k_d128_swizzle_no_sync():
+    """K^T ZN alias for the explicitly selected C2 writer slot."""
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[D_PHYS_W[d_align], CUBE_BASEN],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Mat,
+            layout=pl.ZN,
+            compact=1,
+        ),
+        addrs=mem.L1_K_SW_ADDRS,
+        depth=3,
+    )
+
+
+def make_k_nd_d128_swizzle_no_sync():
+    """K NZ alias selected from the late task's saved physical slot."""
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[CUBE_BASEN, D_PHYS_W[d_align]],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Mat,
+            layout=pl.NZ,
+            compact=1,
+        ),
+        addrs=mem.L1_K_SW_ADDRS,
+        depth=3,
     )
 
 
@@ -491,6 +573,20 @@ def make_q_l1_no_sync():
 def make_do_l1_no_sync():
     """dO consumer view; identical three slots to the automatic producer."""
     return _make_query_l1_no_sync(True)
+
+
+def make_qdo_d256_no_sync(gradient=False):
+    """D256 has two physical Q/dO slots, unlike the D192 three-slot view."""
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[CUBE_BASEM, D_PHYS_W[d_align]],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Mat,
+            compact=1,
+        ),
+        addrs=mem.L1_DO_ADDRS[d_align] if gradient else mem.L1_Q_ADDRS[d_align],
+        depth=2,
+    )
 
 
 def make_v_l1_no_sync():
@@ -550,6 +646,21 @@ def make_l0b():
         ),
         addrs=mem.L0AB_ADDRS[d_align],
         mutex_ids=mem.MTX_L0B[d_align],
+    )
+
+
+def make_deter_gqa_d256_common_l0c():
+    # ASC commonl0CBuf.Get() returns pong, ping. Score tiles use only
+    # the first 64 KiB. The gradient path views the full 128 KiB slot.
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[CUBE_BASEM, mem.ACC_COLS[d_align]],
+            dtype=pl.DT_FP32,
+            target_memory=pl.MemorySpace.Acc,
+            compact=1,
+        ),
+        addrs=[mem.L0C_DV0_ADDR[d_align], mem.L0C_ACC_ADDRS[d_align][0]],
+        mutex_ids=[mem.MTX_L0C_DV0[d_align], mem.L0C_ACC_MUTEX[d_align][0]],
     )
 
 
@@ -1635,6 +1746,79 @@ def make_k_l1_bn2s2():
 
 def make_k_nd_l1_bn2s2():
     return make_k_nd_l1(True)
+
+
+def make_sink_d256_operand_bn2s2(gradient):
+    # Identical two physical slots to the automatic Q or dY writer.
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[CUBE_BASEM_bn2s2, D_PHYS_W_bn2s2[d_align]],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Mat,
+            compact=1,
+        ),
+        addrs=mem.L1_DO_ADDRS_bn2s2[d_align]
+        if gradient
+        else mem.L1_Q_ADDRS_bn2s2[d_align],
+        depth=2,
+    )
+
+
+def make_sink_d256_kv_bn2s2(value, transpose):
+    # Score K and delayed dQ advance separately over the same two slots.
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[D_PHYS_W_bn2s2[d_align], CUBE_BASEN_bn2s2]
+            if transpose
+            else [CUBE_BASEN_bn2s2, D_PHYS_W_bn2s2[d_align]],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Mat,
+            layout=pl.ZN if transpose else pl.NZ,
+            compact=1,
+        ),
+        addrs=[mem.L1_V_ADDR_bn2s2[d_align]]
+        if value
+        else [mem.L1_K_ADDR_bn2s2[d_align], mem.L1_KND_ADDR_bn2s2[d_align]],
+        depth=1 if value else 2,
+    )
+
+
+def make_sink_d256_cv_bn2s2(probability, transpose):
+    # ASC NO_SYNC. Both producers must signal before C3, release after C4/C5.
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[CUBE_BASEN_bn2s2, CUBE_BASEM_bn2s2]
+            if transpose
+            else [CUBE_BASEM_bn2s2, CUBE_BASEN_bn2s2],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Mat,
+            layout=pl.ZN if transpose else pl.NZ,
+            compact=1,
+        ),
+        addrs=[
+            mem.L1_P_ADDR_bn2s2[d_align]
+            if probability
+            else mem.L1_DS_ADDR_bn2s2[d_align]
+        ],
+        depth=1,
+    )
+
+
+def make_sink_d256_readers_bn2s2():
+    ids = pl.struct(
+        "SinkD256Mutex",
+        q=mem.L1_Q_MUTEX_bn2s2[d_align],
+        dy=mem.L1_DO_MUTEX_bn2s2[d_align],
+        k=mem.L1_K_REUSE_MUTEX_bn2s2[d_align],
+        v=mem.MTX_L1_V_bn2s2[d_align][0],
+    )
+    return pl.make_tuple(
+        q=make_sink_d256_operand_bn2s2(False),
+        dy=make_sink_d256_operand_bn2s2(True),
+        k=make_sink_d256_kv_bn2s2(False, True),
+        v=make_sink_d256_kv_bn2s2(True, True),
+        ids=ids,
+    )
 
 
 def make_plan_k_l1_bn2s2():

@@ -29,7 +29,8 @@ BN2 wide的 dK/dV（192）与 dV（256），BN2 narrow的 dK/dV。
 
 其余编译期分流：
 
-（1）``d_align==768``：每窗从 GM 重装，空块 ``next()`` 仍推进
+（1）``d_align==768``：确定性 GS 的 common L1 路径整头载入 score，梯度按 512 列分窗；
+  其余路径每 256 列从 GM 重装，空块 ``next()`` 仍推进
 （2）GS1S2：C4(dK) 在 ``d_align>128`` 默认每块 atomic 出 GM；
   非 swizzle D192/Dv128 则驻留 N128+64，按 KV owner 切换时 flush。
   C5(dV) 在 ``d_align>192`` 默认这样；非 swizzle D256 且 S1/S2>64 由
@@ -48,6 +49,10 @@ from fag_nzout import store_nz_partial
 
 # --- generated imports (fag_fiximports.py) ---
 from fag_common import (
+    use_deter_gqa_dense_d256,
+    use_deter_gqa_sink_scores,
+    use_deter_sink_unitflag,
+    use_deter_tnd_d192_scores,
     CUBE_BASEM,
     CUBE_BASEN,
     D_CHUNK_MAXW,
@@ -69,16 +74,23 @@ from fag_tiling import (
     Tmpl,
     bn2_live_rows,
     bn2_no_dropout,
+    bn2_single_tnd_d256_drop,
+    bn2_single_tnd_drop,
     bn2_use_unitflag,
     narrow_bn2,
     reuse_score_k,
 )
 from memory.fag_buffers import (
+    use_swizzle_d128_stages,
+    make_qdo_d128_swizzle_no_sync,
+    make_k_d128_swizzle_no_sync,
+    make_k_nd_d128_swizzle_no_sync,
     make_ws_load_f32_ub,
     make_ds_l1_no_sync,
     make_ds_t_l1_no_sync,
     make_p_t_l1_no_sync,
     make_l0a_no_sync,
+    make_qdo_d256_no_sync,
     make_q_l1_no_sync,
     make_do_l1_no_sync,
     make_v_l1_no_sync,
@@ -92,40 +104,16 @@ from memory.fag_buffers import (
 #  三种片上 matmul：K 轴累加 / N 轴写出 / N 轴驻留
 # ==================================================================
 def next_cube_l0a(left, slotState=0, resource_bn2s2=False):
-    # The D192/Dv128 dropout route uses preload2. Its ordinary tile groups own
-    # the mutexes; explicit slots, bare L1/L0A views and unit flags belong to
-    # preload3. The 128+64 matmul geometry is shared by the two routes.
     """Allocate exactly once at each original left.next() site.
 
     Target consumers can therefore use the same physical slot without reading
     private TileGroup cursor or Tile mutex fields. Other paths keep next().
     """
-    if (
-        not resource_bn2s2
-        and template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    if not resource_bn2s2 and use_gs_d256_locks():
+        # Keep the producer's original cursor. Mirror it for C5's bare M view.
+        slotState.l0a_slot = (slotState.l0a_slot + 1) % 2
+        return left.next()
+    if not resource_bn2s2 and use_gs_d192_locks():
         slotState.l0a_slot = (slotState.l0a_slot + 1) % 2
         return left[slotState.l0a_slot]
     return left.next()
@@ -188,6 +176,8 @@ def _mm_n_chunk(
     nz_index=0,
     nz_cols=0,
     resource_bn2s2=False,
+    swizzle_k=False,
+    k_consumer=0,
 ):
     """N 轴一块：next() 必推进；validD==0 不算（768 空块 / Dv 截断）。
 
@@ -205,12 +195,18 @@ def _mm_n_chunk(
         pl.set_validshape(lt, [mReal, kReal])
         pl.set_validshape(rt, [kReal, validD])
         pl.set_validshape(at, [mReal, validD])
+        if swizzle_k:
+            pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=k_consumer)
         pl.move(lt, srcL)
         pl.move(rt, srcR, [0, l1Off])
         # Short GS D256 dV reuses the same L0C ring as dQ/dK. Match their
         # MMAD and FIX phases before the next tile can reuse the slot.
         if (
-            resource_bn2s2
+            swizzle_k
+            or bn2_single_tnd_d256_drop()
+            or resource_bn2s2
+            or _gs_d128_drop_unitflag()
+            or use_deter_sink_unitflag()
             or (
                 template == Tmpl.BN2GS1S2
                 and d_align <= 128
@@ -221,17 +217,14 @@ def _mm_n_chunk(
                     or (d_align == 128 and dv_align == 128 and deter_family == 16)
                 )
             )
-            or (
-                template == Tmpl.BN2GS1S2
-                and d_align == 256
-                and dv_align == 256
-                and deter == 0
-                and nz_out == 0
-                and has_drop == 0
-            )
+            or _gs_normal_d256_unitflag()
         ):
             pl.matmul(at, lt, rt, phase=pl.AccPhase.Final)
-            if is_first == 1:
+            if swizzle_k:
+                pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=k_consumer)
+            if nz_out == 1:
+                store_nz_partial(tensor_out, at, nz_index, nz_cols, True)
+            elif is_first == 1:
                 pl.store(
                     tensor_out,
                     at,
@@ -328,6 +321,10 @@ def _mm_n_chunk_loaded_left(
     validD,
     l1Off,
     first_store=False,
+    l1_consumer=0,
+    full_width=0,
+    hold_sink=False,
+    longDense=False,
 ):
     """GS dQ/dK: consume one shared L0A tile across all output-column chunks.
 
@@ -340,15 +337,18 @@ def _mm_n_chunk_loaded_left(
         pl.set_validshape(rt, [kReal, validD])
         pl.set_validshape(at, [mReal, validD])
         pl.move(rt, srcR, [0, l1Off])
-        if template == Tmpl.BN2S2 or (
-            template == Tmpl.BN2GS1S2
-            and d_align == 256
-            and dv_align == 256
-            and deter == 0
-            and nz_out == 0
-            and has_drop == 0
+        if (
+            use_deter_tnd_d192_scores()
+            or template == Tmpl.BN2S2
+            or use_deter_sink_unitflag()
+            or use_deter_gqa_dense_d256()
+            or (_gs_normal_d256_unitflag() and not longDense)
         ):
             pl.matmul(at, lt, rt, phase=pl.AccPhase.Final)
+            # ASC holds K/Q across all outer N panels through the final MAD.
+            if use_gs_d256_locks() or hold_sink:
+                if dOff + validD == full_width:
+                    pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=l1_consumer)
             if first_store:
                 pl.store(
                     tensor_out,
@@ -451,31 +451,7 @@ def _mm_n128_tail(
     lt = next_cube_l0a(left, slotState)
     pl.set_validshape(lt, [mReal, kReal])
     pl.move(lt, srcL)
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    if use_gs_d256_locks() or use_gs_d192_locks():
         # The auto MTE1 producer has released this slot. Only the bare alias
         # enters the two MMADs, so the explicit M lock is not acquired twice.
         left_bare = make_l0a_no_sync()
@@ -513,31 +489,7 @@ def _mm_n128_tail(
             is_final,
         )
 
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    if use_gs_d256_locks() or use_gs_d192_locks():
         pl.system.mutex_unlock(
             pipe=pl.PipeType.M, mutex_id=slotState.l0a_ids[slotState.l0a_slot]
         )
@@ -755,6 +707,173 @@ def _score_k_windows(
             )
 
 
+def _gs_d192_causal_unitflag():
+    # ASC FAGBlockCube::ENABLE_UNITFLAG covers new deterministic MHA with
+    # dropout. C1, C2 and C3 use the same accumulator, separate from dK/dV.
+    return (
+        template == Tmpl.BN2GS1S2
+        and d_align == 192
+        and dv_align == 128
+        and mask_mode == 3
+        and (
+            deter_family == 13
+            or deter_family == 2
+            or deter_family == 3
+            or deter_family == 22
+            or deter_family == 23
+            or deter == 0
+        )
+        and (has_drop == 0 or (deter == 1 and sink == 0 and input_dtype == pl.DT_BF16))
+    )
+
+
+def use_gs_tnd_band_d128():
+    """Ordinary TND BAND with one resident panel for each KV gradient."""
+    return (
+        template == Tmpl.BN2GS1S2
+        and input_dtype == pl.DT_BF16
+        and d_align == 128
+        and dv_align == 128
+        and layout == 1
+        and mask_mode == 4
+        and swizzle == 0
+        and deter == 0
+        and deter_family == 0
+        and has_drop == 0
+        and sink == 0
+        and nz_out == 0
+    )
+
+
+def use_swizzle_d128_qdo_preload():
+    """ASC GET_IS_L1_PRELOAD for the four-slot D128 GS score path."""
+    return (
+        template == Tmpl.BN2GS1S2
+        and d_align == 128
+        and dv_align == 128
+        and swizzle == 1
+        and deter == 0
+        and (mask_mode == 0 or mask_mode == 3)
+        and has_drop == 0
+        and sink == 0
+        and nz_out == 0
+    )
+
+
+def _gs_d128_swizzle_unitflag():
+    """D128 normal GS with a single resident tile per dK and dV."""
+    return use_swizzle_d128_qdo_preload() and (layout == 0 or mask_mode == 3)
+
+
+def use_bn2_causal_single_final():
+    # Both dK and dV are final at the single-block BN2 output boundary.
+    return (
+        bn2_no_dropout()
+        and is_bn2_multiblk == 0
+        and bn2_need_zero == 1
+        and layout == 1
+        and mask_mode == 3
+        and d_align == 64
+        and dv_align == 64
+        and sink == 0
+        and input_dtype == pl.DT_BF16
+    )
+
+
+def use_deter_drop_qdo_preload():
+    """GS dropout families with one-round lag and room for next-task Q/dO."""
+    return (
+        template == Tmpl.BN2GS1S2
+        and dv_align == 128
+        and input_dtype == pl.DT_BF16
+        and deter == 1
+        and has_drop == 1
+        and mask_mode == 3
+        and sink == 0
+        and (
+            (
+                d_align == 192
+                and (
+                    deter_family == 2
+                    or deter_family == 3
+                    or deter_family == 13
+                    or deter_family == 22
+                    or deter_family == 23
+                )
+            )
+            or (
+                d_align == 128
+                and nz_out == 0
+                and (
+                    (layout == 0 and swizzle == 1 and deter_family == 6)
+                    or (layout == 1 and swizzle == 0 and deter_family == 18)
+                )
+            )
+        )
+    )
+
+
+def use_deter_drop_d192_locks():
+    # Only the D192/Dv128 GS dropout pipeline with 3 Q/dO and 2 K slots.
+    # The single dS and P slots keep their V3/C4 and V4/C5 ready/free signals.
+    return (
+        d_align == 192
+        and nz_out == 0
+        and use_deter_drop_qdo_preload()
+        and (
+            (layout == 0 and swizzle == 1 and (deter_family == 2 or deter_family == 3))
+            or (layout == 1 and swizzle == 0 and deter_family == 13)
+            or (
+                layout == 0
+                and swizzle == 0
+                and (deter_family == 22 or deter_family == 23)
+            )
+        )
+    )
+
+
+def use_gs_d192_fixed_swizzle():
+    return (
+        template == Tmpl.BN2GS1S2
+        and d_align == 192
+        and dv_align == 128
+        and swizzle == 1
+        and deter == 0
+        and layout == 0
+        and (mask_mode == 0 or mask_mode == 3)
+        and sink == 0
+    )
+
+
+def use_gs_d192_locks():
+    # The producer and all late readers must select the same manual slots.
+    return use_deter_drop_d192_locks() or (
+        has_drop == 0
+        and (
+            use_gs_d192_fixed_swizzle()
+            or (
+                template == Tmpl.BN2GS1S2
+                and d_align == 192
+                and dv_align == 128
+                and deter == 1
+                and layout == 0
+                and mask_mode == 0
+                and sink == 0
+                and (
+                    (swizzle == 1 and deter_family == 1)
+                    or (swizzle == 0 and deter_family == 21)
+                )
+            )
+        )
+    )
+
+
+def _gs_d128_drop_unitflag():
+    # One C3 chunk and a single resident tile for each of C4/C5. Preserve
+    # intermediate Partial until the next valid task changes the KV target.
+    return d_align == 128 and use_deter_drop_qdo_preload()
+
+
 def iterate_mm_k(
     constInfo,
     runInfo,
@@ -776,6 +895,7 @@ def iterate_mm_k(
     slotState=0,
     qSlot=0,
     kSlot=0,
+    longDense=False,
 ):
     """C1/C2 共用：``[S1, dim] @ [dim, S2]``，dim 是 D 或 Dv。
 
@@ -814,29 +934,14 @@ def iterate_mm_k(
             )
         )
     )
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 256
-        and dv_align == 256
-        and deter == 0
-        and nz_out == 0
-        and has_drop == 0
-    ):
+    if _gs_normal_d256_unitflag() and not longDense:
+        use_unitflag = True
+    if use_deter_tnd_d192_scores() or use_deter_gqa_dense_d256():
         use_unitflag = True
     if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and (
-            deter_family == 13
-            or deter_family == 2
-            or deter_family == 3
-            or deter_family == 22
-            or deter_family == 23
-            or deter == 0
-        )
-        and mask_mode == 3
-        and has_drop == 0
+        _gs_d192_causal_unitflag()
+        or _gs_d128_drop_unitflag()
+        or use_deter_sink_unitflag()
     ):
         use_unitflag = True
     if (
@@ -847,35 +952,13 @@ def iterate_mm_k(
         and (deter == 0 or (d_align == 128 and dv_align == 128 and deter_family == 16))
     ):
         use_unitflag = True
+    swizzleLocks = use_swizzle_d128_stages()
+    manualLocks = swizzleLocks or use_gs_d256_locks() or use_gs_d192_locks()
     r_t = r_l1.current()
     mReal = CUBE_BASEM
     if bn2_live_rows() or template == Tmpl.BN2GS1S2:
         mReal = runInfo.s1RealSize
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ) and not is_value:
+    if manualLocks and not is_value:
         r_t = r_l1[kSlot]
     elif reuse_score_k() and not is_value:
         # K advances on KV changes, not on every Q task or next-task Q/dO prefetch.
@@ -897,38 +980,24 @@ def iterate_mm_k(
                 0,
                 False,
             )
-        if (
-            template == Tmpl.BN2GS1S2
-            and d_align == 192
-            and dv_align == 128
-            and has_drop == 0
-            and (
-                (
-                    swizzle == 1
-                    and deter == 0
-                    and layout == 0
-                    and (mask_mode == 0 or mask_mode == 3)
-                    and sink == 0
-                )
-                or (
-                    deter == 1
-                    and layout == 0
-                    and mask_mode == 0
-                    and sink == 0
-                    and (
-                        (swizzle == 1 and deter_family == 1)
-                        or (swizzle == 0 and deter_family == 21)
-                    )
-                )
-            )
-        ):
+        if manualLocks:
             # Match ASC: consume current Q/dO after its optional first load,
             # before current K/V and next-task Q/dO are issued on MTE2.
             if is_value:
-                left_bare = make_do_l1_no_sync()
+                if swizzleLocks:
+                    left_bare = make_qdo_d128_swizzle_no_sync(True)
+                elif use_gs_d256_locks():
+                    left_bare = make_qdo_d256_no_sync(True)
+                else:
+                    left_bare = make_do_l1_no_sync()
                 leftMutex = slotState.do_ids[qSlot]
             else:
-                left_bare = make_q_l1_no_sync()
+                if swizzleLocks:
+                    left_bare = make_qdo_d128_swizzle_no_sync(False)
+                elif use_gs_d256_locks():
+                    left_bare = make_qdo_d256_no_sync(False)
+                else:
+                    left_bare = make_q_l1_no_sync()
                 leftMutex = slotState.q_ids[qSlot]
             l_t = left_bare[qSlot]
             pl.set_validshape(l_t, [runInfo.s1RealSize, dimSize])
@@ -943,36 +1012,43 @@ def iterate_mm_k(
                 0,
                 True,
             )
-        if narrow_bn2() or (
-            template == Tmpl.BN2GS1S2
-            and d_align == 192
-            and dv_align == 128
-            and has_drop == 0
-            and (
-                (
-                    swizzle == 1
-                    and deter == 0
-                    and layout == 0
-                    and (mask_mode == 0 or mask_mode == 3)
-                    and sink == 0
-                )
-                or (
-                    swizzle == 0
-                    and deter == 1
-                    and (layout == 1)
-                    and (deter_family == 13)
-                )
-                or (
-                    deter == 1
-                    and layout == 0
-                    and mask_mode == 0
-                    and sink == 0
-                    and (
-                        (swizzle == 1 and deter_family == 1)
-                        or (swizzle == 0 and deter_family == 21)
+        if (
+            ((use_deter_gqa_sink_scores() and d_align <= 128) or use_gs_tnd_band_d128())
+            or narrow_bn2()
+            or use_deter_drop_qdo_preload()
+            or use_swizzle_d128_qdo_preload()
+            or (
+                template == Tmpl.BN2GS1S2
+                and d_align == 192
+                and dv_align == 128
+                and has_drop == 0
+                and (
+                    (
+                        swizzle == 1
+                        and deter == 0
+                        and layout == 0
+                        and (mask_mode == 0 or mask_mode == 3)
+                        and sink == 0
+                    )
+                    or (
+                        swizzle == 0
+                        and deter == 1
+                        and (layout == 1)
+                        and (deter_family == 13)
+                    )
+                    or (
+                        deter == 1
+                        and layout == 0
+                        and mask_mode == 0
+                        and sink == 0
+                        and (
+                            (swizzle == 1 and deter_family == 1)
+                            or (swizzle == 0 and deter_family == 21)
+                        )
                     )
                 )
             )
+            or use_deter_tnd_d192_scores()
         ):
             # Match AscendC's MTE2 issue order: current K then next Q for
             # C2, current V then next dO for C1. The current left operand
@@ -988,31 +1064,7 @@ def iterate_mm_k(
                     0,
                     False,
                 )
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    if manualLocks:
         # K/V consumption starts after next Q/dO prefetch was issued. V has
         # one fixed slot; K uses the task's saved physical writer slot.
         if is_value:
@@ -1020,7 +1072,10 @@ def iterate_mm_k(
             r_t = right_bare[0]
             rightMutex = slotState.v_id
         else:
-            right_bare = make_k_l1_no_sync()
+            if swizzleLocks:
+                right_bare = make_k_d128_swizzle_no_sync()
+            else:
+                right_bare = make_k_l1_no_sync()
             r_t = right_bare[kSlot]
             rightMutex = slotState.k_ids[kSlot]
         pl.set_validshape(r_t, [dimSize, runInfo.s2RealSize])
@@ -1166,33 +1221,9 @@ def iterate_mm_k(
             use_unitflag,
             slotState,
         )
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    if manualLocks:
         pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=rightMutex)
-    if bn2_no_dropout():
+    if bn2_no_dropout() or (bn2_live_rows() and d_align <= 128):
         # SplitM uses equal physical halves; an odd tail has one unused FIX row.
         pl.set_validshape(at, [2 * runInfo.firstHalfS1RealSize, runInfo.s2RealSize])
     if use_unitflag:
@@ -1205,31 +1236,7 @@ def iterate_mm_k(
     else:
         pl.move(mm_ub, at, acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM)
 
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    if manualLocks:
         # Match ASC's outer left-operand lifetime through the FIX issue.
         pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=leftMutex)
 
@@ -1253,6 +1260,7 @@ def iterate_mm_qk(
     slotState=0,
     qSlot=0,
     kSlot=0,
+    longDense=False,
 ):
     iterate_mm_k(
         constInfo,
@@ -1275,6 +1283,7 @@ def iterate_mm_qk(
         slotState,
         qSlot,
         kSlot,
+        longDense,
     )
 
 
@@ -1297,6 +1306,7 @@ def iterate_mm_dyv(
     slotState=0,
     qSlot=0,
     kSlot=0,
+    longDense=False,
 ):
     iterate_mm_k(
         constInfo,
@@ -1319,6 +1329,7 @@ def iterate_mm_dyv(
         slotState,
         qSlot,
         kSlot,
+        longDense,
     )
 
 
@@ -1341,73 +1352,34 @@ def iterate_mm_dsk(
     acc_n64=None,
     slotState=0,
     kSlot=0,
+    longDense=False,
 ):
     """C3：``dQ = dS @ K``。
 
     GS1S2 各块 atomic 出 4D workspace；BN2 单块后写 UB 或 2D workspace
     （``is_bn2_multiblk``）。``mm1_ub`` / ``cBlockIdx`` 只在 BN2 用到。
     """
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    if use_gs_d256_locks() or use_gs_d192_locks():
         # The caller waits for both AIV dS-ready signals and releases dS only
         # after C4's L1 read. Keep that CV lifetime, without an extra L1 mutex.
         ds_no_sync = make_ds_l1_no_sync()
         ds_l1 = ds_no_sync.current()
         pl.set_validshape(ds_l1, [runInfo.s1RealSize, runInfo.s2RealSize])
     k_t = k_l1.current()
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    swizzleK = use_swizzle_d128_stages()
+    swizzleKId = 0
+    if swizzleK or use_gs_d256_locks() or use_gs_d192_locks():
         k_t = k_l1[kSlot]
     elif reuse_score_k():
         if loadKV == 1:
             k_t = k_l1.next()
-    outIdx = [runInfo.idx0Q, runInfo.queryOffset, runInfo.idx2Q]
+    dq0 = runInfo.idx0Q
+    dq2 = runInfo.idx2Q
+    if use_swizzle_d128_stages() and layout == 0 and mask_mode == 3:
+        if constInfo.packDq128:
+            dq0 = runInfo.idx0Q * constInfo.n1Size + runInfo.idx2Q
+            dq2 = 0
+    outIdx = [dq0, runInfo.queryOffset, dq2]
     if d_align < 512:
         pl.set_validshape(k_t, [runInfo.s2RealSize, constInfo.dSize])
         if loadKV == 1 and not reuse_score_k():
@@ -1417,6 +1389,11 @@ def iterate_mm_dsk(
                 [runInfo.idx0KV, runInfo.keyOffset, runInfo.idx2KV, 0],
                 order=[1, 3],
             )
+    if swizzleK:
+        k_bare = make_k_nd_d128_swizzle_no_sync()
+        k_t = k_bare[kSlot]
+        pl.set_validshape(k_t, [runInfo.s2RealSize, constInfo.dSize])
+        swizzleKId = slotState.k_ids[kSlot]
     if (
         template == Tmpl.BN2GS1S2
         and d_align == 192
@@ -1485,44 +1462,9 @@ def iterate_mm_dsk(
                 )
             )
         )
-        if (
-            has_drop == 0
-            and mask_mode == 3
-            and (
-                deter_family == 13
-                or deter_family == 2
-                or deter_family == 3
-                or deter_family == 22
-                or deter_family == 23
-                or deter == 0
-            )
-        ):
+        if _gs_d192_causal_unitflag():
             use_unitflag = True
-        if (
-            template == Tmpl.BN2GS1S2
-            and d_align == 192
-            and dv_align == 128
-            and has_drop == 0
-            and (
-                (
-                    swizzle == 1
-                    and deter == 0
-                    and layout == 0
-                    and (mask_mode == 0 or mask_mode == 3)
-                    and sink == 0
-                )
-                or (
-                    deter == 1
-                    and layout == 0
-                    and mask_mode == 0
-                    and sink == 0
-                    and (
-                        (swizzle == 1 and deter_family == 1)
-                        or (swizzle == 0 and deter_family == 21)
-                    )
-                )
-            )
-        ):
+        if use_gs_d192_locks():
             k_bare = make_k_nd_l1_no_sync()
             k_t = k_bare[kSlot]
             pl.set_validshape(k_t, [runInfo.s2RealSize, constInfo.dSize])
@@ -1542,31 +1484,7 @@ def iterate_mm_dsk(
             True,
             slotState,
         )
-        if (
-            template == Tmpl.BN2GS1S2
-            and d_align == 192
-            and dv_align == 128
-            and has_drop == 0
-            and (
-                (
-                    swizzle == 1
-                    and deter == 0
-                    and layout == 0
-                    and (mask_mode == 0 or mask_mode == 3)
-                    and sink == 0
-                )
-                or (
-                    deter == 1
-                    and layout == 0
-                    and mask_mode == 0
-                    and sink == 0
-                    and (
-                        (swizzle == 1 and deter_family == 1)
-                        or (swizzle == 0 and deter_family == 21)
-                    )
-                )
-            )
-        ):
+        if use_gs_d192_locks():
             pl.system.mutex_unlock(
                 pipe=pl.PipeType.MTE1, mutex_id=slotState.k_ids[kSlot]
             )
@@ -1582,7 +1500,16 @@ def iterate_mm_dsk(
         return
     if template == Tmpl.BN2GS1S2 and d_align > 128:
         # Splitting output D changes K's columns, but dS is identical in each MMAD.
-        lt_dq = left.next()
+        kConsumer = 0
+        if use_gs_d256_locks():
+            k_bare = make_k_nd_l1_no_sync()
+            k_t = k_bare[kSlot]
+            pl.set_validshape(k_t, [runInfo.s2RealSize, constInfo.dSize])
+            kConsumer = slotState.k_ids[kSlot]
+            pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=kConsumer)
+            lt_dq = next_cube_l0a(left, slotState)
+        else:
+            lt_dq = left.next()
         pl.set_validshape(lt_dq, [runInfo.s1RealSize, runInfo.s2RealSize])
         pl.move(lt_dq, ds_l1)
     for i in pl.range(0, D_NCHUNKS[d_align]):
@@ -1607,7 +1534,7 @@ def iterate_mm_dsk(
             at = acc.next()
             if validD > 0:
                 rows = CUBE_BASEM
-                if narrow_bn2():
+                if bn2_live_rows():
                     rows = runInfo.s1RealSize
                     if is_bn2_multiblk == 0:
                         rows = 2 * runInfo.firstHalfS1RealSize
@@ -1670,6 +1597,23 @@ def iterate_mm_dsk(
                         pl.move(
                             mm1_ub, at, acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM
                         )
+        elif bn2_single_tnd_d256_drop():
+            # C3 still writes the two existing dQ workspace panels.
+            _mm_n_chunk(
+                left,
+                right,
+                acc,
+                ds_l1,
+                k_t,
+                tensor_dq_ws,
+                outIdx,
+                runInfo.s1RealSize,
+                runInfo.s2RealSize,
+                dOff,
+                validD,
+                localOff,
+                runInfo.dqFirst,
+            )
         elif template == Tmpl.BN2:
             # A single D192 tile can hand both dQ chunks directly to its AIV pair.
             lt = left.next()
@@ -1714,20 +1658,56 @@ def iterate_mm_dsk(
                     )
         elif template == Tmpl.BN2GS1S2 and d_align > 128:
             if d_align >= 512 or validD > 0:
-                _mm_n_chunk_loaded_left(
-                    lt_dq,
-                    right,
-                    acc,
-                    k_t,
-                    tensor_dq_ws,
-                    outIdx,
-                    runInfo.s1RealSize,
-                    runInfo.s2RealSize,
-                    dOff,
-                    validD,
-                    localOff,
-                    constInfo.singleKvDq,
-                )
+                if (
+                    use_gs_d256_locks()
+                    and constInfo.s1Size > 64
+                    and constInfo.s2Size > 64
+                    and i > 0
+                ):
+                    # ASC split-N invokes MatmulNMutex once per outer N panel.
+                    # Keep the L1 consumer held until the last panel's MMAD.
+                    lt_dq_next = next_cube_l0a(left, slotState)
+                    pl.set_validshape(
+                        lt_dq_next, [runInfo.s1RealSize, runInfo.s2RealSize]
+                    )
+                    pl.move(lt_dq_next, ds_l1)
+                    _mm_n_chunk_loaded_left(
+                        lt_dq_next,
+                        right,
+                        acc,
+                        k_t,
+                        tensor_dq_ws,
+                        outIdx,
+                        runInfo.s1RealSize,
+                        runInfo.s2RealSize,
+                        dOff,
+                        validD,
+                        localOff,
+                        constInfo.singleKvDq,
+                        kConsumer,
+                        constInfo.dSize,
+                        False,
+                        longDense,
+                    )
+                else:
+                    _mm_n_chunk_loaded_left(
+                        lt_dq,
+                        right,
+                        acc,
+                        k_t,
+                        tensor_dq_ws,
+                        outIdx,
+                        runInfo.s1RealSize,
+                        runInfo.s2RealSize,
+                        dOff,
+                        validD,
+                        localOff,
+                        constInfo.singleKvDq,
+                        kConsumer,
+                        constInfo.dSize,
+                        False,
+                        longDense,
+                    )
         elif d_align >= 512 or validD > 0:
             _mm_n_chunk(
                 left,
@@ -1745,6 +1725,9 @@ def iterate_mm_dsk(
                 0,
                 runInfo.nzQTile,
                 constInfo.dAlign,
+                False,
+                swizzleK,
+                swizzleKId,
             )
 
 
@@ -1769,11 +1752,14 @@ def iterate_mm_n(
     mReal,
     is_first=0,
     reuse_left=False,
+    slotState=0,
+    qSlot=0,
+    longDense=False,
 ):
     """C4/C5 写出路径：GS1S2 的 C4(dK) ``d_align>128``、C5(dV) ``d_align>192``；
     BN2 的 C4(dK) 256/768、C5(dV) 768。每块 atomic 出 GM。
 
-    ``reuse_left`` only enables GS dK's AtomicAdd path: dS^T is loaded once
+    ``reuse_left`` covers GS dK and dense D256 dV: dS^T or P^T is loaded once
     and kept in L0A across every N chunk, while L0B/L0C keep their own cursors.
 
     ``tensor_out`` / ``tensor_src`` 必须是真 Tensor。新前端不允许把
@@ -1782,7 +1768,16 @@ def iterate_mm_n(
     kReal = runInfo.s1RealSize
     if template == Tmpl.BN2GS1S2 and reuse_left:
         # dS^T is independent of the output D chunk, including wide-D windows.
-        lt_dk = left.next()
+        qConsumer = 0
+        if use_gs_d256_locks():
+            q_bare = make_qdo_d256_no_sync(False)
+            srcR = q_bare[qSlot]
+            pl.set_validshape(srcR, [kReal, dimSize])
+            qConsumer = slotState.q_ids[qSlot]
+            pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=qConsumer)
+            lt_dk = next_cube_l0a(left, slotState)
+        else:
+            lt_dk = left.next()
         pl.set_validshape(lt_dk, [mReal, kReal])
         pl.move(lt_dk, srcL)
     for i in pl.range(0, D_NCHUNKS[d_align]):
@@ -1803,19 +1798,54 @@ def iterate_mm_n(
                     )
         if d_align >= 512 or validD > 0:
             if template == Tmpl.BN2GS1S2 and reuse_left:
-                _mm_n_chunk_loaded_left(
-                    lt_dk,
-                    right,
-                    acc0,
-                    srcR,
-                    tensor_out,
-                    outIdx,
-                    mReal,
-                    kReal,
-                    dOff,
-                    validD,
-                    localOff,
-                )
+                if (
+                    use_gs_d256_locks()
+                    and constInfo.s1Size > 64
+                    and constInfo.s2Size > 64
+                    and i > 0
+                ):
+                    # ASC split-N invokes MatmulNMutex once per outer N panel.
+                    # Keep the L1 consumer held until the last panel's MMAD.
+                    lt_dk_next = next_cube_l0a(left, slotState)
+                    pl.set_validshape(lt_dk_next, [mReal, kReal])
+                    pl.move(lt_dk_next, srcL)
+                    _mm_n_chunk_loaded_left(
+                        lt_dk_next,
+                        right,
+                        acc0,
+                        srcR,
+                        tensor_out,
+                        outIdx,
+                        mReal,
+                        kReal,
+                        dOff,
+                        validD,
+                        localOff,
+                        False,
+                        qConsumer,
+                        dimSize,
+                        False,
+                        longDense,
+                    )
+                else:
+                    _mm_n_chunk_loaded_left(
+                        lt_dk,
+                        right,
+                        acc0,
+                        srcR,
+                        tensor_out,
+                        outIdx,
+                        mReal,
+                        kReal,
+                        dOff,
+                        validD,
+                        localOff,
+                        False,
+                        qConsumer,
+                        dimSize,
+                        False,
+                        longDense,
+                    )
             else:
                 _mm_n_chunk(
                     left,
@@ -1850,6 +1880,12 @@ def _resident_n_pair(
     resource_bn2s2=False,
     flush=True,
 ):
+    phased = (
+        resource_bn2s2
+        or use_deter_sink_unitflag()
+        or use_deter_tnd_d192_scores()
+        or bn2_single_tnd_d256_drop()
+    )
     off0 = D_CHUNK_OFF0[d_align]
     w0 = pl.max(
         pl.min(
@@ -1870,7 +1906,7 @@ def _resident_n_pair(
             off0,
             w0,
             isAcc,
-            resource_bn2s2,
+            phased,
             flush,
             0,
             resource_bn2s2,
@@ -1896,7 +1932,7 @@ def _resident_n_pair(
                 off1,
                 w1,
                 isAcc,
-                resource_bn2s2,
+                phased,
                 flush,
                 0,
                 resource_bn2s2,
@@ -1999,6 +2035,10 @@ def iterate_mm_n_l0c(
                 )
             )
         )
+        if has_drop == 1 and _gs_d192_causal_unitflag():
+            # The next valid task determines this owner's last MAD, even
+            # across empty rounds. A missing successor sets flushDkv to 1.
+            use_unitflag = True
         _mm_n128_tail(
             left,
             right,
@@ -2015,7 +2055,62 @@ def iterate_mm_n_l0c(
             slotState,
         )
         return
-    _resident_n_pair(srcL, srcR, left, right, acc0, acc1, isAcc, dimSize, mReal, kReal)
+    if bn2_single_tnd_drop() or use_bn2_causal_single_final():
+        # A single BN2 tile writes both dK and dV immediately. No partial MAD.
+        _mm_resident_chunk(
+            left,
+            right,
+            acc0.current(),
+            srcL,
+            srcR,
+            mReal,
+            kReal,
+            0,
+            dimSize,
+            isAcc,
+            True,
+            True,
+        )
+    elif (
+        _gs_d128_drop_unitflag()
+        or _gs_d128_swizzle_unitflag()
+        or use_gs_tnd_band_d128()
+    ):
+        # The last valid task has no successor to clear flushDkv on drain.
+        _mm_resident_chunk(
+            left,
+            right,
+            acc0.current(),
+            srcL,
+            srcR,
+            mReal,
+            kReal,
+            0,
+            dimSize,
+            isAcc,
+            True,
+            runInfo.flushDkv,
+        )
+    elif use_deter_sink_unitflag() or use_deter_tnd_d192_scores():
+        # Same next-valid-KV predicate as the corresponding FIX in preload2/3.
+        _resident_n_pair(
+            srcL,
+            srcR,
+            left,
+            right,
+            acc0,
+            acc1,
+            isAcc,
+            dimSize,
+            mReal,
+            kReal,
+            False,
+            runInfo.flushDkv,
+        )
+    else:
+        _resident_n_pair(
+            srcL, srcR, left, right, acc0, acc1, isAcc, dimSize, mReal, kReal
+        )
 
 
 def iterate_mm_dsq(
@@ -2032,32 +2127,9 @@ def iterate_mm_dsq(
     tensor_src=None,
     slotState=0,
     qSlot=0,
+    longDense=False,
 ):
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    if use_gs_d256_locks() or use_gs_d192_locks():
         ds_t_no_sync = make_ds_t_l1_no_sync()
         ds_t_l1 = ds_t_no_sync.current()
         pl.set_validshape(ds_t_l1, [runInfo.s2RealSize, runInfo.s1RealSize])
@@ -2101,31 +2173,7 @@ def iterate_mm_dsq(
     ):
         # dK stays in L0C across tasks for the same owner. GS D192/Dv128
         # uses flush_dk; BN2 uses flush_dk_l0c_to_ub. Flush tokens stay outside.
-        if (
-            template == Tmpl.BN2GS1S2
-            and d_align == 192
-            and dv_align == 128
-            and has_drop == 0
-            and (
-                (
-                    swizzle == 1
-                    and deter == 0
-                    and layout == 0
-                    and (mask_mode == 0 or mask_mode == 3)
-                    and sink == 0
-                )
-                or (
-                    deter == 1
-                    and layout == 0
-                    and mask_mode == 0
-                    and sink == 0
-                    and (
-                        (swizzle == 1 and deter_family == 1)
-                        or (swizzle == 0 and deter_family == 21)
-                    )
-                )
-            )
-        ):
+        if use_gs_d192_locks():
             q_bare = make_q_l1_no_sync()
             q_t = q_bare[qSlot]
             pl.set_validshape(q_t, [runInfo.s1RealSize, constInfo.dSize])
@@ -2144,31 +2192,7 @@ def iterate_mm_dsq(
             mReal,
             slotState,
         )
-        if (
-            template == Tmpl.BN2GS1S2
-            and d_align == 192
-            and dv_align == 128
-            and has_drop == 0
-            and (
-                (
-                    swizzle == 1
-                    and deter == 0
-                    and layout == 0
-                    and (mask_mode == 0 or mask_mode == 3)
-                    and sink == 0
-                )
-                or (
-                    deter == 1
-                    and layout == 0
-                    and mask_mode == 0
-                    and sink == 0
-                    and (
-                        (swizzle == 1 and deter_family == 1)
-                        or (swizzle == 0 and deter_family == 21)
-                    )
-                )
-            )
-        ):
+        if use_gs_d192_locks():
             pl.system.mutex_unlock(
                 pipe=pl.PipeType.MTE1, mutex_id=slotState.q_ids[qSlot]
             )
@@ -2210,6 +2234,9 @@ def iterate_mm_dsq(
             mReal,
             0,
             True,
+            slotState,
+            qSlot,
+            longDense,
         )
     else:
         # GS1S2 64/128 与 BN2 narrow：dK 常驻 L0C（单分块）
@@ -2242,31 +2269,7 @@ def iterate_mm_pdy(
     tensor_src=None,
     slotState=0,
 ):
-    if (
-        template == Tmpl.BN2GS1S2
-        and d_align == 192
-        and dv_align == 128
-        and has_drop == 0
-        and (
-            (
-                swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            )
-            or (
-                deter == 1
-                and layout == 0
-                and mask_mode == 0
-                and sink == 0
-                and (
-                    (swizzle == 1 and deter_family == 1)
-                    or (swizzle == 0 and deter_family == 21)
-                )
-            )
-        )
-    ):
+    if use_gs_d192_locks():
         # P-ready/P-free surround this read; the Vector UB source retains its
         # own V/MTE3 mutex through the unchanged writer path.
         p_t_no_sync = make_p_t_l1_no_sync()
@@ -2347,6 +2350,8 @@ def iterate_mm_pdy(
                 )
             )
         )
+        if has_drop == 1 and _gs_d192_causal_unitflag():
+            use_unitflag = True
         _mm_resident_chunk(
             left,
             right,
@@ -2416,6 +2421,9 @@ def iterate_mm_pdy(
             [runInfo.idx0Q, runInfo.queryOffset, runInfo.idx2Q],
             [runInfo.idx0KV, runInfo.keyOffset, runInfo.idx2KV],
             runInfo.s2RealSize,
+            0,
+            # ASC MatmulNMutex keeps one P^T in L0A for both N panels.
+            use_deter_gqa_dense_d256(),
         )
     else:
         # GS1S2 64/128/192：dV 常驻 L0C，s2 切换时 flush_dv 累加回 ws
@@ -2434,6 +2442,40 @@ def iterate_mm_pdy(
         )
 
 
+def use_gs_d256_dense_swizzle():
+    return (
+        template == Tmpl.BN2GS1S2
+        and d_align == 256
+        and dv_align == 256
+        and swizzle == 1
+        and layout == 0
+        and mask_mode == 0
+        and deter == 0
+        and sink == 0
+        and has_drop == 0
+        and nz_out == 0
+    )
+
+
+def _gs_normal_d256_unitflag():
+    # Phase all C1-C4 producers and FIX consumers on the same L0C ring.
+    # Q/K operand lifetimes are independent: BF16 keeps automatic input
+    # synchronization and the shared L0A tile for both N panels. C5 uses
+    # separate resident accumulators on long sequences.
+    return (
+        template == Tmpl.BN2GS1S2
+        and d_align == 256
+        and dv_align == 256
+        and deter == 0
+        and nz_out == 0
+        and has_drop == 0
+    )
+
+
+def use_gs_d256_locks():
+    return use_gs_d256_dense_swizzle() and input_dtype != pl.DT_BF16
+
+
 def iterate_mm_pdy_gs_dv256(
     constInfo,
     runInfo,
@@ -2446,16 +2488,32 @@ def iterate_mm_pdy_gs_dv256(
     dv_acc1,
     tensor_dv_ws,
     tensor_dy,
+    slotState=0,
+    qSlot=0,
 ):
     """GS D256 C5: retain dV across tasks with the same KV destination.
 
-    Call only from the non-swizzle D256 specialization. Match AscendC's
-    IsDqkvSplitNEnabled gate using launch-wide S1/S2; a TND batch tail must
-    not change the storage policy while a resident accumulator is live.
+    Match AscendC's IsDqkvSplitNEnabled gate using launch-wide S1/S2.
+    A TND batch tail must not change the storage policy while a resident
+    accumulator is live.
     """
     if constInfo.s1Size > 64 and constInfo.s2Size > 64:
         if deter == 0 and dv_align == 256 and nz_out == 0 and has_drop == 0:
             # P^T is common to both dY column panels. Advance the L0A ring once.
+            # Only a valid same-KV successor clears flushDkv. On the single
+            # preload2 drain the final task still has its initial value of 1.
+            if use_gs_d256_locks():
+                # P is protected by V4-ready and C5-free. dO is an L1 alias
+                # of C1 from the previous task, not the current score writer.
+                p_bare = make_p_t_l1_no_sync()
+                p_t_l1 = p_bare.current()
+                pl.set_validshape(p_t_l1, [runInfo.s2RealSize, runInfo.s1RealSize])
+                do_bare = make_qdo_d256_no_sync(True)
+                do_t = do_bare[qSlot]
+                pl.set_validshape(do_t, [runInfo.s1RealSize, constInfo.dvSize])
+                pl.system.mutex_lock(
+                    pipe=pl.PipeType.MTE1, mutex_id=slotState.do_ids[qSlot]
+                )
             _mm_n128_tail(
                 left,
                 right,
@@ -2467,11 +2525,15 @@ def iterate_mm_pdy_gs_dv256(
                 runInfo.s1RealSize,
                 constInfo.dvSize,
                 runInfo.dkvAcc,
-                False,
-                True,
-                0,
+                use_gs_d256_locks(),
+                runInfo.flushDkv,
+                slotState,
                 128,
             )
+            if use_gs_d256_locks():
+                pl.system.mutex_unlock(
+                    pipe=pl.PipeType.MTE1, mutex_id=slotState.do_ids[qSlot]
+                )
             return
         iterate_mm_n_l0c(
             constInfo,
@@ -2507,6 +2569,26 @@ def flush_dk(constInfo, runInfo, tensor_dk_ws, dk_acc0, dk_acc1):
     i0 = runInfo.idx0KV
     i1 = runInfo.keyOffset
     i2 = runInfo.idx2KV
+    if use_deter_sink_unitflag() and nz_out == 1:
+        store_nz_partial(
+            tensor_dk_ws, dk_acc0.current(), runInfo.nzKvTile, constInfo.dAlign, True
+        )
+        return
+    if (
+        _gs_d128_drop_unitflag()
+        or _gs_d128_swizzle_unitflag()
+        or use_gs_tnd_band_d128()
+        or (use_deter_sink_unitflag() and d_align <= 128)
+    ):
+        pl.store(
+            tensor_dk_ws,
+            dk_acc0.current(),
+            [i0, i1, i2, 0],
+            order=[1, 3],
+            atomic=pl.AtomicType.AtomicAdd,
+            phase=pl.STPhase.Final,
+        )
+        return
     if (
         template == Tmpl.BN2GS1S2
         and d_align == 192
@@ -2581,6 +2663,8 @@ def flush_dk(constInfo, runInfo, tensor_dk_ws, dk_acc0, dk_acc1):
                 )
             )
         )
+        if has_drop == 1 and _gs_d192_causal_unitflag():
+            use_unitflag = True
         _store_n128_tail(
             tensor_dk_ws,
             dk_acc0.current(),
@@ -2618,6 +2702,38 @@ def flush_dv(constInfo, runInfo, tensor_dv_ws, dv_acc0, dv_acc1):
     i0 = runInfo.idx0KV
     i1 = runInfo.keyOffset
     i2 = runInfo.idx2KV
+    if use_deter_sink_unitflag() and nz_out == 1:
+        store_nz_partial(
+            tensor_dv_ws, dv_acc0.current(), runInfo.nzKvTile, constInfo.dAlign, True
+        )
+        return
+    if (
+        _gs_d128_drop_unitflag()
+        or _gs_d128_swizzle_unitflag()
+        or use_gs_tnd_band_d128()
+        or use_deter_sink_unitflag()
+        or use_deter_tnd_d192_scores()
+    ):
+        pl.store(
+            tensor_dv_ws,
+            dv_acc0.current(),
+            [i0, i1, i2, 0],
+            order=[1, 3],
+            atomic=pl.AtomicType.AtomicAdd,
+            phase=pl.STPhase.Final,
+        )
+        if d_align == 256 or use_deter_tnd_d192_scores():
+            # Keep the two resident panels and their separate FIX addresses.
+            if dv_chunk_valid(constInfo, 1) > 0:
+                pl.store(
+                    tensor_dv_ws,
+                    dv_acc1.current(),
+                    [i0, i1, i2, D_CHUNK_OFF1[d_align]],
+                    order=[1, 3],
+                    atomic=pl.AtomicType.AtomicAdd,
+                    phase=pl.STPhase.Final,
+                )
+        return
     if (
         template == Tmpl.BN2GS1S2
         and d_align == 192
@@ -2693,6 +2809,8 @@ def flush_dv(constInfo, runInfo, tensor_dv_ws, dv_acc0, dv_acc1):
                 )
             )
         )
+        if has_drop == 1 and _gs_d192_causal_unitflag():
+            use_unitflag = True
         if use_unitflag:
             pl.store(
                 tensor_dv_ws,
@@ -2726,7 +2844,7 @@ def flush_dv(constInfo, runInfo, tensor_dv_ws, dv_acc0, dv_acc1):
             [i0, i1, i2, 0],
             runInfo.s2RealSize,
             constInfo.dvSize,
-            False,
+            use_gs_d256_locks(),
             256,
         )
         return
@@ -2775,6 +2893,25 @@ def flush_dv_l0c_to_out(constInfo, runInfo, tensor_dv_out, dv_acc0, dv_acc1):
     i0 = runInfo.idx0KV
     i1 = runInfo.keyOffset
     i2 = runInfo.idx2KV
+    if bn2_single_tnd_d256_drop():
+        pl.store(
+            tensor_dv_out,
+            dv_acc0.current(),
+            [i0, i1, i2, 0],
+            order=[1, 3],
+            atomic=pl.AtomicType.AtomicNone,
+            phase=pl.STPhase.Final,
+        )
+        if dv_chunk_valid(constInfo, 1) > 0:
+            pl.store(
+                tensor_dv_out,
+                dv_acc1.current(),
+                [i0, i1, i2, D_CHUNK_OFF1[d_align]],
+                order=[1, 3],
+                atomic=pl.AtomicType.AtomicNone,
+                phase=pl.STPhase.Final,
+            )
+        return
     if dv_chunk_valid(constInfo, 0) > 0:
         pl.store(
             tensor_dv_out,
@@ -2794,7 +2931,15 @@ def flush_dv_l0c_to_out(constInfo, runInfo, tensor_dv_out, dv_acc0, dv_acc1):
 
 
 def flush_dkv(
-    constInfo, runInfo, tensor_dk_ws, tensor_dv_ws, dk_acc0, dk_acc1, dv_acc0, dv_acc1
+    constInfo,
+    runInfo,
+    tensor_dk_ws,
+    tensor_dv_ws,
+    dk_acc0,
+    dk_acc1,
+    dv_acc0,
+    dv_acc1,
+    dv_direct=None,
 ):
     """普通路径兼容入口；newDeter 在各自 FIX token 内分开 flush。"""
     if (
@@ -2817,13 +2962,26 @@ def flush_dkv(
                 index,
                 order=[1, 3],
                 atomic=pl.AtomicType.AtomicNone,
+                phase=pl.STPhase.Final,
             )
+            if input_dtype == pl.DT_FP16 and constInfo.directDvOwner:
+                # Only the full-column FP16 swizzle reaches this final store.
+                pl.store(
+                    dv_direct,
+                    dv_acc0.current(),
+                    index,
+                    order=[1, 3],
+                    atomic=pl.AtomicType.AtomicNone,
+                    phase=pl.STPhase.Final,
+                )
+                return
             pl.store(
                 tensor_dv_ws,
                 dv_acc0.current(),
                 index,
                 order=[1, 3],
                 atomic=pl.AtomicType.AtomicNone,
+                phase=pl.STPhase.Final,
             )
             return
     flush_dk(constInfo, runInfo, tensor_dk_ws, dk_acc0, dk_acc1)
@@ -2898,6 +3056,8 @@ def iterate_normal_n_left_reuse_bn2s2(
     tensor_src=None,
     srcIdx=None,
     first_store=False,
+    hold_sink=False,
+    right_mutex=0,
 ):
     """Ordinary wide gradients: retain one L0A generation for all N strips.
 
@@ -2906,6 +3066,8 @@ def iterate_normal_n_left_reuse_bn2s2(
     consumer token before the last strip, matching ASC MatmulNMutex.
     """
     if dimSize > 0:
+        if hold_sink:
+            pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=right_mutex)
         lt = left.next()
         pl.set_validshape(lt, [mReal, kReal])
         pl.move(lt, srcL)
@@ -2943,6 +3105,9 @@ def iterate_normal_n_left_reuse_bn2s2(
                     validD,
                     chunk_local(i, True),
                     first_store,
+                    right_mutex,
+                    dimSize,
+                    hold_sink,
                 )
         pl.system.mutex_unlock(pipe=pl.PipeType.M, mutex_id=left_mutex)
 
@@ -3243,6 +3408,8 @@ def iterate_mm_dsk_bn2s2(
     reuse_k=False,
     left_read=None,
     scratch_path=False,
+    hold_sink=False,
+    k_mutex=0,
 ):
     """C3：``dQ = dS @ K``。
 
@@ -3276,6 +3443,9 @@ def iterate_mm_dsk_bn2s2(
             constInfo.dSize,
             tensor_k,
             [runInfo.idx0KV, runInfo.keyOffset, runInfo.idx2KV],
+            False,
+            hold_sink,
+            k_mutex,
         )
     elif (
         template == Tmpl.BN2S2
@@ -4473,6 +4643,73 @@ def normal_384_slot_gradient_bn2s2(
     )
 
 
+def use_deter_gs_common_l1():
+    """ASC Process_NEW_DETER wide GS families with a 4D FP32 workspace."""
+    return (
+        template == Tmpl.BN2GS1S2
+        and deter == 1
+        and d_align == 768
+        and dv_align == 768
+        and sink == 0
+        and nz_out == 0
+        and (
+            (layout == 0 and deter_family == 23 and mask_mode == 4 and has_drop == 1)
+            or (
+                layout == 1
+                and (
+                    (
+                        deter_family == 12
+                        and mask_mode == 0
+                        and swizzle == 1
+                        and has_drop == 1
+                    )
+                    or (deter_family == 13 and mask_mode == 3 and has_drop == 0)
+                    or (deter_family == 13 and mask_mode == 4 and has_drop == 1)
+                    or (deter_family == 14 and mask_mode == 0 and has_drop == 1)
+                    or (deter_family == 14 and mask_mode == 4 and has_drop == 0)
+                    or (deter_family == 19 and mask_mode == 3 and has_drop == 1)
+                )
+            )
+        )
+    )
+
+
+def deter_gs_wide_kv(info, src_l, tensor_src, tensor_ws, dim, buf, common_slot):
+    """Use ASC's N windows with GS head coordinates and its FP32 AtomicAdd."""
+    for window in pl.range(0, 2):
+        offset = window * 512
+        width = pl.max(pl.min(512, dim - offset), 0)
+        if width > 0:
+            rt = buf.common[(common_slot + window) & 1]
+            pl.set_validshape(rt, [info.s1RealSize, width])
+            pl.load(
+                rt,
+                tensor_src,
+                [info.idx0Q, info.queryOffset, info.idx2Q, offset],
+                order=[1, 3],
+            )
+            at = buf.acc.next()
+            plan_wide_window_mmad_bn2s2(
+                src_l,
+                rt,
+                buf.left,
+                buf.right,
+                at,
+                info.s2RealSize,
+                info.s1RealSize,
+                width,
+                buf.left_read,
+            )
+            pl.store(
+                tensor_ws,
+                at,
+                [info.idx0KV, info.keyOffset, info.idx2KV, offset],
+                order=[1, 3],
+                atomic=pl.AtomicType.AtomicAdd,
+                phase=pl.STPhase.Final,
+            )
+
+
 def plan_wide_dq_bn2s2(
     ci,
     info,
@@ -4571,6 +4808,27 @@ def plan_wide_kv_bn2s2(
             )
 
 
+def sink_score_d256_bn2s2(
+    info, dim, lhs, rhs, left, right, acc, result, left_mutex, right_mutex
+):
+    # The left lock is taken after the Q/dY load, before any K/V reload.
+    pl.set_validshape(lhs, [info.s1RealSize, dim])
+    pl.set_validshape(rhs, [dim, info.s2RealSize])
+    pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=right_mutex)
+    at = acc.next()
+    _score_k_pair(
+        left, right, at, lhs, rhs, dim, info.s1RealSize, info.s2RealSize, True, 0, True
+    )
+    pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=right_mutex)
+    pl.move(
+        result,
+        at,
+        acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM,
+        phase=pl.STPhase.Final,
+    )
+    pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=left_mutex)
+
+
 def iterate_normal_score_qk_bn2s2(
     ci, info, q, k, qt, kt, left, right, acc, result, load
 ):
@@ -4642,7 +4900,7 @@ def prefetch_normal_kv_bn2s2(ci, info, k, v, kt, vt):
         _load_score_operand(vt, v, info.idx0KV, info.keyOffset, info.idx2KV, 0, True)
 
 
-def publish_d32_gradient_bn2s2(destination, acc, event):
+def publish_ub_gradient_bn2s2(destination, acc, event):
     pl.set_validshape(destination, [VECTOR_BASEM_bn2s2, VECTOR_BASEN_bn2s2])
     pl.move(
         destination,
@@ -4669,7 +4927,11 @@ def normal_resident_full_held_bn2s2(
     owned_path,
     local_slot=False,
     resident_slot=False,
+    hold_sink=False,
+    dy_mutex=0,
 ):
+    if hold_sink:
+        pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=dy_mutex)
     lt = left.next()
     pl.set_validshape(lt, [info.s2RealSize, info.s1RealSize])
     pl.move(lt, src_l)
@@ -4712,6 +4974,8 @@ def normal_resident_full_held_bn2s2(
                 info.flushDkv != 0,
             )
     pl.system.mutex_unlock(pipe=pl.PipeType.M, mutex_id=left_mutex)
+    if hold_sink:
+        pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=dy_mutex)
     if info.flushDkv != 0:
         # The ordinary D192/Dv128 owner publishes FP32 at its private slot origin.
         if resident_slot and owner == 1:

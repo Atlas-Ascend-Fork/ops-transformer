@@ -20,9 +20,14 @@ from schedule.deterministic.fag_deter_state import (
     reset_tnd_batch_cursor,
 )
 
-from schedule.deterministic.fag_deter_formulas import (
-    _gcd,
-)
+
+def plan_gcd_bn2s2(a, b):
+    """ASC deter.h Gcd used by CalTNDDenseIndex for both TND schedules."""
+    while b > 0:
+        remainder = a % b
+        a = b
+        b = remainder
+    return a
 
 
 def tnd_deter_lengths(ci, batch, cuq, cuk, usedq, usedk):
@@ -53,7 +58,7 @@ def tnd_permute_delta(delta1, m, n, g, phase_round):
     area = pl.max(m * n * g, 1)
     head = (delta1 - 1) // area
     delta = pl.astype((delta1 - 1) % area + 1, pl.DT_INT64)
-    common = pl.max(_gcd(mg, phase_round), 1)
+    common = pl.max(plan_gcd_bn2s2(mg, phase_round), 1)
     t1 = pl.max(phase_round // common, 1)
     t2 = mg // common
     y = (delta - 1) // mg + 1

@@ -45,6 +45,7 @@ from schedule.deterministic.fag_deter_baseline import (
     source_baseline_valid,
 )
 from schedule.deterministic.fag_deter_band_owner import (
+    cal_band_column_owner_family,
     cal_band_owner_plan_family,
 )
 from schedule.deterministic.fag_deter_band_plan import (
@@ -273,6 +274,20 @@ def normalized_plan_valid(ci, k, metadata, offset):
     return valid
 
 
+def use_normalized_gqa_dense():
+    return (
+        deter_family == 14
+        and mask_mode == 0
+        and has_drop == 0
+        and sink == 0
+        and nz_out == 0
+        and swizzle == 0
+        and d_align == 256
+        and dv_align == 256
+        and input_dtype == pl.DT_FP16
+    )
+
+
 def apply_tnd_normalized_plan(ci, k, metadata, offset, cuq, cuk, usedq, usedk, plan):
     base = offset + 122 + 32 * ci.bSize
     legal = pl.astype(0, pl.DT_INT64)
@@ -346,17 +361,16 @@ def apply_tnd_normalized_plan(ci, k, metadata, offset, cuq, cuk, usedq, usedk, p
                     plan.maxRound = normalized_i64(metadata, chosen, 2)
                     plan.strategy = pl.astype(6, pl.DT_INT64)
                     plan.protocolStatus = pl.astype(0, pl.DT_INT64)
-                    if (
-                        has_drop == 0
-                        and mask_mode == 3
-                        and (
+                    # ASC uses the chosen fixed schedule independently of dropout.
+                    if use_normalized_causal_cache():
+                        # ASC CalBandDeterIndex also uses CalCausalSwizzleIndex
+                        # for the fixed MHA BAND schedule with disabled band mode.
+                        if normalized_i64(metadata, chosen, 1) == 3 or (
                             deter_family == 13
-                            or deter_family == 15
-                            or deter_family == 16
-                            or deter_family == 18
-                        )
-                    ):
-                        if normalized_i64(metadata, chosen, 1) == 3:
+                            and plan.normFamily == 3
+                            and normalized_i64(metadata, chosen, 1) == 4
+                            and normalized_i64(metadata, chosen, 5) == 0
+                        ):
                             # All physical rounds and both engines use this same chosen plan.
                             plan.normCausal = pl.astype(1, pl.DT_INT64)
                             plan.normSq = sq
@@ -370,14 +384,38 @@ def apply_tnd_normalized_plan(ci, k, metadata, offset, cuq, cuk, usedq, usedk, p
                             plan.normRoundsPerGroup = normalized_i64(
                                 metadata, chosen, 4
                             )
-                    if has_drop == 0 and deter_family == 18 and mask_mode == 3:
-                        if plan.normFamily == 6:
+                    if (deter_family == 18 or deter_family == 20) and mask_mode == 3:
+                        if plan.normFamily == 6 or plan.normFamily == 7:
                             plan.normSq = sq
                             plan.normSk = sk
                             plan.normRowOffset = normalized_i64(metadata, chosen, 10)
                             plan.normColOffset = normalized_i64(metadata, chosen, 11)
+                        if plan.normFamily == 7:
+                            # Column owner: phase zero is shared by full and tail chunks.
+                            plan.normPhaseK = k
+                            plan.normPhaseGroups = normalized_i64(metadata, chosen, 17)
+                            plan.normRoundsPerGroup = normalized_i64(
+                                metadata, chosen, 18
+                            )
+                            plan.normPhaseM = normalized_i64(metadata, chosen, 22)
+                            plan.normPhaseN = normalized_i64(metadata, chosen, 23)
+                            plan.normPhaseRow = normalized_i64(metadata, chosen, 24)
+                            plan.normPhaseCol = normalized_i64(metadata, chosen, 25)
                     if deter_family == 14:
                         if plan.normFamily == 4:
+                            if use_normalized_gqa_dense():
+                                # ASC CalGQADenseIndex takes the fixed geometry.
+                                # Preserve the selected plan even for padded max-S.
+                                plan.normSq = sq
+                                plan.normSk = sk
+                                plan.normM = normalized_i64(metadata, chosen, 6)
+                                plan.normN = normalized_i64(metadata, chosen, 7)
+                                plan.normRowOffset = normalized_i64(
+                                    metadata, chosen, 10
+                                )
+                                plan.normColOffset = normalized_i64(
+                                    metadata, chosen, 11
+                                )
                             plan = init_gqa_dense_plan(
                                 plan,
                                 k,
@@ -433,7 +471,7 @@ def cached_normalized_causal_gidx(ci, core, cores, physical_round, plan):
             ci.gSize,
             plan.normRoundsPerGroup,
         )
-    elif plan.normFamily == 2:
+    elif plan.normFamily == 2 or plan.normFamily == 3:
         w, x, y = cal_causal_swizzle(cores, plan.normM, plan.normN, groups, j, r)
     else:
         w, x, y = cal_source_mha_causal(cores, plan.normM, plan.normN, groups, j, r)
@@ -530,20 +568,112 @@ def normalized_piecewise_gidx(ci, core, physical_round, plan, metadata):
     )
 
 
+def normalized_column_gidx(ci, core, physical_round, plan):
+    # FASG GqaBandColumnOwnerIndexImpl: within one chunk, rowSlot = r // G.
+    # Only the query head rotates inside a slot. Cache even invalid slots so
+    # lookahead over idle rounds does not repeat the column prefix search.
+    r = physical_round + 1
+    g = ci.gSize
+    if r < plan.normOwnerFirst or r > plan.normOwnerLast:
+        groups = plan.normPhaseGroups
+        full = plan.normRoundsPerGroup
+        b = ci.bSize * ci.n2Size
+        chunk = pl.min(physical_round // full, b // groups)
+        base = chunk * full
+        local = physical_round - base
+        head_base = chunk * groups * g
+        count = pl.min(groups, b - chunk * groups)
+        first = local - local % g
+        plan.normOwnerFirst = base + first + 1
+        # A partial chunk may have a different lane count. Never reuse its
+        # predecessor's coordinates, even if the last slot was incomplete.
+        plan.normOwnerLast = pl.min(base + first + g, base + full)
+        if count < groups:
+            plan.normOwnerLast = pl.min(base + first + g, plan.maxRound)
+        w, x, y = cal_band_column_owner_family(
+            plan.normPhaseK,
+            count,
+            g,
+            plan.normPhaseM,
+            plan.normPhaseN,
+            plan.normPhaseRow,
+            plan.normPhaseCol,
+            core + 1,
+            first + 1,
+            7,
+        )
+        x = x + plan.normRowOffset
+        y = y + plan.normColOffset
+        shape = pl.struct(
+            "FagNormalizedOwnerShape", s1Size=plan.normSq, s2Size=plan.normSk
+        )
+        plan.normOwnerHead = pl.astype(-1, pl.DT_INT64)
+        if w > 0 and fused_valid_for_mask(shape, x - 1, y - 1, 3) == 1:
+            plan.normOwnerHead = head_base + w - 1
+        plan.normOwnerX = x
+        plan.normOwnerY = y
+    head = plan.normOwnerHead
+    if head < 0:
+        return pl.astype(-1, pl.DT_INT64)
+    w = head - head % g + (head % g + r - plan.normOwnerFirst) % g + 1
+    return pack_fused(
+        w,
+        plan.normOwnerX,
+        plan.normOwnerY,
+        ci.bSize,
+        ci.n2Size,
+        g,
+        ci.s1Outer,
+        ci.s2Outer,
+        0,
+        0,
+    )
+
+
+def use_normalized_causal_cache():
+    return mask_mode == 3 and (
+        deter_family == 13
+        or (
+            has_drop == 0
+            and (deter_family == 15 or deter_family == 16 or deter_family == 18)
+        )
+    )
+
+
 def tnd_normalized_gidx(ci, core, cores, physical_round, plan, metadata):
-    if has_drop == 0 and deter_family == 18 and mask_mode == 3:
+    if use_normalized_gqa_dense() and plan.gqaDenseRound > 0:
+        # normalized_plan_valid accepts only family 4, sparse kind 2 here.
+        # Dense mask validity is unconditional. Keep the physical max-S grid.
+        w, x, y = cal_gqa_dense_precomputed(
+            plan.gqaDenseK,
+            plan.normM,
+            plan.normN,
+            ci.bSize * ci.n2Size,
+            core + 1,
+            physical_round + 1,
+            ci.gSize,
+            plan.gqaDenseRound,
+            plan.gqaDenseT1,
+            plan.gqaDenseT2,
+        )
+        return pack_fused(
+            w,
+            x,
+            y,
+            ci.bSize,
+            ci.n2Size,
+            ci.gSize,
+            ci.s1Outer,
+            ci.s2Outer,
+            plan.normRowOffset,
+            plan.normColOffset,
+        )
+    if (deter_family == 18 or deter_family == 20) and mask_mode == 3:
         if plan.normFamily == 6:
             return normalized_piecewise_gidx(ci, core, physical_round, plan, metadata)
-    if (
-        has_drop == 0
-        and mask_mode == 3
-        and (
-            deter_family == 13
-            or deter_family == 15
-            or deter_family == 16
-            or deter_family == 18
-        )
-    ):
+        if plan.normFamily == 7:
+            return normalized_column_gidx(ci, core, physical_round, plan)
+    if use_normalized_causal_cache():
         if plan.normCausal == 1:
             return cached_normalized_causal_gidx(ci, core, cores, physical_round, plan)
     base = plan.metaOffset + 122 + 32 * ci.bSize

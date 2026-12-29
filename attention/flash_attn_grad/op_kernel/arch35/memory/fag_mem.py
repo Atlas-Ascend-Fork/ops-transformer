@@ -577,6 +577,13 @@ _L0C_KEYS = list(_L0C.keys())
 _UB = {w: _build_ub(w, _VEC_POOL[w]) for w in _TIERS}
 
 
+# ASC D128 SW issues C2(N) before C3(N-2). Reserve the last 32 KiB after
+# existing L0 mutex allocation, keeping every other template's numbering.
+_sw_k = _L1[128]["_arenas"][0].buf("k_sw", CUBE_BASEM * D_PHYS_W[128] * 2)
+L1_K_SW_ADDRS = _L1[128]["k"]["addrs"] + _L1[128]["k_nd"]["addrs"] + _sw_k["addrs"]
+L1_K_SW_MUTEX = _L1[128]["k"]["mutex"] + _L1[128]["k_nd"]["mutex"] + _sw_k["mutex"]
+
+
 # ---- L1 ----
 L1_Q_ADDRS = _addrs(_L1, "q")
 L1_Q_MUTEX = _mutex(_L1, "q")
@@ -1110,6 +1117,9 @@ L1_K_ADDR_bn2s2 = _addr(_L1_bn2s2, "k")
 MTX_L1_K_bn2s2 = _mutex(_L1_bn2s2, "k")
 L1_KND_ADDR_bn2s2 = _addr(_L1_bn2s2, "k_nd")
 MTX_L1_K_ND_bn2s2 = _mutex(_L1_bn2s2, "k_nd")
+L1_K_REUSE_MUTEX_bn2s2 = {
+    w: MTX_L1_K_bn2s2[w] + MTX_L1_K_ND_bn2s2[w] for w in _TIERS_bn2s2
+}
 L1_V_ADDR_bn2s2 = _addr(_L1_bn2s2, "v")
 MTX_L1_V_bn2s2 = _mutex(_L1_bn2s2, "v")
 L1_DS_ADDR_bn2s2 = _addr(_L1_bn2s2, "ds")

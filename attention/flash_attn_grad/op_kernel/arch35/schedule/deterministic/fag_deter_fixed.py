@@ -478,8 +478,28 @@ def deter_fixed_gidx(
         ci.deterColOffset,
     )
     # A fully masked BAND tile keeps its physical round but has no gradient work.
+    # ASC CalDeterIndex removes the extra masked diagonal of the fixed
+    # right-down causal MHA swizzle before advancing the valid task cursor.
+    # Keep its physical round for the three deterministic FIX tokens.
     if (
-        (deter_family == 3 and has_drop == 0)
+        (
+            deter_family == 3
+            and (
+                has_drop == 0
+                or (
+                    has_drop == 1
+                    and mask_mode == 3
+                    and layout == 0
+                    and swizzle == 1
+                    and deter == 1
+                    and d_align == 192
+                    and dv_align == 128
+                    and sink == 0
+                    and nz_out == 0
+                    and input_dtype == pl.DT_BF16
+                )
+            )
+        )
         or (deter_family >= 21 and deter_family <= 24)
         or deter_family == 26
     ):

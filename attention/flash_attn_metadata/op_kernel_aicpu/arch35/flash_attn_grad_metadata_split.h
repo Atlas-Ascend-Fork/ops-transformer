@@ -305,16 +305,15 @@ void FlashAttnMetadataCpuKernel::SetFagSplitAxis()
     // fagIsSeqExistZero_ 把该档踢回 GS（host 看不到这个条件，必须同步）。
     constexpr int64_t BN2_MAX_D = 768;
     const bool tndVarlen = (fagLayoutType_ == FAG_INPUT_FORMAT_TND) && fagUseTndSplit_ && !fagHasSeqused_;
-    // maskMode_ 已在 InitFagLayoutAndSparse 把 win(-1,-1) 归一成 0；剩下的 4
-    // 是真实窗口，变长下单块可能整块无效，与 host 一致地保持 GS1S2。
-    const bool tndSingleBounded =
-        tndVarlen && maskMode_ != 4 && maxSeqlenQ_ > 0 && maxSeqlenKv_ > 0 && maxSeqlenQ_ <= 128 && maxSeqlenKv_ <= 128;
-    // 变长 TND 单块 BN2 开启 dropout 时按 ASC 限制 D<=128，关闭时沿用 PTO 的 D<=768。
+    // Same single-block admission as TndVarlenBn2SingleFeasible. For a
+    // nonnegative band, the last Q/K pair is valid in every nonempty batch.
+    const bool singleBand = maskMode_ != FAG_SPARSE_BAND || (winLeft_ >= 0 && winRight_ >= 0);
+    const bool tndSingleBounded = tndVarlen && singleBand && d <= 128 && maxSeqlenQ_ > 0 && maxSeqlenKv_ > 0 &&
+                                  maxSeqlenQ_ <= 128 && maxSeqlenKv_ <= 128;
     const bool hasDrop = FagHasDropout(dropoutP_);
     const bool bn2SingleDims = (d == d1) || (layoutQ_ != "TND" && d == 192 && d1 == 128);
-    fagIsBn2_ = (!hasDrop || layoutQ_ != "TND" || fagIsAllSame_ || d <= 128) && (s1 <= 128 && s2 <= 128) &&
-                (n1 == n2) && (d <= BN2_MAX_D) && bn2SingleDims && (!fagUseTndSplit_ || tndSingleBounded) &&
-                (!fagIsSeqExistZero_ || tndSingleBounded);
+    fagIsBn2_ = (s1 <= 128 && s2 <= 128) && (n1 == n2) && (d <= BN2_MAX_D) && bn2SingleDims &&
+                (!fagUseTndSplit_ || tndSingleBounded) && (!fagIsSeqExistZero_ || tndSingleBounded);
     constexpr int64_t BN2_MULTIBLK_SEQ = 640;
     constexpr int64_t BN2_MULTIBLK_BN_128 = 128;
     constexpr int64_t BN2_MULTIBLK_BN_256 = 256;
@@ -1396,7 +1395,12 @@ void FlashAttnMetadataCpuKernel::GenFagMetadata(uint32_t sectionNum)
                (maskMode_ == 0 || maskMode_ == FAG_SPARSE_RIGHT_DOWN_CAUSAL) && fagBlockOuter_ > 0) {
         fag[FAG_FIXED_GS_MODE_INDEX] = static_cast<FA_METADATA_T>(FAG_COMPLETE_KV_OWNER);
     }
-    if (fag[FAG_FIXED_GS_MODE_INDEX] == 0 && layoutQ_ == "TND" && !fagHasSeqused_ && !FagHasDropout(dropoutP_)) {
+    // Packed single-tile BN2 uses the same physical lengths with internal
+    // dropout. Its orphan flags are independent of the Philox mask prefix.
+    const bool packedBn2Band = fagSplitAxis_ == FAG_SPLIT_AXIS_BN2 && fagIsBn2_ && !fagIsBn2MultiBlk_ &&
+                               fagUseTndSplit_ && maskMode_ == FAG_SPARSE_BAND && headDim_ <= 64;
+    if (fag[FAG_FIXED_GS_MODE_INDEX] == 0 && layoutQ_ == "TND" && !fagHasSeqused_ &&
+        (!FagHasDropout(dropoutP_) || packedBn2Band)) {
         fag[FAG_FIXED_GS_Q_TILES_INDEX] = static_cast<FA_METADATA_T>(FAG_ORPHAN_FLAGS_V1 | fagOrphanFlags_);
     }
 

@@ -169,6 +169,13 @@ def causal_core_count(constInfo, cBlockIdx, coreNum):
     m = constInfo.s1Outer
     heads = constInfo.bSize * constInfo.n2Size * constInfo.gSize
     pairColumns = (heads // 2) * (m + 1)
+    if constInfo.normalSwizzleKind == 3:
+        # Full rounds stay cyclic. Divide the remaining flattened tiles
+        # into adjacent half-open intervals, one per core.
+        tailTiles = pl.astype(pairColumns % coreNum, pl.DT_INT64) * m
+        begin = tailTiles * cBlockIdx // coreNum
+        end = tailTiles * (cBlockIdx + 1) // coreNum
+        return (pairColumns // coreNum) * m + end - begin
     ownedPairs = (pl.max(pairColumns - cBlockIdx, 0) + coreNum - 1) // coreNum
     residue = (cBlockIdx - pairColumns % coreNum + coreNum) % coreNum
     tailColumns = (pl.max(m - residue, 0) + coreNum - 1) // coreNum
@@ -183,18 +190,76 @@ def causal_swizzle_idx(constInfo, cBlockIdx, coreNum, localIdx):
     heads = constInfo.bSize * constInfo.n2Size * constInfo.gSize
     pairColumns = (heads // 2) * (m + 1)
     pairTasks = ((pl.max(pairColumns - cBlockIdx, 0) + coreNum - 1) // coreNum) * m
-    if localIdx < pairTasks:
-        column = localIdx // m * coreNum + cBlockIdx
+    if constInfo.normalSwizzleKind == 3 or localIdx < pairTasks:
+        # Reuse the two quotients when decoding a paired causal column.
+        group = localIdx // m
+        column = group * coreNum + cBlockIdx
+        offset = localIdx - group * m
+        if constInfo.normalSwizzleKind == 3 and (group + 1) * coreNum > pairColumns:
+            # This interval may cross a paired-column boundary. Decode its
+            # absolute tile position before applying the triangular fold.
+            tailTiles = pl.astype(pairColumns - group * coreNum, pl.DT_INT64) * m
+            pos = tailTiles * cBlockIdx // coreNum + offset
+            column = group * coreNum + pos // m
+            offset = pos % m
+        # Alternate the sweep of complete virtual columns before the fold.
+        # Both triangles retain exactly the same tiles and owners. A split
+        # or unpaired tail must use its original interval and task order.
+        if (
+            template == Tmpl.BN2GS1S2
+            and layout == 0
+            and swizzle == 1
+            and mask_mode == 3
+            and d_align == 256
+            and dv_align == 256
+            and input_dtype == pl.DT_BF16
+            and deter == 0
+            and has_drop == 0
+            and sink == 0
+            and nz_out == 0
+        ):
+            if (
+                constInfo.normalSwizzleKind == 2
+                and constInfo.gSize > 1
+                and group % 2 == 1
+            ):
+                offset = m - 1 - offset
+        if (
+            template == Tmpl.BN2GS1S2
+            and layout == 0
+            and swizzle == 1
+            and mask_mode == 3
+            and d_align == 128
+            and dv_align == 128
+            and input_dtype == pl.DT_FP16
+            and deter == 0
+            and has_drop == 0
+            and sink == 0
+            and nz_out == 0
+        ):
+            # Only reverse complete paired columns. No tail changes owner.
+            if (
+                constInfo.normalSwizzleKind == 2
+                and constInfo.gSize % 2 == 0
+                and constInfo.coefN2 == 1
+                and constInfo.gSize >= 8
+                and m >= 16 * coreNum
+                and constInfo.s1Size % 128 == 0
+                and group % 2 == 1
+            ):
+                offset = m - 1 - offset
         pair = column // (m + 1)
-        vc = column % (m + 1)
-        vr = (vc + localIdx % m) % m
-        if vc <= vr:
+        vc = column - pair * (m + 1)
+        # 0 <= vc <= m and 0 <= offset < m. Fold the wrapped
+        # triangle directly, including vc == m, preserving task order.
+        unfolded = vc + offset
+        if unfolded < m:
             head = pair * 2
-            row = vr
+            row = unfolded
             col = vc
         else:
             head = pair * 2 + 1
-            row = m - 1 - vr
+            row = 2 * m - 1 - unfolded
             col = m - vc
         return head * constInfo.s1oS2o + col * m + row
     tail = pl.astype(localIdx - pairTasks, pl.DT_INT64)

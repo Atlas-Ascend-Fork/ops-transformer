@@ -44,12 +44,11 @@ constexpr int64_t BN2_ALIGN128 = 128;
 // BN2 基本块（运行期 s1Outer=s2Outer=1），kernel 用 cu_seqlens 逐 batch 寻址。
 // 该档与 asc 的 "变长 TND 实际 max≤128 → BN2 单块" 对齐；MultiBlk 仍不接
 // 变长 TND（其 per-core 条带寻址依赖固定 s1Outer），见 Feasible_Bn2MultiBlk。
-// mask 4 的滑动窗口在变长下可能出现整块无效（skip_invalid 整块跳过、该
-// batch 的 out 行没有写者），本轮不放开，保持 GS1S2 兜底；mask 3 右下对齐
-// 时每个非空 batch 至少有一行有效，不会出现整块无效。
+// Match ASC SetSplitAxis for variable TND. A nonnegative band includes the
+// bottom-right element of each nonempty pair. bn2NeedZero covers empty peers.
 bool TndVarlenBn2SingleFeasible(const FagParsedInfo& p)
 {
-    if (p.maskMode == MASK_MODE_WINDOW) {
+    if (p.d > BN2_ALIGN128 || (p.maskMode == MASK_MODE_WINDOW && (p.winLeft < 0 || p.winRight < 0))) {
         return false;
     }
     return p.maxSeqlenQ > 0 && p.maxSeqlenKv > 0 && p.maxSeqlenQ <= BN2_MAX_S && p.maxSeqlenKv <= BN2_MAX_S;
@@ -65,9 +64,6 @@ bool Bn2FamilyFeasible(const FagParsedInfo& p)
     // Effective lengths are runtime values. Even physically equal TND batches
     // need the variable-length GS grid when either seqused input is supplied.
     if (p.hasSeqused || (p.isTnd && !p.tndAllSame && !TndVarlenBn2SingleFeasible(p))) {
-        return false;
-    }
-    if (p.keepProb < 1.0F && p.isTnd && !p.tndAllSame && p.d > 128) {
         return false;
     }
     return p.s1 > 0 && p.s2 > 0 && p.n1 == p.n2 && p.d <= BN2_MAX_D;

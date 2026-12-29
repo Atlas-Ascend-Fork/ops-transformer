@@ -111,6 +111,7 @@ def _run_preload3_cube_deter(
             or (swizzle == 0 and deter_family == 21)
         )
     )
+    sinkScores = use_deter_gqa_sink_scores() and d_align <= 128
     cBlockIdx = sched.cBlockIdx
     metadata_tensor = sched.meta
     coreNum = sched.coreNum
@@ -219,7 +220,7 @@ def _run_preload3_cube_deter(
             )
             q_first = q_l1.next()
             do_first = do_l1.next()
-            if not alignFixedDense:
+            if not alignFixedDense and not sinkScores:
                 prefetch_qdo_l1(
                     constInfo, firstInfo, tensor_q, tensor_dy, q_first, do_first
                 )
@@ -272,7 +273,7 @@ def _run_preload3_cube_deter(
             curInfo = runInfos[taskId % PRELOAD_TIMES]
             if swizzle == 0 or alignFixedDense:
                 # The lookup above advances only when this valid task is
-                # consumed. Reserve/decode its successor once. Family13
+                # consumed. Reserve/decode its successor once. Grouped sink and
                 # D192/Dv128 issues its loads inside C1/C2 after current V/K.
                 nextInfo = runInfos[(taskId + 1) % PRELOAD_TIMES]
                 if nextValidGIdx >= 0:
@@ -290,14 +291,18 @@ def _run_preload3_cube_deter(
                     )
                     q_next = q_l1.next()
                     do_next = do_l1.next()
-                    if not alignFixedDense and not (
-                        template == Tmpl.BN2GS1S2
-                        and d_align == 192
-                        and dv_align == 128
-                        and swizzle == 0
-                        and deter == 1
-                        and layout == 1
-                        and deter_family == 13
+                    if (
+                        not alignFixedDense
+                        and not sinkScores
+                        and not (
+                            template == Tmpl.BN2GS1S2
+                            and d_align == 192
+                            and dv_align == 128
+                            and swizzle == 0
+                            and deter == 1
+                            and layout == 1
+                            and deter_family == 13
+                        )
                     ):
                         prefetch_qdo_l1(
                             constInfo, nextInfo, tensor_q, tensor_dy, q_next, do_next
@@ -396,7 +401,7 @@ def _run_preload3_cube_deter(
                     event_id=SYNC_C2_TO_V2_FLAG[taskId % 2],
                 )
             elif swizzle == 0:
-                if (
+                if sinkScores or (
                     template == Tmpl.BN2GS1S2
                     and d_align == 192
                     and dv_align == 128
@@ -408,6 +413,10 @@ def _run_preload3_cube_deter(
                     # Match the deterministic AscendC front: C1 then C2.
                     # Writer current() is a typed next-task slot even when
                     # copyNext is false; no extra cursor advance occurs here.
+                    if sinkScores:
+                        loadCurrent = taskId == 0
+                    else:
+                        loadCurrent = 0
                     if taskId > 1:
                         pl.system.wait_cross_core(
                             pipe=pl.PipeType.FIX,
@@ -425,7 +434,7 @@ def _run_preload3_cube_deter(
                         acc,
                         mm1_cur,
                         curInfo.loadKV,
-                        0,
+                        loadCurrent,
                         nextValidGIdx >= 0,
                         nextInfo,
                         do_l1.current(),
@@ -451,7 +460,7 @@ def _run_preload3_cube_deter(
                         acc,
                         mm2_cur,
                         curInfo.loadKV,
-                        0,
+                        loadCurrent,
                         nextValidGIdx >= 0,
                         nextInfo,
                         q_l1.current(),
@@ -528,13 +537,13 @@ def _run_preload3_cube_deter(
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG
             )
-            if alignFixedDense:
+            if alignFixedDense or sinkScores:
                 # ASC waits for both operands before the three ordered
                 # gradient matmuls. Resolve resident Final before C4/C5.
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG
                 )
-                if fixTaskId == nFetched - 1 and nextValidGIdx < 0:
+                if alignFixedDense and fixTaskId == nFetched - 1 and nextValidGIdx < 0:
                     fixInfo.flushDkv = 1
             if dqWait == 1:
                 pl.system.wait_cross_core(
@@ -681,7 +690,7 @@ def _run_preload3_cube_deter(
                     event_id=SYNC_DK_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            if not alignFixedDense:
+            if not alignFixedDense and not sinkScores:
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG
                 )
@@ -694,11 +703,12 @@ def _run_preload3_cube_deter(
                     event_id=SYNC_DV_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            if alignFixedDense:
+            if alignFixedDense or sinkScores:
                 # Keep the DV ordering wait before dS-free, as in NEW_DETER.
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG
                 )
+            if alignFixedDense:
                 iterate_mm_pdy(
                     constInfo,
                     fixInfo,
@@ -900,6 +910,7 @@ def _run_preload3_vector_deter(
             or (swizzle == 0 and deter_family == 21)
         )
     )
+    prefetchSinkLse = use_deter_gqa_sink_scores()
     cBlockIdx = sched.cBlockIdx
     metadata_tensor = sched.meta
     coreNum = sched.coreNum
@@ -1028,6 +1039,10 @@ def _run_preload3_vector_deter(
                         sfmg_ub.next(),
                         v1w,
                     )
+                if prefetchSinkLse:
+                    prefetch_deter_sink_lse(
+                        constInfo, curInfo, subIdx, tensor_lse, lse_ub[taskId % 2]
+                    )
                 taskId = taskId + 1
                 localIdx = localIdx + 1
             vecInfo = runInfos[0]
@@ -1054,7 +1069,10 @@ def _run_preload3_vector_deter(
                         event_id=SYNC_C1_TO_V2_FLAG[vecEventTaskId % 2],
                     )
                 else:
-                    lse_t = lse_ub.next()
+                    if prefetchSinkLse:
+                        lse_t = lse_ub[vecEventTaskId % 2]
+                    else:
+                        lse_t = lse_ub.next()
                     process_vec1(
                         constInfo,
                         vecInfo,
@@ -1095,6 +1113,7 @@ def _run_preload3_vector_deter(
                         tensor_mask,
                         mask_ub.current(),
                         mask_pre_ub.current(),
+                        prefetchSinkLse,
                     )
                 else:
                     process_vec2(
@@ -1140,6 +1159,20 @@ def _run_preload3_vector_deter(
                         pipe=pl.PipeType.V,
                         event_id=SYNC_C1_TO_V2_FLAG[vecEventTaskId % 2],
                     )
+                    if prefetchSinkLse:
+                        headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
+                        sink_val = pl.getval(tensor_sinks, headQ)
+                        process_sink_partial(
+                            constInfo,
+                            vecInfo,
+                            tensor_dsink_ws,
+                            aivIdx,
+                            mm2_t,
+                            mm1_t,
+                            lse_t,
+                            sink_part_ub.current(),
+                            sink_val,
+                        )
                     if needSyncDkMM == 1:
                         pl.system.wait_cross_core(
                             pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG
@@ -1170,8 +1203,8 @@ def _run_preload3_vector_deter(
                         ds_out_ub.current(),
                     )
                 # GS1S2 C3/C4 read L1 and write GM/L0C, not mm1/mm2 UB.
-                # dsink is computed here before the set_cross_core, consistent with BN2.
-                if sink == 1:
+                # Other sink paths retain the existing post-V3 partial.
+                if sink == 1 and not prefetchSinkLse:
                     headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
                     sink_val = pl.getval(tensor_sinks, headQ)
                     process_sink_partial(
@@ -1215,6 +1248,26 @@ def _run_preload3_vector_deter(
                 break
 
 
+def _deter_gs_d256_full_fix(
+    lhs, rhs, left, right, common_l0c, out, i0, i1, i2, rows, inner, width
+):
+    # Same commonL0C cursor as C1/C2, advanced once for both N panels.
+    chunk0 = common_l0c.next()
+    full = pl.reinterpret(chunk0, shape=[128, 256])
+    left_read = make_l0a_no_sync()
+    plan_wide_window_mmad_bn2s2(
+        lhs, rhs, left, right, full, rows, inner, width, left_read, 2
+    )
+    pl.store(
+        out,
+        full,
+        [i0, i1, i2, 0],
+        order=[1, 3],
+        atomic=pl.AtomicType.AtomicAdd,
+        phase=pl.STPhase.Final,
+    )
+
+
 def _run_preload2_cube_gs_deter(
     constInfo,
     sched,
@@ -1222,6 +1275,26 @@ def _run_preload2_cube_gs_deter(
     buf,
     runInfos,
 ):
+    ascScores = (
+        use_deter_gqa_sink_scores() and d_align == 256
+    ) or use_deter_gqa_dense_d256()
+    # Same launch-wide gate as iterate_mm_pdy_gs_dv256, never a per-tile tail.
+    fullFix = use_deter_gqa_dense_d256() and (
+        constInfo.s1Size <= 64 or constInfo.s2Size <= 64
+    )
+    manualDrop = use_deter_drop_d192_locks()
+    slotState = 0
+    if manualDrop:
+        slotState = make_cube_manual_slot_state()
+    if use_deter_drop_qdo_preload() or use_deter_tnd_d192_scores():
+        # ASC PreloadArgs. Both runInfos are live until the previous C4/C5 retire.
+        nextQDo = pl.struct(
+            "FagDeterQDoPreload",
+            idx0Q=pl.astype(0, pl.DT_INT64),
+            queryOffset=pl.astype(0, pl.DT_INT64),
+            idx2Q=pl.astype(0, pl.DT_INT64),
+            s1RealSize=pl.astype(0, pl.DT_INT64),
+        )
     cBlockIdx = sched.cBlockIdx
     metadata_tensor = sched.meta
     coreNum = sched.coreNum
@@ -1239,18 +1312,27 @@ def _run_preload2_cube_gs_deter(
     tensor_dv_ws = gm.tensor_dv_ws
     mm1_res = buf.mm1_res
     mm2_res = buf.mm2_res
-    q_l1 = buf.q_l1
-    k_l1 = buf.k_l1
-    k_l1_n = buf.k_l1_n
-    v_l1 = buf.v_l1
-    do_l1 = buf.do_l1
-    q_l1_dk = buf.q_l1_dk
-    do_l1_dv = buf.do_l1_dv
+    if use_deter_gs_common_l1():
+        # Each score uses two banks. Only the completed dQ/dK/dV windows
+        # advance the common L1 cursor, including the final drain.
+        common_slot = pl.astype(0, pl.DT_INT64)
+        dq_parity = ((constInfo.dSize + 511) // 512) & 1
+        dv_parity = ((constInfo.dvSize + 511) // 512) & 1
+    else:
+        q_l1 = buf.q_l1
+        k_l1 = buf.k_l1
+        k_l1_n = buf.k_l1_n
+        v_l1 = buf.v_l1
+        do_l1 = buf.do_l1
+        q_l1_dk = buf.q_l1_dk
+        do_l1_dv = buf.do_l1_dv
+        dv_acc0 = buf.dv_acc0
+        dv_acc1 = buf.dv_acc1
     left = buf.left
     right = buf.right
     acc = buf.acc
-    dv_acc0 = buf.dv_acc0
-    dv_acc1 = buf.dv_acc1
+    if use_deter_gqa_dense_d256():
+        common_l0c = make_deter_gqa_d256_common_l0c()
     ds_l1 = buf.ds_l1
     ds_t_l1 = buf.ds_t_l1
     p_t_l1 = buf.p_t_l1
@@ -1271,6 +1353,7 @@ def _run_preload2_cube_gs_deter(
         used_kv_tensor,
         metadata_tensor,
     )
+    fixedTnd = tnd_fixed_tokens(constInfo, tndPlan)
     syncDq, syncKv, dqGroup = init_deter_sync_policy(tndPlan)
     firstRound, maxRound = deter_round_bounds(constInfo, coreNum, tndPlan)
     denseCursor = firstRound
@@ -1332,13 +1415,15 @@ def _run_preload2_cube_gs_deter(
         doFix = 0
         mm2_cur = mm2_res.current()
         mm1_cur = mm1_res.current()
-        q_cur = q_l1.current()
-        do_cur = do_l1.current()
+        if not use_deter_gs_common_l1():
+            q_cur = q_l1.current()
+            do_cur = do_l1.current()
         if gIdx >= 0:
             mm2_cur = mm2_res.next()
             mm1_cur = mm1_res.next()
-            q_cur = q_l1.next()
-            do_cur = do_l1.next()
+            if not use_deter_gs_common_l1():
+                q_cur = q_l1.next()
+                do_cur = do_l1.next()
             curInfo = runInfos[0]
             curInfo = runInfos[taskId % 2]
             set_run_info(
@@ -1352,80 +1437,342 @@ def _run_preload2_cube_gs_deter(
                 cu_kv_tensor,
                 used_q_tensor,
                 used_kv_tensor,
+                None,
+                fixedTnd,
             )
             curInfo.readyRound = physicalRound + 1
             set_deter_l0c_neighbors(
                 constInfo, curInfo, prevValidGIdx, gIdx, nextValidGIdx
             )
             prevValidGIdx = gIdx
-            iterate_mm_qk(
-                constInfo,
-                curInfo,
-                tensor_q,
-                tensor_k,
-                q_cur,
-                k_l1,
-                left,
-                right,
-                acc,
-                mm2_cur,
-                curInfo.loadKV,
-            )
-            pl.system.set_cross_core(
-                pipe=pl.PipeType.FIX, event_id=SYNC_C2_TO_V2_FLAG[taskId % 2]
-            )
-            iterate_mm_dyv(
-                constInfo,
-                curInfo,
-                tensor_dy,
-                tensor_v,
-                do_cur,
-                v_l1,
-                left,
-                right,
-                acc,
-                mm1_cur,
-                curInfo.loadKV,
-            )
-            pl.system.set_cross_core(
-                pipe=pl.PipeType.FIX, event_id=SYNC_C1_TO_V2_FLAG[taskId % 2]
-            )
+            if use_deter_gs_common_l1():
+                # ASC Process_NEW_DETER issues dY @ V^T before Q @ K^T.
+                iterate_mm_k_bn2s2(
+                    constInfo,
+                    curInfo,
+                    tensor_dy,
+                    tensor_v,
+                    buf.common[common_slot],
+                    buf.common_t,
+                    left,
+                    right,
+                    acc,
+                    mm1_cur,
+                    curInfo.loadKV,
+                    constInfo.dvSize,
+                    curInfo.s1RealSize,
+                    False,
+                    1 - common_slot,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C1_TO_V2_FLAG[taskId % 2]
+                )
+                iterate_mm_k_bn2s2(
+                    constInfo,
+                    curInfo,
+                    tensor_q,
+                    tensor_k,
+                    buf.common[common_slot],
+                    buf.common_t,
+                    left,
+                    right,
+                    acc,
+                    mm2_cur,
+                    curInfo.loadKV,
+                    constInfo.dSize,
+                    curInfo.s1RealSize,
+                    False,
+                    1 - common_slot,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C2_TO_V2_FLAG[taskId % 2]
+                )
+            elif use_deter_drop_qdo_preload() or use_deter_tnd_d192_scores():
+                # Decode only the next valid Q-row view. Empty physical rounds
+                # do not advance the shared Q/dO slots or the late readers.
+                if nextValidGIdx >= 0:
+                    nextBatch = nextValidGIdx // constInfo.n2GS1oS2o
+                    nextHead = (nextValidGIdx % constInfo.n2GS1oS2o) // constInfo.s1oS2o
+                    nextRow = (nextValidGIdx % constInfo.s1Outer) * CUBE_BASEM
+                    if layout == 1:
+                        nextQDo.idx0Q = 0
+                        nextQDo.idx2Q = nextHead
+                        if use_tnd_fixed_tokens() and fixedTnd == 1:
+                            nextSq = constInfo.s1Size
+                            nextQDo.queryOffset = nextBatch * nextSq + nextRow
+                        else:
+                            nextSq = tnd_sequence_length(
+                                cu_q_tensor,
+                                used_q_tensor,
+                                nextBatch,
+                                constInfo.sequsedQOptional,
+                            )
+                            nextQDo.queryOffset = (
+                                pl.astype(
+                                    pl.getval(cu_q_tensor, nextBatch), pl.DT_INT64
+                                )
+                                + nextRow
+                            )
+                    else:
+                        nextSq = padded_sequence_length(
+                            used_q_tensor,
+                            nextBatch,
+                            constInfo.sequsedQOptional,
+                            constInfo.s1Size,
+                        )
+                        nextQDo.idx0Q = (
+                            nextBatch * constInfo.coefB0Q + nextHead * constInfo.coefN0
+                        )
+                        nextQDo.idx2Q = nextHead * constInfo.coefN2
+                        nextQDo.queryOffset = nextRow
+                    nextQDo.s1RealSize = pl.min(CUBE_BASEM, nextSq - nextRow)
+                # Match the physical Q/dO tile groups used by both .next() cursors.
+                if d_align == 128:
+                    nextSlot = (taskId + 1) % 4
+                else:
+                    nextSlot = (taskId + 1) % PRELOAD_TIMES
+                # The next valid task can start a new KV owner before C3
+                # consumes the previous K. Preserve its physical writer slot.
+                currentKSlot = 0
+                currentQSlot = 0
+                if manualDrop:
+                    if curInfo.loadKV == 1:
+                        slotState.k_writer_slot = (slotState.k_writer_slot + 1) % 2
+                    currentKSlot = slotState.k_writer_slot
+                    currentQSlot = taskId % PRELOAD_TIMES
+                    slotState.k_slots[currentQSlot] = currentKSlot
+                iterate_mm_dyv(
+                    constInfo,
+                    curInfo,
+                    tensor_dy,
+                    tensor_v,
+                    do_cur,
+                    v_l1,
+                    left,
+                    right,
+                    acc,
+                    mm1_cur,
+                    curInfo.loadKV,
+                    taskId == 0,
+                    nextValidGIdx >= 0,
+                    nextQDo,
+                    do_l1[nextSlot],
+                    slotState,
+                    currentQSlot,
+                    currentKSlot,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C1_TO_V2_FLAG[taskId % 2]
+                )
+                iterate_mm_qk(
+                    constInfo,
+                    curInfo,
+                    tensor_q,
+                    tensor_k,
+                    q_cur,
+                    k_l1,
+                    left,
+                    right,
+                    acc,
+                    mm2_cur,
+                    curInfo.loadKV,
+                    taskId == 0,
+                    nextValidGIdx >= 0,
+                    nextQDo,
+                    q_l1[nextSlot],
+                    slotState,
+                    currentQSlot,
+                    currentKSlot,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C2_TO_V2_FLAG[taskId % 2]
+                )
+            elif fullFix:
+                # ASC D256 has two Q/dO slots. Only load the current task.
+                iterate_mm_dyv(
+                    constInfo,
+                    curInfo,
+                    tensor_dy,
+                    tensor_v,
+                    do_cur,
+                    v_l1,
+                    left,
+                    right,
+                    common_l0c,
+                    mm1_cur,
+                    curInfo.loadKV,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C1_TO_V2_FLAG[taskId % 2]
+                )
+                iterate_mm_qk(
+                    constInfo,
+                    curInfo,
+                    tensor_q,
+                    tensor_k,
+                    q_cur,
+                    k_l1,
+                    left,
+                    right,
+                    common_l0c,
+                    mm2_cur,
+                    curInfo.loadKV,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C2_TO_V2_FLAG[taskId % 2]
+                )
+            elif ascScores:
+                # ASC D256 has two Q/dO slots. Only load the current task.
+                iterate_mm_dyv(
+                    constInfo,
+                    curInfo,
+                    tensor_dy,
+                    tensor_v,
+                    do_cur,
+                    v_l1,
+                    left,
+                    right,
+                    acc,
+                    mm1_cur,
+                    curInfo.loadKV,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C1_TO_V2_FLAG[taskId % 2]
+                )
+                iterate_mm_qk(
+                    constInfo,
+                    curInfo,
+                    tensor_q,
+                    tensor_k,
+                    q_cur,
+                    k_l1,
+                    left,
+                    right,
+                    acc,
+                    mm2_cur,
+                    curInfo.loadKV,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C2_TO_V2_FLAG[taskId % 2]
+                )
+            else:
+                iterate_mm_qk(
+                    constInfo,
+                    curInfo,
+                    tensor_q,
+                    tensor_k,
+                    q_cur,
+                    k_l1,
+                    left,
+                    right,
+                    acc,
+                    mm2_cur,
+                    curInfo.loadKV,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C2_TO_V2_FLAG[taskId % 2]
+                )
+                iterate_mm_dyv(
+                    constInfo,
+                    curInfo,
+                    tensor_dy,
+                    tensor_v,
+                    do_cur,
+                    v_l1,
+                    left,
+                    right,
+                    acc,
+                    mm1_cur,
+                    curInfo.loadKV,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_C1_TO_V2_FLAG[taskId % 2]
+                )
             taskId = taskId + 1
             localIdx = localIdx + 1
         fixInfo = runInfos[0]
-        q_fix = q_cur
-        do_fix = do_cur
+        if not use_deter_gs_common_l1():
+            q_fix = q_cur
+            do_fix = do_cur
         if fixTaskId < taskId:
             fixInfo = runInfos[fixTaskId % 2]
             if fixInfo.readyRound <= physicalRound:
                 doFix = 1
-                q_fix = q_l1_dk.next()
-                do_fix = do_l1_dv.next()
+                if not use_deter_gs_common_l1():
+                    q_fix = q_l1_dk.next()
+                    do_fix = do_l1_dv.next()
         if doFix == 1:
+            lateKSlot = 0
+            lateQSlot = 0
+            if manualDrop:
+                lateQSlot = fixTaskId % PRELOAD_TIMES
+                lateKSlot = slotState.k_slots[lateQSlot]
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG
             )
+            if ascScores:
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG
+                )
             if dqWait == 1:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_DQ_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            iterate_mm_dsk(
-                constInfo,
-                fixInfo,
-                tensor_k_nt,
-                tensor_dq_ws,
-                fixInfo.loadKV,
-                ds_l1.current(),
-                k_l1_n,
-                left,
-                right,
-                acc,
-                mm1_cur,
-                cBlockIdx,
-                buf.acc_n64,
-            )
+            if use_deter_gs_common_l1():
+                plan_wide_dq_bn2s2(
+                    constInfo,
+                    fixInfo,
+                    tensor_k_nt,
+                    tensor_dq_ws,
+                    ds_l1.current(),
+                    buf.common,
+                    left,
+                    right,
+                    acc,
+                    common_slot,
+                    True,
+                    buf.left_read,
+                )
+            elif fullFix:
+                # R13 reuse_score_k advances the late K view only on an owner change.
+                k_fix = k_l1_n.current()
+                if fixInfo.loadKV == 1:
+                    k_fix = k_l1_n.next()
+                pl.set_validshape(k_fix, [fixInfo.s2RealSize, constInfo.dSize])
+                _deter_gs_d256_full_fix(
+                    ds_l1.current(),
+                    k_fix,
+                    left,
+                    right,
+                    common_l0c,
+                    tensor_dq_ws,
+                    fixInfo.idx0Q,
+                    fixInfo.queryOffset,
+                    fixInfo.idx2Q,
+                    fixInfo.s1RealSize,
+                    fixInfo.s2RealSize,
+                    constInfo.dSize,
+                )
+            else:
+                iterate_mm_dsk(
+                    constInfo,
+                    fixInfo,
+                    tensor_k_nt,
+                    tensor_dq_ws,
+                    fixInfo.loadKV,
+                    ds_l1.current(),
+                    k_l1_n,
+                    left,
+                    right,
+                    acc,
+                    mm1_cur,
+                    cBlockIdx,
+                    buf.acc_n64,
+                    slotState,
+                    lateKSlot,
+                )
             if dqSet == 1:
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
@@ -1438,26 +1785,109 @@ def _run_preload2_cube_gs_deter(
                     event_id=SYNC_DK_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            retire_gs_dk(constInfo, fixInfo, gm, buf, q_fix, isLastLoop)
+            if use_deter_gs_common_l1():
+                deter_gs_wide_kv(
+                    fixInfo,
+                    ds_t_l1.current(),
+                    tensor_q,
+                    tensor_dk_ws,
+                    constInfo.dSize,
+                    buf,
+                    common_slot ^ dq_parity,
+                )
+            elif fullFix:
+                _deter_gs_d256_full_fix(
+                    ds_t_l1.current(),
+                    q_fix,
+                    left,
+                    right,
+                    common_l0c,
+                    tensor_dk_ws,
+                    fixInfo.idx0KV,
+                    fixInfo.keyOffset,
+                    fixInfo.idx2KV,
+                    fixInfo.s2RealSize,
+                    fixInfo.s1RealSize,
+                    constInfo.dSize,
+                )
+            else:
+                retire_gs_dk(
+                    constInfo, fixInfo, gm, buf, q_fix, isLastLoop, slotState, lateQSlot
+                )
             if syncKv == 1:
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_DK_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG)
-            pl.system.wait_cross_core(
-                pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG
-            )
+            if not ascScores:
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG
+                )
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG
+                )
             if syncKv == 1:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_DV_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            if has_drop and d_align <= 192:
-                retire_small_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop)
-            elif d_align == 256 and swizzle == 0:
+            if ascScores:
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG
+                )
+            if use_deter_gs_common_l1():
+                deter_gs_wide_kv(
+                    fixInfo,
+                    p_t_l1.current(),
+                    tensor_dy,
+                    tensor_dv_ws,
+                    constInfo.dvSize,
+                    buf,
+                    common_slot,
+                )
+                common_slot = common_slot ^ dv_parity
+            elif fullFix:
+                _deter_gs_d256_full_fix(
+                    p_t_l1.current(),
+                    do_fix,
+                    left,
+                    right,
+                    common_l0c,
+                    tensor_dv_ws,
+                    fixInfo.idx0KV,
+                    fixInfo.keyOffset,
+                    fixInfo.idx2KV,
+                    fixInfo.s2RealSize,
+                    fixInfo.s1RealSize,
+                    constInfo.dvSize,
+                )
+            elif has_drop and d_align <= 192:
+                retire_small_gs_dv(
+                    constInfo, fixInfo, gm, buf, do_fix, isLastLoop, slotState
+                )
+            # Dense swizzle and grouped BAND keep a KV column across S1 tiles.
+            # Reuse the two FP32 dV panels until the next valid owner changes.
+            # The resident path still requires both S1 and S2 above 64.
+            elif d_align == 256 and (
+                swizzle == 0
+                or (
+                    template == Tmpl.BN2GS1S2
+                    and dv_align == 256
+                    and layout == 0
+                    and swizzle == 1
+                    and deter == 1
+                    and (
+                        (deter_family == 1 and mask_mode == 0)
+                        or (deter_family == 26 and mask_mode == 4)
+                    )
+                    and has_drop == 0
+                    and sink == 0
+                    and nz_out == 0
+                    and input_dtype == pl.DT_BF16
+                )
+            ):
                 iterate_mm_pdy_gs_dv256(
                     constInfo,
                     fixInfo,
@@ -1568,6 +1998,17 @@ def _run_preload2_vector_gs_deter(
     runInfos,
     sink,
 ):
+    # Both no-sink TND families can borrow sink_part for the second SFMG slot.
+    denseD256 = use_deter_gqa_dense_d256()
+    prefetchTndStats = use_deter_tnd_d192_scores() or denseD256
+    prefetchStats = use_deter_drop_qdo_preload() or prefetchTndStats
+    prefetchSinkLse = use_deter_gqa_sink_scores()
+    prefetchWideLse = (
+        use_deter_gs_common_l1()
+        and deter_family == 19
+        and swizzle == 0
+        and input_dtype == pl.DT_BF16
+    )
     cBlockIdx = sched.cBlockIdx
     metadata_tensor = sched.meta
     coreNum = sched.coreNum
@@ -1598,6 +2039,9 @@ def _run_preload2_vector_gs_deter(
     aivIdx = pl.get_block_idx()
     ds_l1 = buf.ds_l1
     p_l1 = buf.p_l1
+    if prefetchStats:
+        # The no-sink layout supplies a second SFMG slot beside the LSE pair.
+        sfmg_prefetch = make_sfmg_prefetch_ub(v1w)
     taskId = 0
     vecTaskId = 0
     localIdx = 0
@@ -1616,6 +2060,7 @@ def _run_preload2_vector_gs_deter(
         used_kv_tensor,
         metadata_tensor,
     )
+    fixedTnd = tnd_fixed_tokens(constInfo, tndPlan)
     firstRound, maxRound = deter_round_bounds(constInfo, coreNum, tndPlan)
     denseCursor = firstRound
     nextValidGIdx, nextValidRound = find_next_valid_deter(
@@ -1665,6 +2110,8 @@ def _run_preload2_vector_gs_deter(
                 cu_kv_tensor,
                 used_q_tensor,
                 used_kv_tensor,
+                None,
+                fixedTnd,
             )
             nFetched = nFetched + 1
             curInfo.readyRound = physicalRound + 1
@@ -1672,6 +2119,44 @@ def _run_preload2_vector_gs_deter(
                 constInfo, curInfo, prevValidGIdx, gIdx, nextValidGIdx
             )
             prevValidGIdx = gIdx
+            if prefetchStats and constInfo.enablePreSfmg == 1:
+                # ASC CopyMaxSum uses valid task parity, including across empty rounds.
+                if prefetchTndStats:
+                    # Use the same actual half for the two row statistics.
+                    row = curInfo.queryOffset + subIdx * curInfo.firstHalfS1RealSize
+                    curInfo.loadBase = pl.min(row, constInfo.s1ViewSize - 1)
+                    curInfo.loadBaseTnd = curInfo.loadBase
+                    curInfo.rowShift = 0
+                    load_vec_lse_rows(
+                        constInfo,
+                        curInfo,
+                        tensor_lse,
+                        lse_ub[taskId % 2],
+                        pl.max(curInfo.halfS1RealSize, 1),
+                    )
+                else:
+                    prefetch_vec_lse(constInfo, curInfo, tensor_lse, lse_ub[taskId % 2])
+                load_precomputed_sfmg(
+                    constInfo, curInfo, tensor_sfmg_ws, sfmg_prefetch[taskId % 2]
+                )
+            if prefetchWideLse:
+                # ASC CopyMaxSum stages only this half in the valid task's
+                # parity slot. Keep the existing one-row guard for empty halves.
+                row = curInfo.loadBase + curInfo.rowShift
+                curInfo.loadBase = pl.min(row, constInfo.s1ViewSize - 1)
+                curInfo.loadBaseTnd = curInfo.loadBase
+                curInfo.rowShift = 0
+                load_vec_lse_rows(
+                    constInfo,
+                    curInfo,
+                    tensor_lse,
+                    lse_ub[taskId % 2],
+                    pl.max(curInfo.halfS1RealSize, 1),
+                )
+            if prefetchSinkLse:
+                prefetch_deter_sink_lse(
+                    constInfo, curInfo, subIdx, tensor_lse, lse_ub[taskId % 2]
+                )
             taskId = taskId + 1
             localIdx = localIdx + 1
         vecInfo = runInfos[0]
@@ -1691,19 +2176,31 @@ def _run_preload2_vector_gs_deter(
         if doVec == 1:
             mm1_t = mm1_res.next()
             mm2_t = mm2_res.next()
-            lse_t = lse_ub.next()
-            process_vec1(
-                constInfo,
-                vecInfo,
-                subIdx,
-                tensor_y,
-                tensor_dy,
-                tensor_sfmg_ws,
-                y_ub,
-                dy_ub,
-                sfmg_ub.current(),
-                v1w,
-            )
+            sfmg_t = sfmg_ub.current()
+            if prefetchStats and constInfo.enablePreSfmg == 1:
+                lse_t = lse_ub[c2ev]
+                sfmg_t = sfmg_prefetch[c2ev]
+            else:
+                if prefetchSinkLse or prefetchWideLse:
+                    lse_t = lse_ub[c2ev]
+                else:
+                    lse_t = lse_ub.next()
+                process_vec1(
+                    constInfo,
+                    vecInfo,
+                    subIdx,
+                    tensor_y,
+                    tensor_dy,
+                    tensor_sfmg_ws,
+                    y_ub,
+                    dy_ub,
+                    sfmg_t,
+                    v1w,
+                )
+            if denseD256:
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
+                )
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.V, event_id=SYNC_C2_TO_V2_FLAG[c2ev]
             )
@@ -1718,6 +2215,9 @@ def _run_preload2_vector_gs_deter(
                     tensor_mask,
                     mask_ub.current(),
                     mask_pre_ub.current(),
+                    prefetchSinkLse
+                    or prefetchWideLse
+                    or (prefetchStats and constInfo.enablePreSfmg == 1),
                 )
             else:
                 process_vec2(
@@ -1730,12 +2230,28 @@ def _run_preload2_vector_gs_deter(
                     tensor_lse,
                     mask_ub.current(),
                     mask_pre_ub.current(),
+                    denseD256 and constInfo.enablePreSfmg == 1,
                 )
             dropout_prepare_internal(gm.drop, gm.dropState, vecInfo, subIdx, vecTaskId)
-            pl.system.wait_cross_core(
-                pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
-            )
-            if has_drop == 0:
+            if not denseD256:
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
+                )
+            if prefetchSinkLse:
+                headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
+                sink_val = pl.getval(tensor_sinks, headQ)
+                process_sink_partial(
+                    constInfo,
+                    vecInfo,
+                    tensor_dsink_ws,
+                    aivIdx,
+                    mm2_t,
+                    mm1_t,
+                    lse_t,
+                    sink_part_ub.current(),
+                    sink_val,
+                )
+            if has_drop == 0 and not denseD256:
                 retire_gs_probability(
                     constInfo,
                     vecInfo,
@@ -1757,14 +2273,14 @@ def _run_preload2_vector_gs_deter(
                 ds_l1.current(),
                 mm1_t,
                 mm2_t,
-                sfmg_ub.current(),
+                sfmg_t,
                 ds_out_ub.current(),
                 gm.dropState.bits,
                 gm.dropState.invKeep,
             )
             # GS1S2 C3/C4 read L1 and write GM/L0C, not mm1/mm2 UB.
-            # dsink is computed here before the set_cross_core, consistent with BN2.
-            if sink == 1:
+            # Other sink paths retain the existing post-V3 partial.
+            if sink == 1 and not prefetchSinkLse:
                 headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
                 sink_val = pl.getval(tensor_sinks, headQ)
                 process_sink_partial(
@@ -1778,7 +2294,28 @@ def _run_preload2_vector_gs_deter(
                     sink_part_ub.current(),
                     sink_val,
                 )
+            if denseD256:
+                # ASC Process_NEW_DETER finishes dS and P before signalling
+                # either buffer. Their NZ outputs have separate UB addresses.
+                if needSyncDkMM == 1:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG
+                    )
+                process_vec4(
+                    constInfo,
+                    vecInfo,
+                    subIdx,
+                    p_l1.current(),
+                    mm2_t,
+                    p_out_ub.current(),
+                    gm.dropState.bits,
+                    gm.dropState.invKeep,
+                )
             pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG)
+            if denseD256:
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG
+                )
             if has_drop:
                 retire_gs_probability(
                     constInfo,

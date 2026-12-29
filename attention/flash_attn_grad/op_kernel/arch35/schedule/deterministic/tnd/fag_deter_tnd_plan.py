@@ -33,6 +33,7 @@ from schedule.deterministic.fag_deter_legacy import (
 
 from schedule.deterministic.tnd.fag_deter_tnd_dense import (
     pl,
+    plan_gcd_bn2s2,
     init_tnd_dense_schedule,
     tnd_dense_gidx,
     tnd_deter_lengths,
@@ -43,8 +44,10 @@ from schedule.deterministic.fag_deter_state import (
 )
 from schedule.deterministic.tnd.fag_deter_tnd_sparse import (
     init_tnd_sparse_schedule,
+    tnd_band_gidx,
     tnd_sparse_gidx,
     tnd_sparse_band_shape,
+    tnd_valid_coordinate,
 )
 from schedule.deterministic.tnd.fag_deter_tnd_normalized import (
     apply_tnd_normalized_plan,
@@ -643,21 +646,53 @@ def tnd_line_dense(k, m, n, copies, c, r):
     return valid, w, x, y
 
 
+def use_tnd_line_single_prefix():
+    return (
+        deter_family == 13
+        and layout == 1
+        and mask_mode == 3
+        and swizzle == 0
+        and d_align == 192
+        and dv_align == 192
+        and deter == 1
+        and sink == 0
+        and has_drop == 1
+        and nz_out == 0
+        and input_dtype == pl.DT_FP16
+    )
+
+
 def tnd_line_gidx(ci, c, k, r, plan, metadata):
     out = pl.astype(-1, pl.DT_INT64)
     batch = pl.astype(0, pl.DT_INT64)
     found = pl.astype(0, pl.DT_INT64)
     if r < plan.r0:
         task = r * k + c
-        while batch < ci.bSize and found == 0:
-            begin = tnd_plan_batch(metadata, plan.metaOffset, batch, 11)
-            end = tnd_plan_batch(metadata, plan.metaOffset, batch, 12)
-            if task >= begin and task < end:
+        if use_tnd_line_single_prefix():
+            # ASC CalTNDCausalLineIndex uses prefixSingle. Our validated table
+            # has one exclusive end per batch; upper_bound skips repeated ends.
+            high = pl.astype(ci.bSize, pl.DT_INT64)
+            while batch < high:
+                mid = batch + (high - batch) // 2
+                if tnd_plan_batch(metadata, plan.metaOffset, mid, 12) <= task:
+                    batch = mid + 1
+                else:
+                    high = mid
+            if batch < ci.bSize:
+                begin = tnd_plan_batch(metadata, plan.metaOffset, batch, 11)
                 out = pl.astype(
                     tnd_plan_encode(ci, batch, task - begin, 0, 0, 0), pl.DT_INT64
                 )
-                found = pl.astype(1, pl.DT_INT64)
-            batch = batch + 1
+        else:
+            while batch < ci.bSize and found == 0:
+                begin = tnd_plan_batch(metadata, plan.metaOffset, batch, 11)
+                end = tnd_plan_batch(metadata, plan.metaOffset, batch, 12)
+                if task >= begin and task < end:
+                    out = pl.astype(
+                        tnd_plan_encode(ci, batch, task - begin, 0, 0, 0), pl.DT_INT64
+                    )
+                    found = pl.astype(1, pl.DT_INT64)
+                batch = batch + 1
     else:
         begin = plan.r0
         while batch < ci.bSize and found == 0:
@@ -767,14 +802,19 @@ def tnd_source_valid_gidx(ci, index, cuq, cuk, usedq, usedk):
             x = index % ci.s1Outer
             y = (index % ci.s1oS2o) // ci.s1Outer
             actual_q, actual_k = tnd_deter_lengths(ci, batch, cuq, cuk, usedq, usedk)
-            pre = ci.s1Token - ci.s1Size + ci.s2Size + actual_q - actual_k
-            nxt = ci.s2Token + ci.s1Size - ci.s2Size - actual_q + actual_k
-            left = pl.max(x * 128 - pre, 0) // 64 * 64
-            right = (pl.min((x + 1) * 128, ci.s1Size) + nxt + 63) // 64 * 64
-            right = pl.min(right, actual_k)
-            if y * 128 >= right or pl.min((y + 1) * 128, actual_k) <= left:
-                index = pl.astype(-1, pl.DT_INT64)
+            index = tnd_valid_coordinate(ci, index, x, y, actual_q, actual_k)
     return index
+
+
+def validate_tnd_band_on_decode(plan):
+    """Rectangular causal uses the same folded coordinates as BAND."""
+    if mask_mode == 4 and deter_family == 14:
+        return plan.sparseType != 0
+    if mask_mode == 3 and (
+        deter_family == 16 or deter_family == 19 or deter_family == 20
+    ):
+        return plan.isCausal == 0
+    return False
 
 
 def tnd_metadata_gidx(ci, c, k, r, plan, metadata, cuq, cuk, usedq, usedk):
@@ -785,6 +825,10 @@ def tnd_metadata_gidx(ci, c, k, r, plan, metadata, cuq, cuk, usedq, usedk):
         elif plan.strategy == 0:
             if mask_mode == 0 or (mask_mode == 4 and plan.sparseType == 0):
                 out = tnd_dense_gidx(ci, c, k, r, plan, cuq, cuk, usedq, usedk)
+            elif validate_tnd_band_on_decode(plan):
+                # Validate from this round's coordinate before lookahead moves
+                # the sparse cursor. Square causal still uses its own decoder.
+                out = tnd_band_gidx(ci, c, k, r, plan, cuq, cuk, usedq, usedk, True)
             else:
                 out = tnd_sparse_gidx(ci, c, k, r, plan, cuq, cuk, usedq, usedk)
         elif deter_family == 12:
@@ -798,7 +842,9 @@ def tnd_metadata_gidx(ci, c, k, r, plan, metadata, cuq, cuk, usedq, usedk):
                 out = tnd_line_gidx(ci, c, k, r, plan, metadata)
         else:
             out = tnd_owned_gidx(ci, c, k, r, plan, metadata)
-        if plan.normalized == 0:
+        if plan.normalized == 0 and not (
+            plan.strategy == 0 and validate_tnd_band_on_decode(plan)
+        ):
             out = tnd_source_valid_gidx(ci, out, cuq, cuk, usedq, usedk)
     return out
 
@@ -1238,14 +1284,6 @@ def plan_coordinate_bn2s2():
         mo=pl_bn2s2.astype(0, pl_bn2s2.DT_INT64),
         no=pl_bn2s2.astype(0, pl_bn2s2.DT_INT64),
     )
-
-
-def plan_gcd_bn2s2(a, b):
-    while b > 0:
-        remainder = a % b
-        a = b
-        b = remainder
-    return a
 
 
 def plan_ceil_signed_bn2s2(a, b):
@@ -2153,9 +2191,9 @@ def decode_plan_coordinate_bn2s2(words, h, cuq, cuk, core_zero, round_zero, mask
         return plan_asc_pair_swizzle_bn2s2(h, core_zero, round_zero)
     c = plan_coordinate_bn2s2()
     if round_zero >= 0 and round_zero < h.maxRound:
-        # mask_mode is a tiling-key constant: dense binaries do not contain the
-        # sparse/line engines, and mask 4 does not contain the causal engine.
-        if mask_mode == 0:
+        # A full-width BAND uses the dense prefix table. Keep mask_mode=4
+        # for plan_task_valid and Vec2 on rectangular TND sequences.
+        if mask_mode == 0 or (mask_mode == 4 and h.deterType == 2):
             if h.swizzle != 0:
                 plan_dense_swizzle_bn2s2(
                     words, h, cuq, cuk, c, core_zero + 1, round_zero + 1

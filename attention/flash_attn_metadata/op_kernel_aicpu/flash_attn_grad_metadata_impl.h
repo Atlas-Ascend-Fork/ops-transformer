@@ -1942,8 +1942,13 @@ ScheduleError BuildInitialSchedule(const ScheduleInputs& inputs, const int32_t* 
     if (!inputs.hasMask) {
         p.s1Token = p.s2Token = INT32_MAX;
     }
+    // ASC SetSparseParams uses the TND maxima to choose the schedule.
+    // The right-aligned mask still depends on each pair of actual lengths.
+    if (p.sparseMode == 4 && p.s1Token >= p.s1 && p.s2Token >= p.s2) {
+        p.isSparse = false;
+    }
     // ASC GetDeterSparseTilingKey in the same restricted domain.
-    if (!inputs.hasMask || (p.sparseMode == 0 && p.s1Token >= p.s1 && p.s2Token >= p.s2)) {
+    if (!p.isSparse || (p.sparseMode == 0 && p.s1Token >= p.s1 && p.s2Token >= p.s2)) {
         p.deterSparseType = 2;
     } else if ((p.sparseMode == 0 && p.s1Token >= p.s1 && p.s2Token <= 0 && p.s2Token > -128) ||
                (p.sparseMode == 3 && p.isS1S2Same)) {

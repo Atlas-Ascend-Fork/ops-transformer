@@ -225,6 +225,88 @@ SYNC_C5_TO_V4_DB1_FLAG = 15
 PRELOAD_TIMES = 3
 
 
+def use_deter_tnd_d192_scores():
+    # NEW_DETER MHA causal. Keep Dv192 out of the Dv128 manual mutex policy.
+    return (
+        template == Tmpl.BN2GS1S2
+        and layout == 1
+        and mask_mode == 3
+        and swizzle == 0
+        and d_align == 192
+        and dv_align == 192
+        and deter == 1
+        and deter_family == 13
+        and sink == 0
+        and has_drop == 1
+        and nz_out == 0
+        and input_dtype == pl.DT_FP16
+    )
+
+
+def use_deter_sink_unitflag():
+    # ASC ENABLE_UNITFLAG for TND GQA BAND and right-down causal sink.
+    # The existing MAD/FIX pairs use the next valid KV target for flushDkv.
+    return (
+        template == Tmpl.BN2GS1S2
+        and layout == 1
+        and swizzle == 0
+        and deter == 1
+        and sink == 1
+        and has_drop == 0
+        and d_align == dv_align
+        and (
+            (
+                mask_mode == 4
+                and deter_family == 14
+                and (
+                    d_align == 128
+                    or (nz_out == 0 and (d_align == 64 or d_align == 256))
+                )
+            )
+            or (
+                mask_mode == 3
+                and nz_out == 0
+                and (d_align == 128 or d_align == 256)
+                and (
+                    (deter_family == 16 and input_dtype == pl.DT_BF16)
+                    or (deter_family == 19 and input_dtype == pl.DT_FP16)
+                    or (
+                        deter_family == 20
+                        and (
+                            (d_align == 128 and input_dtype == pl.DT_BF16)
+                            or (d_align == 256 and input_dtype == pl.DT_FP16)
+                        )
+                    )
+                )
+            )
+        )
+    )
+
+
+def use_deter_gqa_sink_scores():
+    # NEW_DETER TND BAND/causal GS sink. NZ has been checked for FP16 only.
+    return use_deter_sink_unitflag() and (nz_out == 0 or input_dtype == pl.DT_FP16)
+
+
+def use_deter_gqa_dense_d256():
+    # ASC NEW_DETER, dense TND GQA. Sequence lengths still select dV
+    # residency at launch and the V2/V3 width on each actual tile.
+    return (
+        template == Tmpl.BN2GS1S2
+        and layout == 1
+        and deter == 1
+        and deter_family == 14
+        and mask_mode == 0
+        and swizzle == 0
+        and has_drop == 0
+        and sink == 0
+        and nz_out == 0
+        and d_align == 256
+        and dv_align == 256
+        and input_dtype == pl.DT_FP16
+    )
+
+
 # ==================================================================
 #  SetConstInfo
 # ==================================================================
@@ -334,8 +416,11 @@ def set_const_info(tiling, coreNum, cu_q_tensor, cu_kv_tensor):
         ):
             # Own every query head of a KV head to keep its unaligned dK/dV updates on one core.
             normalContinuousBlocks = pl.max(packedPerHead * tiling.gSize, 1)
-    normalSwizzleKind = 0  # 0: contiguous valid blocks; 1: dense; 2: paired causal
+    # 0: contiguous; 1: dense; 2: paired causal; 3: paired causal with split tail.
+    normalSwizzleKind = 0
+    packDq128 = False
     wholeDkvOwner = False
+    directDvOwner = False
     if (
         template == Tmpl.BN2GS1S2
         and layout == 0
@@ -367,6 +452,165 @@ def set_const_info(tiling, coreNum, cu_q_tensor, cu_kv_tensor):
                 and tiling.d % 8 == 0
                 and tiling.dv % 8 == 0
             )
+        # Long dense swizzle also assigns complete KV columns. With G=1
+        # no other head contributes, so the last flush can overwrite dK/dV.
+        # Ownership is independent of the 16-bit output type.
+        if (
+            tiling.sparseType == 0
+            and tiling.gSize == 1
+            and tiling.d == 128
+            and tiling.dv == 128
+            and tiling.s1 >= 32768
+            and tiling.s2 >= 32768
+            and tiling.s1 % CUBE_BASEM == 0
+            and tiling.s2 % CUBE_BASEN == 0
+            and tiling.sequsedQOptional == 0
+            and tiling.sequsedKvOptional == 0
+        ):
+            wholeDkvOwner = True
+            # A full, unmasked BSND MHA column has exactly one owner.
+            # The last resident FP32 dV can be cast by FIX without a GM round trip.
+            if (
+                input_dtype == pl.DT_FP16
+                and tiling.coefN2 == 1
+                and tiling.s1 == tiling.s2
+            ):
+                directDvOwner = True
+    if (
+        template == Tmpl.BN2GS1S2
+        and layout == 0
+        and swizzle == 1
+        and mask_mode == 0
+        and d_align == 256
+        and dv_align == 256
+        and deter == 0
+        and sink == 0
+        and nz_out == 0
+        and has_drop == 0
+    ):
+        # A whole KV column can reuse K/V and accumulate dV until its last row.
+        columns = pl.astype(tiling.b, pl.DT_INT64) * tiling.n1 * s2Outer
+        if (
+            tiling.sequsedQOptional + tiling.sequsedKvOptional == 0
+            and tiling.gSize == 1
+            and (
+                # Short BNSD MHA: assigning whole columns avoids repeatedly
+                # loading KV and flushing partial dV on balanced FP16 grids.
+                (
+                    input_dtype == pl.DT_FP16
+                    and tiling.coefN2 == 0
+                    and tiling.d == 256
+                    and tiling.dv == 256
+                    and tiling.s1 == tiling.s2
+                    and tiling.sparseType == 0
+                    and s1Outer > 2 * normalContinuousBlocks
+                    and s1Outer <= coreNum
+                    and columns >= 32 * coreNum
+                    and columns % coreNum == 0
+                )
+                or s1Outer == normalContinuousBlocks
+                or (
+                    s1Outer == 2 * normalContinuousBlocks
+                    and s1Outer <= coreNum
+                    and columns >= 32 * coreNum
+                )
+                # Keep complete columns on balanced square grids. With few
+                # heads and multiple full S2 waves, each core can keep K/V
+                # and the dV panels for a full S1 sweep. Diagonal rotation
+                # then gives adjacent cores distinct dQ rows within a head.
+                or (
+                    input_dtype == pl.DT_BF16
+                    and tiling.d == 256
+                    and tiling.dv == 256
+                    and tiling.s1 == tiling.s2
+                    and s1Outer > 2 * normalContinuousBlocks
+                    and columns % coreNum == 0
+                    and (
+                        (
+                            (s1Outer == coreNum or 2 * s1Outer == coreNum)
+                            and columns <= 32 * coreNum
+                        )
+                        or (
+                            s2Outer > coreNum
+                            and s2Outer % coreNum == 0
+                            and tiling.b * tiling.n1 <= coreNum
+                        )
+                    )
+                )
+            )
+            and s1Outer > 1
+            and s2Outer > 1
+            and tiling.s1 % CUBE_BASEM == 0
+            and tiling.s2 % CUBE_BASEN == 0
+        ):
+            normalSwizzleKind = 1
+        # Full BSND MHA columns have one dV writer. Keep dK atomic: it is
+        # streamed in D panels, unlike the two resident FP32 dV panels.
+        # A partial final wave adds less than 1/64 relative load imbalance.
+        if (
+            input_dtype == pl.DT_BF16
+            and tiling.coefN2 == 1
+            and tiling.gSize == 1
+            and tiling.sparseType == 0
+            and tiling.d == 256
+            and tiling.dv == 256
+            and tiling.s1 == tiling.s2
+            and tiling.s1 % CUBE_BASEM == 0
+            and tiling.sequsedQOptional + tiling.sequsedKvOptional == 0
+            and s2Outer >= 2 * coreNum
+            and tiling.s1 >= 4096
+            and columns >= 64 * coreNum
+            and (
+                tiling.b * tiling.n1 <= coreNum
+                # Balanced multi-wave MHA: every core owns complete KV columns.
+                # Retain the full dV on chip even for more heads than cores.
+                or (s2Outer >= 4 * coreNum and s2Outer % coreNum == 0)
+            )
+        ):
+            normalSwizzleKind = 1
+            directDvOwner = True
+    # Keep whole S2 columns together on balanced, dense MHA grids.
+    # All S1 rows of a column retain K/V. No direct-ownership shortcut:
+    # the original atomic stores and zero-initialization remain in force.
+    if (
+        template == Tmpl.BN2GS1S2
+        and layout == 0
+        and swizzle == 1
+        and mask_mode == 0
+        and deter == 0
+        and has_drop == 0
+        and nz_out == 0
+        and (
+            (
+                input_dtype == pl.DT_FP16
+                and d_align == 256
+                and dv_align == 256
+                and sink == 0
+            )
+            or (
+                input_dtype == pl.DT_BF16
+                and d_align == 128
+                and dv_align == 128
+                and sink == 1
+            )
+        )
+    ):
+        denseCols = pl.astype(tiling.b, pl.DT_INT64) * tiling.n1 * s2Outer
+        if (
+            tiling.sparseType == 0
+            and tiling.coefN2 == 1
+            and tiling.gSize == 1
+            and tiling.sequsedQOptional + tiling.sequsedKvOptional == 0
+            and tiling.s1 == tiling.s2
+            and tiling.d == tiling.dv
+            and tiling.d % 8 == 0
+            and s1Outer > normalContinuousBlocks
+            and s1Outer <= 2 * normalContinuousBlocks
+            and denseCols >= 32 * coreNum
+            and denseCols % coreNum == 0
+            and (sink == 1 or tiling.s1 % CUBE_BASEM == 0)
+        ):
+            normalSwizzleKind = 1
     if layout == 0 and deter == 0:
         if tiling.sparseType == 0 and tiling.s1 >= 32768 and tiling.s2 >= 32768:
             normalSwizzleKind = 1
@@ -380,6 +624,35 @@ def set_const_info(tiling, coreNum, cu_q_tensor, cu_kv_tensor):
                 normalSwizzleKind = 1
         if tiling.sparseType == 1 and tiling.s1 == tiling.s2 and tiling.s1 >= 32768:
             normalSwizzleKind = 2
+            if (
+                template == Tmpl.BN2GS1S2
+                and swizzle == 1
+                and mask_mode == 3
+                and d_align == 128
+                and dv_align == 128
+                and input_dtype == pl.DT_BF16
+                and sink == 0
+                and has_drop == 0
+                and nz_out == 0
+            ):
+                # Even GQA groups have no unpaired head. Only split the last
+                # incomplete round; dK/dV remain atomic across its owners.
+                if (
+                    tiling.gSize % 2 == 0
+                    and tiling.s1 % CUBE_BASEM == 0
+                    and tiling.d == 128
+                    and tiling.dv == 128
+                    and tiling.sequsedQOptional == 0
+                    and tiling.sequsedKvOptional == 0
+                ):
+                    normalSwizzleKind = 3
+                    # Amortize the final BSND scatter only on wide head
+                    # grids, where interleaved dQ writes have long strides.
+                    packDq128 = (
+                        tiling.coefN2 == 1
+                        and tiling.gSize == 16
+                        and tiling.n1 >= 2 * coreNum
+                    )
     normalSwizzleEnabled = 1
     if layout == 1 and swizzle == 1 and deter == 0:
         # Shape equality is only the host candidate test. Prove BOTH physical
@@ -392,6 +665,24 @@ def set_const_info(tiling, coreNum, cu_q_tensor, cu_kv_tensor):
                 normalSwizzleEnabled = 0
         if tiling.sequsedQOptional + tiling.sequsedKvOptional > 0:
             normalSwizzleEnabled = 0
+        if (
+            template == Tmpl.BN2GS1S2
+            and d_align == 128
+            and dv_align == 128
+            and mask_mode == 3
+            and has_drop == 0
+            and sink == 0
+            and nz_out == 0
+        ):
+            # ASC reclassifies uniform TND as BSND before selecting paired
+            # causal columns. Only the rectangular task map is shared here.
+            if (
+                normalSwizzleEnabled == 1
+                and tiling.sparseType == 1
+                and tiling.s1 == tiling.s2
+                and tiling.s1 >= 32768
+            ):
+                normalSwizzleKind = 2
     return pl.struct(
         "FagConstInfo",
         bSize=tiling.b,
@@ -543,6 +834,8 @@ def set_const_info(tiling, coreNum, cu_q_tensor, cu_kv_tensor):
         colQ=colQ,
         singleKvDq=singleKvDq,
         wholeDkvOwner=wholeDkvOwner,
+        packDq128=packDq128,
+        directDvOwner=directDvOwner,
         packedPerHead=packedPerHead,
         normalSwizzleKind=normalSwizzleKind,
         normalContinuousBlocks=normalContinuousBlocks,
@@ -570,6 +863,50 @@ def make_run_infos():
     """
     return pl.struct_array(
         3,  # == PRELOAD_TIMES，parser 要求字面量整数
+        "FagRunInfo",
+        boIdx=0,
+        n2oIdx=0,
+        s1oIdx=0,
+        nzQTile=0,
+        nzKvTile=0,
+        s2oIdx=0,
+        s1RealSize=0,
+        s2RealSize=0,
+        halfS1RealSize=0,
+        firstHalfS1RealSize=0,
+        firstHalfS2RealSize=0,
+        queryOffset=0,
+        keyOffset=0,
+        goIdx=0,
+        idx0Q=0,
+        idx2Q=0,
+        idx0KV=0,
+        idx2KV=0,
+        loadBase=0,
+        loadBaseTnd=0,
+        tokenBaseQ=0,
+        tokenBaseKV=0,
+        batchS1Len=0,
+        batchS2Len=0,
+        rowShift=0,
+        loadKV=0,
+        dkvAcc=0,
+        flushDkv=0,
+        readyRound=0,
+        gIdx=0,
+        dqFirst=1,
+        dqLast=1,
+    )
+
+
+def make_swizzle_run_infos():
+    """ASC's three entries plus prevRunInfo, kept in a single ring.
+
+    Reading N+1 must preserve the N-2 descriptor until C5/C3/C4 finish.
+    The struct_array parser requires a literal length.
+    """
+    return pl.struct_array(
+        4,
         "FagRunInfo",
         boIdx=0,
         n2oIdx=0,

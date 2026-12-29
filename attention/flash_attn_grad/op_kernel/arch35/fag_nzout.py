@@ -31,7 +31,7 @@ def nz_workspace_tiles(total_tokens, batch, max_seq):
     return batch * ((max_seq + 127) // 128)
 
 
-def store_nz_partial(tensor_ws, acc, tile_index, cols):
+def store_nz_partial(tensor_ws, acc, tile_index, cols, use_unitflag=False):
     # A local typed DDR view supplies the NZ format; make_tensor alone is ND.
     ptr = pl.addptr(pl.make_ptr(tensor_ws, dtype=pl.DT_FP32), tile_index * 128 * cols)
     out_nz: pl.Tensor[
@@ -39,7 +39,12 @@ def store_nz_partial(tensor_ws, acc, tile_index, cols):
     ] = pl.make_tensor(ptr, [128, cols], [cols, 1], dtype=pl.DT_FP32)
     # Tail padding is private to this S tile and is discarded by the post stage.
     pl.set_validshape(acc, [128, cols])
-    pl.store(out_nz, acc, [0, 0], atomic=pl.AtomicType.AtomicAdd)
+    if use_unitflag:
+        pl.store(
+            out_nz, acc, [0, 0], atomic=pl.AtomicType.AtomicAdd, phase=pl.STPhase.Final
+        )
+    else:
+        pl.store(out_nz, acc, [0, 0], atomic=pl.AtomicType.AtomicAdd)
 
 
 def make_nz_post_f32_buffer():

@@ -744,14 +744,60 @@ def cast_p_first64_bn2s2_vf(nzp, prob, rows: pl.DT_INT64):
 
 
 @pl.vector_function
-def cast_d32_dv_rows_bn2s2_vf(dst, src, rows: pl.DT_INT64):
-    mask = vf.update_mask(32, dtype=input_dtype)
+def cast_dv_rows_bn2s2_vf(dst, src, rows: pl.DT_INT64, aligned_cols: pl.DT_INT64):
+    mask = vf.update_mask(aligned_cols, dtype=input_dtype)
     for row in pl.range(0, rows):
         even, odd = vf.load_align(src, row * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32)
         even16 = vf.astype(even, mask, dtype=input_dtype, layout=pl.CastLayout.ZERO)
         odd16 = vf.astype(odd, mask, dtype=input_dtype, layout=pl.CastLayout.ONE)
         result = vf.or_(even16, odd16, mask)
         vf.store_align(dst + row * VECTOR_BASEN, result, mask)
+
+
+@pl.vector_function
+def dense_probability_ds_vf(
+    pnz, dsnz, scores, dp, lse, sfmg, scale: pl.DT_FP32, rows: pl.DT_INT64
+):
+    """Dense full tile: keep FP32 probability live until dS is computed."""
+    full = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    half = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=input_dtype)
+    for m in pl.range(0, rows):
+        lse_row = vf.load_align(lse, m, dist=pl.LoadDist.BRC_B32)
+        sfmg_row = vf.load_align(sfmg, m, dist=pl.LoadDist.BRC_B32)
+        se, so = vf.load_align(scores, m * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32)
+        dp_e, dp_o = vf.load_align(dp, m * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32)
+        scaled_e = vf.muls(se, scale, full)
+        scaled_o = vf.muls(so, scale, full)
+        pe = vf.exp_sub(scaled_e, lse_row, full)
+        po = vf.exp_sub(scaled_o, lse_row, full)
+        sub_e = vf.sub(dp_e, sfmg_row, full)
+        sub_o = vf.sub(dp_o, sfmg_row, full)
+        dse = vf.mul(sub_e, pe, full)
+        dso = vf.mul(sub_o, po, full)
+        pe16 = vf.astype(pe, half, dtype=input_dtype, layout=pl.CastLayout.ZERO)
+        po16 = vf.astype(po, half, dtype=input_dtype, layout=pl.CastLayout.ONE)
+        prob16 = vf.or_(pe16, po16, half)
+        vf.store_align(
+            pnz,
+            prob16,
+            half,
+            data_copy_mode=pl.DataCopyMode.DATA_BLOCK_COPY,
+            block_stride=NZP_BLOCK_STRIDE,
+            repeat_stride=NZP_REPEAT_STRIDE,
+            post_update=True,
+        )
+        dse16 = vf.astype(dse, half, dtype=input_dtype, layout=pl.CastLayout.ZERO)
+        dso16 = vf.astype(dso, half, dtype=input_dtype, layout=pl.CastLayout.ONE)
+        ds16 = vf.or_(dse16, dso16, half)
+        vf.store_align(
+            dsnz,
+            ds16,
+            half,
+            data_copy_mode=pl.DataCopyMode.DATA_BLOCK_COPY,
+            block_stride=NZP_BLOCK_STRIDE,
+            repeat_stride=NZP_REPEAT_STRIDE,
+            post_update=True,
+        )
 
 
 @pl.vector_function

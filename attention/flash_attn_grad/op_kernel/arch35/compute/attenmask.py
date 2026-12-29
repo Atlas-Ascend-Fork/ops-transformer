@@ -11,7 +11,6 @@
 import pypto_pro.language as pl
 
 from compute.fag_vector_api import plan_merge_band_mask_vf
-from fag_tiling import Tmpl
 
 CUBE_BASEM = 128
 CUBE_BASEN = 128
@@ -83,21 +82,6 @@ def masked_softmax_short_vf(
         else:
             prob = vf.exp_sub(score, lse, full)
         vf.store_align(mm2_ub + off, prob, full)
-
-
-@pl.vector_function
-def merge_band_mask_vf(mask_next_ub, mask_pre_ub, srcM: pl.DT_INT64):
-    """band mask 合并：(~pre | next)，xor 常数 0x01 逐字节。"""
-    preg = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_UINT8)
-    vxor = vf.full(1, preg, dtype=pl.DT_UINT8)
-    for m in pl.range(0, srcM):
-        for n in pl.range(0, VECTOR_BASEN // VF_LANES):
-            off = m * VECTOR_BASEN + n * VF_LANES
-            vpre = vf.load_align(mask_pre_ub, off)
-            vnext = vf.load_align(mask_next_ub, off)
-            vnot = vf.xor(vpre, vxor, preg)
-            vor = vf.or_(vnot, vnext, preg)
-            vf.store_align(mask_next_ub + off, vor, preg)
 
 
 def compute_offset_for_causal(delta, vec_off):
@@ -176,10 +160,8 @@ def copy_in_atten_mask_rows(
     if preFactor > 0:
         off_pre = compute_offset_for_causal(deltaPre, vec_off)
         _load_compress_mask(tensor_mask, mask_pre_ub, off_pre, halfS1, s2Real)
-        if template == Tmpl.BN2S2:
-            plan_merge_band_mask_vf(mask_ub, mask_pre_ub, halfS1)
-        else:
-            merge_band_mask_vf(mask_ub, mask_pre_ub, halfS1)
+        # ASC MergeBandVF advances one register (two 128-byte rows) per step.
+        plan_merge_band_mask_vf(mask_ub, mask_pre_ub, halfS1)
 
 
 def copy_in_atten_mask(constInfo, runInfo, subIdx, tensor_mask, mask_ub, mask_pre_ub):

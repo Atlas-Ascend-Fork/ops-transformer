@@ -10,6 +10,7 @@
 
 #include "flash_attn_grad_tiling_plan.h"
 
+#include "deterministic/family.h"
 #include "flash_attn_grad_tiling_key.h"
 #include "flash_attn_grad_tiling_nzout.h"
 #include "flash_attn_grad_tiling_route.h"
@@ -99,6 +100,17 @@ ge::graphStatus BuildTilingPlan(gert::TilingContext* context, const FagParsedInf
         DecideSwizzle(info, plan.kernel, plan.schedule, trace);
         plan.kernel.enablePreSfmg = DecidePreSfmg(info, plan.kernel, plan.schedule) ? 1 : 0;
         DecideNzOut(info, plan.kernel, trace);
+        // ASC DoPreTiling requires every dropout KV length to be divisible
+        // by 8. A nonempty packed TND tensor with max KV < 8 cannot qualify.
+        // Keep the workspace plan and key unchanged. Both SFMG sites use
+        // the same runtime flag, including V1 on the last partial tile.
+        if (plan.kernel.tmpl == TMPL_BN2GS1S2 && plan.kernel.dAlign == 768 && plan.kernel.dvAlign == 768 &&
+            plan.kernel.nzOut == 0 && plan.schedule.swizzle == 0 &&
+            plan.schedule.deter.family == DeterFamily::TND_GQA_CAUSAL_COMPAT && info.isTnd && info.isDeterministic &&
+            info.isBf16 && info.hasAttenMask && info.maskMode == MASK_MODE_CAUSAL && !info.hasSinks &&
+            !info.hasSeqused && info.keepProb < 1.0F && info.t2 > 0 && info.s2 > 0 && info.s2 < 8) {
+            plan.kernel.enablePreSfmg = 0;
+        }
         OP_CHECK_IF(!BuildWorkspacePlan(info, plan.kernel, plan.schedule, plan.workspace),
                     ReportWorkspacePlanError(context->GetNodeName(), info, plan.kernel),
                     return ge::GRAPH_PARAM_INVALID);

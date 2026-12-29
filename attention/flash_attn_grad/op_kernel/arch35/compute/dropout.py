@@ -238,7 +238,7 @@ def prepare_drop_mask(
         else:
             # Ragged batches can change both initialized row count and stride.
             if (
-                layout == 1
+                (layout == 1 and args.uniformTnd == 0)
                 or q_len % 128 != 0
                 or kv_len % 128 != 0
                 or task_id == 0
@@ -391,7 +391,20 @@ def drop_p_cast_vf(nzp, prob, bits, rows: pl.DT_INT64, inv_keep: pl.DT_FP32):
 
 
 def dropout_inputs(seed_tensor, offset_tensor, cuq, cuk, used_q, used_k, t):
+    # ASC SupportTrans2BS2N2GD: when both totals reach B * max length,
+    # every batch has the same stride. Keep the original TND Philox row order.
+    uniform = pl.const(0, pl.DT_INT64)
+    if layout == 1 and deter == 1 and (deter_family == 13 or deter_family == 18):
+        if (
+            t.sequsedQOptional + t.sequsedKvOptional == 0
+            and t.planT1 == t.b * t.s1
+            and t.planT2 == t.b * t.s2
+            and t.s1 % 128 == 0
+            and t.s2 % 128 == 0
+        ):
+            uniform = pl.const(1, pl.DT_INT64)
     return pl.make_tuple(
+        uniformTnd=uniform,
         cuq=pl.make_tensor(cuq, [t.b + 1], [1], dtype=pl.DT_INT32),
         cuk=pl.make_tensor(cuk, [t.b + 1], [1], dtype=pl.DT_INT32),
         usedQ=pl.make_tensor(used_q, [t.b], [1], dtype=pl.DT_INT32),
@@ -442,7 +455,11 @@ def dropout_vector_state(args):
 
 def dropout_batch_prefix(args, cursor, batch):
     # b1SSOffset / b1SSOffsetAlign in SetRunInfo. Reset on backward swizzle jumps.
-    if layout == 0 and args.hasUsedQ == 0 and args.hasUsedK == 0:
+    if (
+        (layout == 0 or args.uniformTnd == 1)
+        and args.hasUsedQ == 0
+        and args.hasUsedK == 0
+    ):
         stride = (args.s2 + 15) // 16 * 16
         return batch * args.n1 * args.s1 * stride
     if batch < cursor.batch:

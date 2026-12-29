@@ -163,6 +163,10 @@ def _run_preload3_cube_normal(
     taskId = 0
     nFetched = 0
     denseCursor = blockStart
+    # ASC ProcessPreloadTwoTimes waits on Vector(N-1) before each score FIX.
+    scoreDelay = 1 if use_gs_tnd_band_d128() else 2
+    # Both paths load Q/dO at the first score and flush dV immediately after C5.
+    earlyDv = use_gs_tnd_band_d128() or use_gs_d192_fixed_swizzle()
     if FAG_CORE_BALANCE_DEBUG:
         debugTasks = pl.const(0, pl.DT_INT64)
         debugLateTasks = pl.const(0, pl.DT_INT64)
@@ -226,16 +230,7 @@ def _run_preload3_cube_normal(
         else:
             q_first = q_l1.next()
         do_first = do_l1.next()
-        if not (
-            template == Tmpl.BN2GS1S2
-            and d_align == 192
-            and dv_align == 128
-            and swizzle == 1
-            and deter == 0
-            and layout == 0
-            and (mask_mode == 0 or mask_mode == 3)
-            and sink == 0
-        ):
+        if not earlyDv:
             prefetch_qdo_l1(
                 constInfo, firstInfo, tensor_q, tensor_dy, q_first, do_first
             )
@@ -292,16 +287,7 @@ def _run_preload3_cube_normal(
             else:
                 q_next = q_l1.next()
             do_next = do_l1.next()
-            if not (
-                template == Tmpl.BN2GS1S2
-                and d_align == 192
-                and dv_align == 128
-                and swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            ):
+            if not earlyDv:
                 prefetch_qdo_l1(
                     constInfo, nextInfo, tensor_q, tensor_dy, q_next, do_next
                 )
@@ -390,16 +376,7 @@ def _run_preload3_cube_normal(
             mm2_cur = mm2_res.next()
             mm1_cur = mm1_res.next()
             loadCurrentQDo = 0
-            if (
-                template == Tmpl.BN2GS1S2
-                and d_align == 192
-                and dv_align == 128
-                and swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            ):
+            if earlyDv:
                 loadCurrentQDo = taskId == 0
             if not (
                 template == Tmpl.BN2GS1S2
@@ -411,7 +388,7 @@ def _run_preload3_cube_normal(
                 and (mask_mode == 0 or mask_mode == 3)
                 and sink == 0
             ):
-                if taskId > 1:
+                if taskId >= scoreDelay:
                     pl.system.wait_cross_core(
                         pipe=pl.PipeType.FIX,
                         event_id=SYNC_V2_TO_C2_FLAG[taskId % 2],
@@ -461,7 +438,7 @@ def _run_preload3_cube_normal(
                 and (mask_mode == 0 or mask_mode == 3)
                 and sink == 0
             ):
-                if taskId > 1:
+                if taskId >= scoreDelay:
                     pl.system.wait_cross_core(
                         pipe=pl.PipeType.FIX,
                         event_id=SYNC_V2_TO_C1_FLAG[taskId % 2],
@@ -521,16 +498,7 @@ def _run_preload3_cube_normal(
             else:
                 q_fix = q_l1_dk.next()
             do_fix = do_l1_dv.next()
-            if (
-                template == Tmpl.BN2GS1S2
-                and d_align == 192
-                and dv_align == 128
-                and swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            ):
+            if earlyDv:
                 # Resolve Final before either resident C5/C4 MMAD. A later
                 # needFlush override cannot complete a Partial unitflag.
                 if fixTaskId >= nFetched - 1:
@@ -572,16 +540,7 @@ def _run_preload3_cube_normal(
                 None,
                 slotState,
             )
-            if (
-                template == Tmpl.BN2GS1S2
-                and d_align == 192
-                and dv_align == 128
-                and swizzle == 1
-                and deter == 0
-                and layout == 0
-                and (mask_mode == 0 or mask_mode == 3)
-                and sink == 0
-            ):
+            if earlyDv:
                 # AscendC issues dV FIX inside C5, before releasing P and
                 # waiting for dS. The terminal-task Final was set above.
                 if fixInfo.flushDkv == 1:
@@ -659,16 +618,7 @@ def _run_preload3_cube_normal(
             if fixTaskId >= nFetched - 1:
                 needFlush = 1
             if needFlush == 1:
-                if (
-                    template == Tmpl.BN2GS1S2
-                    and d_align == 192
-                    and dv_align == 128
-                    and swizzle == 1
-                    and deter == 0
-                    and layout == 0
-                    and (mask_mode == 0 or mask_mode == 3)
-                    and sink == 0
-                ):
+                if earlyDv:
                     # dV was already issued immediately after C5.
                     flush_dk(constInfo, fixInfo, tensor_dk_ws, dk_acc0, dk_acc1)
                 elif d_align <= 128 or (
@@ -821,7 +771,14 @@ def _run_preload3_cube_swizzle(
     ds_l1 = buf.ds_l1
     ds_t_l1 = buf.ds_t_l1
     p_t_l1 = buf.p_t_l1
-    preloadDenseQDo = (
+    earlyScores = use_swizzle_d128_stages()
+    ring = 4 if earlyScores else PRELOAD_TIMES
+    slotState = 0
+    if earlyScores:
+        slotState = make_swizzle_d128_slot_state()
+        lateQ = make_qdo_d128_swizzle_no_sync(False)
+        lateDo = make_qdo_d128_swizzle_no_sync(True)
+    preloadDenseQDo = use_swizzle_d128_qdo_preload() or (
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
@@ -831,6 +788,12 @@ def _run_preload3_cube_swizzle(
         and mask_mode == 0
         and sink == 0
     )
+    if earlyScores:
+        # Single-slot swizzle: MTE1 waits for both AIV writers. Return P
+        # after C5 and dS after C4. Keep the Vector writers and L0 locks.
+        ds_l1 = make_ds_l1_no_sync()
+        ds_t_l1 = make_ds_t_l1_no_sync()
+        p_t_l1 = make_p_t_l1_no_sync()
     if preloadDenseQDo:
         # Writers stay one valid task ahead of C1/C2. The independent late
         # readers still consume task N-2 before its Q/dO slot is overwritten.
@@ -875,7 +838,7 @@ def _run_preload3_cube_swizzle(
                 usedKv,
                 batchCursor,
             )
-            apply_l0c_s2(constInfo, runInfos, firstInfo, 0, PRELOAD_TIMES)
+            apply_l0c_s2(constInfo, runInfos, firstInfo, 0, ring)
             # Reserve slot0 now; C2/C1 load Q0/dO0 immediately before
             # their current K/V, then issue the next task's Q/dO prefetch.
             q_l1.next()
@@ -934,7 +897,7 @@ def _run_preload3_cube_swizzle(
             q_cur = q_l1.next()
             do_cur = do_l1.next()
             if gIdx >= 0:
-                curInfo = runInfos[taskId % PRELOAD_TIMES]
+                curInfo = runInfos[taskId % ring]
                 set_run_info(
                     constInfo,
                     curInfo,
@@ -949,114 +912,71 @@ def _run_preload3_cube_swizzle(
                     batchCursor,
                 )
                 nFetched = nFetched + 1
-                apply_l0c_s2(constInfo, runInfos, curInfo, taskId, PRELOAD_TIMES)
+                apply_l0c_s2(constInfo, runInfos, curInfo, taskId, ring)
         fixInfo = runInfos[0]
         q_fix = q_l1.current()
         do_fix = do_l1.current()
         mm1_cur = mm1_res.current()
         if taskId > 1:
             doFix = 1
-            fixInfo = runInfos[(taskId + 1) % PRELOAD_TIMES]
-            q_fix = q_l1_dk.next()
-            do_fix = do_l1_dv.next()
-        if doFix == 1:
-            dsReadyFlag = SYNC_V3_TO_C3_FLAG
-            pReadyFlag = SYNC_V4_TO_C5_FLAG
-            dsFreeFlag = SYNC_C4_TO_V3_FLAG
-            pFreeFlag = SYNC_C5_TO_V4_FLAG
-            if d_align <= 128 and swizzle == 0:
-                # This stage consumes taskId-2; its parity equals taskId's.
-                # Each view owns a cursor and advances once per valid task.
-                ds_l1.next()
-                ds_t_l1.next()
-                p_t_l1.next()
-                dsReadyFlag = SYNC_V3_TO_C3_FLAG + (taskId % 2) * (
-                    SYNC_V3_TO_C3_DB1_FLAG - SYNC_V3_TO_C3_FLAG
-                )
-                pReadyFlag = SYNC_V4_TO_C5_FLAG + (taskId % 2) * (
-                    SYNC_V4_TO_C5_DB1_FLAG - SYNC_V4_TO_C5_FLAG
-                )
-                dsFreeFlag = SYNC_C4_TO_V3_FLAG + (taskId % 2) * (
-                    SYNC_C4_TO_V3_DB1_FLAG - SYNC_C4_TO_V3_FLAG
-                )
-                pFreeFlag = SYNC_C5_TO_V4_FLAG + (taskId % 2) * (
-                    SYNC_C5_TO_V4_DB1_FLAG - SYNC_C5_TO_V4_FLAG
-                )
-            pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=pReadyFlag)
-            iterate_mm_pdy(
-                constInfo,
-                fixInfo,
-                p_t_l1.current(),
-                do_fix,
-                left,
-                right,
-                dv_acc0,
-                dv_acc1,
-                fixInfo.dkvAcc,
-            )
-            pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=pFreeFlag)
-            # dV uses P/dO only; dS becomes a dependency at dQ.
-            pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=dsReadyFlag)
-            iterate_mm_dsk(
-                constInfo,
-                fixInfo,
-                tensor_k_nt,
-                tensor_dq_ws,
-                fixInfo.loadKV,
-                ds_l1.current(),
-                k_l1_n,
-                left,
-                right,
-                acc,
-                mm1_cur,
-                cBlockIdx,
-                acc_n64,
-            )
-            if d_align <= 128 or (
-                template == Tmpl.BN2GS1S2
-                and d_align == 192
-                and dv_align == 128
-                and (
-                    swizzle == 0
-                    or (
-                        swizzle == 1
-                        and deter == 0
-                        and not (layout == 0 and mask_mode == 3 and sink == 0)
+            fixInfo = runInfos[(taskId + ring - 2) % ring]
+            if not earlyScores:
+                q_fix = q_l1_dk.next()
+                do_fix = do_l1_dv.next()
+        if not earlyScores:
+            if doFix == 1:
+                dsReadyFlag = SYNC_V3_TO_C3_FLAG
+                pReadyFlag = SYNC_V4_TO_C5_FLAG
+                dsFreeFlag = SYNC_C4_TO_V3_FLAG
+                pFreeFlag = SYNC_C5_TO_V4_FLAG
+                if d_align <= 128 and swizzle == 0:
+                    # This stage consumes taskId-2; its parity equals taskId's.
+                    # Each view owns a cursor and advances once per valid task.
+                    ds_l1.next()
+                    ds_t_l1.next()
+                    p_t_l1.next()
+                    dsReadyFlag = SYNC_V3_TO_C3_FLAG + (taskId % 2) * (
+                        SYNC_V3_TO_C3_DB1_FLAG - SYNC_V3_TO_C3_FLAG
                     )
-                )
-            ):
-                # 窄档（64/128）：dK 常驻 L0C（单 D 分块一个槽），跨 s1 累加，
-                # 到 flush 时由 flush_dkv 一并写回 fp32 workspace
-                iterate_mm_dsq(
+                    pReadyFlag = SYNC_V4_TO_C5_FLAG + (taskId % 2) * (
+                        SYNC_V4_TO_C5_DB1_FLAG - SYNC_V4_TO_C5_FLAG
+                    )
+                    dsFreeFlag = SYNC_C4_TO_V3_FLAG + (taskId % 2) * (
+                        SYNC_C4_TO_V3_DB1_FLAG - SYNC_C4_TO_V3_FLAG
+                    )
+                    pFreeFlag = SYNC_C5_TO_V4_FLAG + (taskId % 2) * (
+                        SYNC_C5_TO_V4_DB1_FLAG - SYNC_C5_TO_V4_FLAG
+                    )
+                pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=pReadyFlag)
+                iterate_mm_pdy(
                     constInfo,
                     fixInfo,
-                    ds_t_l1.current(),
-                    q_fix,
+                    p_t_l1.current(),
+                    do_fix,
                     left,
                     right,
-                    dk_acc0,
-                    dk_acc1,
+                    dv_acc0,
+                    dv_acc1,
                     fixInfo.dkvAcc,
                 )
-            else:
-                # 192 档 dK 不驻留、复用 acc 的两个槽作 mm4 scratch
-                iterate_mm_dsq(
+                pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=pFreeFlag)
+                # dV uses P/dO only; dS becomes a dependency at dQ.
+                pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=dsReadyFlag)
+                iterate_mm_dsk(
                     constInfo,
                     fixInfo,
-                    ds_t_l1.current(),
-                    q_fix,
+                    tensor_k_nt,
+                    tensor_dq_ws,
+                    fixInfo.loadKV,
+                    ds_l1.current(),
+                    k_l1_n,
                     left,
                     right,
                     acc,
-                    acc,
-                    fixInfo.dkvAcc,
-                    tensor_dk_ws,
-                    tensor_q,
+                    mm1_cur,
+                    cBlockIdx,
+                    acc_n64,
                 )
-            needFlush = fixInfo.flushDkv
-            if taskId - 2 >= nFetched - 1:
-                needFlush = 1
-            if needFlush == 1:
                 if d_align <= 128 or (
                     template == Tmpl.BN2GS1S2
                     and d_align == 192
@@ -1070,27 +990,73 @@ def _run_preload3_cube_swizzle(
                         )
                     )
                 ):
-                    # 窄档：dK/dV 都常驻 L0C，这里一起累加回 ws
-                    flush_dkv(
+                    # 窄档（64/128）：dK 常驻 L0C（单 D 分块一个槽），跨 s1 累加，
+                    # 到 flush 时由 flush_dkv 一并写回 fp32 workspace
+                    iterate_mm_dsq(
                         constInfo,
                         fixInfo,
-                        tensor_dk_ws,
-                        tensor_dv_ws,
+                        ds_t_l1.current(),
+                        q_fix,
+                        left,
+                        right,
                         dk_acc0,
                         dk_acc1,
-                        dv_acc0,
-                        dv_acc1,
+                        fixInfo.dkvAcc,
                     )
                 else:
-                    # 192 档：dK 已每块 atomic 进 ws、不驻留 L0C，这里只有 dV 还常驻，单独累加回 ws。
-                    flush_dv(constInfo, fixInfo, tensor_dv_ws, dv_acc0, dv_acc1)
-            pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=dsFreeFlag)
+                    # 192 档 dK 不驻留、复用 acc 的两个槽作 mm4 scratch
+                    iterate_mm_dsq(
+                        constInfo,
+                        fixInfo,
+                        ds_t_l1.current(),
+                        q_fix,
+                        left,
+                        right,
+                        acc,
+                        acc,
+                        fixInfo.dkvAcc,
+                        tensor_dk_ws,
+                        tensor_q,
+                    )
+                needFlush = fixInfo.flushDkv
+                if taskId - 2 >= nFetched - 1:
+                    needFlush = 1
+                if needFlush == 1:
+                    if d_align <= 128 or (
+                        template == Tmpl.BN2GS1S2
+                        and d_align == 192
+                        and dv_align == 128
+                        and (
+                            swizzle == 0
+                            or (
+                                swizzle == 1
+                                and deter == 0
+                                and not (layout == 0 and mask_mode == 3 and sink == 0)
+                            )
+                        )
+                    ):
+                        # 窄档：dK/dV 都常驻 L0C，这里一起累加回 ws
+                        flush_dkv(
+                            constInfo,
+                            fixInfo,
+                            tensor_dk_ws,
+                            tensor_dv_ws,
+                            dk_acc0,
+                            dk_acc1,
+                            dv_acc0,
+                            dv_acc1,
+                            gm.tensor_dv_direct,
+                        )
+                    else:
+                        # 192 档：dK 已每块 atomic 进 ws、不驻留 L0C，这里只有 dV 还常驻，单独累加回 ws。
+                        flush_dv(constInfo, fixInfo, tensor_dv_ws, dv_acc0, dv_acc1)
+                pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=dsFreeFlag)
         loadCurrentQDo = 1
         copyNextQDo = 0
         nextInfo = runInfos[0]
         if preloadDenseQDo:
-            # N+1 and N-2 share a RunInfo slot as well as a Q/dO slot.
-            # Decode the lookahead only after C5/C3/C4(N-2) have consumed both.
+            # With three descriptors N-2 has already retired. With four,
+            # N+1 writes a separate descriptor and the fourth Q/dO slot.
             fetchedNextGIdx = next_work_gidx(
                 constInfo,
                 cBlockIdx,
@@ -1109,7 +1075,7 @@ def _run_preload3_cube_swizzle(
             nextGIdx = pl.const(-1, pl.DT_INT64)
             if isLastLoop == 0:
                 nextGIdx = fetchedNextGIdx
-            nextInfo = runInfos[(taskId + 1) % PRELOAD_TIMES]
+            nextInfo = runInfos[(taskId + 1) % ring]
             if nextGIdx >= 0:
                 set_run_info(
                     constInfo,
@@ -1124,7 +1090,7 @@ def _run_preload3_cube_swizzle(
                     usedKv,
                     batchCursor,
                 )
-                apply_l0c_s2(constInfo, runInfos, nextInfo, taskId + 1, PRELOAD_TIMES)
+                apply_l0c_s2(constInfo, runInfos, nextInfo, taskId + 1, ring)
                 q_l1.next()
                 do_l1.next()
                 nFetched = nFetched + 1
@@ -1134,12 +1100,21 @@ def _run_preload3_cube_swizzle(
                 denseCursor = blockEnd
             loadCurrentQDo = taskId == 0
             copyNextQDo = nextGIdx >= 0
-        # Keep the two-round preload3 schedule, but release C3(N-2)'s K
-        # before C2(N) can reuse its slot. Vector only needs the old task's
-        # already-issued C1/C2 results, so no current-task dependency is added.
+        # ASC waits for Vector(N-1) on FIX. In the original two-slot
+        # schedule the matching Vector task is N-2.
+        scoreDelay = 1 if earlyScores else 2
         if gIdx >= 0:
-            curInfo = runInfos[taskId % PRELOAD_TIMES]
-            if taskId > 1:
+            curInfo = runInfos[taskId % ring]
+            scoreSlot = 0
+            kSlot = 0
+            if earlyScores:
+                # Only the current KV change advances K. Q/dO prefetch is independent.
+                scoreSlot = taskId % ring
+                if curInfo.loadKV == 1:
+                    slotState.k_writer_slot = (slotState.k_writer_slot + 1) % 3
+                kSlot = slotState.k_writer_slot
+                slotState.k_slots[scoreSlot] = kSlot
+            if taskId >= scoreDelay:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_V2_TO_C2_FLAG[taskId % 2],
@@ -1160,12 +1135,15 @@ def _run_preload3_cube_swizzle(
                 copyNextQDo,
                 nextInfo,
                 q_l1.current(),
+                slotState,
+                scoreSlot,
+                kSlot,
             )
             pl.system.set_cross_core(
                 pipe=pl.PipeType.FIX,
                 event_id=SYNC_C2_TO_V2_FLAG[taskId % 2],
             )
-            if taskId > 1:
+            if taskId >= scoreDelay:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_V2_TO_C1_FLAG[taskId % 2],
@@ -1186,11 +1164,104 @@ def _run_preload3_cube_swizzle(
                 copyNextQDo,
                 nextInfo,
                 do_l1.current(),
+                slotState,
+                scoreSlot,
+                kSlot,
             )
             pl.system.set_cross_core(
                 pipe=pl.PipeType.FIX,
                 event_id=SYNC_C1_TO_V2_FLAG[taskId % 2],
             )
+        if earlyScores:
+            if doFix == 1:
+                # ASC ProcessPreloadTwoTimes: retire N-2 after both scores.
+                # The valid successor has already set flushDkv. Last tasks
+                # default to a final flush even on the second drain.
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG
+                )
+                lateSlot = (taskId + ring - 2) % ring
+                lateKSlot = slotState.k_slots[lateSlot]
+                doTile = lateDo[lateSlot]
+                doId = slotState.do_ids[lateSlot]
+                pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=doId)
+                iterate_mm_pdy(
+                    constInfo,
+                    fixInfo,
+                    p_t_l1.current(),
+                    doTile,
+                    left,
+                    right,
+                    dv_acc0,
+                    dv_acc1,
+                    fixInfo.dkvAcc,
+                )
+                pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=doId)
+                if fixInfo.flushDkv == 1:
+                    if constInfo.wholeDkvOwner:
+                        pl.store(
+                            tensor_dv_ws,
+                            dv_acc0.current(),
+                            [fixInfo.idx0KV, fixInfo.keyOffset, fixInfo.idx2KV, 0],
+                            order=[1, 3],
+                            atomic=pl.AtomicType.AtomicNone,
+                            phase=pl.STPhase.Final,
+                        )
+                    else:
+                        flush_dv(constInfo, fixInfo, tensor_dv_ws, dv_acc0, dv_acc1)
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_C5_TO_V4_FLAG
+                )
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG
+                )
+                iterate_mm_dsk(
+                    constInfo,
+                    fixInfo,
+                    tensor_k_nt,
+                    tensor_dq_ws,
+                    fixInfo.loadKV,
+                    ds_l1.current(),
+                    k_l1_n,
+                    left,
+                    right,
+                    acc,
+                    mm1_cur,
+                    cBlockIdx,
+                    acc_n64,
+                    slotState,
+                    lateKSlot,
+                )
+                qTile = lateQ[lateSlot]
+                qId = slotState.q_ids[lateSlot]
+                pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=qId)
+                iterate_mm_dsq(
+                    constInfo,
+                    fixInfo,
+                    ds_t_l1.current(),
+                    qTile,
+                    left,
+                    right,
+                    dk_acc0,
+                    dk_acc1,
+                    fixInfo.dkvAcc,
+                )
+                pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=qId)
+                if fixInfo.flushDkv == 1:
+                    if constInfo.wholeDkvOwner:
+                        pl.store(
+                            tensor_dk_ws,
+                            dk_acc0.current(),
+                            [fixInfo.idx0KV, fixInfo.keyOffset, fixInfo.idx2KV, 0],
+                            order=[1, 3],
+                            atomic=pl.AtomicType.AtomicNone,
+                            phase=pl.STPhase.Final,
+                        )
+                    else:
+                        flush_dk(constInfo, fixInfo, tensor_dk_ws, dk_acc0, dk_acc1)
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG
+                )
         if isLastLoop == 1:
             drainDone = drainDone + 1
             if drainDone >= 2:
@@ -1253,8 +1324,11 @@ def _run_preload3_vector_normal(
     isLastLoop = 0
     drainDone = 0
     nFetched = 0
+    # Copy the current LSE and precomputed SFMG, then consume the
+    # preceding task. Keep the two physical P/dS slots on non-swizzle GS.
+    earlyScores = use_swizzle_d128_stages() or use_gs_tnd_band_d128()
     vectorDelay = 2
-    if (
+    if earlyScores or (
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
@@ -1369,7 +1443,7 @@ def _run_preload3_vector_normal(
             lse_t = lse_ub.current()
             needSyncDkMM = 0
             setV2C = 1
-            if vectorDelay == 1:
+            if vectorDelay == 1 and not earlyScores:
                 setV2C = 0
             doVec = 0
             vecEventTaskId = taskId
@@ -1382,7 +1456,7 @@ def _run_preload3_vector_normal(
                     vecEventTaskId = taskId - 1
                 if d_align <= 128 and swizzle == 0:
                     # Slots 0/1 have no previous consumer on their first use.
-                    if taskId > 3:
+                    if taskId >= vectorDelay + 2:
                         needSyncDkMM = 1
                 else:
                     if taskId > vectorDelay:
@@ -1397,16 +1471,16 @@ def _run_preload3_vector_normal(
                 if d_align <= 128 and swizzle == 0:
                     ds_l1.next()
                     p_l1.next()
-                    dsReadyFlag = SYNC_V3_TO_C3_FLAG + (taskId % 2) * (
+                    dsReadyFlag = SYNC_V3_TO_C3_FLAG + (vecEventTaskId % 2) * (
                         SYNC_V3_TO_C3_DB1_FLAG - SYNC_V3_TO_C3_FLAG
                     )
-                    pReadyFlag = SYNC_V4_TO_C5_FLAG + (taskId % 2) * (
+                    pReadyFlag = SYNC_V4_TO_C5_FLAG + (vecEventTaskId % 2) * (
                         SYNC_V4_TO_C5_DB1_FLAG - SYNC_V4_TO_C5_FLAG
                     )
-                    dsFreeFlag = SYNC_C4_TO_V3_FLAG + (taskId % 2) * (
+                    dsFreeFlag = SYNC_C4_TO_V3_FLAG + (vecEventTaskId % 2) * (
                         SYNC_C4_TO_V3_DB1_FLAG - SYNC_C4_TO_V3_FLAG
                     )
-                    pFreeFlag = SYNC_C5_TO_V4_FLAG + (taskId % 2) * (
+                    pFreeFlag = SYNC_C5_TO_V4_FLAG + (vecEventTaskId % 2) * (
                         SYNC_C5_TO_V4_DB1_FLAG - SYNC_C5_TO_V4_FLAG
                     )
                 if vectorDelay == 1:
@@ -1503,15 +1577,24 @@ def _run_preload3_vector_normal(
                         sink_part_ub.current(),
                         sink_val,
                     )
-                pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=dsReadyFlag)
+                if not use_swizzle_d128_stages():
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.MTE3, event_id=dsReadyFlag
+                    )
                 if setV2C == 1:
                     pl.system.set_cross_core(
                         pipe=pl.PipeType.V,
-                        event_id=SYNC_V2_TO_C1_FLAG[vecEventTaskId % 2],
+                        event_id=SYNC_V2_TO_C1_FLAG[taskId % 2],
                     )
                     pl.system.set_cross_core(
                         pipe=pl.PipeType.V,
-                        event_id=SYNC_V2_TO_C2_FLAG[vecEventTaskId % 2],
+                        event_id=SYNC_V2_TO_C2_FLAG[taskId % 2],
+                    )
+                if use_swizzle_d128_stages():
+                    # ASC ProcessPreloadTwoTimes publishes the two score
+                    # releases on V before publishing dS ready on MTE3.
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.MTE3, event_id=dsReadyFlag
                     )
         if isLastLoop == 1:
             drainDone = drainDone + 1
@@ -1554,6 +1637,20 @@ def _run_preload3_vector_normal(
             if isLastLoop == 1:
                 taskId = taskId + 1
                 localIdx = localIdx + 1
+
+
+def prime_tnd_cursor_bn2(ci, sched, cursor):
+    # Single-tile BN2 has G=1. Its v3 batch[6] is the same rectangular
+    # tndPrefixSum used by ASC SetOptionalInfo, including empty batches.
+    # This seeds only the task cursor. Dropout uses a separate aligned area.
+    if layout == 1 and is_bn2_multiblk == 0 and bn2_need_zero == 1 and sink == 0:
+        geometry = pl.make_tuple(
+            normalMetadataWords=ci.metadataWordCount,
+            bSize=ci.bSize,
+            n1Size=ci.n1Size,
+            gSize=ci.gSize,
+        )
+        prime_tnd_cursor_bn2s2(geometry, sched, cursor)
 
 
 def fetch_bn2_cube_task(ci, sched, info, task, cursor, batch_cursor):
@@ -1611,6 +1708,7 @@ def _run_preload2_cube_bn2(
     usedQ = sched.usedQ
     usedKv = sched.usedKv
     batchCursor = init_tnd_batch_cursor()
+    prime_tnd_cursor_bn2(constInfo, sched, batchCursor)
     tensor_q = gm.tensor_q
     tensor_k = gm.tensor_k
     tensor_k_nt = gm.tensor_k_nt
@@ -1872,11 +1970,19 @@ def _run_preload2_cube_bn2(
                     0,
                 )
                 pl.set_validshape(mm2_prev, [VECTOR_BASEM, VECTOR_BASEN])
-                pl.move(
-                    mm2_prev,
-                    dk_c0.current(),
-                    acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM,
-                )
+                if bn2_single_tnd_drop() or use_bn2_causal_single_final():
+                    pl.move(
+                        mm2_prev,
+                        dk_c0.current(),
+                        acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM,
+                        phase=pl.STPhase.Final,
+                    )
+                else:
+                    pl.move(
+                        mm2_prev,
+                        dk_c0.current(),
+                        acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM,
+                    )
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX, event_id=SYNC_C4_TO_V6_FLAG
                 )
@@ -1891,13 +1997,23 @@ def _run_preload2_cube_bn2(
                     dv_c0,
                     0,
                 )
-                pl.store(
-                    tensor_dv_out,
-                    dv_c0.current(),
-                    [fixInfo.idx0KV, fixInfo.keyOffset, fixInfo.idx2KV, 0],
-                    order=[1, 3],
-                    atomic=pl.AtomicType.AtomicNone,
-                )
+                if bn2_single_tnd_drop() or use_bn2_causal_single_final():
+                    pl.store(
+                        tensor_dv_out,
+                        dv_c0.current(),
+                        [fixInfo.idx0KV, fixInfo.keyOffset, fixInfo.idx2KV, 0],
+                        order=[1, 3],
+                        atomic=pl.AtomicType.AtomicNone,
+                        phase=pl.STPhase.Final,
+                    )
+                else:
+                    pl.store(
+                        tensor_dv_out,
+                        dv_c0.current(),
+                        [fixInfo.idx0KV, fixInfo.keyOffset, fixInfo.idx2KV, 0],
+                        order=[1, 3],
+                        atomic=pl.AtomicType.AtomicNone,
+                    )
             else:
                 # BN2 wide：
                 # （1）D192 单块 dQ 直送 UB；其他宽档 dQ 经 workspace
@@ -2025,7 +2141,9 @@ def _run_preload2_cube_bn2(
                 localIdx = localIdx + 1
 
 
-def retire_gs_dk(constInfo, info, gm, buf, q_tile, is_last):
+def retire_gs_dk(
+    constInfo, info, gm, buf, q_tile, is_last, slotState=0, qSlot=0, longDense=False
+):
     # ASC InitCubeBuffer reserves dK and dV together for narrow heads and D192/Dv128.
     if has_drop and (d_align <= 128 or (d_align == 192 and dv_align == 128)):
         iterate_mm_dsq(
@@ -2040,6 +2158,9 @@ def retire_gs_dk(constInfo, info, gm, buf, q_tile, is_last):
             info.dkvAcc,
             gm.tensor_dk_ws,
             gm.tensor_q,
+            slotState,
+            qSlot,
+            longDense,
         )
         if info.flushDkv == 1 or is_last == 1:
             flush_dk(constInfo, info, gm.tensor_dk_ws, buf.dk_acc0, buf.dk_acc1)
@@ -2056,15 +2177,35 @@ def retire_gs_dk(constInfo, info, gm, buf, q_tile, is_last):
             0,
             gm.tensor_dk_ws,
             gm.tensor_q,
+            slotState,
+            qSlot,
+            longDense,
         )
 
 
-def retire_small_gs_dv(constInfo, info, gm, buf, do_tile, is_last):
+def retire_small_gs_dv(constInfo, info, gm, buf, do_tile, is_last, slotState=0):
     # Ordinary D192 uses ASC IsDqkvSplitNEnabled without the D256 length gate.
     if (
         deter == 0
         or d_align <= 128
         or dv_align <= 128
+        # ASC IsDqkvSplitNEnabled has no sequence length gate for D192/Dv192.
+        # Reuse the two resident dV panels until the KV owner changes.
+        or use_deter_tnd_d192_scores()
+        or (
+            template == Tmpl.BN2GS1S2
+            and d_align == 192
+            and dv_align == 192
+            and layout == 1
+            and swizzle == 0
+            and deter == 1
+            and deter_family == 14
+            and mask_mode == 0
+            and has_drop == 1
+            and sink == 0
+            and nz_out == 0
+            and input_dtype == pl.DT_FP16
+        )
         or (constInfo.s1Size > 64 and constInfo.s2Size > 64)
     ):
         iterate_mm_pdy(
@@ -2079,6 +2220,7 @@ def retire_small_gs_dv(constInfo, info, gm, buf, do_tile, is_last):
             info.dkvAcc,
             gm.tensor_dv_ws,
             gm.tensor_dy,
+            slotState,
         )
         if info.flushDkv == 1 or is_last == 1:
             flush_dv(constInfo, info, gm.tensor_dv_ws, buf.dv_acc0, buf.dv_acc1)
@@ -2100,7 +2242,7 @@ def retire_small_gs_dv(constInfo, info, gm, buf, do_tile, is_last):
         )
 
 
-def retire_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop):
+def retire_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop, slotState=0, qSlot=0):
     pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG)
     # D256 dV storage and owner flags are valid for both scheduling orders.
     if has_drop and d_align <= 192:
@@ -2118,13 +2260,41 @@ def retire_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop):
             buf.dv_acc1,
             gm.tensor_dv_ws,
             gm.tensor_dy,
+            slotState,
+            qSlot,
         )
         if constInfo.s1Size > 64 and constInfo.s2Size > 64:
             # A core may end in the middle of a KV column. The last
             # preload2 drain must flush even if its next global task
             # would target the same column on another core.
             if fixInfo.flushDkv == 1 or isLastLoop == 1:
-                flush_dv(constInfo, fixInfo, gm.tensor_dv_ws, buf.dv_acc0, buf.dv_acc1)
+                if use_gs_d256_dense_swizzle() and input_dtype == pl.DT_BF16:
+                    if constInfo.directDvOwner:
+                        # No scale for dV. FIX casts once after the complete S1 sweep.
+                        # Both 128-row panels are contiguous and share the dV mutex.
+                        dv_full = pl.reinterpret(
+                            buf.dv_acc0.current(), shape=[128, 256]
+                        )
+                        pl.set_validshape(dv_full, [128, 256])
+                        pl.store(
+                            gm.tensor_dv_direct,
+                            dv_full,
+                            [fixInfo.idx0KV, fixInfo.keyOffset, fixInfo.idx2KV, 0],
+                            order=[1, 3],
+                            atomic=pl.AtomicType.AtomicNone,
+                        )
+                    else:
+                        flush_dv(
+                            constInfo,
+                            fixInfo,
+                            gm.tensor_dv_ws,
+                            buf.dv_acc0,
+                            buf.dv_acc1,
+                        )
+                else:
+                    flush_dv(
+                        constInfo, fixInfo, gm.tensor_dv_ws, buf.dv_acc0, buf.dv_acc1
+                    )
     else:
         iterate_mm_pdy(
             constInfo,
@@ -2148,6 +2318,7 @@ def _run_preload2_cube_gs_normal(
     gm,
     buf,
     runInfos,
+    longDense=False,
 ):
     meta = sched.meta
     fagOff = sched.fagOff
@@ -2180,6 +2351,9 @@ def _run_preload2_cube_gs_normal(
     acc = buf.acc
     ds_l1 = buf.ds_l1
     ds_t_l1 = buf.ds_t_l1
+    slotState = 0
+    if use_gs_d256_locks():
+        slotState = make_cube_manual_slot_state()
     taskId = 0
     localIdx = 0
     denseCursor = blockStart
@@ -2233,6 +2407,16 @@ def _run_preload2_cube_gs_normal(
                 batchCursor,
             )
             apply_l0c_s2(constInfo, runInfos, curInfo, taskId, 2)
+            qSlot = 0
+            kSlot = 0
+            if use_gs_d256_locks():
+                # Only a new KV owner advances the K cursor. C3 can still
+                # consume the preceding owner's K after this C2 has run.
+                qSlot = taskId % 2
+                if curInfo.loadKV == 1:
+                    slotState.k_writer_slot = (slotState.k_writer_slot + 1) % 2
+                kSlot = slotState.k_writer_slot
+                slotState.k_slots[qSlot] = kSlot
             iterate_mm_qk(
                 constInfo,
                 curInfo,
@@ -2245,6 +2429,14 @@ def _run_preload2_cube_gs_normal(
                 acc,
                 mm2_cur,
                 curInfo.loadKV,
+                1,
+                0,
+                0,
+                0,
+                slotState,
+                qSlot,
+                kSlot,
+                longDense,
             )
             pl.system.set_cross_core(
                 pipe=pl.PipeType.FIX, event_id=SYNC_C2_TO_V2_FLAG[taskId % 2]
@@ -2261,6 +2453,14 @@ def _run_preload2_cube_gs_normal(
                 acc,
                 mm1_cur,
                 curInfo.loadKV,
+                1,
+                0,
+                0,
+                0,
+                slotState,
+                qSlot,
+                kSlot,
+                longDense,
             )
             pl.system.set_cross_core(
                 pipe=pl.PipeType.FIX, event_id=SYNC_C1_TO_V2_FLAG[taskId % 2]
@@ -2274,8 +2474,22 @@ def _run_preload2_cube_gs_normal(
             q_fix = q_l1.previous()
             do_fix = do_l1.previous()
         if doFix == 1:
+            lateQSlot = 0
+            lateKSlot = 0
+            if use_gs_d256_locks():
+                lateQSlot = (taskId + 1) % 2
+                lateKSlot = slotState.k_slots[lateQSlot]
             if has_drop == 0:
-                retire_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop)
+                retire_gs_dv(
+                    constInfo,
+                    fixInfo,
+                    gm,
+                    buf,
+                    do_fix,
+                    isLastLoop,
+                    slotState,
+                    lateQSlot,
+                )
             # dV uses P/dO only. Wait for dS immediately before its first consumer.
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG
@@ -2294,8 +2508,21 @@ def _run_preload2_cube_gs_normal(
                 mm1_cur,
                 cBlockIdx,
                 buf.acc_n64,
+                slotState,
+                lateKSlot,
+                longDense,
             )
-            retire_gs_dk(constInfo, fixInfo, gm, buf, q_fix, isLastLoop)
+            retire_gs_dk(
+                constInfo,
+                fixInfo,
+                gm,
+                buf,
+                q_fix,
+                isLastLoop,
+                slotState,
+                lateQSlot,
+                longDense,
+            )
             pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG)
             if has_drop:
                 retire_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop)
@@ -2375,8 +2602,38 @@ def _run_preload2_vector_bn2(
     usedQ = sched.usedQ
     usedKv = sched.usedKv
     batchCursor = init_tnd_batch_cursor()
+    prime_tnd_cursor_bn2(constInfo, sched, batchCursor)
     subIdx = sched.subIdx
     dv_align = sched.dv_align
+    # ASC CopyMaxSum also prefetches the wide single-block dropout case.
+    wideDropLse = (
+        template == Tmpl.BN2
+        and layout == 1
+        and is_bn2_multiblk == 0
+        and bn2_need_zero == 0
+        and d_align == 256
+        and dv_align == 256
+        and has_drop == 1
+        and mask_mode == 0
+        and sink == 0
+        and deter == 0
+        and swizzle == 0
+        and input_dtype == pl.DT_BF16
+    )
+    prefetchLse = bn2_no_dropout() or bn2_single_tnd_drop() or wideDropLse
+    # Empty halves skip V1/LSE/V2 only. Keep both CV handshakes and dK.
+    skipEmptyHalf = bn2_single_tnd_drop() or (
+        bn2_no_dropout()
+        and layout == 1
+        and is_bn2_multiblk == 0
+        and bn2_need_zero == 1
+        and d_align == 64
+        and dv_align == 64
+        and mask_mode == 3
+        and sink == 0
+        and swizzle == 0
+        and input_dtype == pl.DT_BF16
+    )
     tensor_y = gm.tensor_y
     tensor_dy = gm.tensor_dy
     tensor_lse = gm.tensor_lse
@@ -2400,7 +2657,7 @@ def _run_preload2_vector_bn2(
     y_ub = buf.y_ub
     dy_ub = buf.dy_ub
     nzp_ub = buf.nzp_ub
-    if narrow_bn2():
+    if narrow_bn2() and has_drop == 0:
         p_ub = make_nzp_ub(d_align, True)
     sfmg_ub = buf.sfmg_ub
     lse_ub = buf.lse_ub
@@ -2452,18 +2709,19 @@ def _run_preload2_vector_bn2(
                 # 落在 process_vec1 的同一分支，直接复用。
                 # narrow 的 multiblk+dv_align=128 读前移缓存；single/64 档走
                 # 内联分支，tensor_sfmg_ws 为 lse 占位、永不被解引用。
-                process_vec1(
-                    constInfo,
-                    prevInfo,
-                    subIdx,
-                    tensor_y,
-                    tensor_dy,
-                    tensor_sfmg_ws,
-                    y_ub,
-                    dy_ub,
-                    sfmg_ub.current(),
-                    dv_align,
-                )
+                if not skipEmptyHalf or prevInfo.halfS1RealSize > 0:
+                    process_vec1(
+                        constInfo,
+                        prevInfo,
+                        subIdx,
+                        tensor_y,
+                        tensor_dy,
+                        tensor_sfmg_ws,
+                        y_ub,
+                        dy_ub,
+                        sfmg_ub.current(),
+                        dv_align,
+                    )
         gIdx = pl.const(-1, pl.DT_INT64)
         fetchedGIdx, fetchedDenseCursor = fetch_work_gidx(
             constInfo,
@@ -2503,8 +2761,10 @@ def _run_preload2_vector_bn2(
                 usedKv,
                 batchCursor,
             )
-            if bn2_no_dropout():
-                prefetch_vec_lse(constInfo, curInfo, tensor_lse, lse_ub.current())
+            # ASC CopyMaxSum issues this task's rows into the current ping-pong slot.
+            if prefetchLse:
+                if not skipEmptyHalf or curInfo.halfS1RealSize > 0:
+                    prefetch_vec_lse(constInfo, curInfo, tensor_lse, lse_ub.current())
             nFetched = nFetched + 1
             apply_l0c_s2(constInfo, runInfos, curInfo, taskId, 2)
         vecInfo = runInfos[0]
@@ -2528,32 +2788,34 @@ def _run_preload2_vector_bn2(
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.V, event_id=SYNC_C2_TO_V2_FLAG[c2ev]
             )
-            if mask_mode != 0:
-                process_vec2(
-                    constInfo,
-                    vecInfo,
-                    subIdx,
-                    tensor_lse,
-                    mm2_t,
-                    lse_t,
-                    tensor_mask,
-                    mask_ub.current(),
-                    mask_pre_ub.current(),
-                    bn2_no_dropout(),
-                )
-            else:
-                process_vec2(
-                    constInfo,
-                    vecInfo,
-                    subIdx,
-                    tensor_lse,
-                    mm2_t,
-                    lse_t,
-                    tensor_lse,
-                    mask_ub.current(),
-                    mask_pre_ub.current(),
-                    bn2_no_dropout(),
-                )
+            # Empty vector halves still participate in every CV handshake.
+            if not skipEmptyHalf or vecInfo.halfS1RealSize > 0:
+                if mask_mode != 0:
+                    process_vec2(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        tensor_lse,
+                        mm2_t,
+                        lse_t,
+                        tensor_mask,
+                        mask_ub.current(),
+                        mask_pre_ub.current(),
+                        prefetchLse,
+                    )
+                else:
+                    process_vec2(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        tensor_lse,
+                        mm2_t,
+                        lse_t,
+                        tensor_lse,
+                        mask_ub.current(),
+                        mask_pre_ub.current(),
+                        prefetchLse,
+                    )
             dropout_prepare_internal(gm.drop, gm.dropState, vecInfo, subIdx, taskId - 1)
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
@@ -2603,14 +2865,14 @@ def _run_preload2_vector_bn2(
                     sink_val,
                 )
             pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG)
-            if narrow_bn2():
+            if narrow_bn2() and has_drop == 0:
                 if vecInfo.halfS1RealSize > 0:
                     cast_p_vf(p_ub.current(), mm2_t, vecInfo.halfS1RealSize)
             if needSyncDkMM == 1:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG
                 )
-            if narrow_bn2():
+            if narrow_bn2() and has_drop == 0:
                 if vecInfo.halfS1RealSize > 0:
                     copy_ub2l1(
                         p_l1.current(),
@@ -2939,6 +3201,22 @@ def _run_preload2_vector_gs_normal(
     isLastLoop = 0
     drainDone = 0
     nFetched = 0
+    prefetch_stats = (
+        template == Tmpl.BN2GS1S2
+        and d_align == 256
+        and dv_align == 256
+        and swizzle == 1
+        and layout == 0
+        # Causal mask slots alias Y/dY, not the independent LSE or sink slots.
+        and (mask_mode == 0 or (mask_mode == 3 and input_dtype == pl.DT_BF16))
+        and deter == 0
+        and sink == 0
+        and has_drop == 0
+        and nz_out == 0
+    )
+    if prefetch_stats:
+        # The unused sink slot is the second SFMG input, as in preload3.
+        sfmg_inputs = make_sfmg_prefetch_ub(v1w)
     roundId = pl.const(0, pl.DT_INT64)
     while True:
         gIdx = pl.const(-1, pl.DT_INT64)
@@ -2985,6 +3263,13 @@ def _run_preload2_vector_gs_normal(
             nFetched = nFetched + 1
             apply_l0c_s2(constInfo, runInfos, curInfo, taskId, 2)
             lse_ub.next()
+            if prefetch_stats:
+                # ASC CopyMaxSum issues both reads for N before consuming N-1.
+                prefetch_vec_lse(constInfo, curInfo, tensor_lse, lse_ub.current())
+                if constInfo.enablePreSfmg == 1:
+                    load_precomputed_sfmg(
+                        constInfo, curInfo, tensor_sfmg_ws, sfmg_inputs.next()
+                    )
         vecInfo = runInfos[0]
         mm1_t = mm1_res.current()
         mm2_t = mm2_res.current()
@@ -3003,104 +3288,165 @@ def _run_preload2_vector_gs_normal(
             if taskId > 1:
                 needSyncDkMM = 1
         if doVec == 1:
-            process_vec1(
-                constInfo,
-                vecInfo,
-                subIdx,
-                tensor_y,
-                tensor_dy,
-                tensor_sfmg_ws,
-                y_ub,
-                dy_ub,
-                sfmg_ub.current(),
-                v1w,
-            )
+            sfmg_t = sfmg_ub.current()
+            # The drain advances mm1/mm2 only. Both inputs still own the last task.
+            if prefetch_stats and gIdx < 0:
+                lse_t = lse_ub.current()
+            if prefetch_stats and constInfo.enablePreSfmg == 1:
+                sfmg_t = sfmg_inputs.current()
+                if gIdx >= 0:
+                    sfmg_t = sfmg_inputs.previous()
+            else:
+                process_vec1(
+                    constInfo,
+                    vecInfo,
+                    subIdx,
+                    tensor_y,
+                    tensor_dy,
+                    tensor_sfmg_ws,
+                    y_ub,
+                    dy_ub,
+                    sfmg_t,
+                    v1w,
+                )
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.V, event_id=SYNC_C2_TO_V2_FLAG[c2ev]
             )
-            if mask_mode != 0:
-                process_vec2(
-                    constInfo,
-                    vecInfo,
-                    subIdx,
-                    tensor_lse,
-                    mm2_t,
-                    lse_t,
-                    tensor_mask,
-                    mask_ub.current(),
-                    mask_pre_ub.current(),
-                )
-            else:
-                process_vec2(
-                    constInfo,
-                    vecInfo,
-                    subIdx,
-                    tensor_lse,
-                    mm2_t,
-                    lse_t,
-                    tensor_lse,
-                    mask_ub.current(),
-                    mask_pre_ub.current(),
-                )
-            dropout_prepare_internal(gm.drop, gm.dropState, vecInfo, subIdx, taskId - 1)
-            pl.system.wait_cross_core(
-                pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
-            )
-            if has_drop == 0:
-                retire_gs_probability(
-                    constInfo,
-                    vecInfo,
-                    subIdx,
-                    needSyncDkMM,
-                    p_l1,
-                    mm2_t,
-                    p_out_ub,
-                    gm.dropState,
-                )
-            if needSyncDkMM == 1:
+            if (
+                prefetch_stats
+                and mask_mode == 0
+                and input_dtype == pl.DT_BF16
+                and constInfo.directDvOwner
+                and constInfo.s1Outer >= 8 * coreNum
+                and constInfo.s1Outer < 16 * coreNum
+            ):
+                # Owner proof implies full BSND MHA rows with no mask, shift,
+                # dropout or sink. Both score blocks and dP must be ready.
                 pl.system.wait_cross_core(
-                    pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
+                    pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
                 )
-            process_vec3(
-                constInfo,
-                vecInfo,
-                subIdx,
-                ds_l1.current(),
-                mm1_t,
-                mm2_t,
-                sfmg_ub.current(),
-                ds_out_ub.current(),
-                gm.dropState.bits,
-                gm.dropState.invKeep,
-            )
-            # GS1S2 C3/C4 read L1 and write GM/L0C, not mm1/mm2 UB.
-            # dsink is computed here before the set_cross_core, consistent with BN2.
-            if sink == 1:
-                headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
-                sink_val = pl.getval(tensor_sinks, headQ)
-                process_sink_partial(
-                    constInfo,
-                    vecInfo,
-                    tensor_dsink_ws,
-                    aivIdx,
+                dense_probability_ds_vf(
+                    p_out_ub.current(),
+                    ds_out_ub.current(),
                     mm2_t,
                     mm1_t,
                     lse_t,
-                    sink_part_ub.current(),
-                    sink_val,
+                    sfmg_t,
+                    constInfo.scaleValue,
+                    vecInfo.halfS1RealSize,
                 )
-            pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG)
-            if has_drop:
-                retire_gs_probability(
+                # Keep the independent L1 reuse barriers for C5 and C3/C4.
+                rowOff = subIdx * vecInfo.firstHalfS1RealSize
+                if needSyncDkMM == 1:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG
+                    )
+                copy_ub2l1(
+                    p_l1.current(), p_out_ub.current(), rowOff, vecInfo.halfS1RealSize
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG
+                )
+                if needSyncDkMM == 1:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
+                    )
+                copy_ub2l1(
+                    ds_l1.current(), ds_out_ub.current(), rowOff, vecInfo.halfS1RealSize
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG
+                )
+            else:
+                if mask_mode != 0:
+                    process_vec2(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        tensor_lse,
+                        mm2_t,
+                        lse_t,
+                        tensor_mask,
+                        mask_ub.current(),
+                        mask_pre_ub.current(),
+                        prefetch_stats,
+                    )
+                else:
+                    process_vec2(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        tensor_lse,
+                        mm2_t,
+                        lse_t,
+                        tensor_lse,
+                        mask_ub.current(),
+                        mask_pre_ub.current(),
+                        prefetch_stats,
+                    )
+                dropout_prepare_internal(
+                    gm.drop, gm.dropState, vecInfo, subIdx, taskId - 1
+                )
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
+                )
+                if has_drop == 0:
+                    retire_gs_probability(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        needSyncDkMM,
+                        p_l1,
+                        mm2_t,
+                        p_out_ub,
+                        gm.dropState,
+                    )
+                if needSyncDkMM == 1:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
+                    )
+                process_vec3(
                     constInfo,
                     vecInfo,
                     subIdx,
-                    needSyncDkMM,
-                    p_l1,
+                    ds_l1.current(),
+                    mm1_t,
                     mm2_t,
-                    p_out_ub,
-                    gm.dropState,
+                    sfmg_t,
+                    ds_out_ub.current(),
+                    gm.dropState.bits,
+                    gm.dropState.invKeep,
                 )
+                # GS1S2 C3/C4 read L1 and write GM/L0C, not mm1/mm2 UB.
+                # dsink is computed here before the set_cross_core, consistent with BN2.
+                if sink == 1:
+                    headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
+                    sink_val = pl.getval(tensor_sinks, headQ)
+                    process_sink_partial(
+                        constInfo,
+                        vecInfo,
+                        tensor_dsink_ws,
+                        aivIdx,
+                        mm2_t,
+                        mm1_t,
+                        lse_t,
+                        sink_part_ub.current(),
+                        sink_val,
+                    )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG
+                )
+                if has_drop:
+                    retire_gs_probability(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        needSyncDkMM,
+                        p_l1,
+                        mm2_t,
+                        p_out_ub,
+                        gm.dropState,
+                    )
         if isLastLoop == 1:
             drainDone = drainDone + 1
             if drainDone >= 1:
@@ -3124,6 +3470,15 @@ def _run_preload2_vector_gs_normal(
 # BN2S2 entry/pipeline: separate resource and synchronization semantics.
 
 
+def load_s2_score_side_bn2s2(info, q, k, qt, kt, dim, left_mutex):
+    # D256 reuses the current pair without prefetching a successor.
+    load_task_q_operand_bn2s2(info, q, qt, dim)
+    pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=left_mutex)
+    if info.loadKV == 1:
+        pl.set_validshape(kt, [dim, info.s2RealSize])
+        pl.load(kt, k, [info.idx0KV, info.keyOffset, info.idx2KV, 0], order=[3, 1])
+
+
 def normal_score_pair_bn2s2(
     constInfo,
     curInfo,
@@ -3144,12 +3499,69 @@ def normal_score_pair_bn2s2(
     next_info=0,
     qw=0,
     dyw=0,
+    split_current=False,
+    readers=0,
 ):
     """Shared actual-M score/preload chain; C1=dYV and C2=QK.
 
     D192/Dv128 callers must pair the phased scores with plan L0C resources
     and normal_full_dq_bn2s2. K writer/reader rings advance separately.
     """
+    if split_current:
+        # ASC BN2S2 current-task scores. Hold each L1 input through both strips.
+        if curInfo.loadKV == 1:
+            k_l1.next()
+        slot = taskId % 2
+        k_slot = k_l1.cursor.cursor % 2
+        load_s2_score_side_bn2s2(
+            curInfo,
+            gm.tensor_q,
+            gm.tensor_k,
+            q_cur,
+            k_l1.current(),
+            constInfo.dSize,
+            readers.ids.q[slot],
+        )
+        sink_score_d256_bn2s2(
+            curInfo,
+            constInfo.dSize,
+            readers.q[slot],
+            readers.k[k_slot],
+            left,
+            right,
+            acc,
+            mm2_cur,
+            readers.ids.q[slot],
+            readers.ids.k[k_slot],
+        )
+        pl.system.set_cross_core(
+            pipe=pl.PipeType.FIX, event_id=SYNC_C2_TO_V2_FLAG_bn2s2[taskId % 2]
+        )
+        load_s2_score_side_bn2s2(
+            curInfo,
+            gm.tensor_dy,
+            gm.tensor_v,
+            do_cur,
+            v_l1.current(),
+            constInfo.dvSize,
+            readers.ids.dy[slot],
+        )
+        sink_score_d256_bn2s2(
+            curInfo,
+            constInfo.dvSize,
+            readers.dy[slot],
+            readers.v[0],
+            left,
+            right,
+            acc,
+            mm1_cur,
+            readers.ids.dy[slot],
+            readers.ids.v,
+        )
+        pl.system.set_cross_core(
+            pipe=pl.PipeType.FIX, event_id=SYNC_C1_TO_V2_FLAG_bn2s2[taskId % 2]
+        )
+        return
     if d_align < 512:
         if curInfo.loadKV == 1:
             k_l1.next()
@@ -3231,7 +3643,7 @@ def normal_score_pair_bn2s2(
 def next_normal_score_bn2s2(ci, sched, sw, cursor, batch_cursor):
     if sw.active == 1:
         index = next_normal_swizzle_bn2s2(
-            sched.meta, ci, sw, sched.cBlockIdx, sched.cuQ, sched.cuKv
+            sched.meta, ci, sw, sched.cBlockIdx, sched.cuQ, sched.cuKv, batch_cursor
         )
         next_cursor = sw.loop
     else:
@@ -3346,7 +3758,7 @@ def use_d192_v128_slots_key_bn2s2():
     return (
         use_d192_columns_bn2s2()
         and dv_align == 128
-        and (mask_mode == 0 or mask_mode == 3)
+        and (mask_mode == 0 or mask_mode == 3 or (mask_mode == 4 and swizzle == 1))
     )
 
 
@@ -3391,6 +3803,23 @@ def d192_column_slot_bn2s2(base, core, width):
         [1, 128, 1, width],
         [128 * width, width, width, 1],
         dtype=pl.DT_FP32,
+    )
+
+
+def use_sink_linear_prefix_bn2s2(ci):
+    return (
+        template == Tmpl.BN2S2
+        and layout == 1
+        and swizzle == 1
+        and input_dtype == pl.DT_BF16
+        and sink == 1
+        and has_drop == 0
+        and deter == 0
+        and nz_out == 0
+        and d_align == dv_align
+        and ((d_align == 64 and mask_mode == 0) or (d_align == 256 and mask_mode == 3))
+        and ci.gSize == 1
+        and ci.sequsedQOptional + ci.sequsedKvOptional == 0
     )
 
 
@@ -3444,14 +3873,27 @@ def prime_tnd_cursor_bn2s2(ci, sched, cursor):
 
 
 def use_d32_column_bn2s2(ci):
+    # Exclude wide templates before the first runtime comparison. Their
+    # second K panel cannot be traced against a D32 operand's 64-wide view.
     return (
         template == Tmpl.BN2S2
         and swizzle == 1
         and input_dtype == pl.DT_BF16
-        and is_plain_tnd_bn2s2()
         and mask_mode == 0
         and d_align == 64
         and dv_align == 64
+        and (
+            is_plain_tnd_bn2s2()
+            or (
+                sink == 1
+                and layout == 1
+                and deter == 0
+                and has_drop == 0
+                and nz_out == 0
+                and ci.gSize == 1
+                and ci.sequsedQOptional + ci.sequsedKvOptional == 0
+            )
+        )
         and ci.dSize == 32
         and ci.dvSize == 32
     )
@@ -3470,6 +3912,20 @@ def use_full_width_bn2s2(ci):
         and ci.dSize <= 384
         and ci.dvSize > 256
         and ci.dvSize <= 384
+    )
+
+
+def use_normal_sink_bn2s2():
+    return (
+        template == Tmpl.BN2S2
+        and layout == 1
+        and deter == 0
+        and swizzle == 1
+        and has_drop == 0
+        and sink == 1
+        and (mask_mode == 0 or mask_mode == 3)
+        and d_align == dv_align
+        and (d_align == 128 or d_align == 256)
     )
 
 
@@ -3510,6 +3966,35 @@ def _run_preload2_cube_bn2s2(constInfo, sched, gm, buf, runInfos):
         run_normal_cube_body_bn2s2(constInfo, sched, gm, buf, runInfos, True)
     else:
         run_normal_cube_body_bn2s2(constInfo, sched, gm, buf, runInfos, False)
+
+
+def use_sink_stride96_bn2s2(ci):
+    return (
+        use_normal_sink_bn2s2()
+        and d_align == 128
+        and mask_mode == 3
+        and input_dtype == pl.DT_BF16
+        and nz_out == 0
+        and ci.dSize > 80
+        and ci.dSize <= 96
+        and ci.dvSize == ci.dSize
+    )
+
+
+def publish_sink_column_bn2s2(ci, mm, acc, event):
+    # ASC uses AlignTo16(D) as the FIX destination stride at column end.
+    if use_sink_stride96_bn2s2(ci):
+        packed = pl.reinterpret(mm, shape=[64, 96])
+        pl.set_validshape(packed, [64, 96])
+        pl.move(
+            packed,
+            acc,
+            acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM,
+            phase=pl.STPhase.Final,
+        )
+        pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=event)
+    else:
+        publish_ub_gradient_bn2s2(mm, acc, event)
 
 
 def run_normal_cube_body_bn2s2(
@@ -3564,7 +4049,10 @@ def run_normal_cube_body_bn2s2(
         dk_acc = make_plan_dk0_bn2s2()
         dv_acc = make_plan_dv0_bn2s2()
     resident_slots = use_d192_v128_slots_key_bn2s2()
-    split_inputs = is_plain_tnd_bn2s2() and d_align <= 192
+    # Ordinary D32 already owns two score slots. Publish dK before C5 and
+    # dV after C5, then wait for both AIVs before either slot is reused.
+    sink_s2 = use_normal_sink_bn2s2() or (d32_column and sink == 1)
+    split_inputs = (is_plain_tnd_bn2s2() or sink_s2) and d_align <= 192
     if scratch_path or (d_align == 192 and dv_align == 128):
         # Dv192 uses [0,128) KiB for scores, dQ and dK, [128,224) for dV.
         acc = make_plan_acc_bn2s2()
@@ -3597,6 +4085,19 @@ def run_normal_cube_body_bn2s2(
     ds_l1 = buf.ds_l1
     ds_t_l1 = buf.ds_t_l1
     p_t_l1 = buf.p_t_l1
+    hold_sink = (
+        sink_s2
+        and d_align == 256
+        and nz_out == 0
+        and (input_dtype == pl.DT_FP16 or mask_mode == 3)
+    )
+    readers = 0
+    if hold_sink:
+        readers = make_sink_d256_readers_bn2s2()
+        k_l1_n = make_sink_d256_kv_bn2s2(False, False)
+        ds_l1 = make_sink_d256_cv_bn2s2(False, False)
+        ds_t_l1 = make_sink_d256_cv_bn2s2(False, True)
+        p_t_l1 = make_sink_d256_cv_bn2s2(True, True)
     taskId = 0
     cursor = blockStart
     needSync = 0
@@ -3611,7 +4112,11 @@ def run_normal_cube_body_bn2s2(
     # TND 复用：非确定变长解码需要 per-core batch cursor（dense 二进制不消费）。
     batchCursor = init_tnd_batch_cursor()
     normalSwizzle = make_normal_swizzle_bn2s2(sched.meta, constInfo)
-    if resident_slots and normalSwizzle.active == 0:
+    if (
+        (resident_slots and mask_mode != 4)
+        or use_sink_linear_prefix_bn2s2(constInfo)
+        or use_compact_dense_columns_bn2s2(constInfo)
+    ) and normalSwizzle.active == 0:
         prime_tnd_cursor_bn2s2(constInfo, sched, batchCursor)
     currentIndex = pl.const(-1, pl.DT_INT64)
     if d_align <= 192:
@@ -3722,6 +4227,8 @@ def run_normal_cube_body_bn2s2(
                     runInfos[(taskId + 1) % 3] if split_inputs else curInfo,
                     q_writer if split_inputs else q_l1,
                     dy_writer if split_inputs else do_l1,
+                    hold_sink,
+                    readers,
                 )
         if taskId > 0:
             if d_align <= 192:
@@ -3732,15 +4239,47 @@ def run_normal_cube_body_bn2s2(
             do_fix = do_l1.previous()
             mm1_prev = mm1_res.previous()
             mm2_prev = mm2_res.previous()
-            pl.system.wait_cross_core(
-                pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG_bn2s2
-            )
-            pl.system.wait_cross_core(
-                pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG_bn2s2
-            )
+            # Match ordinary S2 Vector's dS then P publication before C3.
+            if (
+                sink_s2
+                and nz_out == 0
+                and (
+                    d32_column
+                    or (d_align == 128 and mask_mode == 3 and input_dtype == pl.DT_BF16)
+                    or (
+                        d_align == 256 and (input_dtype == pl.DT_FP16 or mask_mode == 3)
+                    )
+                )
+            ):
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG_bn2s2
+                )
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG_bn2s2
+                )
+            else:
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG_bn2s2
+                )
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG_bn2s2
+                )
             if d_align < 512:
                 if fixInfo.loadKV == 1:
                     k_l1_n.next()
+            k_mutex = 0
+            q_mutex = 0
+            dy_mutex = 0
+            if hold_sink:
+                # K advances by changed column. Q and dY advance by task, including drain.
+                k_mutex = readers.ids.k[k_l1_n.cursor.cursor % 2]
+                late_slot = (taskId + 1) % 2
+                q_mutex = readers.ids.q[late_slot]
+                dy_mutex = readers.ids.dy[late_slot]
+                q_fix = readers.q[late_slot]
+                do_fix = readers.dy[late_slot]
+                pl.set_validshape(q_fix, [fixInfo.s1RealSize, constInfo.dSize])
+                pl.set_validshape(do_fix, [fixInfo.s1RealSize, constInfo.dvSize])
             if full_width:
                 if fixInfo.loadKV == 1:
                     grad_k_slot = 1 - grad_k_slot
@@ -3785,6 +4324,8 @@ def run_normal_cube_body_bn2s2(
                     d_align < 512,
                     left_read,
                     scratch_path,
+                    hold_sink,
+                    k_mutex,
                 )
             # Narrow columns publish directly. Wider paths retain their
             # column owners through the final FIX and the matching AIV read.
@@ -3800,6 +4341,18 @@ def run_normal_cube_body_bn2s2(
                     dk_acc,
                     fixInfo.dkvAcc,
                 )
+                if sink_s2:
+                    if fixInfo.flushDkv == 1:
+                        publish_sink_column_bn2s2(
+                            constInfo,
+                            mm1_prev,
+                            dk_acc.current(),
+                            SYNC_C4_TO_V6_FLAG_bn2s2,
+                        )
+                    # C5 reads P and dO. Both dS consumers have finished.
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG_bn2s2
+                    )
                 iterate_mm_pdy_bn2s2(
                     constInfo,
                     fixInfo,
@@ -3812,14 +4365,18 @@ def run_normal_cube_body_bn2s2(
                     fixInfo.dkvAcc,
                 )
                 if fixInfo.flushDkv == 1:
-                    publish_d32_gradient_bn2s2(
-                        mm1_prev if d32_column else mm2_prev,
-                        dk_acc.current(),
-                        SYNC_C4_TO_V6_FLAG_bn2s2,
-                    )
-                    if d32_column:
-                        publish_d32_gradient_bn2s2(
-                            mm2_prev, dv_acc.current(), SYNC_C3_TO_V5_FLAG_bn2s2
+                    if not sink_s2:
+                        publish_ub_gradient_bn2s2(
+                            mm1_prev if d32_column else mm2_prev,
+                            dk_acc.current(),
+                            SYNC_C4_TO_V6_FLAG_bn2s2,
+                        )
+                    if d32_column or sink_s2:
+                        publish_sink_column_bn2s2(
+                            constInfo,
+                            mm2_prev,
+                            dv_acc.current(),
+                            SYNC_C3_TO_V5_FLAG_bn2s2,
                         )
                     else:
                         pl.store(
@@ -3873,7 +4430,9 @@ def run_normal_cube_body_bn2s2(
                     pl.system.set_cross_core(
                         pipe=pl.PipeType.FIX, event_id=SYNC_C4_TO_V6_FLAG_bn2s2
                     )
-                if scratch_path or resident_slots:
+                if scratch_path or (
+                    resident_slots and (mask_mode != 4 or constInfo.wideKvSlots == 1)
+                ):
                     pl.system.set_cross_core(
                         pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG_bn2s2
                     )
@@ -4011,6 +4570,8 @@ def run_normal_cube_body_bn2s2(
                         tensor_q,
                         qIdx,
                         fixInfo.dkvAcc == 0,
+                        hold_sink,
+                        q_mutex,
                     )
                 if fixInfo.flushDkv == 1:
                     if banked_columns:
@@ -4022,6 +4583,10 @@ def run_normal_cube_body_bn2s2(
                         pl.system.set_cross_core(
                             pipe=pl.PipeType.FIX, event_id=SYNC_C4_TO_V6_FLAG_bn2s2
                         )
+                if sink_s2:
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG_bn2s2
+                    )
                 if full_width:
                     normal_384_slot_gradient_bn2s2(
                         fixInfo,
@@ -4052,6 +4617,9 @@ def run_normal_cube_body_bn2s2(
                         tensor_dv_out,
                         False,
                         True,
+                        False,
+                        hold_sink,
+                        dy_mutex,
                     )
                 else:
                     iterate_normal_n_left_reuse_bn2s2(
@@ -4097,7 +4665,16 @@ def run_normal_cube_body_bn2s2(
                     fixInfo.s2RealSize,
                     fixInfo.s1RealSize,
                     constInfo.dSize,
+                    0,
+                    0,
+                    False,
+                    hold_sink,
+                    q_mutex,
                 )
+                if sink_s2:
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG_bn2s2
+                    )
                 normal_resident_full_held_bn2s2(
                     fixInfo,
                     p_t_l1.current(),
@@ -4112,6 +4689,10 @@ def run_normal_cube_body_bn2s2(
                     0,
                     tensor_dv_ws,
                     False,
+                    False,
+                    False,
+                    hold_sink,
+                    dy_mutex,
                 )
             else:
                 # 512/768：C4/C5 双逐 task 原子进 ws，L0C 不驻留，列首列末无
@@ -4147,7 +4728,15 @@ def run_normal_cube_body_bn2s2(
             pl.system.set_cross_core(
                 pipe=pl.PipeType.MTE1, event_id=SYNC_C5_TO_V4_FLAG_bn2s2
             )
-            if not full_width and not scratch_path and not resident_slots:
+            if (
+                not full_width
+                and not scratch_path
+                and not sink_s2
+                and (
+                    not resident_slots
+                    or (mask_mode == 4 and constInfo.wideKvSlots == 0)
+                )
+            ):
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG_bn2s2
                 )
@@ -4230,8 +4819,35 @@ def _run_preload2_cube_gs_normal_bn2s2(
     if d_align >= 256 or (d_align == 192 and dv_align == 128):
         left_read = make_wide_l0a_reader_bn2s2()
     early_p = use_gs_early_p_bn2s2()
-    if early_p and d_align == 256:
+    sink_gs = use_normal_sink_bn2s2() and mask_mode == 0
+    sink_dv = (
+        template == Tmpl.BN2S2
+        and layout == 1
+        and deter == 0
+        and swizzle == 1
+        and mask_mode == 0
+        and sink == 1
+        and has_drop == 0
+        and input_dtype == pl.DT_BF16
+        and d_align == 256
+        and dv_align == 256
+    )
+    use_resident_dv = early_p and d_align == 256
+    if use_resident_dv or sink_dv:
         resident_dv = make_normal_full_dv_bn2s2()
+    if sink_dv:
+        # ASC retains dV across adjacent tasks of the same local KV run.
+        # GS can split a column across cores, so keep the atomic workspace
+        # flush even when P is sent before dS.
+        use_resident_dv = (
+            constInfo.dSize == 256
+            and constInfo.dvSize == 256
+            and constInfo.s1Size > 64
+            and constInfo.s2Size > 64
+            and constInfo.gSize == 1
+            and constInfo.normalSwizzleEnabled == 0
+            and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
+        )
     if early_p and d_align == 128:
         linear_mha = (
             constInfo.normalSwizzleEnabled == 0
@@ -4258,7 +4874,7 @@ def _run_preload2_cube_gs_normal_bn2s2(
     p_t_l1 = buf.p_t_l1
     taskId = 0
     denseCursor = blockStart
-    split_inputs = early_p and d_align == 128
+    split_inputs = (early_p or sink_gs) and d_align == 128
     currentIndex = pl.const(-1, pl.DT_INT64)
     if d_align <= 192:
         q_writer = make_q_l1(True)
@@ -4346,7 +4962,7 @@ def _run_preload2_cube_gs_normal_bn2s2(
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG_bn2s2
             )
-            if not early_p:
+            if not early_p and not sink_gs:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG_bn2s2
                 )
@@ -4381,7 +4997,7 @@ def _run_preload2_cube_gs_normal_bn2s2(
                     dv_acc1,
                     fixInfo.dkvAcc,
                 )
-            elif early_p and d_align == 256:
+            elif use_resident_dv:
                 normal_resident_full_held_bn2s2(
                     fixInfo,
                     p_t_l1.current(),
@@ -4429,7 +5045,7 @@ def _run_preload2_cube_gs_normal_bn2s2(
             pl.system.set_cross_core(
                 pipe=pl.PipeType.MTE1, event_id=SYNC_C5_TO_V4_FLAG_bn2s2
             )
-            if early_p:
+            if early_p or sink_gs:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG_bn2s2
                 )
@@ -4648,6 +5264,13 @@ def run_normal_vector_body_bn2s2(
     cast_ub = buf.cast_ub
     direct_dv = use_direct_d256_dv_bn2s2(constInfo)
     prefetch_sfmg = full_width or (has_drop == 0 and dv_align >= 128 and sink == 0)
+    # D256 and causal D128 sink use inline SFMG. Finish the previous V1
+    # before decoding the next task; v1_ready skips the later duplicate.
+    early_sink_v1 = (
+        use_normal_sink_bn2s2()
+        and (d_align == 256 or (d_align == 128 and mask_mode == 3))
+        and nz_out == 0
+    )
     sfmg_inputs = buf.sfmg_ub
     if prefetch_sfmg:
         sfmg_inputs = make_sfmg_ub_bn2s2(256 if dv_align >= 512 else dv_align, True)
@@ -4662,9 +5285,26 @@ def run_normal_vector_body_bn2s2(
     taskId = 0
     cursor = blockStart
     batchCursor = init_tnd_batch_cursor()
-    if resident_slots and normalSwizzle.active == 0:
+    if (
+        (resident_slots and mask_mode != 4)
+        or use_sink_linear_prefix_bn2s2(constInfo)
+        or use_compact_dense_columns_bn2s2(constInfo)
+    ) and normalSwizzle.active == 0:
         prime_tnd_cursor_bn2s2(constInfo, sched, batchCursor)
     while True:
+        # ASC non-precomputed sink retires V1 before fetching the next LSE.
+        if early_sink_v1 and taskId > 0:
+            process_vec1_bn2s2(
+                constInfo,
+                runInfos[(taskId + 1) % 2],
+                sched.subIdx,
+                gm.tensor_y,
+                gm.tensor_dy,
+                buf.y_ub.current(),
+                buf.dy_ub.current(),
+                buf.sfmg_ub.current(),
+                sched.v1w,
+            )
         gIdx, cursor = next_normal_score_bn2s2(
             constInfo, sched, normalSwizzle, cursor, batchCursor
         )
@@ -4681,12 +5321,15 @@ def run_normal_vector_body_bn2s2(
             sfmg_inputs,
             prefetch_sfmg,
             False,
+            False,
+            d32_column and sink == 1,
+            early_sink_v1,
         )
         if taskId > 0:
             vecInfo = runInfos[(taskId + 1) % 2]
-            if d32_column:
+            if d32_column or (use_normal_sink_bn2s2() and d_align == 128):
                 if vecInfo.flushDkv == 1:
-                    retire_d32_outputs_bn2s2(
+                    retire_ub_outputs_bn2s2(
                         constInfo,
                         vecInfo,
                         subIdx,
@@ -4694,6 +5337,7 @@ def run_normal_vector_body_bn2s2(
                         buf.mm1_res.previous(),
                         buf.mm2_res.previous(),
                         cast_ub.current(),
+                        use_sink_stride96_bn2s2(constInfo),
                     )
             elif d_align <= 128:
                 if vecInfo.flushDkv == 1:
@@ -4820,6 +5464,21 @@ def run_normal_vector_body_bn2s2(
         taskId = taskId + 1
 
 
+def send_sink_partial_bn2s2(ci, gm, buf, info, mm1, mm2, lse):
+    head = info.n2oIdx * ci.gSize + info.goIdx
+    process_sink_partial_bn2s2(
+        ci,
+        info,
+        gm.tensor_dsink_ws,
+        pl.get_block_idx(),
+        mm2,
+        mm1,
+        lse,
+        buf.sink_part_ub.current(),
+        pl.getval(gm.tensor_sinks, head),
+    )
+
+
 def normal_vector_step_bn2s2(
     constInfo,
     sched,
@@ -4833,6 +5492,9 @@ def normal_vector_step_bn2s2(
     sfmg_inputs,
     prefetch_sfmg,
     early_p,
+    sink_gs=False,
+    sink_d32=False,
+    v1_ready=False,
 ):
     # Both schedules fetch task N, then consume N-1. On drain only the
     # score buffers advance, so the last LSE stays in the current slot.
@@ -4874,7 +5536,7 @@ def normal_vector_step_bn2s2(
         mm1_t = buf.mm1_res.previous()
         mm2_t = buf.mm2_res.previous()
         retired_task = taskId - 1
-        if not prefetch_sfmg or constInfo.enablePreSfmg == 0:
+        if not v1_ready and (not prefetch_sfmg or constInfo.enablePreSfmg == 0):
             if dv_align >= 128 and sink == 0 and constInfo.enablePreSfmg == 1:
                 load_precomputed_sfmg(constInfo, vecInfo, gm.tensor_sfmg_ws, sfmg_t)
             else:
@@ -4914,6 +5576,17 @@ def normal_vector_step_bn2s2(
         pl.system.wait_cross_core(
             pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG_bn2s2[c2ev]
         )
+        # With no dropout, ASC computes dsink directly from dP and P before
+        # waiting for dS. In GS the dV consumer can then start before dQ.
+        if use_normal_sink_bn2s2() or sink_d32:
+            send_sink_partial_bn2s2(constInfo, gm, buf, vecInfo, mm1_t, mm2_t, lse_t)
+            if sink_gs:
+                send_normal_p_bn2s2(
+                    constInfo, sched, gm, buf, vecInfo, mm2_t, needSyncDkMM
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG_bn2s2
+                )
         if needSyncDkMM == 1:
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG_bn2s2
@@ -4930,26 +5603,14 @@ def normal_vector_step_bn2s2(
             gm.dropState.bits,
             gm.dropState.invKeep,
         )
-        if sink == 1:
-            headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
-            sink_val = pl.getval(gm.tensor_sinks, headQ)
-            process_sink_partial_bn2s2(
-                constInfo,
-                vecInfo,
-                gm.tensor_dsink_ws,
-                pl.get_block_idx(),
-                mm2_t,
-                mm1_t,
-                lse_t,
-                buf.sink_part_ub.current(),
-                sink_val,
-            )
-        if not early_p:
+        if sink == 1 and not use_normal_sink_bn2s2() and not sink_d32:
+            send_sink_partial_bn2s2(constInfo, gm, buf, vecInfo, mm1_t, mm2_t, lse_t)
+        if not early_p and not sink_gs:
             send_normal_p_bn2s2(constInfo, sched, gm, buf, vecInfo, mm2_t, needSyncDkMM)
         pl.system.set_cross_core(
             pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG_bn2s2
         )
-        if not early_p:
+        if not early_p and not sink_gs:
             pl.system.set_cross_core(
                 pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG_bn2s2
             )
@@ -5005,6 +5666,7 @@ def _run_preload2_vector_gs_normal_bn2s2(
             sfmg_inputs,
             early_p,
             early_p,
+            use_normal_sink_bn2s2() and mask_mode == 0,
         )
         if gIdx < 0:
             drain_normal_vector_bn2s2(taskId)

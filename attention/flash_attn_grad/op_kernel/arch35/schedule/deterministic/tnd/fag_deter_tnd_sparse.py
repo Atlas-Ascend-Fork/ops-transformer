@@ -534,7 +534,19 @@ def tnd_sparse_unfold_band(m, n, p, q, g, x, y):
     return x, y, valid
 
 
-def tnd_band_gidx(ci, c, k, round_id, plan, cuq, cuk, usedq, usedk):
+def tnd_valid_coordinate(ci, index, x, y, actual_q, actual_k):
+    """ASC IsValidDeterForTnd, using the lengths of the tile being decoded."""
+    pre = ci.s1Token - ci.s1Size + ci.s2Size + actual_q - actual_k
+    nxt = ci.s2Token + ci.s1Size - ci.s2Size - actual_q + actual_k
+    left = pl.max(x * 128 - pre, 0) // 64 * 64
+    right = (pl.min((x + 1) * 128, ci.s1Size) + nxt + 63) // 64 * 64
+    right = pl.min(right, actual_k)
+    if y * 128 >= right or pl.min((y + 1) * 128, actual_k) <= left:
+        index = pl.astype(-1, pl.DT_INT64)
+    return index
+
+
+def tnd_band_gidx(ci, c, k, round_id, plan, cuq, cuk, usedq, usedk, validate=False):
     """CalTNDBandIndex / CalTNDGQABandIndex using the corrected phase R.
 
     Whole-head MHA phase and core-major folded rectangles keep AscendC's
@@ -573,6 +585,10 @@ def tnd_band_gidx(ci, c, k, round_id, plan, cuq, cuk, usedq, usedk):
                         + y * ci.s1Outer
                         + x
                     )
+                    if validate:
+                        out = tnd_valid_coordinate(
+                            ci, out, x, y, plan.cursorSq, plan.cursorSk
+                        )
         else:
             phase_r = r - plan.rWhole
             heads = ci.n2Size
@@ -618,6 +634,10 @@ def tnd_band_gidx(ci, c, k, round_id, plan, cuq, cuk, usedq, usedk):
                             + y * ci.s1Outer
                             + x
                         )
+                        if validate:
+                            out = tnd_valid_coordinate(
+                                ci, out, x, y, plan.cursorSq, plan.cursorSk
+                            )
     return pl.astype(out, pl.DT_INT64)
 
 

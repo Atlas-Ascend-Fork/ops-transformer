@@ -63,14 +63,16 @@ def _nz(v, m):
 
 
 def _gcd(a, b):
-    """欧几里得。主循环里不能套 while，固定 64 步。"""
+    """ASC deter.h::Gcd, with the existing nonnegative input convention."""
     x = pl.max(a, 0)
     y = pl.max(b, 0)
-    for _gcd_i in pl.range(64):
-        alive = pl.min(pl.max(y, 0), 1)
-        t = x % pl.max(y, 1)
-        x = x * (1 - alive) + y * alive
-        y = y * (1 - alive) + t * alive
+    # Preserve the original bound for all inputs, including oversized metadata.
+    steps = pl.astype(0, pl.DT_INT64)
+    while y > 0 and steps < 64:
+        remainder = x % y
+        x = y
+        y = remainder
+        steps = steps + 1
     return x
 
 

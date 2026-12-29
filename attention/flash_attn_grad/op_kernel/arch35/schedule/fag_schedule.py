@@ -64,6 +64,7 @@ from schedule.deterministic.tnd.fag_deter_tnd_plan import (
     init_tnd_metadata_schedule,
     tnd_metadata_gidx,
 )
+from schedule.deterministic.tnd.fag_deter_tnd_normalized import use_normalized_gqa_dense
 from schedule.deterministic.tnd.fag_deter_tnd_dense import (
     init_tnd_dense_schedule,
     tnd_dense_gidx,
@@ -598,13 +599,46 @@ def fetch_work_gidx(
 def swizzle_idx(constInfo, cBlockIdx, coreNum, localIdx, diagonal_rotation=True):
     """ASC large-dense columns with a diagonal S1 rotation inside each column."""
     k = localIdx // constInfo.s1Outer
-    s1Idx = localIdx % constInfo.s1Outer
-    t = cBlockIdx + k * coreNum
-    head = t // constInfo.s2Outer
-    s2Idx = t % constInfo.s2Outer
+    s1Idx = localIdx - k * constInfo.s1Outer
+    # The flattened column already includes the head. Only rotation needs S2.
+    t = pl.astype(cBlockIdx + k * coreNum, pl.DT_INT64)
     if diagonal_rotation and deter == 0:
+        if (
+            template == Tmpl.BN2GS1S2
+            and d_align == 256
+            and dv_align == 256
+            and layout == 0
+            and mask_mode == 0
+        ):
+            if constInfo.directDvOwner or (
+                has_drop == 0
+                and sink == 0
+                and constInfo.coefN2 == 1
+                and constInfo.dSize == 256
+                and constInfo.dvSize == 256
+                # The turn reuses nearby dQ rows even for one shared KV head.
+                and constInfo.gSize == 6
+                and constInfo.s1Size == constInfo.s2Size
+                and constInfo.s1Size % CUBE_BASEM != 0
+                and constInfo.s1Outer >= 10 * coreNum
+                and constInfo.s1Outer < 12 * coreNum
+            ):
+                # Preserve each column and its KV owner. Reverse the row sweep
+                # on alternate waves so Q/dO and dQ near the turn can stay hot.
+                # Rotate by core so simultaneous dQ updates still hit distinct rows.
+                if constInfo.s1Outer >= 8 * coreNum:
+                    phase = s1Idx
+                    if k % 2 == 1:
+                        phase = constInfo.s1Outer - 1 - s1Idx
+                    row = cBlockIdx + phase
+                    if row >= constInfo.s1Outer:
+                        row = row - constInfo.s1Outer
+                    return t * constInfo.s1Outer + row
+                # The square tile grid makes the first remainder redundant.
+                return t * constInfo.s1Outer + (t + s1Idx) % constInfo.s1Outer
+        s2Idx = t % constInfo.s2Outer
         s1Idx = (s2Idx + s1Idx) % constInfo.s1Outer
-    return head * constInfo.s1oS2o + s2Idx * constInfo.s1Outer + s1Idx
+    return t * constInfo.s1Outer + s1Idx
 
 
 # ==================================================================
@@ -619,7 +653,7 @@ def block_range_of(constInfo, cBlockIdx, coreNum, blockStart, blockEnd):
     """Exact useful-task count; linear and unproved TND use metadata intervals."""
     if swizzle == 0 or constInfo.normalSwizzleEnabled == 0:
         return pl.astype(pl.max(blockEnd - blockStart, 0), pl.DT_INT64)
-    if constInfo.normalSwizzleKind == 2:
+    if constInfo.normalSwizzleKind == 2 or constInfo.normalSwizzleKind == 3:
         return pl.astype(causal_core_count(constInfo, cBlockIdx, coreNum), pl.DT_INT64)
     if constInfo.normalSwizzleKind == 1 or deter == 1:
         numColTasks = (
@@ -636,7 +670,7 @@ def block_idx_of(constInfo, cBlockIdx, coreNum, blockStart, localIdx):
     """局部块序号 -> 全局块下标。线性支起点取自 metadata。"""
     if swizzle == 0 or constInfo.normalSwizzleEnabled == 0:
         return pl.astype(blockStart + localIdx, pl.DT_INT64)
-    if constInfo.normalSwizzleKind == 2:
+    if constInfo.normalSwizzleKind == 2 or constInfo.normalSwizzleKind == 3:
         return pl.astype(
             causal_swizzle_idx(constInfo, cBlockIdx, coreNum, localIdx), pl.DT_INT64
         )
@@ -733,6 +767,61 @@ def _set_public_vector_split(runInfo, s1Real, subIdx):
     )
 
 
+def use_d192_tnd_fixed_tokens():
+    return (
+        template == Tmpl.BN2GS1S2
+        and layout == 1
+        and deter == 1
+        and deter_family == 13
+        and swizzle == 0
+        and mask_mode == 3
+        and has_drop == 1
+        and d_align == 192
+        and dv_align == 128
+        and input_dtype == pl.DT_BF16
+        and nz_out == 0
+        and sink == 0
+    )
+
+
+def use_tnd_fixed_tokens():
+    return use_d192_tnd_fixed_tokens() or (
+        template == Tmpl.BN2GS1S2
+        and layout == 1
+        and deter == 1
+        and (use_normalized_gqa_dense() or (deter_family == 18 and mask_mode == 3))
+    )
+
+
+def tnd_fixed_tokens(ci, plan):
+    # ASC SupportTrans2BS2N2GD. With no seqused, normalization checks
+    # every physical cu delta. Matching cu[B] proves cu[0] == 0 as well.
+    fixed = pl.const(0, pl.DT_INT64)
+    if use_tnd_fixed_tokens():
+        if (
+            plan.protocolStatus == 0
+            and plan.normalized == 1
+            and ci.sequsedQOptional == 0
+            and ci.sequsedKvOptional == 0
+            and plan.normSq == ci.s1Size
+            and plan.normSk == ci.s2Size
+            and ci.t1Size == ci.bSize * ci.s1Size
+            and ci.t2Size == ci.bSize * ci.s2Size
+        ):
+            if use_d192_tnd_fixed_tokens():
+                if (
+                    plan.normCausal == 1
+                    and (plan.normFamily == 2 or plan.normFamily == 3)
+                    and ci.gSize == 1
+                    and ci.s1Size % 128 == 0
+                    and ci.s2Size % 128 == 0
+                ):
+                    fixed = pl.const(1, pl.DT_INT64)
+            elif (plan.normFamily == 4 or plan.normFamily == 7) and ci.gSize > 1:
+                fixed = pl.const(1, pl.DT_INT64)
+    return fixed
+
+
 def set_run_info(
     constInfo,
     runInfo,
@@ -745,11 +834,15 @@ def set_run_info(
     used_q_tensor=None,
     used_kv_tensor=None,
     batch_cursor=None,
+    fixed_tokens=0,
 ):
     # TND（layout==1）复用本核 batch cursor，再做 per-batch divmod。
     # cu 张量由 dispatcher 循环外创建后传入；非 TND 时为 None，不读。0930 移植。
     if layout == 1:
         if deter == 1:
+            fixedTnd = pl.const(0, pl.DT_INT64)
+            if use_tnd_fixed_tokens():
+                fixedTnd = fixed_tokens
             # Pass literal None: forwarding an omitted optional scalar alias
             # is unsupported by the 0930 inline-argument binder.
             _set_run_info_tnd_varlen(
@@ -764,6 +857,7 @@ def set_run_info(
                 used_q_tensor,
                 used_kv_tensor,
                 None,
+                fixedTnd,
             )
         else:
             _set_run_info_tnd_varlen(
@@ -1126,6 +1220,25 @@ def _is_block_valid_tnd(
     return inGrid * colOk * ge * lt
 
 
+def use_tnd_gqa_band_sink_prefix():
+    return (
+        template == Tmpl.BN2GS1S2
+        and layout == 1
+        and deter == 1
+        and deter_family == 14
+        and mask_mode == 4
+        and sink == 1
+        and has_drop == 0
+        and swizzle == 0
+        and (input_dtype == pl.DT_FP16 or input_dtype == pl.DT_BF16)
+        and d_align == dv_align
+        and (
+            (nz_out == 0 and (d_align == 64 or d_align == 128 or d_align == 256))
+            or (nz_out == 1 and d_align == 128 and input_dtype == pl.DT_FP16)
+        )
+    )
+
+
 def _set_run_info_tnd_varlen(
     constInfo,
     runInfo,
@@ -1138,6 +1251,7 @@ def _set_run_info_tnd_varlen(
     used_q_tensor,
     used_kv_tensor,
     batch_cursor,
+    fixed_tokens=0,
 ):
     """变长 TND 解码：拼接空间 gIdx → (bo,n2,g,s2o,s1o) + GM token 基址。
 
@@ -1156,18 +1270,59 @@ def _set_run_info_tnd_varlen(
     if deter == 1:
         w = index // constInfo.n2GS1oS2o
         prefix = w * constInfo.n2GS1oS2o
-        tokenBaseQ = pl.astype(pl.getval(cu_q_tensor, w), pl.DT_INT64)
-        batchS1Len = tnd_sequence_length(
-            cu_q_tensor, used_q_tensor, w, constInfo.sequsedQOptional
-        )
-        tokenBaseKV = pl.astype(pl.getval(cu_kv_tensor, w), pl.DT_INT64)
-        batchS2Len = tnd_sequence_length(
-            cu_kv_tensor, used_kv_tensor, w, constInfo.sequsedKvOptional
-        )
+        if use_tnd_fixed_tokens() and fixed_tokens == 1:
+            batchS1Len = constInfo.s1Size
+            batchS2Len = constInfo.s2Size
+            tokenBaseQ = w * batchS1Len
+            tokenBaseKV = w * batchS2Len
+        elif (
+            use_tnd_gqa_band_sink_prefix()
+            and constInfo.gSize > 1
+            and constInfo.sequsedQOptional == 0
+            and constInfo.sequsedKvOptional == 0
+            and (taskId >= 3 or (d_align == 256 and taskId >= 2))
+            and runInfo.batchS1Len > 0
+            and runInfo.batchS2Len > 0
+            and runInfo.boIdx == w
+        ):
+            # ASC SetRunInfoDeterForTND reuses this slot's batch prefixes.
+            # D64/D128 have three descriptors, D256 has two. Never reuse a
+            # first assignment, including the preload3 Cube lookahead for t=2.
+            # Read before decoding the new coordinates. Lookahead can already
+            # point at another batch, and only valid tasks advance the slots.
+            tokenBaseQ = runInfo.tokenBaseQ
+            tokenBaseKV = runInfo.tokenBaseKV
+            batchS1Len = runInfo.batchS1Len
+            batchS2Len = runInfo.batchS2Len
+        else:
+            tokenBaseQ = pl.astype(pl.getval(cu_q_tensor, w), pl.DT_INT64)
+            batchS1Len = tnd_sequence_length(
+                cu_q_tensor, used_q_tensor, w, constInfo.sequsedQOptional
+            )
+            tokenBaseKV = pl.astype(pl.getval(cu_kv_tensor, w), pl.DT_INT64)
+            batchS2Len = tnd_sequence_length(
+                cu_kv_tensor, used_kv_tensor, w, constInfo.sequsedKvOptional
+            )
         # Synthetic coordinates use max-S divisors, never packed-grid prefixes.
         m = constInfo.s1Outer
         n = constInfo.s2Outer
-    elif bn2_no_dropout() and (is_bn2_multiblk == 1 or bn2_need_zero == 0):
+    elif (bn2_no_dropout() and (is_bn2_multiblk == 1 or bn2_need_zero == 0)) or (
+        # ASC SupportTrans2BS2N2GD. Single-block TND BN2 rejects seqused,
+        # and need_zero=0 proves that both totals reach B * max length.
+        template == Tmpl.BN2
+        and layout == 1
+        and is_bn2_multiblk == 0
+        and bn2_need_zero == 0
+        and d_align == 256
+        and dv_align == 256
+        and input_dtype == pl.DT_BF16
+        and deter == 0
+        and mask_mode == 0
+        and has_drop == 1
+        and sink == 0
+        and swizzle == 0
+        and nz_out == 0
+    ):
         # MultiBlk always has uniform lengths. Its need_zero bit marks masked
         # outer tiles, while single-block variable TND needs the cursor below.
         w = index // constInfo.n2GS1oS2o
@@ -2419,6 +2574,26 @@ def normal_swizzle_geometry_bn2s2(meta, tail, segment, slot, physical_batches):
     return rows, cols
 
 
+def use_compact_dense_columns_bn2s2(ci):
+    # AICPU may compact up to 128 live batches into the normal prefix.
+    return (
+        template == Tmpl.BN2S2
+        and layout == 1
+        and swizzle == 1
+        and deter == 0
+        and mask_mode == 0
+        and has_drop == 0
+        and sink == 0
+        and d_align == 128
+        and dv_align == 128
+        and input_dtype == pl.DT_BF16
+        and nz_out == 0
+        and ci.bSize > 128
+        and ci.gSize == 1
+        and ci.sequsedQOptional + ci.sequsedKvOptional == 0
+    )
+
+
 def make_normal_swizzle_bn2s2(meta, constInfo):
     state = pl.struct(
         "FagBn2s2NormalSwizzle",
@@ -2483,6 +2658,47 @@ def make_normal_swizzle_bn2s2(meta, constInfo):
                         and heads == constInfo.n1Size
                         and cores == constInfo.coreNum
                     )
+                    # In compressed dense batches swizzle rounds each batch
+                    # separately. The linear boundaries already cover complete
+                    # KV columns; compare both worst-core tile counts.
+                    if use_compact_dense_columns_bn2s2(constInfo):
+                        if eligible == 1 and validIdentity and kind == 0:
+                            linearPeak = normal_meta_i64_bn2s2(meta, segment + 16)
+                            if linearPeak > 0 and linearPeak < total:
+                                eligible = pl.astype(0, pl.DT_INT64)
+                    # The generic short-TND rule requires 20% fewer rounds.
+                    # D192/V128 left-up causal can also retire whole columns
+                    # through private KV slots instead of atomic GM updates.
+                    # Allow a 15% reduction only when that path is available.
+                    if (
+                        template == Tmpl.BN2S2
+                        and mask_mode == 4
+                        and d_align == 192
+                        and dv_align == 128
+                        and input_dtype == pl.DT_BF16
+                        and deter == 0
+                        and sink == 0
+                        and has_drop == 0
+                    ):
+                        peak = normal_meta_i64_bn2s2(meta, segment + 16)
+                        if (
+                            eligible == 0
+                            and kind == 1
+                            and validIdentity
+                            and normal_meta_i64_bn2s2(meta, segment + 22)
+                            >= constInfo.s1Size
+                            and normal_meta_i64_bn2s2(meta, segment + 24) == 0
+                            and constInfo.gSize == 1
+                            and constInfo.n1Size % 2 == 0
+                            and constInfo.sequsedQOptional + constInfo.sequsedKvOptional
+                            == 0
+                            and constInfo.t1Size == constInfo.t2Size
+                            and constInfo.dSize == 192
+                            and constInfo.dvSize == 128
+                            and constInfo.t2Size * constInfo.n2Size >= cores * 192
+                            and total * 100 <= peak * 85
+                        ):
+                            eligible = pl.astype(1, pl.DT_INT64)
                     if (
                         eligible == 1
                         and validIdentity
@@ -2620,7 +2836,40 @@ def normal_swizzle_coordinate_bn2s2(
     return head, row, col, valid
 
 
-def next_normal_swizzle_bn2s2(meta, constInfo, state, core, cuQ, cuKv):
+def use_dense_sink_cursor_bn2s2():
+    return (
+        template == Tmpl.BN2S2
+        and layout == 1
+        and swizzle == 1
+        and deter == 0
+        and sink == 1
+        and has_drop == 0
+        and mask_mode == 0
+        and d_align == 256
+        and dv_align == 256
+        and input_dtype == pl.DT_FP16
+        and nz_out == 0
+    )
+
+
+def select_dense_sink_batch_bn2s2(ci, meta, state, cursor, slot, prefix):
+    # ASC SetAxisRunInfo keeps the selected physical batch. The compressed
+    # dense prefix stores that id in the high word of the slot's end.
+    # Seed only the decoder, never the speculative loop/delta cursor.
+    if (
+        ci.bSize > 128
+        and ci.gSize == 1
+        and ci.sequsedQOptional + ci.sequsedKvOptional == 0
+        and (cursor.ready == 0 or prefix != cursor.begin)
+    ):
+        b = pl.astype(pl.getval(meta, state.segment + 35 + 2 * slot), pl.DT_INT64)
+        if b >= 0 and b < ci.bSize:
+            cursor.batch = b
+            cursor.begin = prefix
+            cursor.ready = pl.astype(0, pl.DT_INT64)
+
+
+def next_normal_swizzle_bn2s2(meta, constInfo, state, core, cuQ, cuKv, batch_cursor):
     # ASC bandLoopIdx skips geometric padding internally. Dense/Causal probe
     # later batches at the same loop and carry deltaCnt across boundaries.
     result = pl.const(-1, pl.DT_INT64)
@@ -2652,6 +2901,15 @@ def next_normal_swizzle_bn2s2(meta, constInfo, state, core, cuQ, cuKv):
                     result = (
                         state.gridBase + linear * state.rows + dense_delta % state.rows
                     )
+                    if use_dense_sink_cursor_bn2s2():
+                        select_dense_sink_batch_bn2s2(
+                            constInfo,
+                            meta,
+                            state,
+                            batch_cursor,
+                            state.batch,
+                            state.gridBase,
+                        )
                     state.loop = loop + 1
                     break
         gridPrefix = state.gridBase
@@ -2692,6 +2950,10 @@ def next_normal_swizzle_bn2s2(meta, constInfo, state, core, cuQ, cuKv):
                     found = 1
                     if valid == 1:
                         result = gridPrefix + (head * n + col) * m + row
+                        if use_dense_sink_cursor_bn2s2() and state.kind == 0:
+                            select_dense_sink_batch_bn2s2(
+                                constInfo, meta, state, batch_cursor, batch, gridPrefix
+                            )
                     break
             gridPrefix = gridPrefix + constInfo.n1Size * m * n
         state.loop = state.loop + 1
