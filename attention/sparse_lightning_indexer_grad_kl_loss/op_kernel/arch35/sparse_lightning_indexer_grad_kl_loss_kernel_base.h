@@ -22,6 +22,7 @@
 #include "sparse_lightning_indexer_grad_kl_loss_vector_block.h"
 
 namespace SligKlLoss {
+
 template <typename CubeBlockType, typename VecBlockType>
 class SparseLightningIndexerGradKLLossKernelBase {
 public:

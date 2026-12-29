@@ -24,6 +24,7 @@ template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
 class SparseFlashMlaGradKernelBase {
 public:
     ARGS_TRAITS;
+
     __aicore__ inline void Init(GM_ADDR query, GM_ADDR ori_kv, GM_ADDR cmp_kv, GM_ADDR d_out, GM_ADDR out,
                                 GM_ADDR ori_sparse_indices, GM_ADDR cmp_sparse_indices, GM_ADDR cu_seqlens_q,
                                 GM_ADDR cu_seqlens_ori_kv, GM_ADDR cu_seqlens_cmp_kv, GM_ADDR seqused_q,

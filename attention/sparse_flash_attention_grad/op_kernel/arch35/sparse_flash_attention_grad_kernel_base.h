@@ -17,6 +17,7 @@
 #define SPARSE_FLASH_ATTENTION_GRAD_KERNEL_BASE_H
 
 #include "sparse_flash_attention_grad_common.h"
+
 #include "sparse_flash_attention_grad_block_cube_nle64.h"
 
 namespace SfagBaseApi {

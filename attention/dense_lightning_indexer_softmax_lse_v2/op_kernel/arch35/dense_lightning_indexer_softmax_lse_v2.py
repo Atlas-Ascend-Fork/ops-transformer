@@ -320,6 +320,7 @@ def process_long_s2_reduce_max(
                     ws_tile,
                     [core_id, (chunk_start + ci) * TKV + TKV_HALF * sub_id],
                 )
+
     return task_id
 
 

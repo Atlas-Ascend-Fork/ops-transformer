@@ -22,6 +22,7 @@
 #include "sparse_lightning_indexer_kl_loss_grad_vector_block.h"
 
 namespace Slig {
+
 template <bool Enabled>
 struct SligSumRelayKernelState {};
 template <>

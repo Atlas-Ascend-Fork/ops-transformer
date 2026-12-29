@@ -136,6 +136,7 @@ def get_sparse_offset(const_info, run_info, first_core_sub_s2_base_size):
             + run_info.s1_idx * const_info.k_length
         )
     offset = offset + const_info.sub_id * first_core_sub_s2_base_size
+
     return offset
 
 

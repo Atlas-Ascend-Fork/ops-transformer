@@ -22,6 +22,7 @@
 #include "dense_lightning_indexer_kl_loss_grad_vector_block.h"
 
 namespace Dlikg {
+
 template <typename CubeBlockType, typename VecBlockType>
 class DenseLightningIndexerKLLossGradKernelBase {
 public:
