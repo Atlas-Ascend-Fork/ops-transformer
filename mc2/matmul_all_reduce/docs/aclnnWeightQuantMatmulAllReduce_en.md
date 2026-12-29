@@ -158,7 +158,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
           <td>Input</td>
           <td>Communicator name.</td>
           <td><ul><li>Obtained through the API provided by Hccl: "extern HcclResult HcclGetCommName(HcclComm comm, char* commName);", where commName is the group.</li></ul></td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -168,7 +168,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
           <td>Input</td>
           <td>Reduce operation type.</td>
           <td><ul><li>Current version supports only the input "sum".</li></ul></td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -249,9 +249,9 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
   </colgroup>
   <thead>
   <tr>
-      <th>Return value</th>
-      <th>Error code</th>
-      <th>Description</th>
+      <th>Return Code Name</th>
+      <th>Return Code Value</th>
+      <th>Return Code Description</th>
   </tr></thead>
   <tbody>
   <tr>

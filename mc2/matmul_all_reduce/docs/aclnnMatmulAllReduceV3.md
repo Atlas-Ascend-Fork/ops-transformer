@@ -133,7 +133,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>输入</td>
           <td>通信域名称。</td>
           <td>通过HCCL提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -143,7 +143,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>输入</td>
           <td>reduce操作类型。</td>
           <td>当前版本仅支持输入“sum”。</td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -153,7 +153,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>输入</td>
           <td>通信引擎参数。</td>
           <td><ul><li>用于指定通信引擎，根据芯片型号有不同输入限制。通信引擎简单介绍和输入约束详见<a href="#约束说明">约束说明</a>。</li></ul></td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -224,9 +224,9 @@ aclnnStatus aclnnMatmulAllReduceV3(
     </colgroup>
     <thead>
     <tr>
-        <th>返回值</th>
-        <th>错误码</th>
-        <th>描述</th>
+        <th>返回码名称</th>
+        <th>返回码值</th>
+        <th>返回码说明</th>
     </tr></thead>
     <tbody>
     <tr>
@@ -303,9 +303,12 @@ aclnnStatus aclnnMatmulAllReduceV3(
   <!-- npu="910b" id7 -->
   - <term>Atlas A2系列产品</term>：commMode允许传入`nullptr`或`"ai_cpu"`，两者均使用AI CPU通信引擎。
   <!-- end id7 -->
-  <!-- npu="950,960" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为“ai_cpu”或者“ccu”。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。Ascend 960DT系列产品的CCU仅支持16卡及以下。
+  <!-- npu="950" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为“ai_cpu”或者“ccu”。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
   <!-- end id8 -->
+  <!-- npu="960" id17 -->
+  - <term>Ascend 960DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为“ai_cpu”或者“ccu”。CCU和AI CPU都支持单机或跨机UB域内互联。CCU仅支持16卡及以下。
+  <!-- end id17 -->
   - 同一条通信链路内，只能选择同一种通信引擎。
   - AI CPU和CCU通信引擎简单介绍：
     - AI CPU：不占用计算核，通信效率高，但通信静态开销较大，对小数据量通信场景不友好，适用于大数据高带宽场景。

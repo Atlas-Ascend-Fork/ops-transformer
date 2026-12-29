@@ -300,4 +300,4 @@ English | [简体中文](./README.md)
 
 | Calling Method | Sample Code | Description |
 | ---------------- | --------------------------- | --------------------------------------------------- |
-| aclnn API | [test_aclnn_matmul_all_reduce.cpp](./examples/test_aclnn_matmul_all_reduce.cpp) | Call the MatMulAllReduce operator through the [aclnnMatMulAllReduce](docs/aclnnMatmulAllReduce_en.md) API. |
+| aclnn API | [test_aclnn_matmul_all_reduce.cpp](./examples/test_aclnn_matmul_all_reduce.cpp) | Call the MatmulAllReduce operator through the [aclnnMatmulAllReduce](docs/aclnnMatmulAllReduce_en.md) API. |

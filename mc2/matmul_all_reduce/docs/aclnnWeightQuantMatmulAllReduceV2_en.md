@@ -159,7 +159,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>Input</td>
           <td>Communicator name.</td>
           <td><ul><li>Obtained through the Hccl API "extern HcclResult HcclGetCommName(HcclComm comm, char* commName);", where commName is the group.</li></ul></td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -169,7 +169,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>Input</td>
           <td>reduce operation type.</td>
           <td><ul><li>Only "sum" is supported in the current version.</li></ul></td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -179,7 +179,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>Input</td>
           <td>Communication Engine parameter.</td>
           <td><ul><li>Specifies the communication engine. Input restrictions vary depending on the chip model. For details about the communication engine and input constraints, see <a href="#constraints">Constraints</a>.</li></ul></td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -260,9 +260,9 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   </colgroup>
   <thead>
   <tr>
-      <th>Return Value</th>
-      <th>Error Code</th>
-      <th>Description</th>
+      <th>Return Code Name</th>
+      <th>Return Code Value</th>
+      <th>Return Code Description</th>
   </tr></thead>
   <tbody>
   <tr>
@@ -333,9 +333,12 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   <!-- npu="910b" id7 -->
   - <term>Atlas A2 products</term>: commMode accepts `nullptr` or `"ai_cpu"`. Both use the AI CPU communication engine.
   <!-- end id7 -->
-  <!-- npu="950,960" id8 -->
-  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Currently, the communication engine supports AICPU and CCU, and commMode accepts "ai_cpu" or "ccu". CCU only supports interconnection within the UB domain of a single device, while AICPU supports interconnection within the UB domain across devices. For Ascend 960DT products, CCU supports 16 cards or fewer only.
+  <!-- npu="950" id8 -->
+  - <term>Ascend 950PR&950DT products</term>: Currently, the supported communication engines are AICPU and CCU, and commMode allows "ai_cpu" or "ccu". CCU supports only single-node UB domain interconnection, while AICPU supports cross-node UB domain interconnection.
   <!-- end id8 -->
+  <!-- npu="960" id19 -->
+  - <term>Ascend 960DT products</term>: Currently, the supported communication engines are AICPU and CCU, and commMode allows "ai_cpu" or "ccu". Both CCU and AICPU support single-node and cross-node UB domain interconnection. CCU supports only 16 cards or fewer.
+  <!-- end id19 -->
   - Within the same communication link, only one type of communication engine can be selected.
   - A brief introduction to the AICPU and CCU communication engines:
     - AICPU: Does not occupy compute cores and provides high communication efficiency. However, it has high static communication overhead and is not suitable for small-data communication use cases. Suitable for large-data, high-bandwidth use cases.

@@ -292,7 +292,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
           <td>输入</td>
           <td>通信域名称。</td>
           <td><ul><li>通过HCCL提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</li></ul></td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -302,7 +302,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
           <td>输入</td>
           <td>reduce操作类型。</td>
           <td><ul><li>当前版本仅支持输入“sum”。</li></ul></td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -393,9 +393,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
   </colgroup>
   <thead>
   <tr>
-      <th>返回值</th>
-      <th>错误码</th>
-      <th>描述</th>
+      <th>返回码名称</th>
+      <th>返回码值</th>
+      <th>返回码说明</th>
   </tr></thead>
   <tbody>
   <tr>

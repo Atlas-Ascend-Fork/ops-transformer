@@ -134,7 +134,7 @@ aclnnStatus aclnnMatmulAllReduceV2(
           <td>Input</td>
           <td>Name of the communicator.</td>
           <td>Obtained through the Hccl API "extern HcclResult HcclGetCommName(HcclComm comm, char* commName);", where commName is the group.</td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -144,7 +144,7 @@ aclnnStatus aclnnMatmulAllReduceV2(
           <td>Input</td>
           <td>Type of the reduce operation.</td>
           <td>The current version only supports "sum" as input.</td>
-          <td>String</td>
+          <td>STRING</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>
@@ -215,9 +215,9 @@ aclnnStatus aclnnMatmulAllReduceV2(
     </colgroup>
     <thead>
     <tr>
-        <th>Return Value</th>
-        <th>Error Code</th>
-        <th>Description</th>
+        <th>Return Code Name</th>
+        <th>Return Code Value</th>
+        <th>Return Code Description</th>
     </tr></thead>
     <tbody>
     <tr>
