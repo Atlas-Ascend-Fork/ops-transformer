@@ -879,11 +879,16 @@ void MoeTokenPermuteWithEpTilingBase::CalculateUBParams(MoeTokenPermuteWithEpTil
     ubParams.oneProbBtypeSize = probsBtypeSize;
     ubParams.oneTokenBtypeSizeAlign32 = UpAlign(ubParams.oneTokenBtypeSize, ONE_BLOCK_BYTE);
 
+    int64_t tokenCapacity = 0;
     if (ubParams.ubLeft >= BUFFER_NUM * ubParams.oneTokenBtypeSizeAlign32) {
-        ubParams.onceUbTokenNums = GetDiv(
+        tokenCapacity = GetDiv(
             static_cast<int64_t>(aicoreParams_.ubSize - USED_SIZE),
             ubParams.oneTokenBtypeSizeAlign32 * BUFFER_NUM + PROBS_SPACE_SCALE * topK * BUFFER_NUM * INT32_DTYPE_SIZE);
-        ubParams.onceUbTokenNums = std::min(ubParams.onceUbTokenNums, MAX_BLOCK_COUNT);
+    }
+
+    // Preserve the split-D defaults when the topK buffers leave no room for a full token.
+    if (tokenCapacity > 0) {
+        ubParams.onceUbTokenNums = std::min(tokenCapacity, MAX_BLOCK_COUNT);
 
         int64_t TopKUbLeft = aicoreParams_.ubSize - USED_SIZE -
                              ubParams.onceUbTokenNums * ubParams.oneTokenBtypeSizeAlign32 * BUFFER_NUM;

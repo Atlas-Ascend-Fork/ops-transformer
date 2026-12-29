@@ -780,6 +780,37 @@ TEST_F(MoeTokenPermuteWithEpTiling, moe_token_permute_with_ep_tiling_vbs_ceil_al
     EXPECT_EQ(tilingInfo.tilingKey, 6);
 }
 
+TEST_F(MoeTokenPermuteWithEpTiling, moe_token_permute_with_ep_tiling_split_d_boundary)
+{
+    optiling::MoeTokenPermuteWithEpCompileInfo compileInfo = {};
+    auto checkTiling = [&](int64_t cols, int64_t topK, uint64_t expectedKey) {
+        SCOPED_TRACE(testing::Message() << "cols=" << cols << ", topK=" << topK);
+        std::vector<int64_t> range({0, topK});
+        gert::TilingContextPara tilingContextPara(
+            "MoeTokenPermuteWithEp",
+            {{{{1, cols}, {1, cols}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+             {{{1, topK}, {1, topK}}, ge::DT_INT32, ge::FORMAT_ND},
+             {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+            {{{{topK, cols}, {topK, cols}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+             {{{topK}, {topK}}, ge::DT_INT32, ge::FORMAT_ND},
+             {{{topK}, {topK}}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+            {{"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(range)},
+             {"num_out_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}},
+            &compileInfo);
+        tilingContextPara.ubSize_ = 196608;
+        TilingInfo tilingInfo;
+        ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+        EXPECT_EQ(tilingInfo.tilingKey, expectedKey);
+    };
+
+    // Cover both sides of the boundary with or without the platform's 256-byte UB reservation.
+    checkTiling(47008, 512, 1);
+    checkTiling(47073, 512, 3);
+    checkTiling(47500, 512, 3);
+    checkTiling(49000, 8, 3); // Preserve the existing split-D path even for small topK.
+}
+
 TEST_F(MoeTokenPermuteWithEpTiling, moe_token_permute_with_ep_tiling_equal_range)
 {
     optiling::MoeTokenPermuteWithEpCompileInfo compileInfo = {};
