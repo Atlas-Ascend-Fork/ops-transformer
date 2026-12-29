@@ -18,6 +18,7 @@
 #include "opdev/platform.h"
 #include "platform/platform_info.h"
 #include "acl/acl.h"
+#include "../../../../common/tests/ut/formal_error_assertions.h"
 
 // 与 def.cpp 的 ENABLE_ALL_GATHER_MATMUL_DT_HIFLOAT4 同款 devkit 版本守卫: devkit < 9.3
 // 的平台层不支持 Ascend960DT(9201), hif4 用例在该环境必然失败; op_api 侧按此宏将
@@ -1125,6 +1126,35 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestCommModeInvalid)
     EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
 }
 
+TEST_F(AllGatherMatmulV2AclnnTest, TestGatherIndexInvalid)
+{
+    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    for (const int64_t gatherIndex : {0, 1, -1}) {
+        SCOPED_TRACE(gatherIndex);
+        Mc2ErrorCodeUT::ExcelErrorReportScope errors;
+        auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
+                            INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", gatherIndex,
+                                  8, 1, 0, "ai_cpu"),
+                            OUTPUT(output, gatherOut, nullptr));
+        uint64_t workspaceSize = 12345;
+        aclOpExecutor* executor = nullptr;
+        aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+        if (gatherIndex == 0) {
+            EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
+        } else {
+            EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+            EXPECT_EQ(workspaceSize, 12345U);
+            EXPECT_EQ(executor, nullptr);
+            Mc2ErrorCodeUT::ExpectExcelFormalError("EZ0024", "gatherIndex", std::to_string(gatherIndex).c_str(),
+                                                   nullptr, nullptr,
+                                                   {{"op_name", "aclnnAllGatherMatmulV2"}, {"correct_value", "0"}});
+        }
+    }
+}
+
 TEST_F(AllGatherMatmulV2AclnnTest, TestX1TransposedRejected)
 {
     TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 8});
@@ -1176,7 +1206,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4ValidYFp16)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1195,7 +1225,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4ValidYBf16)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1214,7 +1244,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4ValidYFloat)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1234,7 +1264,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X2Fp8DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1253,7 +1283,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X1ScaleNullptrFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, nullptr, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, nullptr, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1273,7 +1303,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X2Fp16DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1292,7 +1322,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X2Bf16DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1311,7 +1341,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X2Fp8E5m2DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1330,7 +1360,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X2Hif8DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1347,7 +1377,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X1Fp16X2Fp4DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1363,7 +1393,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X1Bf16X2Fp4DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_BF16, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1381,7 +1411,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X1Hif8X2Fp4DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_HIFLOAT8, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1399,7 +1429,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X1Fp8E4m3X2Fp4DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1417,7 +1447,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X1Fp8E5m2X2Fp4DtypeMismatchFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1436,7 +1466,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X2ScaleNullptrFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, nullptr, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1456,7 +1486,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4X1TransposedFail)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1476,7 +1506,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4MZeroEmpty)
     TensorDesc gatherOut = TensorDesc({0, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1495,7 +1525,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4NZeroEmpty)
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -1513,7 +1543,7 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestMxfp4MNZeroEmpty)
     TensorDesc gatherOut = TensorDesc({0, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
     auto ut =
         OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 1, 8, 1, 0, "ai_cpu"),
+                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
                   OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;

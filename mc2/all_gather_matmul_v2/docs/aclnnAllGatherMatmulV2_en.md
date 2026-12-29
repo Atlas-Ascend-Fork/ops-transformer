@@ -414,7 +414,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
         <td>The data types and shapes (dimensions/sizes) of the input x1, x2, x1Scale, x2Scale, bias, quantScale, output, gatherOut, or amaxOut are out of the supported range.</td>
     </tr>
     <tr>
-        <td>streamMode or commMode is not in the valid range.</td>
+        <td>streamMode, commMode, or gatherIndex is not in the valid range.</td>
     </tr>
     <tr>
         <td>The format of the input x1, x2, output, bias, gatherOut, or amaxOut is not ND, the format of x1Scale or x2Scale is not ND/NCL (the FRACTAL_NZ format is not supported when x2 is INT4), or x1Scale or x2Scale is a null pointer in non-aiv quantization scenarios, or x2Scale is a null pointer for INT8/INT4 inputs in aiv mode, or amaxOut is not a null pointer in non-aiv fp16/bf16 scenarios.</td>
@@ -425,7 +425,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
     <tr>
         <td>ACLNN_ERR_INNER_TILING_ERROR</td>
         <td>561002</td>
-        <td>Tiling validation fails. Examples in non-aiv modes include: gatherIndex or commTurn is invalid (only 0 is supported in the current version), blockSize does not match the quantization scenario, the m axis is not a multiple of 128 in the perblock quantization scenario, groupSize is not 4295032864 ([1, 1, 32]) in the mx quantization scenario, or the shapes of output or gatherOut do not match the input shapes.</td>
+        <td>Tiling validation fails. Examples in non-aiv modes include: commTurn is invalid (only 0 is supported in the current version), blockSize does not match the quantization scenario, the m axis is not a multiple of 128 in the perblock quantization scenario, groupSize is not 4295032864 ([1, 1, 32]) in the mx quantization scenario, or the shapes of output or gatherOut do not match the input shapes.</td>
     </tr>
     </tbody></table>
 

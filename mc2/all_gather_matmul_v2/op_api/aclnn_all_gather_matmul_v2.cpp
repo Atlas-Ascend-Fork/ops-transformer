@@ -312,13 +312,19 @@ static bool CheckShape(const aclTensor* x1, const aclTensor* x2, const aclTensor
 
 // 分别对输入类型为fp8/hif8和fp16/bf16数据类型进行分别校验
 static aclnnStatus CheckParams(const aclTensor* x1, const aclTensor* x2, const aclTensor* bias, int64_t streamMode,
-                               const aclTensor* output, const aclTensor* gatherOut, const aclTensor* amaxOut)
+                               const aclTensor* output, const aclTensor* gatherOut, const aclTensor* amaxOut,
+                               int64_t gatherIndex)
 {
     CHECK_RET(CheckNotNull(x1, x2, output), ACLNN_ERR_PARAM_NULLPTR);
 
     CHECK_RET(CheckDtypeValid(x1, x2, bias, output), ACLNN_ERR_PARAM_INVALID);
 
     CHECK_RET(CheckAttr(streamMode), ACLNN_ERR_PARAM_INVALID);
+
+    if (gatherIndex != 0) {
+        OP_LOGE_FOR_INVALID_VALUE("aclnnAllGatherMatmulV2", "gatherIndex", std::to_string(gatherIndex).c_str(), "0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     CHECK_RET(CheckFormat(x1, x2, output, bias, gatherOut, amaxOut), ACLNN_ERR_PARAM_INVALID);
 
@@ -601,7 +607,7 @@ aclnnStatus allGatherMatmulV2GetWorkspaceSizeCCUMode(const aclTensor* x1, const 
                                                      aclOpExecutor** executor)
 {
     uint64_t timeStamp = NnopbaseMsprofSysTime();
-    auto retParam = CheckParams(x1, x2, bias, streamMode, output, gatherOut, amaxOut);
+    auto retParam = CheckParams(x1, x2, bias, streamMode, output, gatherOut, amaxOut, gatherIndex);
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
     // 处理空tensor：x1为空(k轴非0)时直接走空tensor流程
     if (CheckX1InputEmptyTensor(x1)) {

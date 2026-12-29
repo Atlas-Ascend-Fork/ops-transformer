@@ -414,7 +414,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
         <td>传入的x1、x2、x1Scale、x2Scale、bias、quantScale、output、gatherOut或amaxOut的数据类型和shape（维度/尺寸）不在支持的范围内。</td>
     </tr>
     <tr>
-        <td>streamMode、commMode取值不在合法范围内。</td>
+        <td>streamMode、commMode、gatherIndex取值不在合法范围内。</td>
     </tr>
     <tr>
         <td>传入的x1、x2、output、bias、gatherOut或amaxOut的format不为ND，x1Scale、x2Scale的format不为ND/NCL（x2为INT4时format不支持FRACTAL_NZ），或非aiv量化场景下x1Scale或x2Scale为空指针，或aiv模式的INT8/INT4输入时x2Scale为空指针，非aiv的FLOAT16/BFLOAT16场景下amaxOut不为空指针。</td>
@@ -425,7 +425,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
     <tr>
         <td>ACLNN_ERR_INNER_TILING_ERROR</td>
         <td>561002</td>
-        <td>Tiling阶段校验失败。非aiv模式下的示例包括：gatherIndex、commTurn取值非法（当前版本仅支持0），blockSize取值与量化场景不匹配，perblock量化场景下m轴不为128的倍数，mx量化场景下groupSize取值不为4295032864（即[1, 1, 32]），或output、gatherOut的shape与输入shape不匹配。</td>
+        <td>Tiling阶段校验失败。非aiv模式下的示例包括：commTurn取值非法（当前版本仅支持0），blockSize取值与量化场景不匹配，perblock量化场景下m轴不为128的倍数，mx量化场景下groupSize取值不为4295032864（即[1, 1, 32]），或output、gatherOut的shape与输入shape不匹配。</td>
     </tr>
     </tbody></table>
 
