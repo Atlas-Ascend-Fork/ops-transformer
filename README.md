@@ -43,6 +43,16 @@ ops-transformer是[CANN](https://hiascend.com/software/cann)（Compute Architect
 
 <img src="docs/zh/figures/architecture.png" alt="架构图"  width="700px" height="320px">
 
+## 📅 SIG 例会与 Torch 接口评审
+
+请在 [CANN 社区会议日历](https://meeting.osinfra.cn/cann?sig=sig-ops-transformer) 中选择日期，查看最新安排和入会链接。
+
+| 会议 | 常规时间（北京时间） | 会议白板 |
+| --- | --- | --- |
+| Torch 接口评审（Attention） | 每周一 16:00–18:00 | [议题申报与纪要](https://etherpad-cann.meeting.osinfra.cn/p/Attention_torch_extension_api) |
+| Torch 接口评审（MC2、GMM、MoE 等） | 每周二 15:30–16:30 | [议题申报与纪要](https://etherpad-cann.meeting.osinfra.cn/p/ops-transformer-api-2) |
+| Transformer SIG 例会 | 每两周一次，周三 15:30–16:30 | [议题申报与纪要](https://etherpad-cann.meeting.osinfra.cn/p/sig-ops-transformer) |
+
 ## 📌版本配套
 
 本项目源码会跟随CANN软件版本发布，关于CANN软件版本与本项目标签的对应关系请参阅[release仓库](https://atomgit.com/cann/release-management)中的相应版本说明。

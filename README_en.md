@@ -45,6 +45,16 @@ ops-transformer is an advanced operator library in the [CANN](https://hiascend.c
 
 <img src="docs/en/figures/architecture.png" alt="Architecture diagram"  width="700px" height="320px">
 
+## 📅 SIG Meetings and Torch API Reviews
+
+Select a date on the [CANN community calendar](https://meeting.osinfra.cn/cann?sig=sig-ops-transformer) to find the latest schedule and meeting links.
+
+| Meeting | Regular schedule (UTC+8) | Etherpad |
+| --- | --- | --- |
+| Torch API review (Attention) | Every Monday, 16:00–18:00 | [Propose topics and view minutes](https://etherpad-cann.meeting.osinfra.cn/p/Attention_torch_extension_api) |
+| Torch API review (MC2, GMM, MoE, and others) | Every Tuesday, 15:30–16:30 | [Propose topics and view minutes](https://etherpad-cann.meeting.osinfra.cn/p/ops-transformer-api-2) |
+| Transformer SIG meeting | Every other Wednesday, 15:30–16:30 | [Propose topics and view minutes](https://etherpad-cann.meeting.osinfra.cn/p/sig-ops-transformer) |
+
 ## 📌Version Compatibility
 
 The source code of this project is released along with CANN software versions. For the mapping between CANN software versions and tags of this project, refer to the corresponding version descriptions in the [release repository](https://atomgit.com/cann/release-management).
