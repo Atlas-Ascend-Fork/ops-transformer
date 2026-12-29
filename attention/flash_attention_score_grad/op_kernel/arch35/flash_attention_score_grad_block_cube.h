@@ -1520,7 +1520,8 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmPDyFixpout(
 {
     if constexpr (!IS_NZ_OUT) {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-        if constexpr ((SPLIT_AXIS == BN2 && !IS_BN2_MULTIBLK) || IS_FP32_INPUT) {
+        if constexpr ((SPLIT_AXIS == BN2 && !IS_BN2_MULTIBLK) || IS_FP32_INPUT ||
+                      (!IS_WRITE_UB && SPLIT_AXIS == BN2GS1S2)) {
             fixpipeParams.mSize = runInfo.commonRunInfo.s2RealSize;
             fixpipeParams.nSize = realN;
         } else {
