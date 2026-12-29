@@ -28,6 +28,13 @@ def set_bn2_dq_first(constInfo, runInfo):
         runInfo.dqFirst = 1
 
 
+def set_bn2_dkv_first(constInfo, runInfo):
+    if constInfo.bn2DkvFirstWrite == 1:
+        runInfo.dkvFirst = pl.min(pl.max(1 - runInfo.s1oIdx, 0), 1)
+    else:
+        runInfo.dkvFirst = 1
+
+
 def _is_block_valid_seqused_dense(constInfo, index, used_q_tensor, used_kv_tensor):
     """Physical padded grid pruned by per-batch effective prefixes."""
     safeIndex = pl.max(index, 0)
@@ -527,6 +534,7 @@ def _set_run_info_tnd_varlen(
     runInfo.directDkv = constInfo.directDkv
     runInfo.gIdx = index
     set_bn2_dq_first(constInfo, runInfo)
+    set_bn2_dkv_first(constInfo, runInfo)
     runInfo.dqLast = 1
 
 
@@ -667,6 +675,7 @@ def set_run_info(
         if constInfo.bn2DqFirstWrite == 1:
             # BN2 multi dense: only S2Outer==0 overwrites dQ, later ones AtomicAdd.
             runInfo.dqFirst = pl.min(pl.max(1 - runInfo.s2oIdx, 0), 1)
+        set_bn2_dkv_first(constInfo, runInfo)
         return
     bDimTail = index % constInfo.n2GS1oS2o
     n2DimTail = bDimTail % constInfo.gS1oS2o
@@ -745,6 +754,7 @@ def set_run_info(
     if constInfo.bn2DqFirstWrite == 1:
         # BN2 multi dense: only S2Outer==0 overwrites dQ, later ones AtomicAdd.
         runInfo.dqFirst = pl.min(pl.max(1 - runInfo.s2oIdx, 0), 1)
+    set_bn2_dkv_first(constInfo, runInfo)
 
 
 def set_run_info_vec(
@@ -904,6 +914,771 @@ def set_stripe_info(constInfo, runInfo, stripe):
     runInfo.rowShift = rowBase - runInfo.loadBase
 
 
+# ==================================================================
+#  BN2GS1S2 swizzle scheduling (ported from AscendC arch92)
+# ==================================================================
+SWZ_MIN_S1 = 16384
+SWZ_BASE_BLOCKS = 8
+SWZ_M_SIZE = 32768
+SWZ_N_SIZE = 32768
+SWZ_CONT_BLOCKS = 16
+SWZ_MAX_CONT_BLOCKS = 8
+
+
+def _swz_fdiv(x, y):
+    """Floor division for y > 0 (C++ FloorDivSigned semantics)."""
+    pos = pl.max(x, 0) // y
+    neg = -((pl.max(-x, 0) + y - 1) // y)
+    return pos * pl.min(pl.max(x + 1, 0), 1) + neg * pl.min(pl.max(-x, 0), 1)
+
+
+def _swz_cdiv(x, y):
+    return -_swz_fdiv(-x, y)
+
+
+def _swz_isqrt(n):
+    out = 0
+    if n > 0:
+        x = n
+        y = (x + 1) // 2
+        while y < x:
+            x = y
+            y = (x + n // x) // 2
+        out = x
+    return out
+
+
+def _swz_arith_prefix(count, first, diff):
+    total = 0
+    if count > 0:
+        total = count * (2 * first + (count - 1) * diff) // 2
+    return total
+
+
+def _swz_solve_offset(compactIdx, first, diff, length):
+    if length <= 1:
+        return 0
+    lo = 0
+    hi = length
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if _swz_arith_prefix(mid, first, diff) <= compactIdx:
+            lo = mid
+        else:
+            hi = mid
+    return pl.min(lo, length - 1)
+
+
+def init_nontnd_swizzle_cursor():
+    return pl.struct(
+        "FagNonTndSwizzleCursor",
+        lastLoop=pl.astype(-1, pl.DT_INT64),
+        lastIndex=pl.astype(-1, pl.DT_INT64),
+        valid=pl.astype(0, pl.DT_INT64),
+        round=pl.astype(0, pl.DT_INT64),
+        innerTile=pl.astype(0, pl.DT_INT64),
+        causalColumnPairRank=pl.astype(0, pl.DT_INT64),
+        causalColumnRowPhase=pl.astype(0, pl.DT_INT64),
+        causalSecondColumn=pl.astype(0, pl.DT_INT64),
+    )
+
+
+def init_tnd_swizzle_cursor():
+    return pl.struct(
+        "FagTndSwizzleCursor",
+        lastLoop=pl.astype(-1, pl.DT_INT64),
+        lastIndex=pl.astype(-1, pl.DT_INT64),
+        valid=pl.astype(0, pl.DT_INT64),
+        bIdx=pl.astype(0, pl.DT_INT64),
+        n2Idx=pl.astype(0, pl.DT_INT64),
+        s2Idx=pl.astype(0, pl.DT_INT64),
+        sq=pl.astype(0, pl.DT_INT64),
+        sk=pl.astype(0, pl.DT_INT64),
+        m=pl.astype(0, pl.DT_INT64),
+        n=pl.astype(0, pl.DT_INT64),
+        beginS1=pl.astype(0, pl.DT_INT64),
+        endS1=pl.astype(0, pl.DT_INT64),
+        globalTaskRank=pl.astype(0, pl.DT_INT64),
+        innerTileIdx=pl.astype(0, pl.DT_INT64),
+    )
+
+
+def _swz_legacy_group(constInfo, sched, loopIdx):
+    maxCont = SWZ_MAX_CONT_BLOCKS
+    if constInfo.s1Size >= SWZ_MIN_S1:
+        maxCont = (constInfo.s1Size // SWZ_MIN_S1) * SWZ_BASE_BLOCKS
+    isDenseMask = (mask_mode == 0) or (constInfo.sparseType == 0)
+    if (
+        isDenseMask and constInfo.s1Size > SWZ_M_SIZE and constInfo.s2Size > SWZ_N_SIZE
+    ) or (
+        (not isDenseMask)
+        and constInfo.sparseType == 1
+        and constInfo.s1Size > SWZ_M_SIZE
+    ):
+        maxCont = SWZ_CONT_BLOCKS
+    cont = pl.min(pl.max(sched.maxValidBBLen, 1), maxCont)
+    groupIdx = loopIdx // cont
+    innerIdx = loopIdx % cont
+    globalIdx = constInfo.coreNum * cont * groupIdx + sched.cBlockIdx * cont + innerIdx
+    totalPerBatch = pl.max(constInfo.totalPerBatchNum, 1)
+    bIdx = globalIdx // totalPerBatch
+    heads = constInfo.bSize * constInfo.n2Size * constInfo.gSize
+    out = pl.astype(-1, pl.DT_INT64)
+    if bIdx < heads:
+        gDimTail = globalIdx % totalPerBatch
+        m = constInfo.s1Outer
+        n = constInfo.s2Outer
+        s2Idx = 0
+        s1Idx = 0
+        if isDenseMask:
+            s2Idx = gDimTail // m
+            s1Idx = gDimTail % m
+        elif constInfo.sparseType == 1:
+            if mask_mode == 3 and constInfo.s1Size < constInfo.s2Size:
+                rectEnd = (
+                    CUBE_BASEM - 1 + constInfo.s2Size - constInfo.s1Size
+                ) // CUBE_BASEN
+                if rectEnd < 0:
+                    rectEnd = -1
+                rectEndClamp = pl.min(rectEnd, n - 1)
+                rectBlocks = (rectEndClamp + 1) * m
+                if rectEndClamp >= 0 and gDimTail < rectBlocks:
+                    s2Idx = gDimTail // m
+                    s1Idx = gDimTail % m
+                else:
+                    gRem = gDimTail - rectBlocks
+                    triStart = rectEndClamp + 1
+                    s0 = (
+                        triStart * CUBE_BASEN
+                        - constInfo.s2Size
+                        + constInfo.s1Size
+                        + CUBE_BASEM
+                    ) // CUBE_BASEM - 1
+                    s0 = pl.max(s0, 0)
+                    pairNum = (n - triStart) // 2
+                    c = 2 * (m - s0)
+                    disc = (c + 1) * (c + 1) - 4 * gRem
+                    q = _swz_fdiv((c + 1) - _swz_isqrt(pl.max(disc, 0)), 2)
+                    q = pl.min(pl.max(q, 0), pairNum)
+                    corr = 0
+                    while corr < 3:
+                        prefix = q * (c - q + 1)
+                        if q > 0 and prefix > gRem:
+                            q = q - 1
+                        elif q < pairNum and (q + 1) * (c - q) <= gRem:
+                            q = q + 1
+                        else:
+                            corr = 3
+                        corr = corr + 1
+                    local = gRem - q * (c - q + 1)
+                    colH = m - s0 - q
+                    if local < colH:
+                        s2Idx = triStart + 2 * q
+                        s1Idx = s0 + q + local
+                    else:
+                        s2Idx = triStart + 2 * q + 1
+                        s1Idx = s0 + q + (local - colH)
+            else:
+                q = _swz_fdiv(
+                    (2 * m + 1)
+                    - _swz_isqrt(pl.max((2 * m + 1) * (2 * m + 1) - 4 * gDimTail, 0)),
+                    2,
+                )
+                pairNum = n // 2
+                q = pl.min(pl.max(q, 0), pairNum)
+                while 2 * (q + 1) <= (n - 2) and (q + 1) * (2 * m - q) <= gDimTail:
+                    q = q + 1
+                while q > 0 and q * (2 * m + 1 - q) > gDimTail:
+                    q = q - 1
+                off = gDimTail - q * (2 * m + 1 - q)
+                colH = pl.max(m - q, 1)
+                parity = off // colH
+                s2Idx = 2 * q + parity
+                s1Idx = q + off % colH
+        elif constInfo.sparseType == 2:
+            validS2Outer = _swz_cdiv(constInfo.s1Size + constInfo.s2Token, CUBE_BASEN)
+            validS2Outer = pl.min(pl.max(validS2Outer, 0), n)
+            hasS2Tail = 1 if (constInfo.s2Size % CUBE_BASEN) != 0 else 0
+            regularS2Outer = n - hasS2Tail
+            regularValid = pl.min(validS2Outer, regularS2Outer)
+            bandIdx = gDimTail
+            decoded = 0
+            parity = 0
+            while parity < 2 and decoded == 0:
+                parityColNum = 0
+                if parity == 0:
+                    parityColNum = (regularValid + 1) // 2
+                else:
+                    parityColNum = regularValid // 2
+                if parityColNum > 0:
+                    a = _swz_fdiv(parity * CUBE_BASEN - constInfo.s2Token, CUBE_BASEM)
+                    b = _swz_cdiv(
+                        (parity + 1) * CUBE_BASEN + constInfo.s1Token, CUBE_BASEM
+                    )
+                    width = b - a
+                    if width > 0:
+                        shape = 0
+                        while shape < 3 and decoded == 0:
+                            segBegin = 0
+                            segEnd = -1
+                            firstH = 0
+                            diff = 0
+                            if shape == 0:
+                                segBegin = 1 - b
+                                if width <= constInfo.s1Outer:
+                                    segEnd = -a - 1
+                                else:
+                                    segEnd = constInfo.s1Outer - b - 1
+                                firstH = pl.max(segBegin, 0) + b
+                                diff = 1
+                            elif shape == 1:
+                                if width <= constInfo.s1Outer:
+                                    segBegin = -a
+                                    segEnd = constInfo.s1Outer - b
+                                    firstH = width
+                                else:
+                                    segBegin = constInfo.s1Outer - b
+                                    segEnd = -a
+                                    firstH = constInfo.s1Outer
+                                diff = 0
+                            else:
+                                if width <= constInfo.s1Outer:
+                                    segBegin = constInfo.s1Outer - b + 1
+                                else:
+                                    segBegin = 1 - a
+                                segEnd = constInfo.s1Outer - a - 1
+                                firstH = constInfo.s1Outer - pl.max(segBegin, 0) - a
+                                diff = -1
+                            segBegin = pl.max(segBegin, 0)
+                            segEnd = pl.min(segEnd, parityColNum - 1)
+                            segCount = 0
+                            if segEnd >= segBegin:
+                                segCount = segEnd - segBegin + 1
+                            segBlocks = 0
+                            if segCount > 0 and firstH > 0:
+                                segBlocks = _swz_arith_prefix(segCount, firstH, diff)
+                            if bandIdx >= segBlocks:
+                                bandIdx = bandIdx - segBlocks
+                            else:
+                                localK = _swz_solve_offset(
+                                    bandIdx, firstH, diff, segCount
+                                )
+                                k = segBegin + localK
+                                off = bandIdx - _swz_arith_prefix(localK, firstH, diff)
+                                beginRow = pl.min(pl.max(k + a, 0), constInfo.s1Outer)
+                                s1Idx = beginRow + off
+                                s2Idx = 2 * k + parity
+                                decoded = 1
+                            shape = shape + 1
+                parity = parity + 1
+            if decoded == 0 and hasS2Tail == 1 and n - 1 < validS2Outer:
+                tailS2Idx = n - 1
+                tailBegin = pl.min(
+                    pl.max(
+                        _swz_fdiv(
+                            tailS2Idx * CUBE_BASEN - constInfo.s2Token,
+                            CUBE_BASEM,
+                        ),
+                        0,
+                    ),
+                    constInfo.s1Outer,
+                )
+                tailAlign64 = _swz_cdiv(constInfo.s2Size, 64) * 64
+                tailEnd = pl.min(
+                    pl.max(
+                        _swz_cdiv(tailAlign64 + constInfo.s1Token, CUBE_BASEM),
+                        0,
+                    ),
+                    constInfo.s1Outer,
+                )
+                tailHeight = tailEnd - tailBegin
+                if bandIdx < tailHeight:
+                    s1Idx = tailBegin + bandIdx
+                    s2Idx = tailS2Idx
+                    decoded = 1
+            if decoded == 0:
+                out = pl.astype(-1, pl.DT_INT64)
+            else:
+                out = (
+                    bIdx * constInfo.s1Outer * constInfo.s2Outer
+                    + s2Idx * constInfo.s1Outer
+                    + s1Idx
+                )
+        else:
+            out = (
+                bIdx * constInfo.s1Outer * constInfo.s2Outer
+                + s2Idx * constInfo.s1Outer
+                + s1Idx
+            )
+        if constInfo.sparseType != 2:
+            out = (
+                bIdx * constInfo.s1Outer * constInfo.s2Outer
+                + s2Idx * constInfo.s1Outer
+                + s1Idx
+            )
+    return out
+
+
+def _swz_nontnd_column_next(constInfo, sched, cur):
+    active = pl.max(sched.swzActiveCore, 1)
+    cBlock = sched.cBlockIdx
+    rank = cur.round * active + cBlock
+    n = constInfo.s2Outer
+    heads = constInfo.bSize * constInfo.n2Size
+    denseMode = (
+        1
+        if (
+            (mask_mode == 0 or constInfo.sparseType == 0)
+            and constInfo.s1Size >= SWZ_M_SIZE
+        )
+        else 0
+    )
+    pairColumns = (n + 1) // 2
+    pairTasks = heads * pairColumns if denseMode == 0 else heads * n
+    idx = pl.astype(-1, pl.DT_INT64)
+    valid = 1
+    if cBlock >= sched.swzActiveCore or rank >= pairTasks:
+        valid = 0
+    if valid == 1:
+        if denseMode == 1:
+            s2Idx = rank % n
+            head = rank // n
+            beginS1 = 0
+        else:
+            # 同 head 内配对 (j, n-1-j)，对齐 metadata 的 causal 均衡分核。
+            head = rank // pairColumns
+            s2Idx = rank % pairColumns
+            beginS1 = s2Idx * CUBE_BASEN // CUBE_BASEM
+        groups = constInfo.gSize
+        firstTileNum = (constInfo.s1Outer - beginS1) * groups
+        tileNum = firstTileNum
+        innerTile = cur.innerTile
+        if denseMode == 0:
+            secondColumn = n - 1 - s2Idx
+            if secondColumn != s2Idx:
+                secondBegin = secondColumn * CUBE_BASEN // CUBE_BASEM
+                tileNum = tileNum + (constInfo.s1Outer - secondBegin) * groups
+                if innerTile >= firstTileNum:
+                    s2Idx = secondColumn
+                    beginS1 = secondBegin
+                    innerTile = innerTile - firstTileNum
+        if firstTileNum > 0 and groups > 0:
+            bo = head // constInfo.n2Size
+            n2o = head % constInfo.n2Size
+            go = innerTile % groups
+            s1o = beginS1 + innerTile // groups
+            idx = (
+                ((bo * constInfo.n2Size + n2o) * constInfo.gSize + go) * n + s2Idx
+            ) * constInfo.s1Outer + s1o
+            cur.innerTile = cur.innerTile + 1
+            if cur.innerTile == tileNum:
+                cur.innerTile = 0
+                cur.round = cur.round + 1
+    return idx
+
+
+def _swz_column_swizzle(constInfo, sched, cur, loopIdx):
+    m = constInfo.s1Outer
+    n = constInfo.s2Outer
+    coreNum = constInfo.coreNum
+    flatBatchCount = constInfo.bSize * constInfo.n2Size * constInfo.gSize
+    cBlock = sched.cBlockIdx
+    denseOn = (
+        (mask_mode == 0 or constInfo.sparseType == 0)
+        and constInfo.s1Size >= SWZ_M_SIZE
+        and constInfo.s2Size >= SWZ_N_SIZE
+    )
+    flatBatchIdx = 0
+    s1Idx = 0
+    s2Idx = 0
+    idx = pl.astype(-1, pl.DT_INT64)
+    ok = 1
+    if denseOn:
+        flatColumn = (loopIdx // m) * coreNum + cBlock
+        if flatColumn >= flatBatchCount * n:
+            ok = 0
+        else:
+            flatBatchIdx = flatColumn // n
+            s2Idx = flatColumn % n
+            s1Idx = (s2Idx + loopIdx % m) % m
+    elif n % 2 == 0:
+        virtualHeight = m + 1
+        pairColumnCount = (flatBatchCount // 2) * n
+        ownedPairColumns = 0
+        if pairColumnCount > cBlock:
+            ownedPairColumns = (pairColumnCount - 1 - cBlock) // coreNum + 1
+        pairedTaskCount = ownedPairColumns * virtualHeight
+        if loopIdx < pairedTaskCount:
+            virtualColumn = (loopIdx // virtualHeight) * coreNum + cBlock
+            column = virtualColumn % n
+            row = (column + loopIdx % virtualHeight) % virtualHeight
+            firstHeight = m - column // 2
+            if d_align == 192 and constInfo.dSize == 192 and constInfo.dvSize == 128:
+                phase = loopIdx % virtualHeight
+                if phase < firstHeight:
+                    row = (column + phase) % firstHeight
+                else:
+                    row = firstHeight + (column + phase - firstHeight) % (
+                        virtualHeight - firstHeight
+                    )
+            flatBatchIdx = (virtualColumn // n) * 2
+            if row < firstHeight:
+                s2Idx = column
+                s1Idx = column // 2 + row
+            else:
+                flatBatchIdx = flatBatchIdx + 1
+                s2Idx = n - 1 - column
+                s1Idx = s2Idx // 2 + row - firstHeight
+        else:
+            if flatBatchCount % 2 == 0:
+                ok = 0
+            else:
+                ownerStart = pairColumnCount % coreNum
+                residue = (cBlock - ownerStart + coreNum) % coreNum
+                if residue >= n:
+                    ok = 0
+                else:
+                    columnCount = (n - 1 - residue) // coreNum + 1
+                    task = loopIdx - pairedTaskCount
+                    left = 0
+                    right = columnCount + 1
+                    while left + 1 < right:
+                        middle = (left + right) // 2
+                        oddCount = 0
+                        if coreNum % 2 == 0:
+                            oddCount = middle * (residue % 2)
+                        else:
+                            oddCount = middle // 2 + (middle % 2) * (residue % 2)
+                        rowSum = (
+                            middle * residue
+                            + coreNum * middle * (middle - 1) // 2
+                            - oddCount
+                        ) // 2
+                        prefix = middle * m - rowSum
+                        if prefix <= task:
+                            left = middle
+                        else:
+                            right = middle
+                    if left == columnCount:
+                        ok = 0
+                    else:
+                        oddCount = 0
+                        if coreNum % 2 == 0:
+                            oddCount = left * (residue % 2)
+                        else:
+                            oddCount = left // 2 + (left % 2) * (residue % 2)
+                        rowSum = (
+                            left * residue + coreNum * left * (left - 1) // 2 - oddCount
+                        ) // 2
+                        prefix = left * m - rowSum
+                        s2Idx = residue + left * coreNum
+                        s1Idx = s2Idx // 2 + task - prefix
+                        flatBatchIdx = flatBatchCount - 1
+    else:
+        pairsPerBatch = (n + 1) // 2
+        if loopIdx == 0:
+            cur.causalColumnPairRank = cBlock
+            cur.causalColumnRowPhase = 0
+            cur.causalSecondColumn = 0
+        if cur.causalColumnPairRank >= flatBatchCount * pairsPerBatch:
+            ok = 0
+        else:
+            flatBatchIdx = cur.causalColumnPairRank // pairsPerBatch
+            lowColumn = cur.causalColumnPairRank % pairsPerBatch
+            highColumn = n - 1 - lowColumn
+            s2Idx = lowColumn
+            if cur.causalSecondColumn != 0:
+                s2Idx = highColumn
+            firstRow = s2Idx * CUBE_BASEN // CUBE_BASEM
+            columnHeight = pl.max(m - firstRow, 1)
+            s1Idx = firstRow + (s2Idx + cur.causalColumnRowPhase) % columnHeight
+            cur.causalColumnRowPhase = cur.causalColumnRowPhase + 1
+            if cur.causalColumnRowPhase == columnHeight:
+                cur.causalColumnRowPhase = 0
+                if cur.causalSecondColumn == 0 and lowColumn != highColumn:
+                    cur.causalSecondColumn = 1
+                else:
+                    cur.causalSecondColumn = 0
+                    cur.causalColumnPairRank = cur.causalColumnPairRank + coreNum
+    if ok == 1:
+        n2G = constInfo.n2Size * constInfo.gSize
+        bo = flatBatchIdx // n2G
+        batchTail = flatBatchIdx % n2G
+        n2o = batchTail // constInfo.gSize
+        go = batchTail % constInfo.gSize
+        idx = (
+            ((bo * constInfo.n2Size + n2o) * constInfo.gSize + go) * n + s2Idx
+        ) * m + s1Idx
+    return idx
+
+
+def swizzle_lookup_nontnd(constInfo, sched, cur, loopIdx):
+    if loopIdx == cur.lastLoop:
+        return cur.lastIndex
+    if loopIdx == 0:
+        cur.round = 0
+        cur.innerTile = 0
+        cur.valid = 1
+        cur.causalColumnPairRank = 0
+        cur.causalColumnRowPhase = 0
+        cur.causalSecondColumn = 0
+    denseOn = (
+        (mask_mode == 0 or constInfo.sparseType == 0)
+        and constInfo.s1Size >= SWZ_M_SIZE
+        and constInfo.s2Size >= SWZ_N_SIZE
+    )
+    casualOn = (
+        mask_mode != 0
+        and constInfo.sparseType == 1
+        and constInfo.s1Size >= SWZ_M_SIZE
+        and constInfo.s1Size == constInfo.s2Size
+    )
+    useCols = 0
+    if denseOn or casualOn:
+        expected = constInfo.bSize * constInfo.n2Size * constInfo.s2Outer
+        if (
+            sched.swzTaskNum == expected
+            and expected > 0
+            and sched.swzActiveCore > 0
+            and sched.swzActiveCore <= constInfo.coreNum
+        ):
+            if (denseOn and sched.swzMode == 0) or (casualOn and sched.swzMode == 2):
+                useCols = 1
+    idx = pl.astype(-1, pl.DT_INT64)
+    if useCols == 1:
+        idx = _swz_nontnd_column_next(constInfo, sched, cur)
+    elif denseOn or casualOn:
+        idx = _swz_column_swizzle(constInfo, sched, cur, loopIdx)
+    else:
+        idx = _swz_legacy_group(constInfo, sched, loopIdx)
+    cur.lastLoop = loopIdx
+    cur.lastIndex = idx
+    return idx
+
+
+def _swz_tnd_load_batch(constInfo, cur, b, cuQ, cuKv):
+    cur.bIdx = b
+    qBase = pl.astype(pl.getval(cuQ, b), pl.DT_INT64)
+    qEnd = pl.astype(pl.getval(cuQ, b + 1), pl.DT_INT64)
+    kBase = pl.astype(pl.getval(cuKv, b), pl.DT_INT64)
+    kEnd = pl.astype(pl.getval(cuKv, b + 1), pl.DT_INT64)
+    cur.sq = pl.max(qEnd - qBase, 0)
+    cur.sk = pl.max(kEnd - kBase, 0)
+    cur.m = (cur.sq + CUBE_BASEM - 1) // CUBE_BASEM
+    cur.n = (cur.sk + CUBE_BASEN - 1) // CUBE_BASEN
+
+
+def _swz_tnd_col_range(constInfo, cur, s2o):
+    begin = 0
+    end = 0
+    sq = cur.sq
+    sk = cur.sk
+    if sq > 0 and sk > 0:
+        colL = s2o * CUBE_BASEN
+        if sk > colL:
+            if mask_mode == 0 or constInfo.sparseType == 0:
+                begin = 0
+                end = cur.m
+            else:
+                winInf = pl.astype(2147483647, pl.DT_INT64)
+                calcS1 = winInf
+                calcS2 = winInf
+                if mask_mode == 3:
+                    calcS1 = winInf + sq - sk
+                    calcS2 = 0 - sq + sk
+                elif mask_mode == 4:
+                    leftRaw = constInfo.winLeft
+                    rightRaw = constInfo.winRight
+                    if leftRaw < 0:
+                        leftRaw = winInf
+                    if rightRaw < 0:
+                        rightRaw = winInf
+                    calcS1 = leftRaw + sq - sk
+                    calcS2 = rightRaw - sq + sk
+                colR = pl.min(colL + CUBE_BASEN, sk)
+                left = pl.max(colL - calcS2, 0)
+                if left > sq:
+                    begin = cur.m
+                else:
+                    begin = left // CUBE_BASEM
+                right = pl.min(sq, pl.max(colR + calcS1, 0))
+                end = (right + CUBE_BASEM - 1) // CUBE_BASEM
+                begin = pl.min(pl.max(begin, 0), cur.m)
+                end = pl.min(pl.max(end, begin), cur.m)
+    cur.beginS1 = begin
+    cur.endS1 = end
+
+
+def _swz_tnd_move_next(constInfo, cur, cuQ, cuKv):
+    searching = cur.valid
+    while searching == 1:
+        cur.s2Idx = cur.s2Idx + 1
+        if cur.s2Idx >= cur.n:
+            cur.s2Idx = 0
+            cur.n2Idx = cur.n2Idx + 1
+            if cur.n2Idx >= constInfo.n2Size:
+                cur.n2Idx = 0
+                cur.bIdx = cur.bIdx + 1
+                if cur.bIdx >= constInfo.bSize:
+                    cur.valid = 0
+                    searching = 0
+                else:
+                    _swz_tnd_load_batch(constInfo, cur, cur.bIdx, cuQ, cuKv)
+        if searching == 1:
+            _swz_tnd_col_range(constInfo, cur, cur.s2Idx)
+            if cur.endS1 > cur.beginS1:
+                searching = 0
+
+
+def _swz_tnd_locate_task(constInfo, sched, cur, rank, cuQ, cuKv):
+    active = pl.max(sched.swzActiveCore, 1)
+    total = sched.swzTaskNum
+    cur.valid = 0
+    if rank >= 0 and rank < total:
+        rem = rank
+        b = 0
+        found = 0
+        while b < constInfo.bSize and found == 0:
+            _swz_tnd_load_batch(constInfo, cur, b, cuQ, cuKv)
+            count = 0
+            col = 0
+            while col < cur.n:
+                _swz_tnd_col_range(constInfo, cur, col)
+                if cur.endS1 > cur.beginS1:
+                    count = count + 1
+                col = col + 1
+            perBatch = constInfo.n2Size * count
+            if count > 0 and rem < perBatch:
+                n2 = rem // count
+                ord = rem % count
+                seen = 0
+                col = 0
+                colFound = 0
+                while col < cur.n and colFound == 0:
+                    _swz_tnd_col_range(constInfo, cur, col)
+                    if cur.endS1 > cur.beginS1:
+                        if seen == ord:
+                            cur.s2Idx = col
+                            colFound = 1
+                        else:
+                            seen = seen + 1
+                    if colFound == 0:
+                        col = col + 1
+                cur.n2Idx = n2
+                cur.bIdx = b
+                cur.globalTaskRank = rank
+                cur.innerTileIdx = 0
+                cur.valid = 1
+                found = 1
+            else:
+                rem = rem - perBatch
+                b = b + 1
+
+
+def _swz_tnd_emit_index(constInfo, cur):
+    g = constInfo.gSize
+    tileNum = (cur.endS1 - cur.beginS1) * g
+    idx = pl.astype(-1, pl.DT_INT64)
+    if cur.innerTileIdx >= 0 and cur.innerTileIdx < tileNum and g > 0:
+        localS1 = cur.innerTileIdx // g
+        go = cur.innerTileIdx % g
+        s1o = cur.beginS1 + localS1
+        idx = (
+            ((cur.bIdx * constInfo.n2Size + cur.n2Idx) * constInfo.s2Outer + cur.s2Idx)
+            * g
+            + go
+        ) * constInfo.s1Outer + s1o
+    return idx
+
+
+def _swz_tnd_rank_for_round(constInfo, sched, round):
+    active = sched.swzActiveCore
+    total = sched.swzTaskNum
+    mode = sched.swzMode
+    rank = pl.astype(-1, pl.DT_INT64)
+    if round >= 0 and active > 0 and total > 0 and (mode == 0 or mode == 1):
+        base = round * active
+        if base < total:
+            remain = total - base
+            waveWidth = pl.min(remain, active)
+            coreIdx = sched.cBlockIdx
+            if coreIdx < waveWidth:
+                if mode == 0 or (round % 2) == 0:
+                    rank = base + coreIdx
+                else:
+                    rank = base + waveWidth - 1 - coreIdx
+    return rank
+
+
+def swizzle_lookup_tnd(constInfo, sched, cur, loopIdx, cuQ, cuKv):
+    if loopIdx == cur.lastLoop:
+        return cur.lastIndex
+    idx = pl.astype(-1, pl.DT_INT64)
+    if loopIdx == 0:
+        cur.valid = 0
+        cur.lastLoop = -1
+        cur.lastIndex = -1
+        rank = _swz_tnd_rank_for_round(constInfo, sched, 0)
+        if rank >= 0:
+            _swz_tnd_locate_task(constInfo, sched, cur, rank, cuQ, cuKv)
+        if cur.valid == 1:
+            idx = _swz_tnd_emit_index(constInfo, cur)
+    else:
+        if cur.valid == 1:
+            g = constInfo.gSize
+            tileNum = (cur.endS1 - cur.beginS1) * g
+            if cur.innerTileIdx + 1 < tileNum:
+                cur.innerTileIdx = cur.innerTileIdx + 1
+                idx = _swz_tnd_emit_index(constInfo, cur)
+            else:
+                active = pl.max(sched.swzActiveCore, 1)
+                curRound = cur.globalTaskRank // active
+                nextRank = _swz_tnd_rank_for_round(constInfo, sched, curRound + 1)
+                if nextRank < 0:
+                    cur.valid = 0
+                else:
+                    delta = nextRank - cur.globalTaskRank
+                    step = 0
+                    while step < delta and cur.valid == 1:
+                        _swz_tnd_move_next(constInfo, cur, cuQ, cuKv)
+                        step = step + 1
+                    if cur.valid == 1:
+                        cur.globalTaskRank = nextRank
+                        cur.innerTileIdx = 0
+                        idx = _swz_tnd_emit_index(constInfo, cur)
+    cur.lastLoop = loopIdx
+    cur.lastIndex = idx
+    return idx
+
+
+def swizzle_enabled(constInfo, sched):
+    """Compile-time candidate + runtime metadata proof (arch35-style)."""
+    enabled = 0
+    if swizzle == 1:
+        if layout == 0:
+            enabled = 1
+        else:
+            if (
+                sched.swzEligible == 1
+                and sched.swzTaskNum > 0
+                and sched.swzActiveCore > 0
+                and sched.swzActiveCore <= constInfo.coreNum
+                and sched.swzWorking > sched.normalL2Bytes
+                and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
+            ):
+                enabled = 1
+    return enabled
+
+
+def swizzle_lookup(constInfo, sched, curN, curT, loopIdx):
+    idx = pl.astype(-1, pl.DT_INT64)
+    if layout == 0:
+        idx = swizzle_lookup_nontnd(constInfo, sched, curN, loopIdx)
+    else:
+        idx = swizzle_lookup_tnd(constInfo, sched, curT, loopIdx, sched.cuQ, sched.cuKv)
+    return idx
+
+
 # Offsets match flash_attn_metadata/op_kernel_aicpu/arch92/
 # flash_attn_grad_metadata_split_arch92.h. Entries are int32 elements, not bytes.
 # ==================================================================
@@ -912,6 +1687,13 @@ def set_stripe_info(constInfo, runInfo, stripe):
 # 修改metadata参数时，同步适配这里 118-123
 META_VIEW_LEN = 1048576
 META_HEAD_FAG_START_INDEX = 7
+META_FAG_FACTOR = 2
+META_SWZ_TASK_NUM = 168
+META_SWZ_ACTIVE_CORES = 169
+META_SWZ_MODE = 170
+META_SWZ_ELIGIBLE = 171
+META_SWZ_WORK_LO = 172
+META_SWZ_WORK_HI = 173
 META_FAG_BLOCK_STARTS_OFFSET = 8
 META_FAG_BLOCK_ENDS_OFFSET = 88
 META_DQ_STARTS = 256

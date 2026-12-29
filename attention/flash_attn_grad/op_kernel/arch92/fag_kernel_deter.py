@@ -145,14 +145,11 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
     band_plan = pl.make_tuple(mp=b_mp, r0=b_r0, r1=b_r1)
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_RELEASE)
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
+    # 单把INTER_BLOCK token串起一轮内的 dQ dK dV写回
+    # 每轮一次SYNC_DETER_FIX_FLAG 避免每轮两次跨核令牌开销
     pl.system.set_cross_core(
         pipe=pl.PipeType.FIX,
         event_id=SYNC_DQ_DETER_FIX_FLAG,
-        sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-    )
-    pl.system.set_cross_core(
-        pipe=pl.PipeType.FIX,
-        event_id=SYNC_DV_DETER_FIX_FLAG,
         sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
     )
     firstRound, endRound = deter_lin_round_bounds(
@@ -186,6 +183,17 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
     taskId = 0
     issued = 0
     pending = 0
+    # K常驻门控 同列连续task免重装K.
+    # GQA的确定性调度会把同列多个g s1o连续排到同一核，复用次数按
+    # B*N2*S2O*(G*S1O-1)估计
+    kvSavings = (
+        constInfo.bSize
+        * constInfo.n2Size
+        * pl.max(constInfo.s2Outer, 1)
+        * pl.max(constInfo.gSize * pl.max(constInfo.s1Outer, 1) - 1, 0)
+    )
+    kvRes = d_align <= 192 and kvSavings >= 32
+    kPrev = 0
     # Previous real task's column identity for the isS2IdxNoChange check.
     last_s2o = pl.astype(-1, pl.DT_INT64)
     last_bo = pl.astype(-1, pl.DT_INT64)
@@ -222,6 +230,7 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
             empty_since_last = pl.astype(1, pl.DT_INT64)
         hasCurrent = 0
         hasPrev = pending
+        kPrev = hasCurrent
         if index >= 0:
             hasCurrent = 1
             pending = pending + 1
@@ -249,6 +258,7 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
             # 求和的分组与顺序只由物理轮决定，逐位可复现。
             cur.dkvAcc = 0
             cur.flushDkv = 1
+            cur.loadKV = 1
             if taskId > 0:
                 if empty_since_last == 0:
                     if (
@@ -257,6 +267,14 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                         and cur.n2oIdx == last_n2o
                     ):
                         cur.dkvAcc = 1
+                        if kvRes:
+                            cur.loadKV = 0
+            # MM3(prev)的K槽 当前task若重装 则prev K在previous槽
+            # 复用则未转槽 prev K仍在current槽
+            if d_align <= 192:
+                kPrev = cur.loadKV
+            else:
+                kPrev = 1
             empty_since_last = pl.astype(0, pl.DT_INT64)
             last_s2o = cur.s2oIdx
             last_bo = cur.boIdx
@@ -299,7 +317,7 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                     event_id=SYNC_DQ_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-                iterate_mm_dsk(constInfo, prev, gm, buf, hasCurrent, gm.tensor_dq_ws)
+                iterate_mm_dsk(constInfo, prev, gm, buf, kPrev, gm.tensor_dq_ws)
                 iterate_mm_dsq(
                     constInfo,
                     prev,
@@ -310,18 +328,8 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                     (taskId + 1) % 2,
                     0,
                 )
-                pl.system.set_cross_core(
-                    pipe=pl.PipeType.FIX,
-                    event_id=SYNC_DQ_DETER_FIX_FLAG,
-                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-                )
                 pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_RELEASE)
                 pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_READY)
-                pl.system.wait_cross_core(
-                    pipe=pl.PipeType.FIX,
-                    event_id=SYNC_DV_DETER_FIX_FLAG,
-                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-                )
                 iterate_mm_pdy(
                     constInfo,
                     prev,
@@ -334,13 +342,13 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                 )
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
-                    event_id=SYNC_DV_DETER_FIX_FLAG,
+                    event_id=SYNC_DQ_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
                 pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
                 pending = pending - 1
             else:
-                # 空槽轮也要透传 token，否则其它核会在这一轮一直等。
+                # 空槽轮也要透传同一把 token，否则其它核会在这一轮一直等。
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_DQ_DETER_FIX_FLAG,
@@ -349,16 +357,6 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_DQ_DETER_FIX_FLAG,
-                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-                )
-                pl.system.wait_cross_core(
-                    pipe=pl.PipeType.FIX,
-                    event_id=SYNC_DV_DETER_FIX_FLAG,
-                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-                )
-                pl.system.set_cross_core(
-                    pipe=pl.PipeType.FIX,
-                    event_id=SYNC_DV_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
         # taskId 在收尾之后才推进：prev 取 (taskId + 1) % 2 才能稳定指向另一槽（上一块）。
@@ -374,11 +372,6 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
     pl.system.wait_cross_core(
         pipe=pl.PipeType.FIX,
         event_id=SYNC_DQ_DETER_FIX_FLAG,
-        sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-    )
-    pl.system.wait_cross_core(
-        pipe=pl.PipeType.FIX,
-        event_id=SYNC_DV_DETER_FIX_FLAG,
         sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
     )
     pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=ALL_DONE)

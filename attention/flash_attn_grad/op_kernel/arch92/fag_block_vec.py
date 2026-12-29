@@ -20,6 +20,7 @@ from fag_vector_api import (
     muls_cast_vf,
     softmax_grad_front_row_full_1,
     softmax_grad_front_row_full_2,
+    softmax_grad_front_row_full_3,
     softmax_grad_front_row_full_6,
     dsink_partial_vf,
     dsink_reduce_add_vf,
@@ -105,6 +106,16 @@ def process_vec1(
             pre_stride,
             pl.min(constInfo.dvSize, 128),
             pl.max(constInfo.dvSize - 128, 0),
+        )
+    elif constInfo.dvSize <= 384:
+        softmax_grad_front_row_full_3(
+            sfmg_ub,
+            y_ub,
+            dy_ub,
+            rows,
+            runInfo.rowShift,
+            pre_stride,
+            constInfo.dvSize,
         )
     else:
         softmax_grad_front_row_full_6(
@@ -336,6 +347,7 @@ def process_pre_arch92(
     dqRowEnd,
     dkvRowStart,
     dkvRowEnd,
+    zeroDv,
 ):
     """Initialize the compact row intervals supplied by arch92 metadata."""
     dqNElems = (dqRowEnd - dqRowStart) * dQ
@@ -352,9 +364,12 @@ def process_pre_arch92(
         process_pre(tensor_dq, zt, dqRowStart * dQ, dqNElems)
     # Single-writer MHA dense (s1Outer==1) writes dK/dV with a Final overwrite,
     # so their fp32 workspace does not need an initial zero pass.
-    if constInfo.directDkv == 0:
+    # BN2 multiblk 宽D档（bn2DkvFirstWrite）首plain覆写每个dk dv ws段
+    # 同样无需预清零 dv_direct=1时 dv直写输出
+    if constInfo.directDkv == 0 and constInfo.bn2DkvFirstWrite == 0:
         process_pre(tensor_dk, zt, dkvRowStart * dQ, dkvNElems)
-        process_pre(tensor_dv, zt, dkvRowStart * dV, dvNElems)
+        if zeroDv:
+            process_pre(tensor_dv, zt, dkvRowStart * dV, dvNElems)
 
 
 def process_post(tensor_ws, tensor_out, f32_ub, f16_ub, scale, elemStart, nElems):
@@ -387,6 +402,58 @@ def process_post(tensor_ws, tensor_out, f32_ub, f16_ub, scale, elemStart, nElems
         pl.load(ft, tensor_ws, [0, off])
         muls_cast_vf(ht, ft, scale, nsegsTail)
         pl.store(tensor_out, ht, [0, off])
+
+
+def process_post_task(
+    ws4d,
+    out4d,
+    f32_ub,
+    f16_ub,
+    scale,
+    rows,
+    cols,
+    idx0,
+    rowOff,
+    idx2,
+    wsSel=0,
+    wsIdx0=0,
+    wsIdx2=0,
+):
+    """BN2流水post：本task的fp32 ws段->muls->cast->16-bit
+
+    wsSel==1:ws4d is the per-core slot view addressed by
+    [core, row, 0, col];out4d keeps the full output index.
+    """
+    if wsSel == 1:
+        loadIdx = [wsIdx0, rowOff, wsIdx2]
+    else:
+        loadIdx = [idx0, rowOff, idx2]
+    for rowBlk in pl.range(0, (rows + 63) // 64):
+        r = pl.min(rows - rowBlk * 64, 64)
+        for colBlk in pl.range(0, (cols + 127) // 128):
+            w = pl.min(cols - colBlk * 128, 128)
+            ft = f32_ub.next()
+            ht = f16_ub.next()
+            pl.set_validshape(ft, [r, w])
+            pl.set_validshape(ht, [r, w])
+            pl.load(
+                ft,
+                ws4d,
+                [
+                    loadIdx[0],
+                    loadIdx[1] + rowBlk * 64,
+                    loadIdx[2],
+                    colBlk * 128,
+                ],
+                order=[1, 3],
+            )
+            muls_cast_vf(ht, ft, scale, r)
+            pl.store(
+                out4d,
+                ht,
+                [idx0, rowOff + rowBlk * 64, idx2, colBlk * 128],
+                order=[1, 3],
+            )
 
 
 def process_sink_partial(
@@ -449,20 +516,22 @@ def process_sink_flush(constInfo, tensor_slots, aiv_idx, sink_acc_ub, sink_seg_u
 
 
 def process_sink_reduce(
-    constInfo, tensor_slots, tensor_dsink, acc_ub, row_ub, aiv_count
+    constInfo, tensor_slots, tensor_dsink, acc_ub, row_ub, aiv_count, core_idx, core_num
 ):
-    """AIV0 reduces the per-AIV dsink rows in fixed order.
+    """Per-core column-segment reduce over the per-AIV dsink slot rows.
 
-    Every GM<->UB transfer stays within a single 64-lane segment with an
-    explicit offset. A flat transfer wider than one VF lane group misplaces
-    its tail chunk on 960DT: with n1Size=79 the heads>=64 read back the
-    head 0..14 values (case_439 B104 N79 48x32 D15 dsink rel=0.67).
+    Each core reduces its own [core_idx*seg, (core_idx+1)*seg] columns; the
+    per-column add order over slots stays ascending, so results are identical
+    to the old AIV0-serial reduce.
     """
     n1Size = constInfo.n1Size
-    nSegs = (n1Size + VF_LANES - 1) // VF_LANES
+    seg = (n1Size + core_num - 1) // core_num
+    colLo = core_idx * seg
+    colHi = pl.min(colLo + seg, n1Size)
+    nSegs = (pl.max(colHi - colLo, 0) + VF_LANES - 1) // VF_LANES
     for s in pl.range(0, nSegs):
-        base = s * VF_LANES
-        w = pl.min(VF_LANES, n1Size - base)
+        base = colLo + s * VF_LANES
+        w = pl.min(VF_LANES, colHi - base)
         pl.set_validshape(acc_ub, [1, w])
         pl.load(acc_ub, tensor_slots, [0, base])
         for r in pl.range(1, aiv_count):

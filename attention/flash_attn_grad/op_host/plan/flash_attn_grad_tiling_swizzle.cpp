@@ -112,6 +112,166 @@ bool CheckExceedL2(const FagParsedInfo& info, const ValidColumns& columns, int64
     schedule.normalWorkingSetBytes = usedBytes;
     return usedBytes > info.l2CacheSize;
 }
+
+// ---------------------------------------------------------------------------
+// arch92 swizzle admission: port of AscendC CheckExceedL2Cache using the
+// arch92 256x128 tile geometry (s1Inner=256, s2Inner=128, ratios=1).
+// ---------------------------------------------------------------------------
+struct Arch92Columns {
+    std::vector<int64_t> begin;
+    std::vector<int64_t> end;
+    int64_t validPerHead = 0;
+};
+
+Arch92Columns BuildArch92Columns(const FagParsedInfo& info, int64_t s1Outer, int64_t s2Outer)
+{
+    Arch92Columns cols;
+    cols.begin.resize(static_cast<size_t>(s2Outer), 0);
+    cols.end.resize(static_cast<size_t>(s2Outer), 0);
+    const int64_t s1Inner = FagS1Inner(true);
+    const int64_t s2Inner = FagS2Inner(true);
+    const int64_t s1CvInner = std::max<int64_t>(1, FagCvInner(info.s1, s1Inner, FagS1CvRatio(true)));
+    const int64_t cvS2Inner = std::max<int64_t>(1, FagCvInner(info.s2, s2Inner, FagS2CvRatio(true)));
+    int64_t s2CvTail = info.s2 - (s2Outer - 1) * cvS2Inner;
+    if (s2CvTail <= 0) {
+        s2CvTail = cvS2Inner;
+    }
+    for (int64_t i = 0; i < s2Outer; ++i) {
+        if (info.sparseType == FAG_SPARSE_TYPE_DENSE) {
+            cols.begin[i] = 0;
+            cols.end[i] = s1Outer;
+        } else {
+            const int64_t leftPoint = std::max(int64_t{0}, cvS2Inner * i - info.s2Token);
+            const int64_t beginIdx = (leftPoint >= info.s1) ? CeilDivSigned(info.s1, s1CvInner) : leftPoint / s1CvInner;
+            const int64_t cvBlockTail = (i == s2Outer - 1) ? s2CvTail : cvS2Inner;
+            const int64_t rightPoint =
+                std::min(std::max(int64_t{0}, cvS2Inner * i + cvBlockTail + info.s1Token), info.s1);
+            const int64_t endIdx = CeilDivSigned(rightPoint, s1CvInner);
+            cols.begin[i] = std::max<int64_t>(0, std::min(beginIdx, s1Outer));
+            cols.end[i] = std::max<int64_t>(cols.begin[i], std::min(endIdx, s1Outer));
+        }
+        cols.validPerHead += std::max<int64_t>(0, cols.end[i] - cols.begin[i]);
+    }
+    return cols;
+}
+
+bool Arch92IsValid(const Arch92Columns& cols, int64_t s1Outer, int64_t s2Outer, int64_t blockIdx)
+{
+    const int64_t spatial = s1Outer * s2Outer;
+    const int64_t tail = blockIdx % spatial;
+    const int64_t s2o = tail / s1Outer;
+    const int64_t s1o = tail % s1Outer;
+    if (s2o < 0 || s2o >= static_cast<int64_t>(cols.begin.size())) {
+        return false;
+    }
+    return s1o >= cols.begin[s2o] && s1o < cols.end[s2o];
+}
+
+int64_t Arch92DenseIndexAtValidOrdinal(const FagParsedInfo& info, const Arch92Columns& cols, int64_t s1Outer,
+                                       int64_t s2Outer, int64_t validPerHead, int64_t ordinal)
+{
+    const int64_t g = info.g;
+    const int64_t head = ordinal / validPerHead;
+    const int64_t within = ordinal % validPerHead;
+    int64_t pre = 0;
+    int64_t s2o = 0;
+    int64_t s1o = 0;
+    for (int64_t c = 0; c < s2Outer; ++c) {
+        const int64_t len = std::max<int64_t>(0, cols.end[c] - cols.begin[c]);
+        if (within < pre + len) {
+            s2o = c;
+            s1o = cols.begin[c] + (within - pre);
+            break;
+        }
+        pre += len;
+    }
+    const int64_t go = head % g;
+    const int64_t bn = head / g;
+    const int64_t n2o = bn % info.n2;
+    const int64_t bo = bn / info.n2;
+    return (((bo * info.n2 + n2o) * g + go) * s2Outer + s2o) * s1Outer + s1o;
+}
+
+int64_t Arch92CheckExceedL2(const FagParsedInfo& info, const Arch92Columns& cols, int64_t s1Outer, int64_t s2Outer)
+{
+    const int64_t cores = static_cast<int64_t>(info.aicNum);
+    if (cores <= 0 || s1Outer <= 0 || s2Outer <= 0) {
+        return -1;
+    }
+    const int64_t spatial = s1Outer * s2Outer;
+    const int64_t g = info.g;
+    const int64_t denseFused = info.b * info.n2 * g * spatial;
+    const bool dense = info.sparseType == FAG_SPARSE_TYPE_DENSE;
+    const int64_t validFused = dense ? denseFused : info.b * info.n2 * g * cols.validPerHead;
+    if (validFused <= 0) {
+        return -1;
+    }
+    const int64_t factor = CeilDivSigned(validFused, cores);
+    const int64_t used = factor > 0 ? CeilDivSigned(validFused, factor) : 0;
+    if (used <= 0) {
+        return -1;
+    }
+    std::vector<int64_t> starts(static_cast<size_t>(used), 0);
+    std::vector<int64_t> ends(static_cast<size_t>(used), denseFused);
+    if (dense) {
+        for (int64_t c = 0; c < used; ++c) {
+            starts[c] = c * factor;
+            ends[c] = std::min((c + 1) * factor, denseFused);
+        }
+    } else {
+        starts[0] = 0;
+        for (int64_t c = 1; c < used; ++c) {
+            const int64_t boundary = std::min(c * factor, validFused);
+            if (boundary >= validFused) {
+                starts[c] = denseFused;
+            } else {
+                starts[c] = Arch92DenseIndexAtValidOrdinal(info, cols, s1Outer, s2Outer, cols.validPerHead, boundary);
+            }
+            ends[c - 1] = starts[c];
+        }
+        ends[used - 1] = denseFused;
+    }
+    // AscendC uses fBaseParams.d for both Q-side and KV-side bytes.
+    const uint64_t qBytes = static_cast<uint64_t>(FagS1Inner(true)) * info.d * (INPUT_BYTES * 3 + FP32_BYTES);
+    const uint64_t kvBytes = static_cast<uint64_t>(FagS2Inner(true)) * info.d * (INPUT_BYTES * 2 + FP32_BYTES * 2);
+    std::set<std::pair<int64_t, int64_t>> qAddr;
+    std::set<std::pair<int64_t, int64_t>> kvAddr;
+    std::vector<int64_t> loopIdx(static_cast<size_t>(used), 0);
+    uint64_t usedBytes = 0;
+    for (int64_t round = 0; round < factor; ++round) {
+        for (int64_t c = 0; c < used; ++c) {
+            while (starts[c] + loopIdx[c] < ends[c] && !Arch92IsValid(cols, s1Outer, s2Outer, starts[c] + loopIdx[c])) {
+                ++loopIdx[c];
+            }
+            const int64_t idx = starts[c] + loopIdx[c];
+            if (idx >= ends[c]) {
+                continue;
+            }
+            ++loopIdx[c];
+            const int64_t tail = idx % spatial;
+            const int64_t s2o = tail / s1Outer;
+            const int64_t s1o = tail % s1Outer;
+            const int64_t head = idx / spatial;
+            const int64_t go = head % g;
+            const int64_t bn = head / g;
+            const int64_t n2o = bn % info.n2;
+            const int64_t bo = bn / info.n2;
+            if (qAddr.insert({((bo * info.n2 + n2o) * g + go), s1o}).second) {
+                usedBytes += qBytes;
+            }
+            if (kvAddr.insert({bo * info.n2 + n2o, s2o}).second) {
+                usedBytes += kvBytes;
+            }
+            if (usedBytes > info.l2CacheSize) {
+                return 1;
+            }
+        }
+    }
+    if (info.maskMode != MASK_MODE_NO_MASK) {
+        usedBytes += COMPRESSED_MASK_BYTES;
+    }
+    return usedBytes > info.l2CacheSize ? 1 : 0;
+}
 } // namespace
 
 void DecideSwizzle(const FagParsedInfo& info, const FagKernelPlan& kernel, FagSchedulePlan& schedule,
@@ -119,7 +279,7 @@ void DecideSwizzle(const FagParsedInfo& info, const FagKernelPlan& kernel, FagSc
 {
     schedule.swizzle = 0;
     // The deterministic family planner and its key encoding remain independent.
-    if (info.isDeterministic) {
+    if (info.isDeterministic && !info.isArch92) {
         if (info.isTnd) {
             DecideTndDeterministicSchedule(info, kernel, schedule, trace);
         } else {
@@ -127,9 +287,73 @@ void DecideSwizzle(const FagParsedInfo& info, const FagKernelPlan& kernel, FagSc
         }
         return;
     }
-    // arch92 kernel暂时不支持swizzle
     if (info.isArch92) {
-        trace.swizzleReject = "arch92-no-swizzle";
+        // AscendC arch92 swizzle: only non-deterministic BN2GS1S2 (single GS
+        // split), requires full-chip launch and L2 working set over capacity.
+        if (info.isDeterministic) {
+            trace.swizzleReject = "deterministic";
+            return;
+        }
+        if (kernel.tmpl != TMPL_BN2GS1S2) {
+            trace.swizzleReject = "not-bn2gs1s2";
+            return;
+        }
+        if (info.hasSeqused) {
+            trace.swizzleReject = "seqused";
+            return;
+        }
+        if (info.layout != LAYOUT_NOT_TND && info.layout != LAYOUT_TND) {
+            trace.swizzleReject = "unsupported-layout";
+            return;
+        }
+        if (info.l2CacheSize == 0 || info.aicNum == 0 || info.b <= 0 || info.n2 <= 0 || info.g <= 0) {
+            trace.swizzleReject = "unknown-l2";
+            return;
+        }
+        if (info.isTnd) {
+            if (info.b >= 129 || info.t1 <= 0 || info.t2 <= 0) {
+                trace.swizzleReject = "tnd-bound";
+                return;
+            }
+            if (schedule.usedCube != info.aicNum) {
+                trace.swizzleReject = "partial-effective-chip";
+                return;
+            }
+            // Arch35-style runtime admission: actual lengths, sparse type,
+            // blockOuter saturation, L2 working set and load balance are
+            // decided in AICPU metadata; the kernel falls back to the linear
+            // metadata schedule when metadata eligibility fails.
+            schedule.swizzle = 1;
+            trace.swizzleReject = "tnd-runtime-candidate";
+            return;
+        }
+        int64_t s1Outer = 0;
+        int64_t s2Outer = 0;
+        FagS1S2Outer(true, info.s1, info.s2, s1Outer, s2Outer);
+        if (s1Outer <= 0 || s2Outer <= 0) {
+            trace.swizzleReject = "degenerate-grid";
+            return;
+        }
+        const int64_t validPerHead = info.totalPerBatchNum > 0 ? info.totalPerBatchNum : s1Outer * s2Outer;
+        if (!ProductFits(info.b, info.n2) || !ProductFits(info.b * info.n2, info.g) ||
+            !ProductFits(info.b * info.n2 * info.g, validPerHead)) {
+            trace.swizzleReject = "grid-overflow";
+            return;
+        }
+        const int64_t totalValid = info.b * info.n2 * info.g * validPerHead;
+        const int64_t blockOuter = FagDenseBlockOuter(totalValid, static_cast<int64_t>(info.aicNum));
+        if (blockOuter != static_cast<int64_t>(info.aicNum) || schedule.usedCube != info.aicNum) {
+            trace.swizzleReject = "partial-effective-chip";
+            return;
+        }
+        const Arch92Columns cols = BuildArch92Columns(info, s1Outer, s2Outer);
+        const int64_t exceed = Arch92CheckExceedL2(info, cols, s1Outer, s2Outer);
+        if (exceed <= 0) {
+            trace.swizzleReject = "working-set-fits";
+            return;
+        }
+        schedule.swizzle = 1;
+        trace.swizzleReject = "accepted";
         return;
     }
     if (kernel.tmpl == TMPL_BN2S2 && info.isTnd) {

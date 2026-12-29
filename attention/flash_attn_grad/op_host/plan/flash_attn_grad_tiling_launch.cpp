@@ -41,7 +41,8 @@ ge::graphStatus BuildSchedulePlan(gert::TilingContext* context, const FagParsedI
     // TND 一律满片启动，空 batch 的行由 kernel pre 按 cu_seqlens 补零。
     const bool bn2VarlenTnd = bn2SelfScheduled && info.isTnd && !info.tndAllSame;
     if (info.isArch92) {
-        schedule.useActualCores = false;
+        // arch92 非TND统一走FagHostNonTndUsedCores计算
+        schedule.useActualCores = !info.isTnd;
     } else {
         schedule.useActualCores = !info.hasSeqused && !bn2VarlenTnd &&
                                   (bn2SelfScheduled || (!info.isTnd && info.maskMode == MASK_MODE_NO_MASK));
@@ -58,9 +59,15 @@ ge::graphStatus BuildSchedulePlan(gert::TilingContext* context, const FagParsedI
            定长场景铺满整片，BN2S2 真值公式收敛为 aicNum；
            sparse / TND / seqused等不饱和场景一律全片启动，保证永不少发。
          */
-        schedule.usedCube =
-            static_cast<uint32_t>(FagUsedCubeCores(kernel.tmpl, info.b, info.n2, info.g, schedule.s1Outer,
-                                                   schedule.s2Outer, static_cast<int64_t>(info.aicNum)));
+        if (info.isArch92) {
+            const int64_t aicNum = static_cast<int64_t>(info.aicNum);
+            const int64_t used = FagHostNonTndUsedCores(info, kernel, schedule.s1Outer, schedule.s2Outer, aicNum);
+            schedule.usedCube = static_cast<uint32_t>(used);
+        } else {
+            schedule.usedCube =
+                static_cast<uint32_t>(FagUsedCubeCores(kernel.tmpl, info.b, info.n2, info.g, schedule.s1Outer,
+                                                       schedule.s2Outer, static_cast<int64_t>(info.aicNum)));
+        }
     }
 
     schedule.blockDim =

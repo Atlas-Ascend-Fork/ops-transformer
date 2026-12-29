@@ -99,7 +99,7 @@ ge::graphStatus BuildTilingPlan(gert::TilingContext* context, const FagParsedInf
         DecideSwizzle(info, plan.kernel, plan.schedule, trace);
         plan.kernel.enablePreSfmg = DecidePreSfmg(info, plan.kernel, plan.schedule) ? 1 : 0;
         DecideNzOut(info, plan.kernel, trace);
-        OP_CHECK_IF(!BuildWorkspacePlan(info, plan.kernel, plan.workspace),
+        OP_CHECK_IF(!BuildWorkspacePlan(info, plan.kernel, plan.schedule, plan.workspace),
                     ReportWorkspacePlanError(context->GetNodeName(), info, plan.kernel),
                     return ge::GRAPH_PARAM_INVALID);
     }

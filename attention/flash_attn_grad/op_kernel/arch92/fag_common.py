@@ -97,12 +97,23 @@ POUT_READY = 9
 DS_RELEASE = 10
 POUT_RELEASE = 11
 ALL_DONE = 12
+# BN2流水post：cube在MM345(prev)的FIX TSTORE后 set vector post在
+# MTE2管线上 wait
+WS_READY = 13
 UB_BUF_NUM = 3
 PRELOAD_TIMES = 2
 # 确定性档的跨核 token（INTER_BLOCK）。dq 与 dk 共用一把、dv 单独一把：
 # 两者以 DS_RELEASE / POUT_RELEASE 为界，正好是主循环里 MM345 的两段。
 SYNC_DQ_DETER_FIX_FLAG = 6
 SYNC_DV_DETER_FIX_FLAG = 7
+# BN2 per-core ws handshake
+# event ids 6/7 are reused only in the mutually exclusive deter==0
+# domain; 13 reuses WS_READY
+WS_DQ_FREE = SYNC_DQ_DETER_FIX_FLAG
+WS_DV_READY = SYNC_DV_DETER_FIX_FLAG
+WS_DQ_READY = 14
+WS_DK_READY = 15
+WS_DKV_FREE = WS_READY
 
 
 # ==================================================================
@@ -210,6 +221,12 @@ def set_const_info(
     directDkv = directDkv + bn2DkvOneWrite - directDkv * bn2DkvOneWrite
     directDq = directDq + bn2NoZeroDq - directDq * bn2NoZeroDq
     bn2DqFirstWrite = bn2NoZeroDq * (1 - dqSingleWriter)
+    bn2DkvFirstWrite = (
+        bn2NoZero
+        * (1 if maskMode == 0 else 0)
+        * (1 - dkvOneWrite)
+        * (1 if layout == 0 else 0)
+    )
     return pl.struct(
         "FagConstInfo",
         bSize=tiling.b,
@@ -272,6 +289,7 @@ def set_const_info(
         dqSingleWriter=dqSingleWriter,
         directDq=directDq,
         bn2DqFirstWrite=bn2DqFirstWrite,
+        bn2DkvFirstWrite=bn2DkvFirstWrite,
         totalPerBatchNum=tiling.totalPerBatchNum,
         bandP=(pl.max(tiling.s1Token, 0) + CUBE_BASEM - 1) // CUBE_BASEM,
         bandQ=(pl.max(tiling.s2Token, 0) + CUBE_BASEN - 1) // CUBE_BASEN,
@@ -319,4 +337,5 @@ def make_run_infos():
         gIdx=0,
         dqFirst=1,
         dqLast=1,
+        dkvFirst=1,
     )

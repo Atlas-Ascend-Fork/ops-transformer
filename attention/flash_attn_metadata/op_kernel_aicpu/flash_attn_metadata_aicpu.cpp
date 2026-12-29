@@ -201,6 +201,10 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
         }
         dst[fag_arch92::S2_ALIGNED] = static_cast<fag_arch92::Index>(s2aligned);
         dst[fag_arch92::S1S2_NONEMPTY] = static_cast<fag_arch92::Index>(allNonEmpty);
+        fag_arch92::Params swzParams = params;
+        swzParams.mask = (maskMode_ == 4 && winLeft_ == -1 && winRight_ == -1) ? 0 : maskMode_;
+        fag_arch92::SwizzleMeta swz = fag_arch92::BuildTndSwizzleMeta(swzParams, split, cuQ, cuK, sequsedQ, sequsedKv);
+        fag_arch92::WriteSwizzleMeta(dst, swz);
         base[HEAD_FAG_START_OFFSET_INDEX] = static_cast<FA_METADATA_T>(offset);
         return true;
     }
@@ -228,6 +232,10 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
     base[offset + fag_arch92::S2MAX_REAL] = static_cast<FA_METADATA_T>(s2);
     base[offset + fag_arch92::S2_ALIGNED] = static_cast<FA_METADATA_T>(s2 % 8 == 0 ? 1 : 0);
     base[offset + fag_arch92::S1S2_NONEMPTY] = static_cast<FA_METADATA_T>(1);
+    fag_arch92::Params swzParams = params;
+    swzParams.mask = (maskMode_ == 4 && winLeft_ == -1 && winRight_ == -1) ? 0 : maskMode_;
+    fag_arch92::SwizzleMeta swz = fag_arch92::BuildNonTndSwizzleMeta(swzParams, split);
+    fag_arch92::WriteSwizzleMeta(base + offset, swz);
     base[HEAD_FAG_START_OFFSET_INDEX] = static_cast<FA_METADATA_T>(offset);
     return true;
 }

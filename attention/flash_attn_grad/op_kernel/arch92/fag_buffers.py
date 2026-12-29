@@ -393,6 +393,34 @@ def make_post_f16_buffer():
     )
 
 
+def make_pipe_post_f32_buffer():
+    """BN2主循环流水post的fp32 tile [64, 128]"""
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[64, 128],
+            dtype=pl.DT_FP32,
+            target_memory=pl.MemorySpace.Vec,
+            valid_shape=[-1, -1],
+        ),
+        addrs=mem.PIPE_POST_F32_ADDRS[d_align],
+        mutex_ids=[mem.MTX_UB_POST_F32[0]],
+    )
+
+
+def make_pipe_post_f16_buffer():
+    """BN2主循环流水post的16-bit tile [64, 128]"""
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[64, 128],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Vec,
+            valid_shape=[-1, -1],
+        ),
+        addrs=mem.PIPE_POST_F16_ADDRS[d_align],
+        mutex_ids=[mem.MTX_UB_POST_F16[0]],
+    )
+
+
 def make_l0c_dk():
     return pl.make_tile_group(
         type=pl.TileType(

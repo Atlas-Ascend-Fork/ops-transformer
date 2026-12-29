@@ -104,7 +104,8 @@ bool EnvelopeRows(size_t bn, size_t seq, size_t align, size_t& rows)
 
 // arch92 workspace 分区，必须与fag_kernel.py的make_ptr切分对齐
 // [libapi] dq(B*S1*N1*D) dk(B*S2*N2*D) dv(B*S2*N2*Dv) sfmg
-bool BuildArch92WorkspacePlan(const FagParsedInfo& info, FagWorkspacePlan& plan)
+bool BuildArch92WorkspacePlan(const FagParsedInfo& info, const FagKernelPlan& kernel, const FagSchedulePlan& schedule,
+                              FagWorkspacePlan& plan)
 {
     plan.libapiSize = info.libapiWorkspaceSize;
     const size_t b = static_cast<size_t>(info.b);
@@ -121,10 +122,17 @@ bool BuildArch92WorkspacePlan(const FagParsedInfo& info, FagWorkspacePlan& plan)
         return false;
     }
 
+    const bool bn2PerCore = kernel.tmpl == TMPL_BN2 && info.layout == LAYOUT_NOT_TND && kernel.bn2NeedZero == 0 &&
+                            info.maskMode == MASK_MODE_NO_MASK;
     // dq/dk/dv 的行数包络，TND直接把物理token数T*N向上对齐
     size_t dqRows = 0;
     size_t dkRows = 0;
-    if (info.isTnd) {
+    if (bn2PerCore) {
+        if (!CheckedMul(static_cast<size_t>(schedule.blockDim), AlignUp(s1, ALIGN256), dqRows) ||
+            !CheckedMul(static_cast<size_t>(schedule.blockDim), AlignUp(s2, ALIGN128), dkRows)) {
+            return false;
+        }
+    } else if (info.isTnd) {
         if (!CheckedMul(b, n1, dqRows) || !CheckedMul(dqRows, s1, dqRows) || !CheckedMul(b, n2, dkRows) ||
             !CheckedMul(dkRows, s2, dkRows)) {
             return false;
@@ -217,7 +225,8 @@ bool BuildArch92WorkspacePlan(const FagParsedInfo& info, FagWorkspacePlan& plan)
 // same KV tile. Preclear covers physical storage, including seqused tails.
 // Post scales dQ/dK and casts all three gradients; dV is not scaled.
 // The trailing 128-row pad and dsink slots use the same offsets in the kernel.
-bool BuildWorkspacePlan(const FagParsedInfo& info, const FagKernelPlan& kernel, FagWorkspacePlan& plan)
+bool BuildWorkspacePlan(const FagParsedInfo& info, const FagKernelPlan& kernel, const FagSchedulePlan& schedule,
+                        FagWorkspacePlan& plan)
 {
     plan = FagWorkspacePlan{};
     if (info.b < 0 || info.s1 < 0 || info.s2 < 0 || info.t1 < 0 || info.t2 < 0 || info.n1 < 0 || info.n2 < 0 ||
@@ -226,7 +235,7 @@ bool BuildWorkspacePlan(const FagParsedInfo& info, const FagKernelPlan& kernel, 
     }
     // arch92 workspace 布局
     if (info.isArch92) {
-        return BuildArch92WorkspacePlan(info, plan);
+        return BuildArch92WorkspacePlan(info, kernel, schedule, plan);
     }
     size_t qRows = static_cast<size_t>(info.t1);
     size_t kvRows = static_cast<size_t>(info.t2);

@@ -88,6 +88,29 @@ inline int64_t FagDenseBlockOuter(int64_t fusedOuter, int64_t aicNum)
 // BN2: fusedOuter = b*n2*g (blockOuter counted on BN, not S tiles).
 // BN2S2 dense: fusedOuter = b*n2*g*s2Outer (BN*S2 切核，S1 核内串行).
 // BN2GS1S2 dense: fusedOuter = b*n2*g*s1Outer*s2Outer.
+
+inline int64_t FagHostNonTndUsedCores(const FagParsedInfo& info, const FagKernelPlan& kernel, int64_t s1Outer,
+                                      int64_t s2Outer, int64_t aicNum)
+{
+    if (aicNum <= 0) {
+        return 1;
+    }
+    const int64_t bn = info.b * info.n2 * info.g;
+    const int64_t validCount = info.validPerBatchNum;
+    int64_t used = 0;
+    if (kernel.tmpl == TMPL_BN2 && kernel.isBn2MultiBlk == 1) {
+        used = (validCount > 0) ? FagDenseBlockOuter(bn, aicNum) : 0;
+    } else {
+        const bool dense = (info.maskMode == MASK_MODE_NO_MASK);
+        const int64_t fused = dense ? info.b * info.n1 * s1Outer * s2Outer : bn * validCount;
+        used = FagDenseBlockOuter(fused, aicNum);
+    }
+    if (used <= 0) {
+        return 1;
+    }
+    return std::max<int64_t>(1, std::min<int64_t>(used, aicNum));
+}
+
 inline int64_t FagUsedCubeCores(int64_t tmpl, int64_t b, int64_t n2, int64_t g, int64_t s1Outer, int64_t s2Outer,
                                 int64_t aicNum)
 {

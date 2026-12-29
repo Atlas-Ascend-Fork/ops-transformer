@@ -312,6 +312,17 @@ def _build_ub(width, pool):
     for slot in range(2):
         f32["addrs"].extend(post._place("post_f32", n * 4, 1, 1, [f32["mutex"][slot]]))
         f16["addrs"].extend(post._place("post_f16", n * 2, 1, 1, [f16["mutex"][slot]]))
+    # BN2主循环内逐task post的常驻tile[64, 128]：放main环之后
+    # 固定sink基址0x5E000之前 与老post分时复用 mutex复用安全
+    pipe = _Arena(f"UB pipe-post d_align={width}", _UB_BYTES, pool, base=main._cur)
+    pipe_f32 = {
+        "addrs": pipe._place("pipe_post_f32", 64 * 128 * 4, 1, 1, [f32["mutex"][0]]),
+        "mutex": [f32["mutex"][0]],
+    }
+    pipe_f16 = {
+        "addrs": pipe._place("pipe_post_f16", 64 * 128 * 2, 1, 1, [f16["mutex"][0]]),
+        "mutex": [f16["mutex"][0]],
+    }
     # dsink partial staging: own 3 slots above the maximum front extent
     # (front ends at 0x5DF00 for 768/60 rows), no P-ring alias. Mutex ids
     # reuse post-f32 round-robin: only 2 free vector ids remain in budget,
@@ -347,9 +358,11 @@ def _build_ub(width, pool):
         "zero": zero,
         "f32": f32,
         "f16": f16,
+        "pipe_f32": pipe_f32,
+        "pipe_f16": pipe_f16,
         "sink_part": sink_part,
         "sink_acc": sink_acc,
-        "_arenas": [main, shared, pre, front, post, sink],
+        "_arenas": [main, shared, pre, front, post, pipe, sink],
     }
 
 
@@ -441,6 +454,8 @@ POST_F32_ADDRS = _addrs(_UB, "f32")
 POST_F16_ADDRS = _addrs(_UB, "f16")
 MTX_UB_POST_F32 = _flat(_UB, "f32")
 MTX_UB_POST_F16 = _flat(_UB, "f16")
+PIPE_POST_F32_ADDRS = _addrs(_UB, "pipe_f32")
+PIPE_POST_F16_ADDRS = _addrs(_UB, "pipe_f16")
 # Sink partial staging uses its own 3 slots above the maximum front extent
 # (0x05E000), no longer aliasing the P ring (that alias let V's 512B partial
 # write race MTE3's in-flight p_copy read on the shared slot). Post reduce

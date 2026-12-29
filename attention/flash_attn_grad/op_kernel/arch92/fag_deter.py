@@ -2314,6 +2314,21 @@ def deter_lin_max_round(
     在主循环里只透传 token，不影响结果。
     """
     # maxRound（含 TND 与非 TND）由 metadata 提供，kernel 不再重算。
+    # 非TND稀疏档的列奇偶展开把轮数乘2（物理128列由虚拟256列拆开）
+    # s2Outer==1时第二个奇偶列physically不存在，全程无有效块，直接砍掉这半轮
+    single_block_gqa_dense = (
+        mask_mode == 4
+        and constInfo.s1Outer == 1
+        and constInfo.s2Outer == 1
+        and constInfo.gSize > 1
+    )
+    if (
+        layout != 1
+        and mask_mode != 0
+        and constInfo.s2Outer == 1
+        and not single_block_gqa_dense
+    ):
+        return pl.max(plan_max_round // 2, pl.astype(0, pl.DT_INT64))
     return pl.max(plan_max_round, pl.astype(0, pl.DT_INT64))
 
 
@@ -2455,7 +2470,8 @@ def deter_lin_gidx(
     map_n = _map_n(constInfo)
     bb = b * n2
     fused = pack_fused(-1, 0, 0, b, n2, g, s1o, s2o, 0, 0)
-    if mask_mode == 0:
+    dense_single_gqa = mask_mode == 4 and s1o == 1 and s2o == 1 and g > 1
+    if mask_mode == 0 or dense_single_gqa:
         if g == 1:
             k_eff = pl.min(k, bb * s1o)
         else:
@@ -2471,9 +2487,14 @@ def deter_lin_gidx(
                 )
                 fused = pack_fused(wg, xg, yg, b, n2, g, s1o, s2o, 0, 0)
     else:
-        r, col_parity = _split_round(
-            roundId, pl.max(plan_max_round // 2, pl.astype(1, pl.DT_INT64))
-        )
+        if layout != 1 and constInfo.s2Outer == 1:
+            # 单物理列：无需奇偶列展开
+            r = roundId
+            col_parity = pl.astype(0, pl.DT_INT64)
+        else:
+            r, col_parity = _split_round(
+                roundId, pl.max(plan_max_round // 2, pl.astype(1, pl.DT_INT64))
+            )
         actual_m, actual_n, p, q, moff, noff = band_pq(
             s1o, map_n, constInfo.s1Token, constInfo.s2Token
         )

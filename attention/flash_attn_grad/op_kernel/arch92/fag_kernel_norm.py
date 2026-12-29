@@ -43,30 +43,80 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
     cursor = sched.blockStart
     last_index = -1
     batchCursor = init_tnd_batch_cursor()
-    # K 常驻门控: 仅当省下 K/V 重装的 task 数 B*N2*G*S2O*(s1o-1) 足够多时才启用。
-    # GQA 下同一份 K/V 被 G 个 g 头按列各重装一遍,实际省载数远大于
-    # B*N2*(s1o-1); 小 case(省得少)下常驻机制的开销 > 收益(实测 +~2us 回归),
-    # 低于阈值回退逐 task 重装。
-    kvRes = (
-        d_align <= 192
-        and constInfo.bSize
-        * constInfo.n2Size
-        * constInfo.gSize
-        * constInfo.s2Outer
-        * (constInfo.s1Outer - 1)
-        >= 32
+    swzN = init_nontnd_swizzle_cursor()
+    swzT = init_tnd_swizzle_cursor()
+    useSwizzle = swizzle_enabled(constInfo, sched)
+    # BN2 dense per-core ws slot reuse (AscendC ProcessBn2MultiBlk flags).
+    bn2_pc = (
+        template == 1
+        and layout == 0
+        and deter == 0
+        and bn2_need_zero == 0
+        and mask_mode == 0
     )
-    while True:
-        index = skip_invalid(
-            constInfo,
-            cursor,
-            sched.blockEnd,
-            sched.cuQ,
-            sched.cuKv,
-            sched.usedQ,
-            sched.usedKv,
-            batchCursor,
+    dv_direct = (
+        template == 1
+        and layout == 0
+        and d_align <= 256
+        and (mask_mode == 0 or (is_bn2_multiblk == 1 and bn2_need_zero == 0))
+    )
+    wsSelDq = 0
+    wsSelDk = 0
+    wsSelDv = 0
+    wsIdx0Dq = 0
+    wsIdx0Dk = 0
+    wsIdx0Dv = 0
+    if bn2_pc and not bn2_all_direct:
+        wsSelDq = 1
+        wsSelDk = 1
+        wsIdx0Dq = sched.cBlockIdx
+        wsIdx0Dk = sched.cBlockIdx
+        if not dv_direct:
+            wsSelDv = 1
+            wsIdx0Dv = sched.cBlockIdx
+    hasDqReader = 0
+    hasDkDvReader = 0
+    # K 常驻门控（对齐 AscendC IS_TSCM_REUSE_K）：同列(task 的 (b,n2,s2o) 相同)
+    # 才免装 K/V；d_align>192 无 L1 单槽 K 复用。GQA 下同一份 KV 被 G 个 g 头
+    # 共享，除同一 g 内跨 s1o 外，还要计入跨 g 的复用：
+    #   * TND 列链新序 (b,n2,s2o,g,s1o)：每列 G*S1O-1 次复用；
+    #   * 非 TND 旧序 (b,n2,g,s2o,s1o)：S2O>1 时跨 g 不同列，仅 S2O==1 时
+    #     末尾 g 与下一 g 首尾仍是同列，额外 G-1 次复用。
+    # 仍保留省载数>=32 的门槛：极小 case 常驻机制省下的搬运不足以抵消控制开销。
+    if layout == 1 and constInfo.tndVariable == 1 and mask_mode in (0, 3, 4):
+        kvSavings = (
+            constInfo.bSize
+            * constInfo.n2Size
+            * constInfo.s2Outer
+            * (constInfo.gSize * constInfo.s1Outer - 1)
         )
+    else:
+        kvSavings = (
+            constInfo.bSize
+            * constInfo.n2Size
+            * constInfo.gSize
+            * constInfo.s2Outer
+            * (constInfo.s1Outer - 1)
+        )
+        if constInfo.s2Outer == 1:
+            kvSavings = kvSavings + constInfo.bSize * constInfo.n2Size * (
+                constInfo.gSize - 1
+            )
+    kvRes = d_align <= 192 and kvSavings >= 32
+    while True:
+        if useSwizzle == 1:
+            index = swizzle_lookup(constInfo, sched, swzN, swzT, taskId)
+        else:
+            index = skip_invalid(
+                constInfo,
+                cursor,
+                sched.blockEnd,
+                sched.cuQ,
+                sched.cuKv,
+                sched.usedQ,
+                sched.usedKv,
+                batchCursor,
+            )
         hasCurrent = 0
         kPrev = hasCurrent
         # 末迭代(index<0)不读 following;无条件初始化以保跨块引用可解析。
@@ -114,16 +164,19 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
             # run-ahead:task 0 无前置预取,stripe0 前 just-in-time 装 Q/dO 进 slot0。
             if d_align <= 128 and taskId == 0:
                 prefetch_qdo(constInfo, cur, gm, buf, 0)
-            following = skip_invalid(
-                constInfo,
-                index + 1,
-                sched.blockEnd,
-                sched.cuQ,
-                sched.cuKv,
-                sched.usedQ,
-                sched.usedKv,
-                batchCursor,
-            )
+            if useSwizzle == 1:
+                following = swizzle_lookup(constInfo, sched, swzN, swzT, taskId + 1)
+            else:
+                following = skip_invalid(
+                    constInfo,
+                    index + 1,
+                    sched.blockEnd,
+                    sched.cuQ,
+                    sched.cuKv,
+                    sched.usedQ,
+                    sched.usedKv,
+                    batchCursor,
+                )
             if following >= 0:
                 set_run_info(
                     constInfo,
@@ -179,8 +232,27 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
             else:
                 prev.kReuse = 0
             pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_READY)
+            if bn2_pc and not bn2_all_direct and hasDqReader == 1 and prev.s2oIdx == 0:
+                pl.system.wait_cross_core(pipe=pl.PipeType.FIX, event_id=WS_DQ_FREE)
             if bn2_all_direct:
-                iterate_mm_dsk(constInfo, prev, gm, buf, kPrev, gm.tensor_dq_out)
+                iterate_mm_dsk(
+                    constInfo, prev, gm, buf, kPrev, gm.tensor_dq_out, wsSelDq, wsIdx0Dq
+                )
+            else:
+                iterate_mm_dsk(
+                    constInfo, prev, gm, buf, kPrev, gm.tensor_dq_ws, wsSelDq, wsIdx0Dq
+                )
+            if bn2_pc and not bn2_all_direct and prev.s2oIdx == constInfo.s2Outer - 1:
+                hasDqReader = 1
+                pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=WS_DQ_READY)
+            if (
+                bn2_pc
+                and not bn2_all_direct
+                and hasDkDvReader == 1
+                and prev.s1oIdx == 0
+            ):
+                pl.system.wait_cross_core(pipe=pl.PipeType.FIX, event_id=WS_DKV_FREE)
+            if bn2_all_direct:
                 iterate_mm_dsq(
                     constInfo,
                     prev,
@@ -190,9 +262,10 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
                     gm.tensor_dk_out,
                     (taskId + 1) % 2,
                     1,
+                    wsSelDk,
+                    wsIdx0Dk,
                 )
             else:
-                iterate_mm_dsk(constInfo, prev, gm, buf, kPrev, gm.tensor_dq_ws)
                 iterate_mm_dsq(
                     constInfo,
                     prev,
@@ -202,15 +275,14 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
                     gm.tensor_dk_ws,
                     (taskId + 1) % 2,
                     1,
+                    wsSelDk,
+                    wsIdx0Dk,
                 )
+            if bn2_pc and not bn2_all_direct and prev.flushDkv == 1:
+                hasDkDvReader = 1
+                pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=WS_DK_READY)
             pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_RELEASE)
             pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_READY)
-            dv_direct = (
-                template == 1
-                and layout == 0
-                and d_align <= 256
-                and (mask_mode == 0 or (is_bn2_multiblk == 1 and bn2_need_zero == 0))
-            )
             if bn2_all_direct:
                 iterate_mm_pdy(
                     constInfo,
@@ -222,6 +294,8 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
                     (taskId + 1) % 2,
                     1,
                     1,
+                    wsSelDv,
+                    wsIdx0Dv,
                 )
             else:
                 if dv_direct:
@@ -235,6 +309,8 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
                         (taskId + 1) % 2,
                         1,
                         1,
+                        wsSelDv,
+                        wsIdx0Dv,
                     )
                 else:
                     iterate_mm_pdy(
@@ -246,8 +322,15 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
                         gm.tensor_dv_ws,
                         (taskId + 1) % 2,
                         1,
+                        0,
+                        wsSelDv,
+                        wsIdx0Dv,
                     )
+            if bn2_pc and not bn2_all_direct and not dv_direct and prev.flushDkv == 1:
+                pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=WS_DV_READY)
             pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
+            if not bn2_pc:
+                pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=WS_READY)
         # run-ahead:把下一 task 的 Q/dO 预取进 slot(taskId+1)%2,与其 MM12 重叠,
         # 免 cube 在每个 task 边界空等 MTE1 GM->L1 装填。放在 MM345(prev) 之后:
         # 该槽此刻正被 MM5(prev) 读取,MTE1 顺序保证本预取的写在其后。
@@ -288,22 +371,42 @@ def prefetch_next_stripe(constInfo, info, stripe, gm, buf):
 
 
 def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct):
+    postPipelined = (
+        template == 1
+        and layout == 0
+        and deter == 0
+        and bn2_need_zero == 0
+        and mask_mode == 0
+    )
+    dv_direct = (
+        template == 1
+        and layout == 0
+        and d_align <= 256
+        and (mask_mode == 0 or (is_bn2_multiblk == 1 and bn2_need_zero == 0))
+    )
+    bn2_pc = postPipelined
     taskId = 0
     issued = 0
     preRunId = 2
     runId = 0
     nextRunId = 1
     batchCursor = init_tnd_batch_cursor()
-    index = skip_invalid(
-        constInfo,
-        sched.blockStart,
-        sched.blockEnd,
-        sched.cuQ,
-        sched.cuKv,
-        sched.usedQ,
-        sched.usedKv,
-        batchCursor,
-    )
+    swzN = init_nontnd_swizzle_cursor()
+    swzT = init_tnd_swizzle_cursor()
+    useSwizzle = swizzle_enabled(constInfo, sched)
+    if useSwizzle == 1:
+        index = swizzle_lookup(constInfo, sched, swzN, swzT, taskId)
+    else:
+        index = skip_invalid(
+            constInfo,
+            sched.blockStart,
+            sched.blockEnd,
+            sched.cuQ,
+            sched.cuKv,
+            sched.usedQ,
+            sched.usedKv,
+            batchCursor,
+        )
     if index >= 0:
         set_run_info_vec(
             constInfo,
@@ -322,16 +425,19 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
     while index >= 0:
         cur = runInfos[runId]
         # set_run_info(constInfo, cur, taskId, index, 0, taskId)
-        following = skip_invalid(
-            constInfo,
-            index + 1,
-            sched.blockEnd,
-            sched.cuQ,
-            sched.cuKv,
-            sched.usedQ,
-            sched.usedKv,
-            batchCursor,
-        )
+        if useSwizzle == 1:
+            following = swizzle_lookup(constInfo, sched, swzN, swzT, taskId + 1)
+        else:
+            following = skip_invalid(
+                constInfo,
+                index + 1,
+                sched.blockEnd,
+                sched.cuQ,
+                sched.cuKv,
+                sched.usedQ,
+                sched.usedKv,
+                batchCursor,
+            )
         stripes = (cur.s1RealSize + VECTOR_BASEM - 1) // VECTOR_BASEM
         for stripe in pl.range(0, stripes):
             # set_stripe_info(constInfo, cur, stripe)
@@ -447,6 +553,89 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
                     pipe=pl.PipeType.V, event_id=QKDXV_RES_RELEASE[slot]
                 )
             issued = issued + 1
+        # BN2 流水 post：在 task 边界就地收割上一 task 的 ws 段（对齐 ASC
+        # ProcessMulsAndCast 时机），post 与后续 task 的 vec2 重叠。
+        if postPipelined and not bn2_all_direct and taskId > 0:
+            prevP = runInfos[preRunId]
+            wsSelArg = 0
+            wsIdx0Arg = 0
+            wsIdx2Arg = 0
+            if bn2_pc:
+                wsSelArg = 1
+                wsIdx0Arg = sched.cBlockIdx
+            if not bn2_pc:
+                pl.system.wait_cross_core(pipe=pl.PipeType.MTE2, event_id=WS_READY)
+            if prevP.s2oIdx == constInfo.s2Outer - 1:
+                if bn2_pc:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.MTE2, event_id=WS_DQ_READY
+                    )
+                process_post_task(
+                    gm.tensor_dq_ws,
+                    gm.tensor_dq_out,
+                    buf.pipe_f32,
+                    buf.pipe_f16,
+                    constInfo.scaleValue,
+                    prevP.s1RealSize,
+                    constInfo.dSize,
+                    prevP.idx0Q,
+                    prevP.queryOffset,
+                    prevP.idx2Q,
+                    wsSelArg,
+                    wsIdx0Arg,
+                    wsIdx2Arg,
+                )
+                if bn2_pc:
+                    pl.system.set_cross_core(pipe=pl.PipeType.MTE2, event_id=WS_DQ_FREE)
+            sameCol = (
+                (prevP.boIdx == cur.boIdx)
+                * (prevP.n2oIdx == cur.n2oIdx)
+                * (prevP.s2oIdx == cur.s2oIdx)
+            )
+            if sameCol == 0:
+                if bn2_pc:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.MTE2, event_id=WS_DK_READY
+                    )
+                process_post_task(
+                    gm.tensor_dk_ws,
+                    gm.tensor_dk_out,
+                    buf.pipe_f32,
+                    buf.pipe_f16,
+                    constInfo.scaleValue,
+                    prevP.s2RealSize,
+                    constInfo.dSize,
+                    prevP.idx0KV,
+                    prevP.keyOffset,
+                    prevP.idx2KV,
+                    wsSelArg,
+                    wsIdx0Arg,
+                    wsIdx2Arg,
+                )
+                if not dv_direct:
+                    if bn2_pc:
+                        pl.system.wait_cross_core(
+                            pipe=pl.PipeType.MTE2, event_id=WS_DV_READY
+                        )
+                    process_post_task(
+                        gm.tensor_dv_ws,
+                        gm.tensor_dv_out,
+                        buf.pipe_f32,
+                        buf.pipe_f16,
+                        1.0,
+                        prevP.s2RealSize,
+                        constInfo.dvSize,
+                        prevP.idx0KV,
+                        prevP.keyOffset,
+                        prevP.idx2KV,
+                        wsSelArg,
+                        wsIdx0Arg,
+                        wsIdx2Arg,
+                    )
+                if bn2_pc:
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.MTE2, event_id=WS_DKV_FREE
+                    )
         taskId = taskId + 1
         preRunId = runId
         runId = nextRunId
@@ -463,3 +652,83 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
     pl.system.wait_cross_core(pipe=pl.PipeType.MTE3, event_id=DS_RELEASE)
     pl.system.wait_cross_core(pipe=pl.PipeType.MTE3, event_id=POUT_RELEASE)
     pl.system.wait_cross_core(pipe=pl.PipeType.V, event_id=ALL_DONE)
+    # 末 task 的 drain post（循环内只收割到倒数第二个 task）。
+    if postPipelined and not bn2_all_direct and taskId > 0:
+        prevP = runInfos[preRunId]
+        wsSelArg = 0
+        wsIdx0Arg = 0
+        wsIdx2Arg = 0
+        if bn2_pc:
+            wsSelArg = 1
+            wsIdx0Arg = sched.cBlockIdx
+        if not bn2_pc:
+            pl.system.wait_cross_core(pipe=pl.PipeType.MTE2, event_id=WS_READY)
+        if prevP.s2oIdx == constInfo.s2Outer - 1:
+            if bn2_pc:
+                pl.system.wait_cross_core(pipe=pl.PipeType.MTE2, event_id=WS_DQ_READY)
+            process_post_task(
+                gm.tensor_dq_ws,
+                gm.tensor_dq_out,
+                buf.pipe_f32,
+                buf.pipe_f16,
+                constInfo.scaleValue,
+                prevP.s1RealSize,
+                constInfo.dSize,
+                prevP.idx0Q,
+                prevP.queryOffset,
+                prevP.idx2Q,
+                wsSelArg,
+                wsIdx0Arg,
+                wsIdx2Arg,
+            )
+        if sched.blockEnd >= constInfo.totalBlockNum:
+            colEnd = 1
+        else:
+            nxt = sched.blockEnd
+            nxtBo = nxt // constInfo.n2GS1oS2o
+            nxtN2 = (nxt % constInfo.n2GS1oS2o) // constInfo.gS1oS2o
+            nxtS2o = (nxt % constInfo.s1oS2o) // constInfo.s1Outer
+            colEnd = (
+                (nxtBo != prevP.boIdx)
+                + (nxtN2 != prevP.n2oIdx)
+                + (nxtS2o != prevP.s2oIdx)
+            )
+            colEnd = pl.min(colEnd, 1)
+        if colEnd == 1:
+            if bn2_pc:
+                pl.system.wait_cross_core(pipe=pl.PipeType.MTE2, event_id=WS_DK_READY)
+            process_post_task(
+                gm.tensor_dk_ws,
+                gm.tensor_dk_out,
+                buf.pipe_f32,
+                buf.pipe_f16,
+                constInfo.scaleValue,
+                prevP.s2RealSize,
+                constInfo.dSize,
+                prevP.idx0KV,
+                prevP.keyOffset,
+                prevP.idx2KV,
+                wsSelArg,
+                wsIdx0Arg,
+                wsIdx2Arg,
+            )
+            if not dv_direct:
+                if bn2_pc:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.MTE2, event_id=WS_DV_READY
+                    )
+                process_post_task(
+                    gm.tensor_dv_ws,
+                    gm.tensor_dv_out,
+                    buf.pipe_f32,
+                    buf.pipe_f16,
+                    1.0,
+                    prevP.s2RealSize,
+                    constInfo.dvSize,
+                    prevP.idx0KV,
+                    prevP.keyOffset,
+                    prevP.idx2KV,
+                    wsSelArg,
+                    wsIdx0Arg,
+                    wsIdx2Arg,
+                )

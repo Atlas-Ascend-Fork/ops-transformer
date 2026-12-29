@@ -148,6 +148,8 @@ struct FagParsedInfo {
     int64_t s1Token = 0;
     int64_t s2Token = 0;
     int64_t totalPerBatchNum = 0;
+    // 用于arch92 非TND host有效核数计算，保留全mask时的0
+    int64_t validPerBatchNum = 0;
     int64_t maxSeqlenQ = -1;
     int64_t maxSeqlenKv = -1;
 

@@ -145,6 +145,39 @@ inline int64_t FagGetTotalPerBatchNum(int64_t s1, int64_t s2, int64_t s1Outer, i
     return total;
 }
 
+// arch92: AscendC GetTotalPerBatchNum walks S1 rows with corrected tokens and
+// the 256x128 tile; keep the same count so swizzle's per-head block stride is
+// consistent with the kernel decoder.
+inline int64_t FagGetTotalPerBatchNumArch92(int64_t s1, int64_t s2, int64_t s1Outer, int64_t s2Outer,
+                                            int64_t sparseType, int64_t s1Token, int64_t s2Token)
+{
+    if (sparseType == FAG_SPARSE_TYPE_DENSE) {
+        return s1Outer * s2Outer;
+    }
+    const int64_t s1Template = FagS1Inner(true);
+    const int64_t s2Template = FagS2Inner(true);
+    int64_t total = 0;
+    for (int64_t i = 0; i < s1Outer; ++i) {
+        int64_t s2SparseLeft = std::max(s1Template * i - s1Token, int64_t{0});
+        int64_t s2SparseRight = std::min(std::min(s1Template * (i + 1), s1) + s2Token, s2);
+        if (s2SparseRight <= s2SparseLeft) {
+            continue;
+        }
+        int64_t jBegin = s2SparseLeft / s2Template;
+        int64_t jEnd = (s2SparseRight - 1) / s2Template;
+        if (jBegin < 0) {
+            jBegin = 0;
+        }
+        if (jEnd >= s2Outer) {
+            jEnd = s2Outer - 1;
+        }
+        if (jEnd >= jBegin) {
+            total += (jEnd - jBegin + 1);
+        }
+    }
+    return total;
+}
+
 inline void FagFillSparseInfo(FagParsedInfo& info)
 {
     FagCorrectSparseTokens(info.maskMode, info.winLeft, info.winRight, info.s1, info.s2, info.s1Token, info.s2Token);
@@ -152,8 +185,14 @@ inline void FagFillSparseInfo(FagParsedInfo& info)
     int64_t s1Outer = 0;
     int64_t s2Outer = 0;
     FagS1S2Outer(info.isArch92, info.s1, info.s2, s1Outer, s2Outer);
-    info.totalPerBatchNum = FagGetTotalPerBatchNum(info.s1, info.s2, s1Outer, s2Outer, info.sparseType, info.maskMode,
-                                                   info.s1Token, info.s2Token);
+    if (info.isArch92) {
+        info.totalPerBatchNum = FagGetTotalPerBatchNumArch92(info.s1, info.s2, s1Outer, s2Outer, info.sparseType,
+                                                             info.s1Token, info.s2Token);
+    } else {
+        info.totalPerBatchNum = FagGetTotalPerBatchNum(info.s1, info.s2, s1Outer, s2Outer, info.sparseType,
+                                                       info.maskMode, info.s1Token, info.s2Token);
+    }
+    info.validPerBatchNum = info.totalPerBatchNum;
     if (info.totalPerBatchNum <= 0) {
         info.totalPerBatchNum = s1Outer * s2Outer;
     }

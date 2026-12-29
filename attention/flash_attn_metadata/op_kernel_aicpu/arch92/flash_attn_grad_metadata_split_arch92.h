@@ -26,7 +26,14 @@ constexpr Index BASE_M = 256;
 constexpr Index BASE_N = 128;
 constexpr Index STARTS = 8;
 constexpr Index ENDS = STARTS + MAX_CORES;
-constexpr Index TND_STARTS = ENDS + MAX_CORES; // Reserved; TND is unsupported.
+constexpr Index TND_STARTS = ENDS + MAX_CORES;
+// Swizzle transport: reuse the unused TND_STARTS prefix
+constexpr Index SWZ_TASK_NUM = TND_STARTS;
+constexpr Index SWZ_ACTIVE_CORES = TND_STARTS + 1;
+constexpr Index SWZ_MODE = TND_STARTS + 2;
+constexpr Index SWZ_ELIGIBLE = TND_STARTS + 3;
+constexpr Index SWZ_WORK_LO = TND_STARTS + 4;
+constexpr Index SWZ_WORK_HI = TND_STARTS + 5;
 constexpr Index MASK_MODE = TND_STARTS + MAX_CORES;
 constexpr Index PRE_CORES = MASK_MODE + 5;
 constexpr Index DQ_ROWS = MASK_MODE + 6;
@@ -370,6 +377,11 @@ inline float TndBlockWork(const Params& p, const TndWork& w, Index s1o, Index s2
     return static_cast<float>(s1Real) / static_cast<float>(BASE_M) + kTndBlockFixed;
 }
 
+struct TndWork;
+inline void TndColumnRange(const Params& p, Index sq, Index sk, Index s2o, Index& begin, Index& end);
+inline Index TndAscUsedCores(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK,
+                             const std::vector<int64_t>& sequsedQ, const std::vector<int64_t>& sequsedKv);
+
 inline bool DoTndBalancedSplit(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK,
                                const std::vector<int64_t>& sequsedQ, const std::vector<int64_t>& sequsedKv, Split& out)
 {
@@ -380,118 +392,94 @@ inline bool DoTndBalancedSplit(const Params& p, const std::vector<int64_t>& cuQ,
     if (fusedOuter <= 0 || spatial <= 0) {
         return true;
     }
-    out.factor = Ceil(fusedOuter, p.cores);
-    const Index used = Min(p.cores, fusedOuter);
-    out.used = used;
-    // Per dense index cost: scan unit + (valid ? real S1 work + fixed : 0).
-    // spatialCost is head-independent: the dense walk order is
-    // b -> n2 -> s2o -> g -> s1o (one (b,n2,s2o) column's g heads contiguous,
-    // matching the deter==0 TND decode in fag_schedule.set_run_info), and
-    // validity/work only depend on (b, s2o, s1o). Length source mirrors the
-    // kernel tnd_sequence_length: a present seqused tensor (int32,
-    // host-validated <= physical) wins over the cu delta, per tensor.
+    const Index g = p.n1 / p.n2;
     const bool hasUsedQ = sequsedQ.size() >= static_cast<std::size_t>(p.b);
     const bool hasUsedKv = sequsedKv.size() >= static_cast<std::size_t>(p.b);
-    std::vector<double> spatialCost(static_cast<std::size_t>(p.b) * static_cast<std::size_t>(spatial), 0.0);
-    double totalCost = 0.0;
+
+    struct TndBatchValid {
+        Index validSum = 0;
+        Index batchValid = 0;
+        std::vector<Index> begin;
+        std::vector<Index> end;
+    };
+    std::vector<TndBatchValid> info(static_cast<std::size_t>(p.b));
+    Index totalValid = 0;
     for (Index b = 0; b < p.b; ++b) {
-        TndWork w;
-        w.sq = hasUsedQ ? sequsedQ[static_cast<std::size_t>(b)] : Max(cuQ[b + 1] - cuQ[b], 0);
-        w.sk = hasUsedKv ? sequsedKv[static_cast<std::size_t>(b)] : Max(cuK[b + 1] - cuK[b], 0);
+        const Index sq = hasUsedQ ? sequsedQ[static_cast<std::size_t>(b)] : Max(cuQ[b + 1] - cuQ[b], 0);
+        const Index sk = hasUsedKv ? sequsedKv[static_cast<std::size_t>(b)] : Max(cuK[b + 1] - cuK[b], 0);
+        auto& batch = info[static_cast<std::size_t>(b)];
+        batch.begin.assign(static_cast<std::size_t>(s2Outer), 0);
+        batch.end.assign(static_cast<std::size_t>(s2Outer), 0);
+        Index validSum = 0;
         for (Index s2o = 0; s2o < s2Outer; ++s2o) {
-            for (Index s1o = 0; s1o < s1Outer; ++s1o) {
-                bool valid = false;
-                const double c =
-                    static_cast<double>(kTndScanCost) + static_cast<double>(TndBlockWork(p, w, s1o, s2o, valid));
-                const std::size_t sIdx = static_cast<std::size_t>(b) * static_cast<std::size_t>(spatial) +
-                                         static_cast<std::size_t>(s2o) * static_cast<std::size_t>(s1Outer) +
-                                         static_cast<std::size_t>(s1o);
-                spatialCost[sIdx] = c;
-                totalCost += c * static_cast<double>(p.n1);
+            Index begin = 0;
+            Index end = 0;
+            TndColumnRange(p, sq, sk, s2o, begin, end);
+            const Index cnt = Max(end - begin, 0);
+            if (cnt > 0) {
+                batch.begin[static_cast<std::size_t>(s2o)] = begin;
+                batch.end[static_cast<std::size_t>(s2o)] = end;
             }
+            validSum += cnt;
         }
+        batch.validSum = validSum;
+        batch.batchValid = p.n2 * g * validSum;
+        totalValid += batch.batchValid;
     }
-    if (totalCost <= 0.0) {
+    out.factor = Ceil(fusedOuter, p.cores);
+    if (totalValid <= 0) {
+        out.used = 0;
         return true;
     }
-    Index core = 0;
-    {
-        // Column-level target tracking (the former unitAtomic branch cut only
-        // at whole (b,h) unit edges, quantizing load to whole units and
-        // producing up to ~1.65x imbalance when a unit cost is ~0.5-1.6x the
-        // target step, e.g. 0315_003 b7 heads). Cutting at (b,h,s2o) column
-        // starts keeps each column's s1o chain inside one core, so the dK/dV
-        // L0C plain-store accumulator flushes once per column - same safety,
-        // finer balance.
-        // Free greedy: boundary may fall at any dense index.
-        double nextTarget = totalCost / static_cast<double>(used);
-        double cum = 0.0;
-        Index idx = 0;
-        bool done = false;
-        out.starts[0] = 0;
-        // Walk (b, n2, s2o, g, s1o): one (b,n2,s2o) column's g heads stay
-        // contiguous, so the kernel keeps K/V resident across the whole
-        // column chain (kvRes) and accumulates dK/dV in L0C across g heads
-        // with a single flush per chain. GQA flushes are atomicAdd, so a
-        // chain split at a g boundary (s1o==0) stays numerically correct;
-        // MHA (g==1) columns are never split and keep the plain store.
-        const Index g = p.n1 / p.n2;
-        for (Index b = 0; b < p.b && !done; ++b) {
-            for (Index n2 = 0; n2 < p.n2 && !done; ++n2) {
-                for (Index s2o = 0; s2o < s2Outer && !done; ++s2o) {
-                    for (Index gi = 0; gi < g && !done; ++gi) {
-                        for (Index s1o = 0; s1o < s1Outer; ++s1o, ++idx) {
-                            const std::size_t sIdx = static_cast<std::size_t>(b) * static_cast<std::size_t>(spatial) +
-                                                     static_cast<std::size_t>(s2o) * static_cast<std::size_t>(s1Outer) +
-                                                     static_cast<std::size_t>(s1o);
-                            cum += spatialCost[sIdx];
-                            if (core < used && cum >= nextTarget) {
-                                // Column-safe boundary: the next core's first
-                                // tuple (0-based idx e) must start at s1o==0.
-                                // In this order that is a g-sub-run start; a
-                                // GQA column chain may split there and both
-                                // halves flush via atomicAdd (split-safe),
-                                // while MHA (g==1) chains are never split.
-                                Index e = idx + 1;
-                                const Index r = e % out.s1Outer;
-                                if (r != 0) {
-                                    e += out.s1Outer - r;
-                                }
-                                if (e > fusedOuter) {
-                                    e = fusedOuter;
-                                }
-                                // A duplicate/empty boundary is invalid: only
-                                // cut when strictly ahead of the previous
-                                // boundary, else the current core absorbs to
-                                // the next start.
-                                if (core == 0 || e > out.ends[core - 1]) {
-                                    out.ends[core] = e;
-                                    ++core;
-                                    if (core >= used) {
-                                        done = true;
-                                        break;
-                                    }
-                                    out.starts[core] = e;
-                                    nextTarget = totalCost * static_cast<double>(core + 1) / static_cast<double>(used);
-                                }
-                            }
-                        }
-                    }
-                }
+    // AscendC GetSparseBlockInfo: compact valid blocks split by
+    // blockFactor=ceil(total/aicNum), blockOuter=ceil(total/blockFactor).
+    const Index factor = Ceil(totalValid, p.cores);
+    const Index cores = factor > 0 ? Ceil(totalValid, factor) : 0;
+    const Index used = Min(cores, fusedOuter);
+    out.factor = factor;
+    out.used = used;
+
+    auto ordinal_to_dense = [&](Index ordinal) -> Index {
+        Index acc = 0;
+        for (Index b = 0; b < p.b; ++b) {
+            const auto& batch = info[static_cast<std::size_t>(b)];
+            if (batch.batchValid <= 0) {
+                continue;
             }
+            if (ordinal >= acc + batch.batchValid) {
+                acc += batch.batchValid;
+                continue;
+            }
+            Index rem = ordinal - acc;
+            const Index perN2 = g * batch.validSum;
+            const Index n2o = rem / perN2;
+            rem %= perN2;
+            for (Index s2o = 0; s2o < s2Outer; ++s2o) {
+                const Index begin = batch.begin[static_cast<std::size_t>(s2o)];
+                const Index end = batch.end[static_cast<std::size_t>(s2o)];
+                const Index cnt = Max(end - begin, 0);
+                const Index colValid = cnt * g;
+                if (cnt > 0 && rem < colValid) {
+                    const Index go = rem / cnt;
+                    const Index s1o = begin + (rem % cnt);
+                    return (((b * p.n2 + n2o) * s2Outer + s2o) * g + go) * s1Outer + s1o;
+                }
+                rem -= colValid;
+            }
+            return fusedOuter;
+        }
+        return fusedOuter;
+    };
+
+    for (Index core = 0; core < used; ++core) {
+        const Index denseStart = ordinal_to_dense(core * factor);
+        out.starts[core] = denseStart;
+        if (core > 0) {
+            out.ends[core - 1] = denseStart;
         }
     }
-    // The split may close fewer than `used` cores. Never emit empty intervals:
-    // report only the cores that were actually filled; the last covers the tail.
-    // The current core is empty when the grid exhausted exactly on a boundary
-    // (its start is already fusedOuter).
-    Index filled = core;
-    if (core < used && out.starts[core] < fusedOuter) {
-        filled = core + 1;
-    }
-    out.used = filled;
-    out.ends[filled - 1] = fusedOuter;
-    for (Index c = filled; c < MAX_CORES; ++c) {
+    out.ends[used - 1] = fusedOuter;
+    for (Index c = used; c < MAX_CORES; ++c) {
         out.starts[c] = 0;
         out.ends[c] = 0;
     }
@@ -514,6 +502,437 @@ inline bool BuildTnd(const Params& p, const std::vector<int64_t>& cuQ, const std
         return DoTndBalancedSplit(p, cuQ, cuK, sequsedQ, sequsedKv, out);
     }
     return Build(p, out);
+}
+
+// ---------------------------------------------------------------------------
+// Swizzle column-schedule parameters (mirrors AscendC's tndSwizzleParam
+// scalar fields). The host decides whether the swizzle tilingkey is used;
+// metadata always computes the schedule so the kernel only reads 3 scalars.
+// ---------------------------------------------------------------------------
+struct SwizzleMeta {
+    Index taskNum = 0;
+    Index activeCores = 0;
+    Index mode = 0; // 0 cyclic, 1 serpentine, 2 non-TND paired
+    Index eligible = 0;
+    Index workingBytes = 0;
+};
+
+inline void SwizzleSparseTokens(const Params& p, Index& s1Token, Index& s2Token, Index& sparseType)
+{
+    constexpr Index kInf = MAX_I32;
+    if (p.mask == 3) {
+        s1Token = kInf;
+        s2Token = 0;
+    } else if (p.mask == 4) {
+        s1Token = (p.left == -1) ? kInf : p.left;
+        s2Token = (p.right == -1) ? kInf : p.right;
+    } else {
+        s1Token = kInf;
+        s2Token = kInf;
+        sparseType = 0;
+        return;
+    }
+    if (p.mask == 3 || p.mask == 4) {
+        s1Token = s1Token + p.s1 - p.s2;
+        s2Token = s2Token - p.s1 + p.s2;
+    }
+    if (p.mask == 3) {
+        sparseType = (p.s1 <= p.s2) ? 1 : 2;
+    } else {
+        sparseType = (s1Token >= p.s1 && s2Token == 0) ? 1 : 2;
+    }
+}
+
+inline SwizzleMeta BuildNonTndSwizzleMeta(const Params& p, const Split& split)
+{
+    SwizzleMeta meta;
+    if (p.b <= 0 || p.n1 <= 0 || p.n2 <= 0 || p.n1 % p.n2 != 0 || p.cores <= 0 || p.s1 < 32768 || p.s2 < 32768 ||
+        split.s2Outer <= 0 || split.s1Outer <= 0) {
+        return meta;
+    }
+    Index s1Token = 0;
+    Index s2Token = 0;
+    Index sparseType = 0;
+    SwizzleSparseTokens(p, s1Token, s2Token, sparseType);
+    (void)s1Token;
+    (void)s2Token;
+    const bool isDense = sparseType == 0;
+    const bool isCausal = sparseType == 1;
+    if ((!isDense && !isCausal) || (isCausal && p.s1 != p.s2)) {
+        return meta;
+    }
+    const Index cores = p.cores;
+    const Index columnsPerHead = split.s2Outer;
+    const Index heads = p.b * p.n2;
+    const Index physicalColumns = heads * columnsPerHead;
+    // Causal 列配对改为在同一 head 内配 (j, n-1-j)，单/奇数 KV head 的 GQA
+    // (如 N2=1, N1=16) 也能平衡；偶数 head 配对结果与跨 head 配对等价。
+    const Index pairColumns = (columnsPerHead + 1) / 2;
+    const Index taskNum = isCausal ? heads * pairColumns : physicalColumns;
+    if (taskNum < cores) {
+        return meta;
+    }
+    const Index g = p.n1 / p.n2;
+    std::vector<Index> coreWork(static_cast<std::size_t>(cores), 0);
+    Index totalWork = 0;
+    for (Index rank = 0; rank < taskNum; ++rank) {
+        Index weight = 0;
+        if (isCausal) {
+            const Index column = rank % pairColumns;
+            const Index firstRow = column * BASE_N / BASE_M;
+            weight = (split.s1Outer - firstRow) * g;
+            const Index secondColumn = columnsPerHead - 1 - column;
+            if (secondColumn != column) {
+                const Index secondRow = secondColumn * BASE_N / BASE_M;
+                weight += (split.s1Outer - secondRow) * g;
+            }
+        } else {
+            weight = split.s1Outer * g;
+        }
+        coreWork[static_cast<std::size_t>(rank % cores)] += weight;
+        totalWork += weight;
+    }
+    Index chosenMax = 0;
+    for (Index w : coreWork) {
+        chosenMax = std::max(chosenMax, w);
+    }
+    const bool balanced =
+        totalWork > 0 && static_cast<long double>(chosenMax) * cores * 5 <= static_cast<long double>(totalWork) * 6;
+    if (!balanced) {
+        return meta;
+    }
+    meta.taskNum = physicalColumns;
+    meta.activeCores = cores;
+    meta.mode = isCausal ? 2 : 0;
+    return meta;
+}
+
+inline void TndColumnRange(const Params& p, Index sq, Index sk, Index s2o, Index& begin, Index& end)
+{
+    begin = 0;
+    end = 0;
+    const Index m = Ceil(sq, BASE_M);
+    if (sq <= 0 || sk <= 0) {
+        return;
+    }
+    const Index colL = s2o * BASE_N;
+    if (sk <= colL) {
+        return;
+    }
+    if (p.mask == 0) {
+        begin = 0;
+        end = m;
+        return;
+    }
+    constexpr Index kInf = MAX_I32;
+    Index calcS1 = kInf;
+    Index calcS2 = kInf;
+    if (p.mask == 3) {
+        calcS1 = kInf + sq - sk;
+        calcS2 = 0 - sq + sk;
+    } else if (p.mask == 4) {
+        const Index left = (p.left == -1) ? kInf : p.left;
+        const Index right = (p.right == -1) ? kInf : p.right;
+        calcS1 = left + sq - sk;
+        calcS2 = right - sq + sk;
+    } else {
+        begin = 0;
+        end = m;
+        return;
+    }
+    const Index colR = std::min(colL + BASE_N, sk);
+    const Index leftPoint = std::max(colL - calcS2, Index{0});
+    if (leftPoint > sq) {
+        begin = m;
+    } else {
+        begin = leftPoint / BASE_M;
+    }
+    const Index rightPoint = std::min(sq, std::max(colR + calcS1, Index{0}));
+    end = Ceil(rightPoint, BASE_M);
+    if (begin < 0) {
+        begin = 0;
+    }
+    if (begin > m) {
+        begin = m;
+    }
+    if (end < begin) {
+        end = begin;
+    }
+    if (end > m) {
+        end = m;
+    }
+}
+
+inline Index TndAscUsedCores(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK,
+                             const std::vector<int64_t>& sequsedQ, const std::vector<int64_t>& sequsedKv)
+{
+    if (p.b <= 0 || p.n1 <= 0 || p.n2 <= 0 || p.n1 % p.n2 != 0 || p.cores <= 0 ||
+        static_cast<Index>(cuQ.size()) < p.b + 1 || static_cast<Index>(cuK.size()) < p.b + 1) {
+        return 0;
+    }
+    const bool hasUsedQ = sequsedQ.size() >= static_cast<std::size_t>(p.b);
+    const bool hasUsedKv = sequsedKv.size() >= static_cast<std::size_t>(p.b);
+    const Index g = p.n1 / p.n2;
+    Index total = 0;
+    for (Index b = 0; b < p.b; ++b) {
+        const Index sq = hasUsedQ ? sequsedQ[static_cast<std::size_t>(b)] : Max(cuQ[b + 1] - cuQ[b], 0);
+        const Index sk = hasUsedKv ? sequsedKv[static_cast<std::size_t>(b)] : Max(cuK[b + 1] - cuK[b], 0);
+        if (sq <= 0 || sk <= 0) {
+            continue;
+        }
+        const Index s2Outer = Ceil(sk, BASE_N);
+        Index valid = 0;
+        for (Index s2o = 0; s2o < s2Outer; ++s2o) {
+            Index begin = 0;
+            Index end = 0;
+            TndColumnRange(p, sq, sk, s2o, begin, end);
+            valid += Max(end - begin, 0);
+        }
+        total += p.n2 * g * valid;
+    }
+    if (total <= 0) {
+        return 0;
+    }
+    const Index factor = Ceil(total, p.cores);
+    return factor > 0 ? Ceil(total, factor) : 0;
+}
+
+inline Index AlignDown64(Index x)
+{
+    return x >= 0 ? (x / 64) * 64 : -((-x) / 64) * 64;
+}
+
+inline Index AlignUp64Ctrunc(Index x)
+{
+    // AscendC AlignTo(x, 64) uses truncating division; keep the same edge rule.
+    return (x + 63) / 64 * 64;
+}
+
+// ASC GetSparseType for TND, restricted to the public masks 0/3/4.
+inline Index TndSparseType(const Params& p, Index maxQ, Index maxKv, bool same, bool less, bool greater)
+{
+    (void)maxKv;
+    if (p.mask == 0) {
+        return 0;
+    }
+    constexpr Index kInf = MAX_I32;
+    Index pre = kInf;
+    Index nxt = kInf;
+    if (p.mask == 3) {
+        pre = kInf;
+        nxt = 0;
+    } else if (p.mask == 4) {
+        pre = (p.left == -1) ? kInf : p.left;
+        nxt = (p.right == -1) ? kInf : p.right;
+    } else {
+        return 3; // UNSUPPORTED
+    }
+    bool casual = false;
+    if (p.mask == 3) {
+        casual = less && (same || (maxQ > 0 && (maxQ % std::min<Index>(BASE_M, maxQ)) == 0));
+    } else {
+        casual = pre >= maxQ && nxt == 0 && greater;
+    }
+    if (casual) {
+        return 1;
+    }
+    const bool band = p.mask == 4 && pre >= 0 && nxt >= 0;
+    return band ? 2 : 3;
+}
+
+// ASC CheckExceedL2Cache accumulates unique Q/KV tile addresses over all valid
+// blocks; its final result equals the total unique working set regardless of
+// traversal order. Compute it directly from actual per-batch lengths.
+inline Index TndWorkingBytes(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK)
+{
+    using Wide = __int128;
+    Wide qTiles = 0;
+    Wide kvTiles = 0;
+    constexpr Index kInf = MAX_I32;
+    for (Index b = 0; b < p.b; ++b) {
+        const Index sq = std::max<Index>(cuQ[b + 1] - cuQ[b], 0);
+        const Index sk = std::max<Index>(cuK[b + 1] - cuK[b], 0);
+        if (sq <= 0 || sk <= 0) {
+            continue;
+        }
+        const Index m = Ceil(sq, BASE_M);
+        const Index n = Ceil(sk, BASE_N);
+        if (p.mask == 0) {
+            qTiles += static_cast<Wide>(m) * p.n1;
+            kvTiles += static_cast<Wide>(n) * p.n2;
+            continue;
+        }
+        Index calcS1 = kInf;
+        Index calcS2 = kInf;
+        if (p.mask == 3) {
+            calcS1 = kInf + sq - sk;
+            calcS2 = 0 - sq + sk;
+        } else if (p.mask == 4) {
+            const Index left = (p.left == -1) ? kInf : p.left;
+            const Index right = (p.right == -1) ? kInf : p.right;
+            calcS1 = left + sq - sk;
+            calcS2 = right - sq + sk;
+        } else {
+            qTiles += static_cast<Wide>(m) * p.n1;
+            kvTiles += static_cast<Wide>(n) * p.n2;
+            continue;
+        }
+        std::vector<uint8_t> usedCols(static_cast<std::size_t>(n), 0);
+        Index usedRows = 0;
+        for (Index row = 0; row < m; ++row) {
+            Index s2Left = std::max<Index>(BASE_M * row - calcS1, 0);
+            s2Left = AlignDown64(s2Left);
+            const Index rowEnd = std::min<Index>(BASE_M * (row + 1), sq);
+            Index s2Right = AlignUp64Ctrunc(rowEnd + calcS2);
+            s2Right = std::min<Index>(s2Right, sk);
+            bool rowUsed = false;
+            for (Index col = 0; col < n; ++col) {
+                const Index colL = col * BASE_N;
+                const Index colR = std::min<Index>((col + 1) * BASE_N, sk);
+                if (colL < s2Right && colR > s2Left) {
+                    usedCols[static_cast<std::size_t>(col)] = 1;
+                    rowUsed = true;
+                }
+            }
+            if (rowUsed) {
+                ++usedRows;
+            }
+        }
+        Index usedColCount = 0;
+        for (uint8_t v : usedCols) {
+            usedColCount += v != 0 ? 1 : 0;
+        }
+        qTiles += static_cast<Wide>(usedRows) * p.n1;
+        kvTiles += static_cast<Wide>(usedColCount) * p.n2;
+    }
+    const Wide qBytesPerTile = static_cast<Wide>(BASE_M) * p.d * 10;  // 2B*3 + 4B
+    const Wide kvBytesPerTile = static_cast<Wide>(BASE_N) * p.d * 12; // (2B+4B)*2
+    Wide working = qTiles * qBytesPerTile + kvTiles * kvBytesPerTile;
+    if (p.mask == 3 || p.mask == 4) {
+        working += static_cast<Wide>(2048) * 2048;
+    }
+    const Wide limit = static_cast<Wide>(std::numeric_limits<int64_t>::max());
+    if (working > limit) {
+        return std::numeric_limits<int64_t>::max();
+    }
+    return static_cast<Index>(working);
+}
+
+inline SwizzleMeta BuildTndSwizzleMeta(const Params& p, const Split& split, const std::vector<int64_t>& cuQ,
+                                       const std::vector<int64_t>& cuK, const std::vector<int64_t>& sequsedQ,
+                                       const std::vector<int64_t>& sequsedKv)
+{
+    SwizzleMeta meta;
+    if (p.b <= 0 || p.b >= 129 || p.n1 <= 0 || p.n2 <= 0 || p.n1 % p.n2 != 0 || p.cores <= 0 || split.s1Outer <= 0 ||
+        split.s2Outer <= 0) {
+        return meta;
+    }
+    const bool hasUsedQ = sequsedQ.size() >= static_cast<std::size_t>(p.b);
+    const bool hasUsedKv = sequsedKv.size() >= static_cast<std::size_t>(p.b);
+    if (hasUsedQ || hasUsedKv || p.hasSeqused) {
+        return meta;
+    }
+    const Index g = p.n1 / p.n2;
+    const Index cores = p.cores;
+    std::vector<Index> weights;
+    Index totalTileNum = 0;
+    bool seqExistZero = false;
+    Index maxQ = 0;
+    Index maxKv = 0;
+    bool same = true;
+    bool less = true;
+    bool greater = true;
+    for (Index b = 0; b < p.b; ++b) {
+        const Index sq = std::max<Index>(cuQ[b + 1] - cuQ[b], 0);
+        const Index sk = std::max<Index>(cuK[b + 1] - cuK[b], 0);
+        if (sq <= 0 || sk <= 0) {
+            seqExistZero = true;
+            continue;
+        }
+        maxQ = std::max(maxQ, sq);
+        maxKv = std::max(maxKv, sk);
+        same = same && sq == sk;
+        less = less && sq <= sk;
+        greater = greater && sq >= sk;
+        const Index s2Outer = Ceil(sk, BASE_N);
+        std::vector<Index> perN2;
+        for (Index s2o = 0; s2o < s2Outer; ++s2o) {
+            Index begin = 0;
+            Index end = 0;
+            TndColumnRange(p, sq, sk, s2o, begin, end);
+            const Index validS1 = end > begin ? end - begin : 0;
+            if (validS1 > 0) {
+                perN2.push_back(g * validS1);
+            }
+        }
+        for (Index n2 = 0; n2 < p.n2; ++n2) {
+            for (Index w : perN2) {
+                weights.push_back(w);
+                totalTileNum += w;
+            }
+        }
+    }
+    const Index taskNum = static_cast<Index>(weights.size());
+    if (taskNum <= 0 || totalTileNum <= 0 || cores <= 0) {
+        return meta;
+    }
+    const Index sparseType = TndSparseType(p, maxQ, maxKv, same, less, greater);
+    std::vector<Index> simpleWork(static_cast<std::size_t>(cores), 0);
+    for (Index rank = 0; rank < taskNum; ++rank) {
+        simpleWork[static_cast<std::size_t>(rank % cores)] += weights[static_cast<std::size_t>(rank)];
+    }
+    Index simpleMax = 0;
+    for (Index w : simpleWork) {
+        simpleMax = std::max(simpleMax, w);
+    }
+    const bool isCausal = sparseType == 1;
+    bool useSerpentine = false;
+    Index serpentineMax = simpleMax;
+    if (isCausal) {
+        std::vector<Index> serpentineWork(static_cast<std::size_t>(cores), 0);
+        Index waveIdx = 0;
+        for (Index base = 0; base < taskNum; base += cores, ++waveIdx) {
+            const Index waveWidth = std::min<Index>(cores, taskNum - base);
+            for (Index coreIdx = 0; coreIdx < waveWidth; ++coreIdx) {
+                const Index rank = (waveIdx & 1) == 0 ? base + coreIdx : base + waveWidth - 1 - coreIdx;
+                serpentineWork[static_cast<std::size_t>(coreIdx)] += weights[static_cast<std::size_t>(rank)];
+            }
+        }
+        serpentineMax = 0;
+        for (Index w : serpentineWork) {
+            serpentineMax = std::max(serpentineMax, w);
+        }
+        const bool better = serpentineMax < simpleMax && taskNum >= 2 * cores;
+        useSerpentine = better && (simpleMax - serpentineMax) * 20 >= simpleMax;
+    }
+    const Index chosenMax = useSerpentine ? serpentineMax : simpleMax;
+    const bool balanced = totalTileNum > 0 &&
+                          static_cast<long double>(chosenMax) * cores * 5 <= static_cast<long double>(totalTileNum) * 6;
+    const Index blockFactor = Ceil(totalTileNum, cores);
+    const Index blockOuter = blockFactor > 0 ? Ceil(totalTileNum, blockFactor) : 0;
+    const bool fullChip = blockOuter == cores;
+    bool eligible = !seqExistZero && sparseType != 3 && fullChip && taskNum >= cores && balanced;
+    if (isCausal && !useSerpentine) {
+        eligible = false;
+    }
+    meta.taskNum = taskNum;
+    meta.activeCores = cores;
+    meta.mode = useSerpentine ? 1 : 0;
+    meta.eligible = eligible ? 1 : 0;
+    meta.workingBytes = TndWorkingBytes(p, cuQ, cuK);
+    return meta;
+}
+
+template <class T>
+inline void WriteSwizzleMeta(T* dst, const SwizzleMeta& meta)
+{
+    dst[SWZ_TASK_NUM] = static_cast<T>(meta.taskNum);
+    dst[SWZ_ACTIVE_CORES] = static_cast<T>(meta.activeCores);
+    dst[SWZ_MODE] = static_cast<T>(meta.mode);
+    dst[SWZ_ELIGIBLE] = static_cast<T>(meta.eligible);
+    const uint64_t work = static_cast<uint64_t>(meta.workingBytes);
+    dst[SWZ_WORK_LO] = static_cast<T>(static_cast<uint32_t>(work & 0xffffffffULL));
+    dst[SWZ_WORK_HI] = static_cast<T>(static_cast<uint32_t>(work >> 32));
 }
 
 template <class T>
@@ -573,6 +992,28 @@ constexpr void Write(const Params& p, const Split& split, Index layout, T* dst, 
             dst[DQ_ENDS + core] = static_cast<T>(bnEnd * p.s1);
             dst[DKV_STARTS + core] = static_cast<T>(bnStart * p.s2);
             dst[DKV_ENDS + core] = static_cast<T>(bnEnd * p.s2);
+        } else if (split.kind == SPLIT_BN2 && !p.tnd) {
+            // BSND BN2：BN 行在 [B,S,N,D] 里不连续，无法按 BN 条带切行区间，
+            // 改用 split.used 均分整表行（与 host 收缩后的启动核数一致）。
+            Index dqStart = 0;
+            Index dqEnd = 0;
+            Index dkvStart = 0;
+            Index dkvEnd = 0;
+            if (split.used == 0) {
+                if (core == 0) {
+                    dqEnd = dqRows;
+                    dkvEnd = dkvRows;
+                }
+            } else if (core < split.used) {
+                dqStart = dqRows * core / split.used;
+                dqEnd = dqRows * (core + 1) / split.used;
+                dkvStart = dkvRows * core / split.used;
+                dkvEnd = dkvRows * (core + 1) / split.used;
+            }
+            dst[DQ_STARTS + core] = static_cast<T>(dqStart);
+            dst[DQ_ENDS + core] = static_cast<T>(dqEnd);
+            dst[DKV_STARTS + core] = static_cast<T>(dkvStart);
+            dst[DKV_ENDS + core] = static_cast<T>(dkvEnd);
         } else {
             dst[DQ_STARTS + core] = static_cast<T>(dqRows * core / p.cores);
             dst[DQ_ENDS + core] = static_cast<T>(dqRows * (core + 1) / p.cores);
@@ -1300,7 +1741,7 @@ inline int64_t BandLinMaxRound(int64_t k, int64_t m, int64_t n, int64_t bb, int6
     } else {
         GenGqaBand(k, am, an, p, q, bb, g, rmb, rm2);
     }
-    return std::max<int64_t>(rmb, 0) + std::max<int64_t>(rm2, 0) + m;
+    return std::max<int64_t>(rmb, 0) + std::max<int64_t>(rm2, 0);
 }
 
 struct NonTndParams {
@@ -1337,6 +1778,14 @@ inline bool BuildNonTnd(const NonTndParams& p, NonTndRounds& out)
     out.s1Outer = m;
     out.s2Outer = s2Outer;
     if (p.maskMode == 0) {
+        out.deterType = static_cast<int64_t>(DeterType::DENSE);
+        out.maxRound = DenseLinMaxRound(k, m, s2Outer, bb, g);
+        return true;
+    }
+    // 单块 GQA（m==s2Outer==1）的 band 调度会把 b%k 余量压给前几个核，
+    // 其余核空闲（大 G 小 S 时最慢核接近 2x 平均）。本质上每个 head 只有
+    // 一个空间块，用 dense GQA 均衡分核即可，mask 仍由 kernel 逐元素生效。
+    if (p.maskMode == 4 && m == 1 && s2Outer == 1 && g > 1) {
         out.deterType = static_cast<int64_t>(DeterType::DENSE);
         out.maxRound = DenseLinMaxRound(k, m, s2Outer, bb, g);
         return true;

@@ -143,6 +143,84 @@ def softmax_grad_front_row_full_2(
 
 
 @pl.vector_function
+def softmax_grad_front_row_full_3(
+    sfmg_ub,
+    y_ub,
+    dy_ub,
+    srcM: pl.DT_INT64,
+    rowShift: pl.DT_INT64,
+    rowStride: pl.DT_INT64,
+    dvSize: pl.DT_INT64,
+):
+    """Full-D sfmg for 256 < Dv <= 384, three 128-column chunks."""
+    pregFullExe = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    pregFullExeB16 = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=input_dtype)
+    w0 = pl.min(pl.max(dvSize, 0), 128)
+    w1 = pl.min(pl.max(dvSize - 128, 0), 128)
+    w2 = pl.min(pl.max(dvSize - 256, 0), 128)
+    pregEven0 = vf.update_mask((w0 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd0 = vf.update_mask(w0 // 2, dtype=pl.DT_FP32)
+    pregEven1 = vf.update_mask((w1 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd1 = vf.update_mask(w1 // 2, dtype=pl.DT_FP32)
+    pregEven2 = vf.update_mask((w2 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd2 = vf.update_mask(w2 // 2, dtype=pl.DT_FP32)
+    aregSfmg = vf.unalign_reg_for_store()
+    for m in pl.range(0, srcM):
+        base = (m + rowShift) * rowStride
+        yh0 = vf.load_align(y_ub, base)
+        dh0 = vf.load_align(dy_ub, base)
+        y0e = vf.astype(
+            yh0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        y0o = vf.astype(yh0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        d0e = vf.astype(
+            dh0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        d0o = vf.astype(dh0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        c0 = vf.add(
+            vf.mul(d0e, y0e, pregEven0),
+            vf.mul(d0o, y0o, pregOdd0),
+            pregFullExe,
+        )
+
+        yh1 = vf.load_align(y_ub, base + 128)
+        dh1 = vf.load_align(dy_ub, base + 128)
+        y1e = vf.astype(
+            yh1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        y1o = vf.astype(yh1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        d1e = vf.astype(
+            dh1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        d1o = vf.astype(dh1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        c1 = vf.add(
+            vf.mul(d1e, y1e, pregEven1),
+            vf.mul(d1o, y1o, pregOdd1),
+            pregFullExe,
+        )
+
+        yh2 = vf.load_align(y_ub, base + 256)
+        dh2 = vf.load_align(dy_ub, base + 256)
+        y2e = vf.astype(
+            yh2, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        y2o = vf.astype(yh2, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        d2e = vf.astype(
+            dh2, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        d2o = vf.astype(dh2, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        c2 = vf.add(
+            vf.mul(d2e, y2e, pregEven2),
+            vf.mul(d2o, y2o, pregOdd2),
+            pregFullExe,
+        )
+        vregAcc = vf.add(c0, vf.add(c1, c2, pregFullExe), pregFullExe)
+        vregRed = vf.reduce_sum(vregAcc, pregFullExe)
+        vf.store_unalign(sfmg_ub, vregRed, aregSfmg, 1, post_update=True)
+    vf.store_unalign_post(sfmg_ub, aregSfmg, 0, post_update=True)
+
+
+@pl.vector_function
 def softmax_grad_front_row_full_6(
     sfmg_ub,
     y_ub,

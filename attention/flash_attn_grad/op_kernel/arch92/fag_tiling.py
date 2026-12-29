@@ -233,7 +233,7 @@ class FlashAttnGradTilingKey:
         commonOK = (
             layout in (0, 1)
             and mask_mode in (0, 3, 4)
-            and swizzle == 0
+            and swizzle in (0, 1)
             and d_align in (64, 128, 192, 256, 768)
             and dvOk
             and sink in (0, 1)
@@ -248,6 +248,7 @@ class FlashAttnGradTilingKey:
         if template == Tmpl.BN2:
             return (
                 commonOK
+                and swizzle == 0
                 and is_bn2_multiblk in (0, 1)
                 and bn2_need_zero in (0, 1)
                 and deter == 0
