@@ -333,8 +333,8 @@ class MoonepContext:
         if workspace_bytes < HEAP_BASE + PLAN_REGION_END:
             raise ValueError(
                 _moonep_error(
-                    f"workspace {workspace_bytes} B is insufficient to hold the plan exchange region (requires >= {HEAP_BASE + PLAN_REGION_END} B) — please pass a larger workspace_bytes (see Buffer._workspace_need())",
-                    "Pass workspace_bytes >= the plan exchange region size, or omit it to use the default lower bound",
+                    f"The plan exchange region requires at least {HEAP_BASE + PLAN_REGION_END} B "
+                    f"of workspace, but the requested size is {workspace_bytes} B",
                 ),
             )
         # 必须清零，避免回收页中的旧值被 epoch 轮询误判为已到达。
@@ -431,9 +431,8 @@ class MoonepContext:
 # 同进程内可复用的通信上下文池：键为 (group_name, rank, rank_size, comm_alg)。
 # 复用粒度是 URMA 连接 + workspace + epoch 状态；shape 相关状态由
 # reset_buffer_state() 在每次借出前清空。
-# 与 ElasticBuffer 的进程级资源池一致：destroy() 默认把上下文归还池中，
-# 保留连接/workspace 供后续同 group/comm_alg 的 Buffer 复用；可用
-# release_comm=True 关闭单个条目，或调用 clear_moonep_context_cache() 清空。
+# Buffer.destroy() 归还上下文，构造失败时移除该条目。
+# 进程退出时由 moonep_comm 统一断开剩余连接。
 _SHARED_CONTEXT_LOCK = threading.RLock()
 _SHARED_CONTEXTS = {}  # key -> [{"ctx": MoonepContext, "in_use": bool}]
 
@@ -595,32 +594,15 @@ def release_moonep_context(context, *, release_comm=False):
             _trim_idle_entries(key)
 
 
-def clear_moonep_context_cache():
-    """关闭并清空共享上下文缓存；应在没有活跃共享 Buffer 时调用。"""
-    with _SHARED_CONTEXT_LOCK:
-        entries = [entry for bucket in _SHARED_CONTEXTS.values() for entry in bucket]
-        if any(entry["in_use"] for entry in entries):
-            raise RuntimeError(
-                _moonep_error(
-                    "cannot clear the shared MoonEP context cache while a Buffer is still alive",
-                    "Destroy all Buffers before clearing the cache",
-                ),
-            )
-        _SHARED_CONTEXTS.clear()
-    for entry in entries:
-        ctx = entry["ctx"]
-        ctx._shared_key = None
-        ctx.close()
-
-
 def check_heap_capacity(context, need_bytes, what):
     """预先校验 workspace 容量。"""
     heap_bytes = context.workspace_bytes
     if need_bytes > heap_bytes:
         raise RuntimeError(
             _moonep_error(
-                f"{what} exceeds the workspace: needs {need_bytes} B ({need_bytes / 2**20:.1f} MiB), available {heap_bytes} B ({heap_bytes / 2**20:.1f} MiB). Please explicitly pass a shape-computed workspace_bytes (same formula as Buffer._workspace_need()).",
-                "Size the workspace from the exact layout formulas (Buffer._workspace_need()), or reduce the problem shape",
+                f"{what} requires {need_bytes} B ({need_bytes / 2**20:.1f} MiB) of workspace, "
+                f"but the context provides {heap_bytes} B ({heap_bytes / 2**20:.1f} MiB). "
+                "Use Buffer.workspace_requirement(...) to check the required size for the current shape and data types",
             ),
         )
 

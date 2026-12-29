@@ -27,6 +27,8 @@ import atexit
 import ctypes
 import threading
 import warnings
+from multiprocessing import parent_process
+from multiprocessing.util import Finalize
 
 import cannbotdsl as cbd
 import torch
@@ -978,11 +980,18 @@ _TAG_SEQ = 0  # 同通信域内连接 tag 唯一化：全 rank 按同一序列�
 
 _LIVE_CONNECTIONS = []
 _REG_LOCK = threading.Lock()
+_WORKER_CLEANUP = None
 
 
 def _register_connection(conn):
     """将连接加入活动连接注册表并返回该连接。"""
+    global _WORKER_CLEANUP
     with _REG_LOCK:
+        # forkserver 子进程可能跳过 atexit，在首次建链时注册进程退出回调。
+        if parent_process() is not None and (
+            _WORKER_CLEANUP is None or not _WORKER_CLEANUP.still_active()
+        ):
+            _WORKER_CLEANUP = Finalize(None, _disconnect_all, exitpriority=10)
         _LIVE_CONNECTIONS.append(conn)
     return conn
 

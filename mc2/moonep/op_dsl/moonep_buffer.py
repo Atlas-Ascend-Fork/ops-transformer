@@ -320,16 +320,10 @@ class Buffer:
         weight_dtype: str | torch.dtype = "bf16",
         grad_dtype: str | torch.dtype = "bf16",
         comm_alg: str = "auto",
-        workspace_bytes: int | None = None,
     ) -> None:
-        """校验构造参数并初始化通信上下文、工作区和调度状态。
+        """按当前形状计算工作区需求，从同一通信组和通信模式的池中借用上下文。
 
-        自动从进程级上下文池复用同 group/comm_alg 且 workspace 足够大的空闲
-        通信上下文（URMA 连接 + workspace，行为对齐 ElasticBuffer 的资源池）；
-        没有可用条目时新建。前一个 Buffer 需已 destroy() 才会归还池中。
-
-        workspace_bytes 可显式设置所需的 workspace 空间大小（字节），须不小于
-        当前 shape 的 Buffer.workspace_requirement(...)。
+        所有 rank 都有容量足够的空闲上下文时复用连接和工作区，否则全组新建。
         """
         for var, name in zip(
             (S, H, Hp, K, E, num_ep_ranks), ("S", "H", "Hp", "K", "E", "num_ep_ranks")
@@ -389,31 +383,11 @@ class Buffer:
         except ValueError:
             pass
         heap_need = _workspace_need(epn, w, gdtype, wdtype, rank_size)
-        if workspace_bytes is not None:
-            if not isinstance(workspace_bytes, int) or isinstance(
-                workspace_bytes, bool
-            ):
-                raise TypeError(
-                    _moonep_error(
-                        f"workspace_bytes should be an integer, but got a {type(workspace_bytes)} with value {workspace_bytes}.",
-                        "Pass workspace_bytes >= the value returned by Buffer.workspace_requirement(...), or omit it",
-                    ),
-                )
-            if workspace_bytes < heap_need:
-                raise ValueError(
-                    _moonep_error(
-                        f"workspace_bytes={workspace_bytes} is smaller than the {heap_need} B required by this shape",
-                        "Pass workspace_bytes >= Buffer.workspace_requirement(...) for the current shape",
-                    ),
-                )
-            request_bytes = workspace_bytes
-        else:
-            request_bytes = heap_need
 
         self._group = group
         self._ctx = acquire_moonep_context(
             group=self._group,
-            workspace_bytes=request_bytes,
+            workspace_bytes=heap_need,
             comm_alg=comm_alg,
         )
         self._ctx.weight_dtype = wdtype
@@ -492,7 +466,7 @@ class Buffer:
         weight_dtype: str | torch.dtype = "bf16",
         grad_dtype: str | torch.dtype = "bf16",
     ) -> int:
-        """返回构造该 shape 的 Buffer 所需的最小 workspace 字节数，可作为 workspace_bytes 传入。"""
+        """返回当前形状所需的最小工作区字节数，不分配内存或建立连接。"""
         rank_size = int(num_ep_ranks)
         w = _validate_shape(S, H, Hp, K, E, rank_size)
         gdtype = _normalize_grad_dtype(grad_dtype)
@@ -1325,24 +1299,13 @@ class Buffer:
         """是否已显式销毁。"""
         return self._destroyed
 
-    def destroy(
-        self,
-        *,
-        release_group: bool = False,
-        release_eb: bool = False,
-        release_comm: bool = False,
-    ) -> None:
-        """幂等释放通信资源；调用后返回视图和 plan 均不可再使用。
-
-        release_comm=True 时关闭并移除可复用的共享通信上下文缓存；
-        默认只归还进程级上下文池，保留连接/workspace 供后续同 group/comm_alg
-        的 Buffer 复用（与 ElasticBuffer 回收策略一致）。
-        """
+    def destroy(self, *, release_group: bool = False, release_eb: bool = False) -> None:
+        """将上下文归还进程级缓存。重复调用无副作用，原有视图和 plan 随即失效。"""
         if self._destroyed:
             return
         self._destroyed = True
         if self._ctx is not None:
-            release_moonep_context(self._ctx, release_comm=release_comm)
+            release_moonep_context(self._ctx)
         self._ctx = None
         if release_eb and self._eb is not None:
             self._eb.destroy()

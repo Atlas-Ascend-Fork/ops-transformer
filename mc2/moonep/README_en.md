@@ -128,7 +128,7 @@ The `Buffer` constructor defines the input size, communication domain, and weigh
 | `combine` | Gathers and reduces expert outputs |
 | `reduce_grad` | Merges replica gradients back to home experts |
 | `barrier` | Intra-group symmetric-heap spin barrier |
-| `destroy` | Idempotently releases Buffer resources |
+| `destroy` | Returns the communication context to the process-level cache |
 
 ## Constraints
 

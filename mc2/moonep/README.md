@@ -128,7 +128,7 @@ $$G_{\mathrm{out}}[e,:] = \operatorname{Cast}_{dtype}\left(G_{\mathrm{home}}[e,:
 | `combine` | 专家输出回收与聚合 |
 | `reduce_grad` | 副本梯度归并回home专家 |
 | `barrier` | 组内对称堆自旋屏障 |
-| `destroy` | 幂等释放Buffer资源 |
+| `destroy` | 将通信上下文归还进程级缓存 |
 
 ## 约束说明
 
