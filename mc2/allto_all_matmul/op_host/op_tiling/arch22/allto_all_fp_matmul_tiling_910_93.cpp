@@ -246,7 +246,7 @@ uint64_t AllToAllFpMatmulTilingBaseA3::GetTilingKey() const
     }
     bool x2TransposeFlag = contextInfo_.args_.isBTrans ? true : false;
     const uint64_t tilingKey = GET_TPL_TILING_KEY(contextInfo_.args_.isBias, x2TransposeFlag, TILINGKEY_TPL_NOQUANT,
-                                                  biasDType, SOC_ASCEND910_93);
+                                                  biasDType, SOC_ASCEND910_93, false);
     OP_LOGD(opName_, "hasBias,x2TransposeFlag,biasDtype is: [%d,%d,%u], and tilingKey is [%lu].",
             contextInfo_.args_.isBias, x2TransposeFlag, biasDType, tilingKey);
     return tilingKey;

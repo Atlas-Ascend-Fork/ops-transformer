@@ -1562,7 +1562,7 @@ ge::graphStatus AlltoAllMatmulTiling910b::DoOpTiling()
     auto aivNum = ascendcPlatform.GetCoreNumAiv();
     numBlocks = ascendcPlatform.CalcTschBlockDim(aivNum, aicNum, aivNum);
     info.quantCoreNum = aivNum; // quant阶段利用全部vector
-    CalcQuantWorkspaceSize(tilingData->cocTiling, info);
+    MC2_CHECK_LOG_RET(opName_, CalcQuantWorkspaceSize(tilingData->cocTiling, info));
 
     OPS_LOG_I(opName_, "Leave AllToAllMatmul tiling func.");
     return ge::GRAPH_SUCCESS;
@@ -1575,7 +1575,9 @@ ge::graphStatus AlltoAllMatmulTiling910b::DoOpTiling()
  */
 uint64_t AlltoAllMatmulTiling910b::GetTilingKey() const
 {
-    uint64_t tilingKey = GET_TPL_TILING_KEY(hasBias, x2Transpose, quantType, biasDtype_, SOC_ASCEND910B);
+    const auto* tilingData = context_->GetTilingData<AlltoAllMatmulTilingData>();
+    const bool sliceDequant = tilingData->allToAllMatmulInfo.cSliceRows != 0;
+    uint64_t tilingKey = GET_TPL_TILING_KEY(hasBias, x2Transpose, quantType, biasDtype_, SOC_ASCEND910B, sliceDequant);
     OP_LOGD(opName_, "TilingKey is [%lu] in AllToAllMatmul.", tilingKey);
     return tilingKey;
 }
@@ -1627,8 +1629,24 @@ void AlltoAllMatmulTiling910b::CalcQuantTokenNumPerUb(const CoCTiling& cocTiling
     info.copyTensorSize = copyTensorSize;
 }
 
-void AlltoAllMatmulTiling910b::CalcQuantWorkspaceSize(const CoCTiling& cocTilingData, AlltoAllMatmulInfo& info)
+ge::graphStatus AlltoAllMatmulTiling910b::CalcQuantWorkspaceSize(const CoCTiling& cocTilingData,
+                                                                 AlltoAllMatmulInfo& info)
 {
+    if (quantType != TILINGKEY_TPL_NOQUANT) {
+        if (rankSize == 0 || orgM == 0 || orgN == 0 || orgM % rankSize != 0 || cocTilingData.pValue <= 0) {
+            OP_LOGE(opName_, "Invalid quantized AlltoAllMatmul parameters: M=%u, N=%u, rankSize=%u, pValue=%d", orgM,
+                    orgN, rankSize, cocTilingData.pValue);
+            return ge::GRAPH_FAILED;
+        }
+        // Both full-local and sliced C use CatlassMatmul's 128x256 or 256x128 tiles.
+        // Extend the kernel dispatch together with the 910B tiling tables for any new m0.
+        if (cocTilingData.m0 != DEFAULT_ROW && cocTilingData.m0 != M0_256) {
+            OP_LOGE(opName_, "Unsupported quantized AlltoAllMatmul tile height: m0=%d", cocTilingData.m0);
+            return ge::GRAPH_FAILED;
+        }
+    }
+    info.cSliceRows = 0;
+    info.cBufferRows = 0;
     info.dequantSize = static_cast<uint64_t>(orgM) * orgN * sizeof(int32_t); // 量化则需要空间存放中间结果
     if (quantType == TILINGKEY_TPL_A16W8 || quantType == TILINGKEY_TPL_A16W4) {
         CalcQuantTokenNumPerUb(cocTilingData, info);
@@ -1640,12 +1658,24 @@ void AlltoAllMatmulTiling910b::CalcQuantWorkspaceSize(const CoCTiling& cocTiling
                              (quantSize + INT4_ELEMENTS_PER_BYTE - 1) /
                                  INT4_ELEMENTS_PER_BYTE; // int8类型每个元素占用1个字节，int4类型每两个元素占用1个字节
         info.quantScaleSize = Block32B<float>::AlignUp(orgM) * sizeof(float) / rankSize; // A反量化参数所需要的空间大小
-
-        quantWorkspaceSize = info.quantSize + info.quantScaleSize + info.dequantSize;
     }
-    if (quantType == TILINGKEY_TPL_A4W4) {
+    // Keep small results whole; larger results reuse two communication slices.
+    // AlltoAll local output has M/rankSize rows, unlike AllGather's rank expansion.
+    if (quantType != TILINGKEY_TPL_NOQUANT) {
+        const uint64_t rows = static_cast<uint64_t>(orgM) / rankSize;
+        const uint64_t sliceRows = static_cast<uint64_t>(cocTilingData.m0) * cocTilingData.pValue;
+        // rows fits uint32_t (info.M); enter the ring only if two slices fit.
+        info.cSliceRows = rows >= 2 * sliceRows ? static_cast<uint32_t>(sliceRows) : 0;
+        info.cBufferRows = static_cast<uint32_t>(info.cSliceRows ? 2 * sliceRows : rows);
+        info.dequantSize = static_cast<uint64_t>(info.cBufferRows) * orgN * sizeof(int32_t);
+        OP_LOGI(opName_, "A2AMM_C layout=%s localRows=%lu stageRows=%lu Cbytes=%lu",
+                info.cSliceRows ? "slice_pingpong" : "full_local", rows, sliceRows, info.dequantSize);
         quantWorkspaceSize = info.dequantSize;
+        if (quantType == TILINGKEY_TPL_A16W8 || quantType == TILINGKEY_TPL_A16W4) {
+            quantWorkspaceSize += info.quantSize + info.quantScaleSize;
+        }
     }
+    return ge::GRAPH_SUCCESS;
 }
 
 /**

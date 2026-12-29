@@ -48,7 +48,7 @@ protected:
     ge::graphStatus PostTiling() override;
     uint64_t GetTilingKey() const override;
 
-    void CalcQuantWorkspaceSize(const CoCTiling& cocTilingData, AlltoAllMatmulInfo& info);
+    ge::graphStatus CalcQuantWorkspaceSize(const CoCTiling& cocTilingData, AlltoAllMatmulInfo& info);
     void CalcQuantTokenNumPerUb(const CoCTiling& cocTilingData, AlltoAllMatmulInfo& info);
     ge::graphStatus CheckOpInputInfo(AlltoAllMatmulInfo& info);
     ge::graphStatus CheckAndSetAttrsInfo(AlltoAllMatmulInfo& info);

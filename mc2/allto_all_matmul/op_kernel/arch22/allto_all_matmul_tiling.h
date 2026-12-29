@@ -34,6 +34,9 @@ struct AlltoAllMatmulInfo {
     bool isAlltoallOut; // 判断是否需要alltoallout
     bool isSmoothQuant; // x1是否需要smoothQuant
     uint32_t quantCoreNum;
+    // cSliceRows == 0: full local C; otherwise two communication slices.
+    uint32_t cSliceRows = 0;
+    uint32_t cBufferRows = 0;
 };
 
 struct CoCTiling {

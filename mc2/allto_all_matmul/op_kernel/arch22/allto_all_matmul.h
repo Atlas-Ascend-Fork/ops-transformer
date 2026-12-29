@@ -52,9 +52,10 @@ namespace Mc2Kernel {
 // A2AMM : AlltoAllMatmul
 #define TemplateA2AMMClass \
     typename AType, typename BType, typename BiasType, typename PerTokenScaleType, typename ScaleType, typename CType, \
-        typename AllToAllResultType, bool hasBias, bool transB, int32_t QuantType
+        typename AllToAllResultType, bool hasBias, bool transB, int32_t QuantType, bool EnableSliceDequant
 #define TemplateA2AMMFunc \
-    AType, BType, BiasType, PerTokenScaleType, ScaleType, CType, AllToAllResultType, hasBias, transB, QuantType
+    AType, BType, BiasType, PerTokenScaleType, ScaleType, CType, AllToAllResultType, hasBias, transB, QuantType, \
+        EnableSliceDequant
 
 using namespace AscendC;
 template <TemplateA2AMMClass>
@@ -90,8 +91,13 @@ private:
     __aicore__ inline void SendTokens(uint64_t flagIdx, int64_t& srcOffset);
     __aicore__ inline void RecvTokens(int32_t commIdx);
     __aicore__ inline void Dequant();
-    template <typename EpilogueTileShape>
-    __aicore__ inline void DequantImpl();
+    __aicore__ __attribute__((noinline)) void DequantSlice(int32_t round);
+    template <typename EpilogueTileShape, bool Slice = false>
+    __aicore__ inline void DequantImpl(int32_t round = 0);
+    __aicore__ inline constexpr bool UseSliceDequant() const
+    {
+        return EnableSliceDequant;
+    }
     __aicore__ inline void Quant(uint64_t flagIdx, int32_t commIdx);
     __aicore__ inline void QuantPerToken(LocalTensor<float> copyTensor, LocalTensor<float> smoothScaleTensor,
                                          LocalTensor<float> absTensor, LocalTensor<float> reduceMaxTensor,
@@ -167,6 +173,19 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::Init(GM_ADDR aGM, GM_A
     workspaceGM_ = GetUserWorkspace(workspaceGM);
 
     CommBase::SetArgs<AType>(rank, rankSize, tilingData);
+    if constexpr (QuantType != MC2_NON_QUANT) {
+        const auto& info = tilingData.allToAllMatmulInfo;
+        // Host and kernel must use the same C address calculation.
+        const uint32_t localRows = m / rankSize;
+        if constexpr (EnableSliceDequant) {
+            ASCENDC_ASSERT(info.cSliceRows == static_cast<uint32_t>(mPerLoop) && info.cBufferRows == 2ULL * mPerLoop &&
+                               localRows >= 2ULL * mPerLoop,
+                           { KERNEL_LOG(KERNEL_ERROR, "Invalid sliced C workspace plan"); });
+        } else {
+            ASCENDC_ASSERT(info.cSliceRows == 0 && info.cBufferRows == localRows,
+                           { KERNEL_LOG(KERNEL_ERROR, "Invalid full-local C workspace plan"); });
+        }
+    }
     this->ub_offset = Catlass::BytesToBits(UB_OFFSET) / Catlass::SizeOfBits<int8_t>::value;
 
     if constexpr (QuantType == MC2_DYNAMIC_QUANT) {
@@ -214,18 +233,21 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::AlltoAll()
         ResetIpcFlags(BUFFER_NUM);
         PipeBarrier<PIPE_ALL>();
         int64_t src_offset = 0;
-        for (int32_t commIdx = 0; commIdx <= commCount; ++commIdx) {
+        // Two drain iterations consume the last two C slices in ring mode.
+        const int32_t iterations = commCount + (UseSliceDequant() ? MAX_BLOCK_COUNT : 1);
+        for (int32_t commIdx = 0; commIdx < iterations; ++commIdx) {
             AlltoAllStep(commIdx, src_offset);
         }
 
-        WaitEvent(FLAG_ZERO_IDX);
-        if (commCount % 2 == 0) { // 若AIC计算次数为偶数，则多等一次
-            WaitEvent(FLAG_ONE_IDX);
-        }
-
-        if constexpr (QuantType != MC2_NON_QUANT) {
-            SetAndWaitAivSync(FLAG_ONE_IDX);
-            Dequant();
+        if (!UseSliceDequant()) {
+            WaitEvent(FLAG_ZERO_IDX);
+            if (commCount % 2 == 0) {
+                WaitEvent(FLAG_ONE_IDX);
+            }
+            if constexpr (QuantType != MC2_NON_QUANT) {
+                SetAndWaitAivSync(FLAG_ONE_IDX);
+                Dequant();
+            }
         }
 
         PipeBarrier<PIPE_ALL>();
@@ -242,7 +264,7 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::AlltoAllStep(int32_t c
         allToAllSizePerRankPerLoop = allToAllSizePerRank - src_offset;
     }
 
-    if (commIdx >= MAX_BLOCK_COUNT && commIdx < commCount) {
+    if (commIdx >= MAX_BLOCK_COUNT && (UseSliceDequant() || commIdx < commCount)) {
         WaitEvent(flagIdx);
     }
 
@@ -254,6 +276,14 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::AlltoAllStep(int32_t c
 
     AlltoAllSendOrRecv(commIdx, flagIdx, src_offset);
 
+    // Keep the unused slice implementation out of the full-C entry.
+    if constexpr (QuantType != MC2_NON_QUANT && EnableSliceDequant) {
+        if (UseSliceDequant() && commIdx >= MAX_BLOCK_COUNT) {
+            // DQ MM(r-2) while MM(r-1) uses the other C slot.
+            DequantSlice(commIdx - MAX_BLOCK_COUNT);
+        }
+    }
+    // Complete DQ before the old C slot is reused by the next MM round.
     SetAndWaitAivSync(flagIdx);
     if (commIdx < commCount) {
         CrossRankSyncV1(FLAG_ONE_IDX, commIdx + 1);
@@ -278,7 +308,8 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::AlltoAllSendOrRecv(int
 {
     if (aivIdx == 0 && commIdx < commCount && aicIdx < allToAllSendCoreNum) {
         SendTokens(flagIdx, src_offset);
-    } else if (isAlltoallOut && aivIdx == 1 && commIdx > 0 && aicIdx >= allToAllSendCoreNum && aicIdx < usedCoreNum) {
+    } else if (isAlltoallOut && aivIdx == 1 && commIdx > 0 && commIdx <= commCount && aicIdx >= allToAllSendCoreNum &&
+               aicIdx < usedCoreNum) {
         RecvTokens(commIdx);
     }
 }

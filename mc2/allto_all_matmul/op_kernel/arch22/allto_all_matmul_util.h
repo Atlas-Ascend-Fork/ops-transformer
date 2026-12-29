@@ -36,11 +36,16 @@ constexpr static uint32_t HALF_BLOCK_SIZE = 256U;
 constexpr static int32_t MAX_BLOCK_COUNT = 2;
 constexpr static int32_t FLAG_ZERO_IDX = 0;
 constexpr static int32_t FLAG_ONE_IDX = 1;
-constexpr static int32_t USED_UB_SIZE = 160 * 1024;
+constexpr static uint32_t USED_UB_SIZE = 160U * 1024U;
+constexpr static uint32_t SYNC_UB_SIZE = 128U;
+constexpr static uint32_t COMM_UB_SIZE = USED_UB_SIZE - SYNC_UB_SIZE;
 constexpr static int32_t FLAG_OFFSET = 180 * 1024 * 1024 / sizeof(int32_t);
-constexpr static uint32_t UB_OFFSET = 97440; // 根据类型变动这个值
 constexpr static uint32_t BLOCK_ALIGN_BYTES = 32U;
+constexpr static uint32_t UB_OFFSET = (COMM_UB_SIZE / BUFFER_NUM / BLOCK_ALIGN_BYTES) * BLOCK_ALIGN_BYTES;
 constexpr static uint32_t BLOCK_NUM_OF_UB_OFFSET = UB_OFFSET / BLOCK_ALIGN_BYTES;
+static_assert(2U * UB_OFFSET + SYNC_UB_SIZE <= USED_UB_SIZE,
+              "CQ UB ping-pong and sync regions exceed the communication budget");
+static_assert((UB_OFFSET % BLOCK_ALIGN_BYTES) == 0, "CQ UB_OFFSET must be 32B aligned");
 constexpr static float MAX_INT8 = 127.0f;
 constexpr static float MAX_INT4 = 7.0f;
 } // namespace
@@ -119,8 +124,12 @@ public:
 
         if ASCEND_IS_AIV {
             TPipe pipe;
-            pipe.InitBuffer(uBuf_, USED_UB_SIZE);
-            pipe.InitBuffer(uBufSync_, 128);
+            pipe.InitBuffer(uBuf_, COMM_UB_SIZE);
+            pipe.InitBuffer(uBufSync_, SYNC_UB_SIZE);
+            // 必须在 pipe 有效期内取地址，否则后续任何一次 TPipe 构造都会覆盖该句柄槽位
+            uBufTensor_ = uBuf_.Get<int8_t>();
+            uBufFp32Tensor_ = uBuf_.Get<float>();
+            uBufSyncTensor_ = uBufSync_.Get<int32_t>();
             pipe.Destroy();
         }
     }
@@ -169,7 +178,7 @@ public:
     {
         SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
         WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
-        LocalTensor<int32_t> ubTensor = uBufSync_.AllocTensor<int32_t>();
+        LocalTensor<int32_t> ubTensor = uBufSyncTensor_;
         while (true) {
             CopyGmToUbufAlignB16(ubTensor, buff, 1, sizeof(int32_t), 0, 0);
             SetFlag<HardEvent::MTE2_S>(EVENT_ID3);
@@ -178,14 +187,13 @@ public:
                 break;
             }
         }
-        uBufSync_.FreeTensor<int32_t>(ubTensor);
     }
 
     __aicore__ inline void SetBuffFlag(__gm__ int32_t* buff, int32_t flag)
     {
         SetFlag<HardEvent::MTE3_S>(EVENT_ID2);
         WaitFlag<HardEvent::MTE3_S>(EVENT_ID2);
-        LocalTensor<int32_t> ubTensor = uBufSync_.AllocTensor<int32_t>();
+        LocalTensor<int32_t> ubTensor = uBufSyncTensor_;
         ubTensor(0) = flag;
         SetFlag<HardEvent::S_MTE3>(EVENT_ID2);
         WaitFlag<HardEvent::S_MTE3>(EVENT_ID2);
@@ -195,13 +203,25 @@ public:
     __aicore__ inline void CopyTokensFromGMToGM(__gm__ int8_t* gmSrc, __gm__ int8_t* gmDst, uint32_t copyBytes,
                                                 uint32_t srcKBytes, uint32_t dstKBytes)
     {
-        LocalTensor<int8_t> ubTensor = uBuf_.AllocTensor<int8_t>();
+        LocalTensor<int8_t> ubTensor = uBufTensor_;
         LocalTensor<int8_t> copyTensor0 = ubTensor;
         LocalTensor<int8_t> copyTensor1 = ubTensor[ub_offset];
 
+        if (srcKBytes == 0U) {
+            KERNEL_LOG(KERNEL_ERROR, "CQ token size must be non-zero");
+            return;
+        }
         uint32_t tokenNum = copyBytes / srcKBytes;
         uint32_t blockPerToken = DivCeil(srcKBytes, BLOCK_ALIGN_BYTES);     // 每个token占用多少格子
         uint32_t copyTokenPerTime = BLOCK_NUM_OF_UB_OFFSET / blockPerToken; // 一次搬运多少token
+        if (blockPerToken == 0U || copyTokenPerTime == 0U) {
+            KERNEL_LOG(KERNEL_ERROR, "CQ token exceeds UB ping-pong region");
+            return;
+        }
+        if (static_cast<uint64_t>(copyTokenPerTime) * srcKBytes > UB_OFFSET) {
+            KERNEL_LOG(KERNEL_ERROR, "CQ transfer exceeds UB ping-pong region");
+            return;
+        }
         uint32_t copyTimes = DivCeil(tokenNum, copyTokenPerTime);
         uint32_t actualCopyTokenPerTime = copyTokenPerTime;
 
@@ -224,7 +244,6 @@ public:
         }
         WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
         WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
-        uBuf_.FreeTensor<int8_t>(ubTensor);
     }
 
     __aicore__ inline void ResetIpcFlags(int32_t flagNum)
@@ -257,6 +276,13 @@ public:
     __gm__ HcclCombineOpParam* winContext_{nullptr};
     TBuf<AscendC::TPosition::VECCALC> uBuf_;
     TBuf<AscendC::TPosition::VECCALC> uBufSync_;
+    // TBuf 的句柄存放在全局 g_tpipeImpl.buf_ 中，而每次构造 TPipe 都会 ResetPool() 把
+    // curBufSize_ 归零并复用同一批槽位；TBuf::Get() 又是在调用时读取 handle->address。
+    // 因此必须在 InitBuffer 的同一个作用域内把地址固化到 LocalTensor（按值保存），
+    // 之后只能使用这里的张量，不能再通过 uBuf_/uBufSync_ 取地址。
+    LocalTensor<int8_t> uBufTensor_;
+    LocalTensor<float> uBufFp32Tensor_;
+    LocalTensor<int32_t> uBufSyncTensor_;
 
     uint64_t allToAllSizePerRank;
     uint32_t allToAllSizePerCore;

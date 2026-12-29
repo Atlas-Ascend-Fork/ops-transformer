@@ -37,8 +37,17 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::QuantPerToken(
         WaitFlag<HardEvent::V_S>(eventId);
         float maxValue = reduceMaxTensor.GetValue(0);
         float quantScale = maxValue / quantMaxValue;
-        float quantScaleReciproal = quantMaxValue / maxValue;
         quantScaleTensor.SetValue(moveIdx * tokenPerMove + tokenIdx, quantScale);
+
+        // Match DynamicQuant: calculate reciprocal scale with vector Div.
+        // This avoids scalar division rounding at half-integer boundaries.
+        Duplicate<float>(absTensor, quantMaxValue, 1);
+        PipeBarrier<PIPE_V>();
+        Div(absTensor, absTensor, reduceMaxTensor, 1);
+        PipeBarrier<PIPE_V>();
+        SetFlag<HardEvent::V_S>(eventId);
+        WaitFlag<HardEvent::V_S>(eventId);
+        float quantScaleReciproal = absTensor.GetValue(0);
         SetFlag<HardEvent::S_V>(eventId);
         WaitFlag<HardEvent::S_V>(eventId);
 
@@ -114,7 +123,7 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::QuantToken(__gm__ ATyp
                                                                      int32_t commIdx)
 {
     int32_t tokenNum = dataLen / tokenSize;
-    LocalTensor<float> ubTensor = uBuf_.Get<float>();
+    LocalTensor<float> ubTensor = uBufFp32Tensor_;
     /* 用于存储计算完成的量化系数 */
     LocalTensor<float> quantScaleTensor = ubTensor;
 
@@ -295,7 +304,7 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::QuantTokenSegment(__gm
                                                                             int32_t commIdx)
 {
     int32_t tokenNum = dataLen / tokenSize; /* 当前核实际处理的token数 */
-    LocalTensor<float> ubTensor = uBuf_.Get<float>();
+    LocalTensor<float> ubTensor = uBufFp32Tensor_;
     LocalTensor<float> quantScaleTensor = ubTensor;
 
     int32_t reduceMaxOffset = Block32B<float>::AlignUp(tokenNum);
@@ -335,9 +344,17 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::QuantTokenSegment(__gm
         float tokenMaxValue = reduceMaxTensor.GetValue(0);
         float quantMaxValue = std::is_same_v<BType, int8_t> ? MAX_INT8 : MAX_INT4;
         float quantScale = tokenMaxValue / quantMaxValue;
-        float quantScaleReciproal = quantMaxValue / tokenMaxValue;
         quantScaleTensor.SetValue(tokenLoop, quantScale);
-        /* 量化当前token */
+
+        // Match DynamicQuant reciprocal-scale calculation with vector Div.
+        Duplicate<float>(absTensor0, quantMaxValue, 1);
+        PipeBarrier<PIPE_V>();
+        Div(absTensor0, absTensor0, reduceMaxTensor, 1);
+        PipeBarrier<PIPE_V>();
+        SetFlag<HardEvent::V_S>(EVENT_ID0);
+        WaitFlag<HardEvent::V_S>(EVENT_ID0);
+        float quantScaleReciproal = absTensor0.GetValue(0);
+        /* quantize current token */
         QuantPerSegment(copyTensor0, copyTensor1, absTensor0, absTensor1, smoothScaleTensor0, smoothScaleTensor1,
                         castOffset, dataSrc, dataTokenOffset, smoothScaleCastOffset, sizeScale, quantScaleReciproal);
     }
@@ -351,9 +368,12 @@ template <TemplateA2AMMClass>
 __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::Quant(uint64_t flagIdx, int32_t commIdx)
 {
     __gm__ AType* dataSrc = (__gm__ AType*)buff[rank];
-    int32_t totalDataSize =
-        x1DataSize < allToAllSizeAllRanksPerLoop ? x1DataSize : allToAllSizeAllRanksPerLoop; // 实际需要处理的数据量
-    int32_t quantSizePerCore = (totalDataSize / quantCoreNum) / tokenSize * tokenSize;       // 每核均分的数据量
+    // The last round may contain fewer rows; do not read stale receive rows
+    // or write row scales beyond the local output when using per-round DQ.
+    const int64_t remainingRows = static_cast<int64_t>(m) / rankSize - static_cast<int64_t>(commIdx) * mPerLoop;
+    const int64_t roundRows = remainingRows < mPerLoop ? remainingRows : mPerLoop;
+    int32_t totalDataSize = static_cast<int32_t>(roundRows * tokenSize);               // 实际需要处理的数据量
+    int32_t quantSizePerCore = (totalDataSize / quantCoreNum) / tokenSize * tokenSize; // 每核均分的数据量
     int32_t remainTokenNum = (totalDataSize - quantSizePerCore * quantCoreNum) /
                              tokenSize; // 每个核均分quantSizePerCore之后，剩余的token由前remainTokenNum个核各多分担一个
     uint32_t globalAivIdx = aicIdx * 2 + aivIdx;

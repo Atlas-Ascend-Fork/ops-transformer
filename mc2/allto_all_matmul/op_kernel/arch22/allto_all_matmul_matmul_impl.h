@@ -12,6 +12,7 @@
 #pragma once
 
 #include "allto_all_matmul.h"
+#include "allto_all_matmul_dq_tile_swizzle.hpp"
 
 namespace Mc2Kernel {
 
@@ -145,6 +146,7 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::CatlassMatmulImpl()
     typename Traits::MatmulKernel::Params params = BuildAlltoAllMatmulParams<typename Traits::MatmulKernel>(
         biasGM_, static_cast<int32_t>(rankSize), processSize, srcGM, bGM_, matmulResultGM, layoutA, layoutB, layoutC,
         pValue);
+    params.cSlicePingPong = UseSliceDequant();
     matmul_op(params);
 }
 
@@ -178,7 +180,7 @@ struct AlltoAllDequantTileCopy
     using CopyUbToGmD = typename Base::CopyUbToGmD;
 };
 
-template <TemplateA2AMMClass, typename EpilogueTileShape>
+template <TemplateA2AMMClass, typename EpilogueTileShape, bool Slice>
 struct AlltoAllDequantTraits {
     using ElementC = int32_t;
     using ElementBias = BiasType;
@@ -202,7 +204,8 @@ struct AlltoAllDequantTraits {
     using TileCopyDequant =
         AlltoAllDequantTileCopy<Arch::AtlasA2, CType_, ScaleGType, PerTokenScaleGType, BiasGType, DType>;
 
-    using EpilogueTileScheduler = Epilogue::Tile::EpilogueHorizontalTileSwizzle;
+    using EpilogueTileScheduler =
+        std::conditional_t<Slice, AlltoAllMatmulDqTileSwizzle, Epilogue::Tile::EpilogueHorizontalTileSwizzle>;
 
     using TileRowBroadcastMul =
         Epilogue::Tile::TileRowBroadcastMul<Arch::AtlasA2, RowBroadcastMulType, EpilogueTileShape>;
@@ -219,10 +222,10 @@ struct AlltoAllDequantTraits {
 };
 
 template <TemplateA2AMMClass>
-template <typename EpilogueTileShape>
-__aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::DequantImpl()
+template <typename EpilogueTileShape, bool Slice>
+__aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::DequantImpl(int32_t round)
 {
-    using Traits = AlltoAllDequantTraits<TemplateA2AMMFunc, EpilogueTileShape>;
+    using Traits = AlltoAllDequantTraits<TemplateA2AMMFunc, EpilogueTileShape, Slice>;
     using ElementC = typename Traits::ElementC;
     using ElementBias = typename Traits::ElementBias;
     using ElementD = typename Traits::ElementD;
@@ -248,20 +251,21 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::DequantImpl()
         gmBias.SetGlobalBuffer((__gm__ ElementBias*)biasGM_);
     }
 
-    uint32_t rowsPerCore = DivCeil(problemShape.m(), blockNum);
-    uint32_t rowsThisCore = rowsPerCore;
-    uint32_t stRowPerCore = aicIdx * rowsPerCore;
-    if (stRowPerCore < problemShape.m()) {
-        if (rowsThisCore + stRowPerCore > problemShape.m()) {
-            rowsThisCore = problemShape.m() - stRowPerCore;
-        }
-    } else {
-        rowsThisCore = 0;
-    }
-    MatrixCoord coreOffset(stRowPerCore, 0u);
-    auto layoutC = layout::RowMajor{problemShape.m(), n};
-    int64_t gmOffsetC = layoutC.GetOffset(coreOffset);
-    GemmCoord actualBlockShape{rowsThisCore, n, 1};
+    const uint32_t firstRow = Slice ? static_cast<uint32_t>(round) * mPerLoop : 0;
+    const uint32_t rows = Slice && realM - firstRow > static_cast<uint32_t>(mPerLoop) ?
+                              static_cast<uint32_t>(mPerLoop) :
+                              realM - firstRow;
+    // Sliced DQ schedules the complete tile grid across all AIVs. Full-C keeps its original row split.
+    const uint32_t rowsPerCore = Slice ? rows : DivCeil(rows, static_cast<uint32_t>(blockNum));
+    const uint32_t candidateRow = Slice ? 0 : static_cast<uint32_t>(aicIdx) * rowsPerCore;
+    const uint32_t localRow = candidateRow < rows ? candidateRow : rows;
+    const uint32_t rowsThisCore = rows - localRow < rowsPerCore ? rows - localRow : rowsPerCore;
+    MatrixCoord coreOffset(firstRow + localRow, 0u);
+    const auto layoutC = layout::RowMajor{realM, static_cast<uint32_t>(n)};
+    const int64_t outputOffset = layoutC.GetOffset(coreOffset);
+    const int64_t cRow = Slice ? static_cast<int64_t>(round % MAX_BLOCK_COUNT) * mPerLoop + localRow : localRow;
+    const int64_t cOffset = cRow * n;
+    GemmCoord actualBlockShape{rowsThisCore, static_cast<uint32_t>(n), 1};
 
     GM_ADDR x1ScaleGM =
         (QuantType == MC2_DYNAMIC_QUANT) ? quantScaleGM_ : x1ScaleGM_; // 根据是否是全量化，决定从哪里获得pertokenScale
@@ -274,7 +278,19 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::DequantImpl()
         biasGM_,  layoutBias};
     blockEpilogue.UpdateParams(epilogueParams);
 
-    blockEpilogue(coreOffset, actualBlockShape, gmC[gmOffsetC], layoutC, gmD[gmOffsetC], layoutC);
+    // Full-C and ring-C have the same N stride. Output/scale coordinates stay
+    // global while the input C row wraps modulo the two communication slices.
+    blockEpilogue(coreOffset, actualBlockShape, gmC[cOffset], layoutC, gmD[outputOffset], layoutC);
+}
+
+template <TemplateA2AMMClass>
+__aicore__ __attribute__((noinline)) void AlltoAllMatmul<TemplateA2AMMFunc>::DequantSlice(int32_t round)
+{
+    if (m0 == 128) {
+        DequantImpl<MatrixShape<32, 256>, true>(round);
+    } else {
+        DequantImpl<MatrixShape<64, 128>, true>(round);
+    }
 }
 
 template <TemplateA2AMMClass>

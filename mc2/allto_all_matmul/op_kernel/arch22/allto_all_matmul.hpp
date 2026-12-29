@@ -83,6 +83,8 @@ public:
         int32_t swizzlDirect;
         int32_t rankSize; // 待分析是否删除
         int32_t pipeDepth;
+        // Communication-slice C ring; reuse the baseline round flags 0/1.
+        bool cSlicePingPong = false;
 
         // Methods
         CATLASS_HOST_DEVICE
@@ -242,6 +244,12 @@ public:
         int64_t gmOffsetB = params.layoutB.GetOffset(offsetB);
         int64_t gmOffsetC = static_cast<int64_t>(mLoopStart) * L1TileShape::M * params.problemShape.n() +
                             params.layoutC.GetOffset(offsetC);
+
+        if (params.cSlicePingPong) {
+            const int64_t slot = (mLoopStart / params.pValue) % params.pipeDepth;
+            gmOffsetC =
+                slot * L1TileShape::M * params.pValue * params.problemShape.n() + params.layoutC.GetOffset(offsetC);
+        }
 
         if constexpr (HasBias) {
             blockMmad(gmA[gmOffsetA], params.layoutA, gmB[gmOffsetB], params.layoutB, gmC[gmOffsetC], params.layoutC,
