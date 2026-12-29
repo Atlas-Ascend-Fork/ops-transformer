@@ -59,6 +59,22 @@ def _patch_aclgraph_clone_input():
 _patch_aclgraph_clone_input()
 
 
+class ChunkGatedDeltaRuleKernelSpec:
+    """TestSpec for chunk_gated_delta_rule; kernel and GEIR share this op_name."""
+
+    golden = golden_module.kernel_chunk_gated_delta_rule_golden
+    customize_inputs = inputs_module.kernel_chunk_gated_delta_rule_input
+    tolerance = {
+        "bfloat16": {"standard": "cross_check", "level": "L1"},
+    }
+
+    def compare(*outputs, compare_context=None, **kwargs):
+        kwargs["bench_out"], kwargs["bench_state"] = golden_module.resolve_bench(
+            compare_context
+        )
+        return compare_module.compare(*outputs, **kwargs)
+
+
 class ChunkGatedDeltaRuleSpec:
     golden = golden_module.cpu_chunk_gated_delta_rule
     customize_inputs = inputs_module.generate_cgdr_inputs
@@ -88,6 +104,7 @@ class AclnnChunkGatedDeltaRuleSpec:
 
 
 __spec__ = {
+    "chunk_gated_delta_rule": "ChunkGatedDeltaRuleKernelSpec",
     "torch_npu.npu_chunk_gated_delta_rule": "ChunkGatedDeltaRuleSpec",
     "aclnnChunkGatedDeltaRule": "AclnnChunkGatedDeltaRuleSpec",
 }

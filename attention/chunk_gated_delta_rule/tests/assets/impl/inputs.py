@@ -18,10 +18,13 @@ in (0, 1)).
 """
 
 __input__ = {
+    "kernel": {"chunk_gated_delta_rule": "kernel_chunk_gated_delta_rule_input"},
+    "geir": {"chunk_gated_delta_rule": "kernel_chunk_gated_delta_rule_input"},
     "e2e": {"torch_npu.npu_chunk_gated_delta_rule": "generate_cgdr_inputs"},
     "aclnn": {"aclnnChunkGatedDeltaRule": "aclnn_chunk_gated_delta_rule_input"},
 }
 
+import numpy
 import torch
 import torch.nn.functional as F
 
@@ -134,3 +137,52 @@ def aclnn_chunk_gated_delta_rule_input(
         actualSeqLengths,
         gOptional,
     )
+
+
+def _normalize_qk_numpy(query, key):
+    for tensor in (query, key):
+        if tensor is None:
+            continue
+        value = tensor.astype(numpy.float32)
+        norm = numpy.maximum(
+            numpy.sqrt(numpy.sum(value * value, axis=-1, keepdims=True)),
+            numpy.float32(1e-12),
+        )
+        tensor[...] = (value / norm).astype(tensor.dtype)
+
+
+def _clip_numpy(tensor, lo, hi):
+    if tensor is None:
+        return
+    tensor[...] = numpy.clip(tensor.astype(numpy.float32), lo, hi).astype(tensor.dtype)
+
+
+def _fill_actual_seq_lengths_numpy(actual_seq_lengths, query):
+    if actual_seq_lengths is None:
+        return
+    T = query.shape[0]
+    B = actual_seq_lengths.shape[0]
+    base = T // B
+    remainder = T % B
+    vals = [base + (1 if i < remainder else 0) for i in range(B)]
+    actual_seq_lengths[...] = numpy.asarray(
+        vals, dtype=actual_seq_lengths.dtype
+    ).reshape(actual_seq_lengths.shape)
+
+
+def kernel_chunk_gated_delta_rule_input(
+    query,
+    key,
+    value,
+    beta,
+    initial_state,
+    actual_seq_lengths,
+    g=None,
+    **kwargs,
+):
+    """Customize numpy inputs for the ChunkGatedDeltaRule kernel/GEIR path."""
+    _normalize_qk_numpy(query, key)
+    _fill_actual_seq_lengths_numpy(actual_seq_lengths, query)
+    _clip_numpy(g, -1.0, 0.0)
+    _clip_numpy(beta, 1e-6, 1.0 - 1e-6)
+    return [query, key, value, beta, initial_state, actual_seq_lengths, g]

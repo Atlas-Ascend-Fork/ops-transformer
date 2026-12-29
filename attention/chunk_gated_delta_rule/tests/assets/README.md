@@ -2,10 +2,12 @@
 
 ## 功能说明
 
-基于ops-test-kit（TTK）测试框架，实现Chunk_gated_delta_rule算子的E2E与ACLNN精度验证：
+基于ops-test-kit（TTK）测试框架，实现Chunk_gated_delta_rule算子的Kernel、GEIR、E2E与ACLNN精度验证：
 
 - **E2E模式**：通过TorchNPU Python API（`torch_npu.npu_chunk_gated_delta_rule`）直调或torch.compile图模式获取NPU实际数据，与CPU golden对比
 - **ACLNN模式**：通过aclnn C API（`aclnnChunkGatedDeltaRule`）调用算子，与CPU golden对比
+- **Kernel模式**：通过`ttk kernel`编译并执行算子内核，与CPU golden对比
+- **GEIR模式**：通过`ttk geir`将算子组装为GE计算图编译执行，与CPU golden对比
 - **精度对比**：三方交叉校验（NPU vs golden vs benchmark），支持eager、aclgraph多种执行方式
 
 ## 当前实现范围
@@ -17,13 +19,16 @@
 | E2E eager | `torch_npu.npu_chunk_gated_delta_rule` | torch直调，含profiling |
 | E2E aclgraph | 同上 | torch.compile reduce-overhead模式（npugraph_ex backend） |
 | ACLNN | `aclnnChunkGatedDeltaRule` | aclnn C API调用 |
+| Kernel | `chunk_gated_delta_rule` | AICore内核编译+执行 |
+| GEIR | `chunk_gated_delta_rule` | GE图编译+执行（op_graph已注册GE IR） |
 
-> **注意**：const graph（torchair GE backend）当前不支持，算子未在GE图引擎注册，执行会报 `Interface npu_chunk_gated_delta_rule is not supported in GE graph mode`。aclgraph模式走`npugraph_ex` backend，在aclnn层面捕获图，可正常执行。
+> **注意**：E2E const graph（torchair GE backend，`-c`）依赖torchair converter支持，当前仍可能报 `Interface npu_chunk_gated_delta_rule is not supported in GE graph mode`；aclgraph模式走`npugraph_ex` backend，在aclnn层面捕获图，可正常执行。GEIR模式通过`ttk geir`直接走GE图编译执行，不依赖torchair。
 
 ### 精度标准
 
 - tolerance声明社区标准`cross_check`（bfloat16），level `L1`。
 - compare判定条件（`impl/compare.py`）：三方交叉校验，计算mare/mere/rmse/smra四项比率（NPU误差 / benchmark误差），阈值分别为 `CV_MAX_RE=5.0` / `CV_AVER_RE=1.5` / `CV_RMSE=1.5` / `CV_SMALL_VAL=2.0`，全部低于阈值方为Pass。比率分母floor为 `2^-8`（`_ERR_THRESHOLD`）。
+- Kernel与GEIR模式同样使用`cross_check`三方交叉校验，benchmark在golden阶段计算并通过`_GOLDEN_CONTEXT`传递给compare。
 
 ### 环境配置
 
@@ -38,10 +43,10 @@
 ```
 attention/chunk_gated_delta_rule/tests/assets/
 ├── convert_rdv_to_csv.py                        # RDV全量用例转TTK CSV脚本（E2E + ACLNN）
-├── spec.py                                      # TestSpec：注册API + golden/inputs/tolerance/compare（e2e + aclnn）
+├── spec.py                                      # TestSpec：注册API + golden/inputs/tolerance/compare（kernel + geir + e2e + aclnn）
 └── impl/
-    ├── golden.py                                # golden适配器（e2e + aclnn），加载CPU golden + 第三方benchmark
-    ├── inputs.py                                # inputs适配器（e2e + aclnn），填充actual_seq_lengths + 约束裁剪
+    ├── golden.py                                # golden适配器（kernel + geir + e2e + aclnn），加载CPU golden + 第三方benchmark
+    ├── inputs.py                                # inputs适配器（kernel + geir + e2e + aclnn），填充actual_seq_lengths + 约束裁剪
     └── compare.py                               # 三方交叉校验精度对比（output + state双输出）
 ```
 
@@ -49,9 +54,11 @@ attention/chunk_gated_delta_rule/tests/assets/
 
 #### spec.py
 
+- 定义`ChunkGatedDeltaRuleKernelSpec`类（kernel + geir），声明`golden`、`customize_inputs`、`tolerance`、`compare`。
 - 定义`ChunkGatedDeltaRuleSpec`类（e2e），声明`golden`、`customize_inputs`、`tolerance`、`compare`。
 - 定义`AclnnChunkGatedDeltaRuleSpec`类（aclnn），声明`golden`、`customize_inputs`、`tolerance`、`compare`。
 - 通过`__spec__` dict注册：
+    - `chunk_gated_delta_rule` → `ChunkGatedDeltaRuleKernelSpec`
     - `torch_npu.npu_chunk_gated_delta_rule` → `ChunkGatedDeltaRuleSpec`
     - `aclnnChunkGatedDeltaRule` → `AclnnChunkGatedDeltaRuleSpec`
 - `compare`为自定义三方对比，golden计算时同时算benchmark并通过`_GOLDEN_CONTEXT`传递给compare。
@@ -60,6 +67,7 @@ attention/chunk_gated_delta_rule/tests/assets/
 #### impl/golden.py
 
 - 通过`importlib`加载CPU golden实现和第三方benchmark实现，不重复实现。
+- **kernel/geir适配器**`kernel_chunk_gated_delta_rule_golden`：接收kernel/geir通路numpy输入（`query, key, value, beta, initial_state, actual_seq_lengths, g`）与属性`scale_value`，转torch后经`_compute_and_store`计算CPU golden与benchmark，返回numpy格式`[out, final_state]`。`__golden__`中kernel与geir通路均注册该适配器。
 - **e2e适配器**`cpu_chunk_gated_delta_rule`：使用`*args, **kwargs`签名，按`_PARAM_ORDER`兼容位置参数与关键字参数，返回`[out, final_state]`。
 - **aclnn适配器**`aclnn_chunk_gated_delta_rule_golden`：参数顺序对齐`aclnnChunkGatedDeltaRuleGetWorkspaceSize`函数签名，返回`[out_golden, finalState_golden]`，与`output_tensor_indexes`顺序一致。
 - golden和benchmark在同一函数`_compute_and_store`中计算，benchmark结果存入`_GOLDEN_CONTEXT`供compare取用。
@@ -94,11 +102,13 @@ python3 convert_rdv_to_csv.py
 
 ## 使用方法
 
-使用时需准备E2E与ACLNN的CSV用例文件，并定义路径变量：
+使用时需准备Kernel、GEIR、E2E与ACLNN的CSV用例文件，并定义路径变量：
 
 ```bash
 TTK_DIR=<ops-test-kit路径>
 ASSETS=attention/chunk_gated_delta_rule/tests/assets
+CSV_KERNEL=<Kernel CSV用例路径>
+CSV_GEIR=<GEIR CSV用例路径>
 CSV_E2E=<E2E CSV用例路径>
 CSV_ACLNN=<ACLNN CSV用例路径>
 ```
@@ -111,6 +121,26 @@ python3 -m ttk e2e \
   -i $CSV_E2E \
   --plugin $ASSETS \
   --aclgraph \
+  -o <结果输出路径>
+```
+
+### Kernel模式
+
+```bash
+cd $TTK_DIR
+python3 -m ttk kernel \
+  -i $CSV_KERNEL \
+  --plugin $ASSETS \
+  -o <结果输出路径>
+```
+
+### GEIR模式
+
+```bash
+cd $TTK_DIR
+python3 -m ttk geir \
+  -i $CSV_GEIR \
+  --plugin $ASSETS \
   -o <结果输出路径>
 ```
 
@@ -193,7 +223,7 @@ python3 -m ttk aclnn \
 |------|------|-----------|
 | `-o FILE` | 输出结果CSV（含耗时列） | profiling时建议带上 |
 | `--aclgraph` | E2E测aclgraph模式（reduce-overhead） | 推荐，const graph不支持 |
-| `-c` | E2E测const graph模式（GE backend） | 不支持，算子未在GE注册 |
+| `-c` | E2E测const graph模式（GE backend） | 不支持，torchair未适配；GEIR请用`ttk geir` |
 | `--pc N` | 并发进程数 | 本算子建议 `--pc 1` |
 | `--no-prof --dump in[,golden]` | prepare 阶段存 bin，不跑设备 | 详见"离线数据存bin"小节 |
 | `--manual-data-dirs DIR` | replay 从 DIR 恢复 bin 数据 | 与 prepare 的 DIR 保持一致 |
@@ -205,4 +235,6 @@ python3 -m ttk aclnn \
 python3 -m ttk e2e -i $CSV_E2E --validate
 # ACLNN
 python3 -m ttk aclnn -i $CSV_ACLNN --plugin $ASSETS --validate
+# GEIR
+python3 -m ttk geir -i $CSV_GEIR --plugin $ASSETS --validate
 ```

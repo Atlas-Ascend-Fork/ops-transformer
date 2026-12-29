@@ -93,6 +93,8 @@ def load_pytest_benchmark_module():
 
 
 __golden__ = {
+    "kernel": {"chunk_gated_delta_rule": "kernel_chunk_gated_delta_rule_golden"},
+    "geir": {"chunk_gated_delta_rule": "kernel_chunk_gated_delta_rule_golden"},
     "e2e": {"torch_npu.npu_chunk_gated_delta_rule": "cpu_chunk_gated_delta_rule"},
     "aclnn": {"aclnnChunkGatedDeltaRule": "aclnn_chunk_gated_delta_rule_golden"},
 }
@@ -655,3 +657,69 @@ def resolve_bench(compare_context=None, *, short_soc_version=None):
         _GOLDEN_CONTEXT["bench_case"] = name
         _GOLDEN_CONTEXT["bench_arch"] = arch
     return _GOLDEN_CONTEXT.get("bench_out"), _GOLDEN_CONTEXT.get("bench_state")
+
+
+def _numpy_to_torch_tensor(array):
+    if array is None:
+        return None
+    if array.dtype.name == "bfloat16":
+        return torch.from_numpy(array.view(numpy.int16)).view(torch.bfloat16)
+    return torch.from_numpy(numpy.ascontiguousarray(array))
+
+
+def _torch_to_numpy_tensor(tensor):
+    if tensor is None:
+        return None
+    tensor = tensor.detach().cpu().contiguous()
+    if tensor.dtype == torch.bfloat16:
+        return tensor.view(torch.int16).numpy().view(numpy.dtype("bfloat16"))
+    return tensor.numpy()
+
+
+def _kernel_tensor_dtypes(kwargs):
+    """Flat per-slot dtypes (inputs then outputs) in the aclnn ``tensor_dtypes`` layout.
+
+    TTK promotes ``output_dtypes`` along with the inputs under golden_mode=Promote,
+    so the finalState slot (index 8) must come from ``original_output_dtypes`` for
+    ``_restore_benchmark_input_dtypes`` to see the interface dtype.
+    """
+    input_dtypes = _flatten_tensor_dtypes(kwargs.get("input_dtypes"))
+    output_dtypes = _flatten_tensor_dtypes(
+        kwargs.get("original_output_dtypes") or kwargs.get("output_dtypes")
+    )
+    return input_dtypes + output_dtypes
+
+
+def kernel_chunk_gated_delta_rule_golden(
+    query,
+    key,
+    value,
+    beta,
+    initial_state,
+    actual_seq_lengths,
+    g=None,
+    *,
+    scale_value=None,
+    **kwargs,
+):
+    """Golden reference for the ChunkGatedDeltaRule kernel/GEIR path."""
+    tensors = [
+        _numpy_to_torch_tensor(array)
+        for array in (query, key, value, beta, initial_state, actual_seq_lengths, g)
+    ]
+    q_t, k_t, v_t, beta_t, state_t, asl_t, g_t = tensors
+    if scale_value is None:
+        scale_value = 1.0
+    o, state = _compute_and_store(
+        q_t,
+        k_t,
+        v_t,
+        beta_t,
+        state_t,
+        asl_t,
+        float(scale_value),
+        g_t,
+        testcase_name=kwargs.get("testcase_name"),
+        tensor_dtypes=_kernel_tensor_dtypes(kwargs),
+    )
+    return [_torch_to_numpy_tensor(o), _torch_to_numpy_tensor(state)]

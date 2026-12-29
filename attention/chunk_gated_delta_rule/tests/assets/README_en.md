@@ -4,10 +4,12 @@ English | [简体中文](./README.md)
 
 ## Function Description
 
-Based on the ops-test-kit (TTK) test framework, this directory implements E2E and ACLNN precision verification for the Chunk_gated_delta_rule operator:
+Based on the ops-test-kit (TTK) test framework, this directory implements Kernel, GEIR, E2E, and ACLNN precision verification for the Chunk_gated_delta_rule operator:
 
 - **E2E mode**: Obtains actual NPU data through direct calls to the TorchNPU Python API (`torch_npu.npu_chunk_gated_delta_rule`) or the torch.compile graph mode, and compares it with the CPU golden data
 - **ACLNN mode**: Calls the operator through the aclnn C API (`aclnnChunkGatedDeltaRule`) and compares it with the CPU golden data
+- **Kernel mode**: Compiles and executes the operator kernel through `ttk kernel`, and compares it with the CPU golden data
+- **GEIR mode**: Assembles the operator into a GE graph through `ttk geir`, compiles and executes it, and compares it with the CPU golden data
 - **Precision comparison**: Three-way cross-check (NPU vs golden vs benchmark), supporting multiple execution modes including eager and aclgraph
 
 ## Current Implementation Scope
@@ -19,13 +21,16 @@ Based on the ops-test-kit (TTK) test framework, this directory implements E2E an
 | E2E eager | `torch_npu.npu_chunk_gated_delta_rule` | Direct torch call, including profiling |
 | E2E aclgraph | Same as above | torch.compile reduce-overhead mode (npugraph_ex backend) |
 | ACLNN | `aclnnChunkGatedDeltaRule` | aclnn C API call |
+| Kernel | `chunk_gated_delta_rule` | AICore kernel compile + execute |
+| GEIR | `chunk_gated_delta_rule` | GE graph compile + execute (GE IR registered in op_graph) |
 
-> **Note**: The const graph (torchair GE backend) is currently not supported. The operator is not registered in the GE graph engine, and execution reports `Interface npu_chunk_gated_delta_rule is not supported in GE graph mode`. The aclgraph mode uses the `npugraph_ex` backend, captures graphs at the aclnn level, and can run properly.
+> **Note**: The E2E const graph (torchair GE backend, `-c`) depends on torchair converter support and may still report `Interface npu_chunk_gated_delta_rule is not supported in GE graph mode`; the aclgraph mode uses the `npugraph_ex` backend and captures graphs at the aclnn level. GEIR mode compiles and executes directly through `ttk geir` without torchair.
 
 ### Precision Standard
 
 - The tolerance declares the community standard `cross_check` (bfloat16) with level `L1`.
 - Comparison determination conditions (`impl/compare.py`): three-way cross-check. Four ratios (NPU error / benchmark error) are computed for mare/mere/rmse/smra, with thresholds `CV_MAX_RE=5.0` / `CV_AVER_RE=1.5` / `CV_RMSE=1.5` / `CV_SMALL_VAL=2.0` respectively. The result is Pass only when all ratios are below the thresholds. The floor of the ratio denominator is `2^-8` (`_ERR_THRESHOLD`).
+- Kernel and GEIR modes also use the `cross_check` three-way cross-check. The benchmark is computed in the golden stage and passed to compare through `_GOLDEN_CONTEXT`.
 
 ### Environment Configuration
 
@@ -40,10 +45,10 @@ Based on the ops-test-kit (TTK) test framework, this directory implements E2E an
 ```
 attention/chunk_gated_delta_rule/tests/assets/
 ├── convert_rdv_to_csv.py                        # Script for converting all RDV cases to TTK CSV (E2E + ACLNN)
-├── spec.py                                      # TestSpec: registers API + golden/inputs/tolerance/compare (e2e + aclnn)
+├── spec.py                                      # TestSpec: registers API + golden/inputs/tolerance/compare (kernel + geir + e2e + aclnn)
 └── impl/
-    ├── golden.py                                # golden adapter (e2e + aclnn), loads CPU golden + third-party benchmark
-    ├── inputs.py                                # inputs adapter (e2e + aclnn), fills actual_seq_lengths + applies constraint clipping
+    ├── golden.py                                # golden adapter (kernel + geir + e2e + aclnn), loads CPU golden + third-party benchmark
+    ├── inputs.py                                # inputs adapter (kernel + geir + e2e + aclnn), fills actual_seq_lengths + applies constraint clipping
     └── compare.py                               # Three-way cross-check precision comparison (output + state dual outputs)
 ```
 
@@ -51,9 +56,11 @@ attention/chunk_gated_delta_rule/tests/assets/
 
 #### spec.py
 
+- Defines the `ChunkGatedDeltaRuleKernelSpec` class (kernel + GEIR), which declares `golden`, `customize_inputs`, `tolerance`, and `compare`.
 - Defines the `ChunkGatedDeltaRuleSpec` class (e2e), which declares `golden`, `customize_inputs`, `tolerance`, and `compare`.
 - Defines the `AclnnChunkGatedDeltaRuleSpec` class (aclnn), which declares `golden`, `customize_inputs`, `tolerance`, and `compare`.
 - Registers through the `__spec__` dict:
+    - `chunk_gated_delta_rule` → `ChunkGatedDeltaRuleKernelSpec`
     - `torch_npu.npu_chunk_gated_delta_rule` → `ChunkGatedDeltaRuleSpec`
     - `aclnnChunkGatedDeltaRule` → `AclnnChunkGatedDeltaRuleSpec`
 - `compare` is a custom three-way comparison. The golden computation also computes the benchmark result and passes it to compare through `_GOLDEN_CONTEXT`.
@@ -62,6 +69,7 @@ attention/chunk_gated_delta_rule/tests/assets/
 #### impl/golden.py
 
 - Loads the CPU golden implementation and the third-party benchmark implementation through `importlib` without re-implementing them.
+- **kernel/GEIR adapter** `kernel_chunk_gated_delta_rule_golden`: receives kernel/GEIR-path numpy inputs (`query, key, value, beta, initial_state, actual_seq_lengths, g`) and the `scale_value` attribute, converts them to torch, computes the CPU golden and benchmark through `_compute_and_store`, and returns numpy `[out, final_state]`. Both kernel and GEIR pathways in `__golden__` register this adapter.
 - **e2e adapter** `cpu_chunk_gated_delta_rule`: uses the `*args, **kwargs` signature, is compatible with positional and keyword arguments according to `_PARAM_ORDER`, and returns `[out, final_state]`.
 - **aclnn adapter** `aclnn_chunk_gated_delta_rule_golden`: aligns the parameter order with the `aclnnChunkGatedDeltaRuleGetWorkspaceSize` function signature, returns `[out_golden, finalState_golden]`, and keeps the order consistent with `output_tensor_indexes`.
 - The golden and benchmark results are computed in the same function `_compute_and_store`, and the benchmark result is stored in `_GOLDEN_CONTEXT` for compare to use.
@@ -96,11 +104,13 @@ python3 convert_rdv_to_csv.py
 
 ## Usage
 
-Before use, prepare the CSV case files for E2E and ACLNN modes and define the path variables:
+Before use, prepare the CSV case files for Kernel, GEIR, E2E, and ACLNN modes and define the path variables:
 
 ```bash
 TTK_DIR=<ops-test-kit path>
 ASSETS=attention/chunk_gated_delta_rule/tests/assets
+CSV_KERNEL=<Kernel CSV case path>
+CSV_GEIR=<GEIR CSV case path>
 CSV_E2E=<E2E CSV case path>
 CSV_ACLNN=<ACLNN CSV case path>
 ```
@@ -113,6 +123,26 @@ python3 -m ttk e2e \
   -i $CSV_E2E \
   --plugin $ASSETS \
   --aclgraph \
+  -o <result output path>
+```
+
+### Kernel Mode
+
+```bash
+cd $TTK_DIR
+python3 -m ttk kernel \
+  -i $CSV_KERNEL \
+  --plugin $ASSETS \
+  -o <result output path>
+```
+
+### GEIR Mode
+
+```bash
+cd $TTK_DIR
+python3 -m ttk geir \
+  -i $CSV_GEIR \
+  --plugin $ASSETS \
   -o <result output path>
 ```
 
@@ -195,7 +225,7 @@ python3 -m ttk aclnn \
 |------|------|-----------|
 | `-o FILE` | Output result CSV (including time consumption columns) | Recommended when profiling is enabled |
 | `--aclgraph` | Tests the E2E aclgraph mode (reduce-overhead) | Recommended; const graph is not supported |
-| `-c` | Tests the E2E const graph mode (GE backend) | Not supported; the operator is not registered in GE |
+| `-c` | Tests the E2E const graph mode (GE backend) | Not supported; torchair is not adapted, use `ttk geir` for GEIR |
 | `--pc N` | Number of concurrent processes | `--pc 1` is recommended for this operator |
 | `--no-prof --dump in[,golden]` | Dumps bin data in the prepare stage without running the device | For details, refer to the "Offline Data Dump to Bin" section |
 | `--manual-data-dirs DIR` | Restores bin data from DIR during replay | Keep DIR consistent with the one used in prepare |
@@ -207,4 +237,6 @@ python3 -m ttk aclnn \
 python3 -m ttk e2e -i $CSV_E2E --validate
 # ACLNN
 python3 -m ttk aclnn -i $CSV_ACLNN --plugin $ASSETS --validate
+# GEIR
+python3 -m ttk geir -i $CSV_GEIR --plugin $ASSETS --validate
 ```
