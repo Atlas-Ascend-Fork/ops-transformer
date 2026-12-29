@@ -305,6 +305,12 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::SplitK()
     if (constInfo.dBasicBlockNum * mBaseNum < constInfo.usedCoreNum &&
         constInfo.batchConsistency != BATCH_CONSISTENCY) {
         constInfo.kBaseNum = constInfo.usedCoreNum / constInfo.dBasicBlockNum;
+        const uint32_t kBlockSize = static_cast<uint32_t>(BUFFER_SIZE_BYTE_32B / sizeof(X_T));
+        const uint32_t maxKBaseNum = constInfo.hSize / kBlockSize;
+        if (maxKBaseNum > 0U) {
+            constInfo.kBaseNum = min(constInfo.kBaseNum, maxKBaseNum);
+        }
+        constInfo.kBaseNum = max(constInfo.kBaseNum, 1U);
         uint32_t kAlignSize = CeilDivT(
             Align(constInfo.hSize, static_cast<uint32_t>(BUFFER_SIZE_BYTE_32B / sizeof(X_T))), constInfo.kBaseNum);
         constInfo.kBaseSize = Trunc(kAlignSize, static_cast<uint32_t>(BUFFER_SIZE_BYTE_32B / sizeof(X_T)));
@@ -315,12 +321,15 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::SplitK()
     // 每轮固定不变，预计算后主循环直接复用
     if (constInfo.kBaseNum > 1) {
         kStartIdx_ = constInfo.aiCoreIdx / constInfo.dBasicBlockNum;
-        if (constInfo.curGroupIdx + 1 < constInfo.coreGroupNum) {
+        if (kStartIdx_ + 1 < constInfo.kBaseNum) {
             dealKSize_ = constInfo.kBaseSize;
             hStart_ = kStartIdx_ * dealKSize_;
-        } else {
-            dealKSize_ = kStartIdx_ < constInfo.coreGroupNum ? constInfo.hSize - kStartIdx_ * constInfo.kBaseSize : 0;
+        } else if (kStartIdx_ < constInfo.kBaseNum) {
+            dealKSize_ = constInfo.hSize - kStartIdx_ * constInfo.kBaseSize;
             hStart_ = kStartIdx_ * constInfo.kBaseSize;
+        } else {
+            dealKSize_ = 0;
+            hStart_ = 0;
         }
     } else {
         kStartIdx_ = 0;

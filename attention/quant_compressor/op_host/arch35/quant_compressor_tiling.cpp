@@ -309,18 +309,18 @@ ge::graphStatus QuantCompressorTiling::SetFullLoadSplitInfo() const
         baseParams_->splitCoreParam[i].nStart = (i % dBaseNum) * innerSplitParams_->dBaseSize;
         baseParams_->splitCoreParam[i].nEnd = baseParams_->splitCoreParam[i].nStart + innerSplitParams_->dBaseSize;
         if (baseParams_->kBaseNum > 1) {
-            uint32_t kStartIdx = i / dBaseNum;
-            if (kStartIdx + 1 < baseParams_->coreGroupNum) {
-                uint32_t dealKSize = baseParams_->kBaseSize;
-                baseParams_->splitCoreParam[i].kStart = kStartIdx * baseParams_->kBaseSize;
-                baseParams_->splitCoreParam[i].kEnd = baseParams_->splitCoreParam[i].kStart + dealKSize;
-            } else {
-                uint32_t dealKSize = kStartIdx < baseParams_->coreGroupNum ?
-                                         baseParams_->hiddenSize - kStartIdx * baseParams_->kBaseSize :
-                                         0;
-                baseParams_->splitCoreParam[i].kStart = kStartIdx * baseParams_->kBaseSize;
-                baseParams_->splitCoreParam[i].kEnd = baseParams_->splitCoreParam[i].kStart + dealKSize;
+            const uint32_t kStartIdx = i / dBaseNum;
+            if (kStartIdx >= baseParams_->kBaseNum) {
+                baseParams_->splitCoreParam[i].mStart = 0;
+                baseParams_->splitCoreParam[i].mEnd = 0;
+                baseParams_->splitCoreParam[i].kStart = 0;
+                baseParams_->splitCoreParam[i].kEnd = 0;
+                continue;
             }
+            baseParams_->splitCoreParam[i].kStart = kStartIdx * baseParams_->kBaseSize;
+            baseParams_->splitCoreParam[i].kEnd = kStartIdx + 1 == baseParams_->kBaseNum ?
+                                                      baseParams_->hiddenSize :
+                                                      (kStartIdx + 1) * baseParams_->kBaseSize;
             baseParams_->splitCoreParam[i].mStart = 0;
             baseParams_->splitCoreParam[i].mEnd = baseParams_->tokenSize;
             baseParams_->mLoopNum = 1;

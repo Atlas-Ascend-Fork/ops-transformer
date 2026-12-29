@@ -13,6 +13,7 @@
 #include <limits>
 #include "tiling/platform/platform_ascendc.h"
 #include "tiling_case_executor.h"
+#include "../../../../op_kernel/arch35/quant_compressor_tiling_data.h"
 
 struct QuantCompressorUtCompileInfo {
     int64_t coreNum;
@@ -142,6 +143,59 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_bsh_full_load)
         &compileInfo, "Ascend950", 8 // 8: corenum
     );
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max());
+}
+
+// FULL_LOAD template: BSH, seqSize<=4 && tokenSize<=256. coreNum=8 to fit splitCoreParam[36].
+TEST_F(QuantCompressorTiling, quant_compressor_tiling_bsh_full_load_36_core)
+{
+    QuantCompressorUtCompileInfo compileInfo{};
+    gert::TilingContextPara tilingContextPara(
+        "QuantCompressor",
+        {
+            {{{1, 4, 1024}, {1, 4, 1024}}, ge::DT_HIFLOAT8, ge::FORMAT_ND}, // x (S=4)
+            {{{128, 1024}, {128, 1024}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},   // wkv
+            {{{128, 1024}, {128, 1024}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},   // wgate
+            {{{1, 128, 256}, {1, 128, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},  // state_cache
+            {{{4, 128}, {4, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},            // ape
+            {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},                      // x_descale
+            {{{128}, {128}}, ge::DT_FLOAT, ge::FORMAT_ND},                  // wkv_descale
+            {{{128}, {128}}, ge::DT_FLOAT, ge::FORMAT_ND},                  // wgate_descale
+            {{{1, 1}, {1, 1}}, ge::DT_INT32, ge::FORMAT_ND},                // state_block_table
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},                          // cu_seqlens (absent for BSH)
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},                          // seqused (absent)
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},                          // start_pos (absent)
+        },
+        {
+            {{{1, 1, 128}, {1, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},      // cmp_kv (Sr=ceil(4/4)=1)
+            {{{1, 128, 256}, {1, 128, 256}}, ge::DT_FLOAT, ge::FORMAT_ND}, // state_cache out
+        },
+        {
+            {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
+        },
+        &compileInfo, "Ascend950", 36 // 36: corenum
+    );
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    ASSERT_GE(tilingInfo.tilingDataSize, sizeof(optiling::QuantCompressorTilingData));
+    const auto* td = reinterpret_cast<const optiling::QuantCompressorTilingData*>(tilingInfo.tilingData.get());
+    EXPECT_EQ(td->baseParams.kBaseNum, 32U);
+    EXPECT_EQ(td->baseParams.kBaseSize, 32U);
+    for (uint32_t i = 0; i < 32; ++i) {
+        const auto& splitParam = td->baseParams.splitCoreParam[i];
+        EXPECT_EQ(splitParam.kStart, i * 32U);
+        EXPECT_EQ(splitParam.kEnd, (i + 1) * 32U);
+    }
+    for (uint32_t i = 32; i < 36; ++i) {
+        const auto& splitParam = td->baseParams.splitCoreParam[i];
+        EXPECT_EQ(splitParam.mStart, 0U);
+        EXPECT_EQ(splitParam.mEnd, 0U);
+        EXPECT_EQ(splitParam.kStart, 0U);
+        EXPECT_EQ(splitParam.kEnd, 0U);
+    }
 }
 
 // TH layout: x=[T,H], cu_seqlens=[B+1] present.
