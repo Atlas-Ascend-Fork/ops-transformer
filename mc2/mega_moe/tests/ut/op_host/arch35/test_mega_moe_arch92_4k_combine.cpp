@@ -26,7 +26,7 @@ static constexpr CclCommLayoutParams MakeRowComm(int64_t hidden, uint32_t elemen
     p.epWorldSize = 4;
     p.yDtypeSize = SIZE_BF_16;
     p.elemsPerByte = elementsPerByte;
-    p.dispatchStorage = {static_cast<uint32_t>(MemoryLayoutDetail::BITS_PER_BYTE) / elementsPerByte};
+    p.dispatchStorage = {elementsPerByte == 2U ? StorageFormat::MXFP4 : StorageFormat::MXFP8};
     p.topoType = TOPO_TYPE_MTE;
     p.serverNum = 1;
     p.combineRowAlignmentBytes = CommPacketArch92::COMBINE_ROW_ALIGNMENT_BYTES;
@@ -128,6 +128,8 @@ TEST(MegaMoeArch92RowCombine, NativeW4ReadyAndActivationWidthsStayConsistent)
             p.topK = 6;
             p.sharedExpertNum = 2;
             p.sharedInputIndependent = true;
+            p.dispatchFp4 = IsA4W4GmmMode(mode);
+            p.sharedInputElementsPerByte = IsA4W4GmmMode(mode) ? 2U : 1U;
             const auto layout = LayoutArch92::MakeWorkspaceLayout(p, mode, mode, true);
             EXPECT_EQ(layout.mte.sync.gmm2Ready.sizeBytes, p.moeExpertPerRank * cores * 16 * SIZE_INT_32);
             EXPECT_GE(layout.mte.sync.gmm2Ready.offsetBytes, layout.reset.flags.offsetBytes);
@@ -142,8 +144,7 @@ TEST(MegaMoeArch92RowCombine, NativeW4ReadyAndActivationWidthsStayConsistent)
             EXPECT_EQ(layout.shared.gmm2Input.data.sizeBytes,
                       MemoryLayoutDetail::CeilAlign(p.bs * p.sharedExpertNum * p.hiddenDim / p.activationOutputDivisor,
                                                     MemoryLayoutDetail::ALIGN_512));
-            const TensorStorageSpec inputStorage{IsA4W4GmmMode(mode) ? MemoryLayoutDetail::FP4_BITS :
-                                                                       MemoryLayoutDetail::FP8_BITS};
+            const TensorStorageSpec inputStorage{IsA4W4GmmMode(mode) ? StorageFormat::MXFP4 : StorageFormat::MXFP8};
             const int64_t sharedInputBytes = p.bs * CalcTokenScaleLayout(p.h, inputStorage, 0, false).tokenScaleBytes;
             EXPECT_EQ(layout.shared.gmm1Input.data.sizeBytes,
                       MemoryLayoutDetail::CeilAlign(sharedInputBytes, MemoryLayoutDetail::ALIGN_512));

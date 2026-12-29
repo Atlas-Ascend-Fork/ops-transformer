@@ -83,7 +83,7 @@ public:
                                       const BlockCoord& blockCoord, uint16_t pingpongIdx = 0,
                                       bool deferStoreWait = false);
 
-private:
+protected:
     using UbPointers = ActivationMxQuantUbPointers<DataTypeIn>;
 
     struct TileGeometry {
@@ -104,14 +104,15 @@ private:
                                                                        uint16_t pingpongIdx);
 
     template <bool IsTopkWeightsPrefetch>
-    __aicore__ inline Activation::GatedActivationTileContext<DataTypeIn> BuildGatedActivationContext(
-        const TileExecutionContext& tileContext);
-
-    template <bool IsTopkWeightsPrefetch>
     __aicore__ inline void RunGatedActivationTile(const TileExecutionContext& tileContext);
 
     template <bool IsTopkWeightsPrefetch>
     __aicore__ inline void RunGeluActivationTile(const TileExecutionContext& tileContext);
+
+private:
+    template <bool IsTopkWeightsPrefetch>
+    __aicore__ inline Activation::GatedActivationTileContext<DataTypeIn> BuildGatedActivationContext(
+        const TileExecutionContext& tileContext);
 
     __aicore__ inline void RunGatedMxQuantTile(const TileExecutionContext& tileContext);
 
@@ -132,7 +133,8 @@ private:
     __aicore__ inline void StoreQuantScaleCompact(__gm__ int8_t* dst, __ubuf__ int8_t* src, uint64_t blockCount,
                                                   uint64_t offset, uint64_t scaleN, uint64_t singleN);
 
-    // GM base addresses and typed pointers
+protected:
+    // GM 基地址和写回指针。
     GM_ADDR yGmAddr_{nullptr};
     GM_ADDR yScaleGmAddr_{nullptr};
     __gm__ int8_t* quantOutputGlobal_ = nullptr;

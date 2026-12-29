@@ -87,8 +87,7 @@ static void ExpectDisjointBoundedRegionsForModes(bool quantized)
                 p.topkWeightsPrefetch = prefetch;
                 p.sharedExpertNum = 1;
                 p.sharedInputIndependent = quantized;
-                const TensorStorageSpec storage{quantized ? MemoryLayoutDetail::FP8_BITS :
-                                                            MemoryLayoutDetail::BF16_BITS};
+                const TensorStorageSpec storage{quantized ? StorageFormat::MXFP8 : StorageFormat::BF16};
                 p.dispatchInputStorage = storage;
                 p.activationOutputStorage = storage;
                 p.sharedInputStorage = storage;
@@ -425,8 +424,8 @@ TEST(MegaMoeWorkspace, RingOwnershipIsAbsentForFullRowsAndOtherArchitectures)
     p.maxOutputSize = 65536;
     p.ring = CalcCclStageRingConfig(p);
     auto bf16 = p;
-    bf16.dispatchInputStorage = {MemoryLayoutDetail::BF16_BITS};
-    bf16.activationOutputStorage = {MemoryLayoutDetail::BF16_BITS};
+    bf16.dispatchInputStorage = {StorageFormat::BF16};
+    bf16.activationOutputStorage = {StorageFormat::BF16};
     // BF16 已支持原环形回收；本次独立输入计数仅用于 FP4 行组路径。
     EXPECT_EQ(WorkspaceLayout(bf16).mte.sync.gmm2InputReadCountByMGroup.sizeBytes, 0);
     empty(LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A4W4_ND, GMM_MODE_A4W4_NZ));
@@ -448,6 +447,7 @@ TEST(MegaMoeWorkspace, RowGroupCombineSupportsShapesCoreCountsAndDispatchDedup)
                         p.h = h;
                         p.aicNum = cores;
                         p.dispatchFp4 = true;
+                        p.dispatchInputStorage = {StorageFormat::MXFP4};
                         p.topkWeightsPrefetch = prefetch;
                         p.dedupMode = dedup;
                         p.maxOutputSize = capacity;
@@ -520,7 +520,10 @@ TEST(MegaMoeWorkspace, CombineReadyCountersSeparateExpertTailsAndRingGenerations
 TEST(MegaMoeWorkspace, RowGroupCombineKeepsDifferentCommunicationProtocolsSeparate)
 {
     auto p = MakeLayoutParams();
+    p.dispatchInputStorage = {StorageFormat::HIF4};
+    EXPECT_FALSE(IsFullRowCombineEnabled(p));
     p.dispatchFp4 = true;
+    p.dispatchInputStorage = {StorageFormat::MXFP4};
     ASSERT_TRUE(IsFullRowCombineEnabled(p));
     for (int32_t dedup : {1, 3, DEDUP_MODE_SERVER_COMBINE}) {
         p.dedupMode = dedup;

@@ -29,6 +29,8 @@ from atk.tasks.backends.lib_interface.acl_wrapper import (
 )
 
 
+DEFAULT_ACTIVATION_QUANT_TYPE = 0
+
 SIGNATURE = (
     "aclnnStatus aclnnMegaMoeGetWorkspaceSize("
     "const aclTensor* context, const aclTensor* x, const aclTensor* topkIds, const aclTensor* topkWeights, "
@@ -44,7 +46,8 @@ SIGNATURE = (
     "int64_t dispatchQuantOutDtype, int64_t sharedExpertQuantOutDtype, int64_t combineQuantMode, "
     "const char* commAlg, int64_t numMaxTokensPerRank, const char* activation, "
     "const aclFloatArray* activationParams, int64_t topoType, int64_t rankNumPerServer, "
-    "int64_t topkWeightsType, int64_t combineCommMode, aclTensor* yOut, aclTensor* expertTokenNumsOut, "
+    "int64_t topkWeightsType, int64_t combineCommMode, int64_t activationQuantType, "
+    "int64_t sharedActivationQuantType, aclTensor* yOut, aclTensor* expertTokenNumsOut, "
     "uint64_t* workspaceSize, aclOpExecutor** executor)"
 )
 
@@ -326,6 +329,7 @@ class AclnnExecutor(AclnnBaseApi):
         activation = create_float_array((ctypes.c_float * 1)(3.4028234663852886e38), 1)
         self.lists.append(activation)
         args += [activation, i64(0), i64(0), i64(0), i64(values["combineCommMode"])]
+        args += [i64(DEFAULT_ACTIVATION_QUANT_TYPE), i64(DEFAULT_ACTIVATION_QUANT_TYPE)]
         self.outputs = [
             self.tensor(torch.empty_like(values["x"])),
             self.tensor(

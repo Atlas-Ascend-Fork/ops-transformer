@@ -90,14 +90,14 @@
     | A8W8-INT | INT8   | INT8         |
     | A8W8-FP  | FLOAT8_E4M3FN、FLOAT8_E5M2 |FLOAT8_E4M3FN、FLOAT8_E5M2 |
     | A8W4-INT | INT8        | INT4            |
-    | A8W4-FP | FLOAT8_E4M3FN        | FLOAT4_E2M1          |
-    | A4W4-FP | FLOAT4_E2M1        | FLOAT4_E2M1            |
+    | A8W4-FP | FLOAT8_E4M3FN        | FLOAT4_E2M1、HIFLOAT4 |
+    | A4W4-FP | FLOAT4_E2M1、HIFLOAT4 | FLOAT4_E2M1、HIFLOAT4 |
 
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持上表中A8W8-FP场景。
     - <term>Ascend 950PR&950DT系列产品</term>：不支持上表中A8W8-INT、A8W4-INT场景。
     - <term>Ascend 950PR&950DT系列产品</term>的dispatch阶段有三条路径：`dispatchQuantMode` = 4时，按下文各量化场景的描述由算子内部对BF16的`x`做MX逐组量化；`dispatchQuantMode` = 0且`dispatchQuantOutDtype`为23、24或296时为预量化直通，`x`已经是量化后的数据、缩放因子由`scales`入参给出，算子跳过下文第一阶段的量化步骤，直接用`x`与`scales`参与后续矩阵乘；`dispatchQuantMode` = 0、`x`为BF16且`dispatchQuantOutDtype`保持默认值DT_UNDEFINED时为A16W16非量化直通，算子全程不做量化与反量化，`scales`、`weightScales1`、`weightScales2`均传入空指针。其余阶段与下文一致。
     - <term>Ascend 950PR&950DT系列产品</term>：MoE专家与共享专家可以采用不同的权重类型与量化类型，共享专家的量化输出类型由`sharedExpertQuantOutDtype`指定，未显式配置时与`dispatchQuantOutDtype`一致。
-    - <term>Ascend 960DT系列产品</term>：支持A8W8-FP、A8W4-FP和A4W4-FP。不同拓扑的输入、权重和激活函数限制见下文Ascend 960DT系列产品约束。
+    - <term>Ascend 960DT系列产品</term>：支持A8W8-FP、A8W4-FP和A4W4-FP。HiF4仅支持UBMEM。不同拓扑的输入、权重和激活函数限制见下文Ascend 960DT系列产品约束。
 
     <details>
     <summary> A16W16 非量化场景</summary>
@@ -633,8 +633,8 @@
   <tr>
    <td>x</td>
    <td>输入</td>
-   <td>MoE层输入的token隐藏状态。shape为(BS, H)，H为逻辑隐藏维，与weight1的最后一维一致。除预量化直通场景外，x的数据类型必须为BF16，量化（若有）由算子内部完成；预量化直通场景（dispatchQuantMode为0且dispatchQuantOutDtype为FLOAT8_E5M2、FLOAT8_E4M3FN或FLOAT4_E2M1）下算子内部不做量化，此时x的数据类型必须与dispatchQuantOutDtype指定的逻辑类型一致，并且必须同时传入scales。各产品支持的数据类型详见约束说明。</td>
-   <td>BF16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1</td>
+   <td>MoE层输入的token隐藏状态。shape为(BS, H)，H为逻辑隐藏维，与weight1的最后一维一致。除预量化直通场景外，x的数据类型必须为BF16，量化（若有）由算子内部完成；预量化直通场景（dispatchQuantMode为0且dispatchQuantOutDtype为FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1或HIFLOAT4）下算子内部不做量化，此时x的数据类型必须与dispatchQuantOutDtype指定的逻辑类型一致，并且必须同时传入scales。各产品支持的数据类型详见约束说明。</td>
+   <td>BF16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1、HIFLOAT4</td>
    <td>ND</td>
   </tr>
   <tr>
@@ -655,28 +655,28 @@
    <td>weight1</td>
    <td>输入</td>
    <td>MoE专家网络第一线性层的权重矩阵（包括门控与上投影），用于将输入映射至中间维度，输出供给激活函数。路由 MoE 专家数为 <code>localMoeExpertNum</code>。</td>
-   <td>BF16、INT8、INT4、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1</td>
+   <td>BF16、INT8、INT4、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1、HIFLOAT4</td>
    <td>ND、FRACTAL_NZ、FORMAT_FRACTAL_NZ_C0_32</td>
   </tr>
   <tr>
    <td>weight2</td>
    <td>输入</td>
    <td>MoE专家网络第二线性层的权重矩阵，负责将激活后的中间特征投影回隐藏维度。数据类型与weight1一致。路由 MoE 专家数为 <code>localMoeExpertNum</code>。</td>
-   <td>BF16、INT8、INT4、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1</td>
+   <td>BF16、INT8、INT4、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1、HIFLOAT4</td>
    <td>ND、FRACTAL_NZ、FORMAT_FRACTAL_NZ_C0_32</td>
   </tr>
   <tr>
    <td>weightScales1</td>
    <td>可选输入</td>
-   <td>MoE专家网络第一线性层的权重矩阵的量化缩放因子。MXFP量化场景下必须输入。</td>
-   <td>FLOAT8_E8M0、UINT64</td>
+   <td>MoE专家网络第一线性层的权重矩阵的量化缩放因子。MXFP或HiF4量化场景下必须输入。</td>
+   <td>FLOAT8_E8M0、UINT64、HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
    <td>weightScales2</td>
    <td>可选输入</td>
-   <td>MoE专家网络第二线性层的权重矩阵的量化缩放因子。MXFP量化场景下必须输入。</td>
-   <td>FLOAT8_E8M0、UINT64</td>
+   <td>MoE专家网络第二线性层的权重矩阵的量化缩放因子。MXFP或HiF4量化场景下必须输入。</td>
+   <td>FLOAT8_E8M0、UINT64、HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
@@ -703,36 +703,36 @@
   <tr>
    <td>scales</td>
    <td>可选输入</td>
-   <td>x的反量化缩放因子，给出x各量化组对应的缩放值。预量化直通场景（dispatchQuantMode为0且dispatchQuantOutDtype为FLOAT8_E5M2、FLOAT8_E4M3FN或FLOAT4_E2M1）下必选，shape为(BS, CeilDiv(H, 32))，数据类型必须为FLOAT8_E8M0；其余场景必须传入空指针。各产品支持情况详见约束说明。</td>
-   <td>FLOAT8_E8M0、FLOAT32</td>
+   <td>预量化直通（dispatchQuantMode为0且x为量化输入）时必传。MXFP输入使用FLOAT8_E8M0，shape为(BS, CeilDiv(H, 32))；Ascend 960DT UBMEM的HiF4输入使用HIFLOAT4_SCALE，shape为(BS, H / 64)。其余场景不传，包括dispatchQuantMode为4时的BF16输入。</td>
+   <td>FLOAT8_E8M0、FLOAT32、HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
    <td>sharedWeight1</td>
    <td>可选输入</td>
    <td>共享专家网络第一线性层的权重矩阵（包括门控与上投影），用于将输入映射至中间维度，输出供给激活函数。数据类型可以与MoE专家第一线性层权重weight1不同，支持MoE专家与共享专家采用不同的权重类型与量化类型（如MoE专家W8配共享专家W4、MoE专家W4配共享专家W8）；sharedWeight1与sharedWeight2的数据类型必须一致。</td>
-   <td>BF16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1</td>
+   <td>BF16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1、HIFLOAT4</td>
    <td>ND、FRACTAL_NZ、FORMAT_FRACTAL_NZ_C0_32</td>
   </tr>
   <tr>
    <td>sharedWeight2</td>
    <td>可选输入</td>
    <td>共享专家网络第二线性层的权重矩阵，负责将激活后的中间特征投影回隐藏维度。数据类型可以与MoE专家第二线性层权重weight2不同，取值要求同sharedWeight1。</td>
-   <td>BF16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1</td>
+   <td>BF16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1、HIFLOAT4</td>
    <td>ND、FRACTAL_NZ、FORMAT_FRACTAL_NZ_C0_32</td>
   </tr>
   <tr>
    <td>sharedWeightScales1</td>
    <td>可选输入</td>
    <td>共享专家网络第一线性层的权重矩阵的量化缩放因子。</td>
-   <td>FLOAT8_E8M0</td>
+   <td>FLOAT8_E8M0、HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
    <td>sharedWeightScales2</td>
    <td>可选输入</td>
    <td>共享专家网络第二线性层的权重矩阵的量化缩放因子。</td>
-   <td>FLOAT8_E8M0</td>
+   <td>FLOAT8_E8M0、HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
@@ -780,21 +780,21 @@
   <tr>
    <td>dispatchQuantMode</td>
    <td>可选属性</td>
-   <td>dispatch通信时量化模式。0表示算子内部不做dispatch量化，2表示INT8 pertoken量化，4表示算子内部执行MX逐组量化。默认值为0。各产品支持的取值、对应的计算场景以及取值0的具体含义详见约束说明。</td>
+   <td>dispatch通信时量化模式。0表示算子内部不做dispatch量化，2表示INT8 pertoken量化，4表示算子内部执行MX逐组量化或HiF4量化（仅Ascend 960DT UBMEM）。默认值为0。各产品支持的取值、对应的计算场景以及取值0的具体含义详见约束说明。</td>
    <td>INT64</td>
    <td></td>
   </tr>
   <tr>
    <td>dispatchQuantOutDtype</td>
    <td>可选属性</td>
-   <td>dispatch量化后输出的数据类型。支持1（INT8）、23（FLOAT8_E5M2）、24（FLOAT8_E4M3FN）、296（FLOAT4_E2M1）。默认值为DT_UNDEFINED。dispatchQuantMode为4时该属性表示算子内量化的输出类型；预量化直通场景（dispatchQuantMode为0且该属性为23、24或296）下表示预量化x的逻辑类型，此时必须与x的实际数据类型一致。各产品实际支持的取值范围、以及A16W16非量化场景（dispatchQuantMode为0且x为BF16）下对该属性的要求详见约束说明。</td>
+   <td>dispatch量化输出的逻辑类型。支持INT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1和HIFLOAT4（仅Ascend 960DT UBMEM）。默认值为DT_UNDEFINED。dispatchQuantMode为4时指定算子内量化的输出类型，为0且输入预量化时必须与x的逻辑类型一致。各产品取值范围及A16W16非量化场景的要求见约束说明。</td>
    <td>INT64</td>
    <td></td>
   </tr>
   <tr>
    <td>sharedExpertQuantOutDtype</td>
    <td>可选属性</td>
-   <td>共享专家输入的量化数据类型。默认值为DT_UNDEFINED，表示与dispatchQuantOutDtype保持一致；显式配置时支持23（FLOAT8_E5M2）、24（FLOAT8_E4M3FN）、296（FLOAT4_E2M1）、27（BFLOAT16），用于共享专家与MoE专家采用不同量化配置的场景，其中27（BFLOAT16）对应A16W16场景、与保持默认值等效。预量化直通（dispatchQuantMode为0且dispatchQuantOutDtype为23、24或296）场景下只能取DT_UNDEFINED或与dispatchQuantOutDtype相同。各产品实际支持的取值范围详见约束说明。</td>
+   <td>共享专家的GMM1输入类型，默认值DT_UNDEFINED表示沿用dispatchQuantOutDtype。支持FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1、HIFLOAT4（仅Ascend 960DT UBMEM）和BFLOAT16（A16W16）。预量化直通时只能取默认值或与dispatchQuantOutDtype相同的值。各产品取值范围见约束说明。</td>
    <td>INT64</td>
    <td></td>
   </tr>
@@ -834,9 +834,9 @@
    <td></td>
   </tr>
   <tr>
-   <td>activationOutDtype</td>
+   <td>activationQuantType</td>
    <td>可选属性</td>
-   <td>激活函数输出的数据类型。默认值为DT_UNDEFINED。</td>
+   <td>路由专家的激活量化类型。默认值0沿用原有激活量化方案，1表示量化为HiF4。仅Ascend 960DT系列产品的UBMEM场景支持1，具体限制见HiF4约束。</td>
    <td>INT64</td>
    <td></td>
   </tr>
@@ -890,6 +890,13 @@
    <td></td>
   </tr>
   <tr>
+   <td>sharedActivationQuantType</td>
+   <td>可选属性</td>
+   <td>共享专家的激活量化类型，取值与activationQuantType相同，独立配置，默认为0。未启用共享专家时必须为0。</td>
+   <td>INT64</td>
+   <td></td>
+  </tr>
+  <tr>
    <td>y</td>
    <td>输出</td>
    <td>计算输出结果。shape为(BS, H)，与x的shape一致。数据类型详见约束说明。</td>
@@ -907,6 +914,12 @@
 </table>
 
 ## 约束说明
+
+- **Ascend 960DT系列产品的HiF4约束**（仅UBMEM，`topoType=0`）：
+  - 使用HiF4权重的专家组，两层权重均为HIFLOAT4，权重scale为HIFLOAT4_SCALE，每64个K维元素对应一个32位scale，权重scale的末维为1。路由专家和共享专家不能混用HiF4与MXFP4权重。
+  - 逐层按左矩阵类型选择HiF4权重格式：左矩阵为HiF4时支持ND和FRACTAL_NZ；为MXFP8时仅支持FLOAT8_E4M3FN，权重必须为FRACTAL_NZ。
+  - `dispatchQuantOutDtype`和`sharedExpertQuantOutDtype`分别指定两组专家的GMM1输入类型。`dispatchQuantMode=4`时传入BF16的`x`，不传`scales`。预量化（`dispatchQuantMode=0`）时两组共用同一份`x`和`scales`，输入类型必须相同；预量化HiF4的`scales`为HIFLOAT4_SCALE，shape为(BS, H / 64)。
+  - `activationQuantType`和`sharedActivationQuantType`分别选择两组专家在激活后、GMM2前的量化方式。取值0沿用各自的默认方案，使用HiF4权重时输出FLOAT8_E4M3FN。取值1输出HIFLOAT4，要求该组专家的GMM1输入和两层权重均为HIFLOAT4。
 
 - **预留和非对外参数说明**：
   - 参数表格中的部分参数、部分数据类型暂未对外提供，为预留或内部实现使用。接口参数的介绍及其约束在接口文档[MegaMoE算子接口文档](../../mc2/mega_moe/docs/torchapi_mega_moe.md)中详细说明。
@@ -1018,7 +1031,7 @@
 
   - **<term>Ascend 960DT系列产品</term>**：
 
-    支持UBMEM（MTE，`topoType=0`）和URMA（`topoType=1`）。路由专家和共享专家分别按下表选择配置。E5M2、E4M3FN表示MXFP8，E2M1表示MXFP4，NZ表示FRACTAL_NZ。
+    支持UBMEM（MTE，`topoType=0`）和URMA（`topoType=1`）。路由专家和共享专家分别按下表选择配置，HiF4仅支持UBMEM。E5M2、E4M3FN表示MXFP8，E2M1表示MXFP4，NZ表示FRACTAL_NZ。
 
     | 场景 | GMM1输入 | 两层权重 | GMM2输入 | W1 / W2格式 |
     | --- | --- | --- | --- | --- |
@@ -1026,23 +1039,26 @@
     | A8W8-FP | E4M3FN | E4M3FN | E4M3FN | ND / ND或NZ / NZ |
     | A8W4-FP | E4M3FN | E2M1 | E4M3FN | NZ / NZ |
     | A4W4-FP | E2M1 | E2M1 | E4M3FN | ND / NZ或NZ / NZ |
+    | A8W4-FP | E4M3FN | HiF4 | E4M3FN | NZ / NZ |
+    | A4W4-FP | HiF4 | HiF4 | E4M3FN | ND或NZ / NZ |
+    | A4W4-FP | HiF4 | HiF4 | HiF4 | ND或NZ / ND或NZ |
 
-    - W4使用原生FP4 NZ（C0=64），不使用FORMAT_FRACTAL_NZ_C0_32。A4W4-FP只描述GMM1；激活后量化为E4M3FN，GMM2按A8W4计算。
+    - MXFP4权重使用原生FP4 NZ（C0=64），不使用FORMAT_FRACTAL_NZ_C0_32。MXFP4的A4W4-FP只描述GMM1；激活后量化为E4M3FN，GMM2按A8W4计算。
     - 设`H`为逻辑输入宽度，`N`为第一层完整输出宽度，`I`为激活输出宽度。门控激活取`I=N/2`，GELU取`I=N`。H在[1024, 8192]内且为64的倍数，N在[512, 8192]内且为256的倍数。Torch建窗时传`hidden=H`、`intermediate_hidden=I`。
-    - 每组专家的两层权重逻辑形状分别为`(E, N, H)`、`(E, H, I)`，对应的FLOAT8_E8M0缩放因子为`(E, N, CeilDiv(H, 64), 2)`、`(E, H, CeilDiv(I, 64), 2)`。E是该组的本地专家数。逐专家传入时去掉首维，每个列表有E个元素；堆叠传入时每个列表只有一个元素。两组专家必须使用同一种列表布局。
+    - 每组专家的两层权重逻辑形状分别为`(E, N, H)`、`(E, H, I)`，MXFP权重对应的FLOAT8_E8M0缩放因子为`(E, N, CeilDiv(H, 64), 2)`、`(E, H, CeilDiv(I, 64), 2)`。HiF4权重的缩放因子为HIFLOAT4_SCALE，将上述末维2改为1。E是该组的本地专家数。逐专家传入时去掉首维，每个列表有E个元素；堆叠传入时每个列表只有一个元素。两组专家必须使用同一种列表布局。
     - EP大小在[2, 1024]内。路由专家总数是EP大小的整数倍，最多2048个，每个Rank有1至1024个；另支持0至4个本地共享专家。每个token选择1至32个专家，有效专家编号不可重复。`topkIds`为INT32，`topkWeights`为BF16或FLOAT32。输出`y`为BF16，`expertTokenNums`为INT32，仅统计本地路由专家。
     - 两种拓扑均支持`topkWeightsType=0/1`和`combineQuantMode=0/3/4`。启用Combine去重或归约时，`combineQuantMode`必须为0。不传bias、`xActiveMask`和`maskBuffer`。
     - URMA要求AIC和AIV的核数相等（1C1V），且AIC核数不超过64。
 
     | 约束 | UBMEM | URMA |
     | --- | --- | --- |
-    | Dispatch | `dispatchQuantMode=4`：BF16输入、算子内MX量化；`0`：预量化输入，必须传`scales` | 仅支持`4`，输入BF16，不传`scales` |
+    | Dispatch | `dispatchQuantMode=4`：BF16输入、算子内MX或HiF4量化；`0`：预量化输入，必须传`scales` | 仅支持`4`，输入BF16、算子内MX量化，不传`scales` |
     | 共享专家 | 内部量化时可独立选择配置；预量化时须与路由专家共用输入类型和scale | GMM1输入类型、两层权重类型及格式均须与路由专家相同 |
     | 激活函数 | swiglu、swiglustep、swigluoai、situglu、gelu | swiglu、situglu、gelu |
     | 路由关闭 | `topkIds=-1`跳过该项；整行关闭时输出全零，不叠加共享专家 | 不支持-1 |
     | `combineCommMode` | 0或1（卡内去重）；预量化配合1时须设置`topkWeightsType=1` | 0或2（Server内归约、域间回传） |
 
-    预量化时`dispatchQuantOutDtype`指定`x`的逻辑类型，`scales`为FLOAT8_E8M0，形状为`(BS, H / 32)`。通信域、容量上限、FP4打包规则和调用示例见[MegaMoE Torch接口文档](docs/torchapi_mega_moe.md)。
+    预量化时`dispatchQuantOutDtype`指定`x`的逻辑类型，MXFP输入的`scales`为FLOAT8_E8M0，形状为`(BS, H / 32)`；HiF4输入的`scales`为HIFLOAT4_SCALE，形状为`(BS, H / 64)`。通信域、容量上限、FP4打包规则和调用示例见[MegaMoE Torch接口文档](docs/torchapi_mega_moe.md)。
 
 ## 调用说明
 

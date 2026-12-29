@@ -62,7 +62,7 @@ struct MegaMoeConfig {
     uint32_t attrNumMaxTokensPerRankIndex = 9U;
     uint32_t attrActivationIndex = 10U;
     uint32_t attrActivationParamsIndex = 11U;
-    uint32_t attrActivationOutDtypeIndex = 12U;
+    uint32_t attrActivationQuantTypeIndex = 12U;
     uint32_t attrTransposeWeight1Index = 13U;
     uint32_t attrTransposeWeight2Index = 14U;
     uint32_t attrWeight1InterleaveIndex = 15U;
@@ -70,6 +70,7 @@ struct MegaMoeConfig {
     uint32_t attrRankNumPerServerIndex = 17U;
     uint32_t attrTopkWeightsTypeIndex = 18U;
     uint32_t attrCombineCommModeIndex = 19U;
+    uint32_t attrSharedActivationQuantTypeIndex = 20U;
     bool isMc2Context = false;
 };
 using namespace Ops::Transformer::OpTiling;

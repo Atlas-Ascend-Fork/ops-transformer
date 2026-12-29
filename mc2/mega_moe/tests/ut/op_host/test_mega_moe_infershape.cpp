@@ -75,8 +75,7 @@ TEST_F(MegaMoeInferShapeTest, InferShape_H4096_BS128)
          {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
          {"activation_params",
           Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-         {"activation_out_dtype",
-          Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+         {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}});
@@ -125,8 +124,7 @@ TEST_F(MegaMoeInferShapeTest, InferShape_H5120_BS256)
          {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
          {"activation_params",
           Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-         {"activation_out_dtype",
-          Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+         {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}});
@@ -175,8 +173,7 @@ TEST_F(MegaMoeInferShapeTest, InferShape_H7168_BS512)
          {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
          {"activation_params",
           Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-         {"activation_out_dtype",
-          Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+         {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}});
@@ -225,8 +222,7 @@ TEST_F(MegaMoeInferShapeTest, InferShape_InvalidEpWorldSize)
          {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
          {"activation_params",
           Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-         {"activation_out_dtype",
-          Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+         {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}});
@@ -266,8 +262,7 @@ TEST_F(MegaMoeInferShapeTest, InferDatatype_BF16_FP8E4M3FN)
                         {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
                         {"activation_params", Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>(
                                                   {std::numeric_limits<float>::max()})},
-                        {"activation_out_dtype",
-                         Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+                        {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
                         {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
                         {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
                         {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}})
@@ -327,8 +322,7 @@ TEST_F(MegaMoeInferShapeTest, InferDatatype_BF16_FP8E5M2)
                         {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
                         {"activation_params", Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>(
                                                   {std::numeric_limits<float>::max()})},
-                        {"activation_out_dtype",
-                         Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+                        {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
                         {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
                         {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
                         {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}})
@@ -397,8 +391,7 @@ TEST_F(MegaMoeInferShapeTest, ZeroEpWorldSizeReportsSingleFormalError)
          {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
          {"activation_params",
           Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-         {"activation_out_dtype",
-          Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+         {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}});

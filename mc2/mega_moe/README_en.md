@@ -92,14 +92,14 @@ English | [简体中文](./README.md)
     | A8W8-INT | INT8   | INT8         |
     | A8W8-FP  | FLOAT8_E4M3FN, FLOAT8_E5M2 |FLOAT8_E4M3FN, FLOAT8_E5M2 |
     | A8W4-INT | INT8        | INT4            |
-    | A8W4-FP | FLOAT8_E4M3FN        | FLOAT4_E2M1          |
-    | A4W4-FP | FLOAT4_E2M1        | FLOAT4_E2M1            |
+    | A8W4-FP | FLOAT8_E4M3FN        | FLOAT4_E2M1, HIFLOAT4 |
+    | A4W4-FP | FLOAT4_E2M1, HIFLOAT4 | FLOAT4_E2M1, HIFLOAT4 |
 
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: the A8W8-FP scenario in the preceding table is not supported.
     - <term>Ascend 950PR&950DT products</term>: the A8W8-INT and A8W4-INT scenarios in the preceding table are not supported.
     - The dispatch stage of <term>Ascend 950PR&950DT products</term> has three paths: when `dispatchQuantMode` = 4, the operator performs MX group-wise quantization on BF16 `x` internally as described in each quantization scenario below; when `dispatchQuantMode` = 0 and `dispatchQuantOutDtype` is 23, 24, or 296, it is pre-quantized pass-through, where `x` is already quantized data and the scale factors are given by the `scales` input parameter, so the operator skips the quantization step of the first stage described below and directly uses `x` and `scales` in the subsequent matrix multiplications; when `dispatchQuantMode` = 0, `x` is BF16, and `dispatchQuantOutDtype` keeps its default value DT_UNDEFINED, it is A16W16 non-quantization pass-through, where the operator performs neither quantization nor dequantization at any stage and `scales`, `weightScales1`, and `weightScales2` are all passed as null pointers. The other stages are the same as described below.
     - <term>Ascend 950PR&950DT products</term>: MoE experts and shared experts can adopt different weight types and quantization types. The quantization output type of the shared experts is specified by `sharedExpertQuantOutDtype`; when not explicitly configured, it is the same as `dispatchQuantOutDtype`.
-    - <term>Ascend 960DT products</term>: A8W8-FP, A8W4-FP, and A4W4-FP are supported. See the Ascend 960DT constraints for input, weight, and activation restrictions by topology.
+    - <term>Ascend 960DT products</term>: A8W8-FP, A8W4-FP, and A4W4-FP are supported. HiF4 requires UBMEM. See the Ascend 960DT constraints for input, weight, and activation restrictions by topology.
 
     <details>
     <summary> A16W16 non-quantization scenario</summary>
@@ -635,8 +635,8 @@ English | [简体中文](./README.md)
   <tr>
    <td>x</td>
    <td>Input</td>
-   <td>Token hidden states input to the MoE layer. The shape is (BS, H), where H is the logical hidden dimension and is consistent with the last dimension of weight1. Except in the pre-quantized pass-through scenario, the data type of x must be BF16, and quantization (if any) is performed inside the operator. In the pre-quantized pass-through scenario (dispatchQuantMode is 0 and dispatchQuantOutDtype is FLOAT8_E5M2, FLOAT8_E4M3FN, or FLOAT4_E2M1), the operator does not perform quantization internally; in this case, the data type of x must be consistent with the logical type specified by dispatchQuantOutDtype, and scales must be passed in at the same time. For the data types supported by each product, see the Constraints section.</td>
-   <td>BF16, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
+   <td>Token hidden states input to the MoE layer. The shape is (BS, H), where H is the logical hidden dimension and is consistent with the last dimension of weight1. Except in the pre-quantized pass-through scenario, the data type of x must be BF16, and quantization (if any) is performed inside the operator. In the pre-quantized pass-through scenario (dispatchQuantMode is 0 and dispatchQuantOutDtype is FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1, or HIFLOAT4), the operator does not perform quantization internally; in this case, the data type of x must be consistent with the logical type specified by dispatchQuantOutDtype, and scales must be passed in at the same time. For the data types supported by each product, see the Constraints section.</td>
+   <td>BF16, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1, HIFLOAT4</td>
    <td>ND</td>
   </tr>
   <tr>
@@ -657,28 +657,28 @@ English | [简体中文](./README.md)
    <td>weight1</td>
    <td>Input</td>
    <td>Weight matrix of the first linear layer of the MoE expert network (including gating and up-projection), used to map the input to the intermediate dimension, with the output fed to the activation function. The number of routed MoE experts is <code>localMoeExpertNum</code>.</td>
-   <td>BF16, INT8, INT4, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
+   <td>BF16, INT8, INT4, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1, HIFLOAT4</td>
    <td>ND, FRACTAL_NZ, FORMAT_FRACTAL_NZ_C0_32</td>
   </tr>
   <tr>
    <td>weight2</td>
    <td>Input</td>
    <td>Weight matrix of the second linear layer of the MoE expert network, which projects the activated intermediate features back to the hidden dimension. The data type is the same as that of weight1. The number of routed MoE experts is <code>localMoeExpertNum</code>.</td>
-   <td>BF16, INT8, INT4, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
+   <td>BF16, INT8, INT4, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1, HIFLOAT4</td>
    <td>ND, FRACTAL_NZ, FORMAT_FRACTAL_NZ_C0_32</td>
   </tr>
   <tr>
    <td>weightScales1</td>
    <td>Optional input</td>
-   <td>Quantization scale factors of the weight matrix of the first linear layer of the MoE expert network. Required in MXFP quantization scenarios.</td>
-   <td>FLOAT8_E8M0, UINT64</td>
+   <td>Quantization scale factors of the weight matrix of the first linear layer of the MoE expert network. Required in MXFP or HiF4 quantization scenarios.</td>
+   <td>FLOAT8_E8M0, UINT64, HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
    <td>weightScales2</td>
    <td>Optional input</td>
-   <td>Quantization scale factors of the weight matrix of the second linear layer of the MoE expert network. Required in MXFP quantization scenarios.</td>
-   <td>FLOAT8_E8M0, UINT64</td>
+   <td>Quantization scale factors of the weight matrix of the second linear layer of the MoE expert network. Required in MXFP or HiF4 quantization scenarios.</td>
+   <td>FLOAT8_E8M0, UINT64, HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
@@ -705,36 +705,36 @@ English | [简体中文](./README.md)
   <tr>
    <td>scales</td>
    <td>Optional input</td>
-   <td>Dequantization scale factors of x, giving the scale values corresponding to each quantization group of x. Required in the pre-quantized pass-through scenario (dispatchQuantMode is 0 and dispatchQuantOutDtype is FLOAT8_E5M2, FLOAT8_E4M3FN, or FLOAT4_E2M1), with shape (BS, CeilDiv(H, 32)); the data type must be FLOAT8_E8M0. In other scenarios, a null pointer must be passed in. For the support status of each product, see the Constraints section.</td>
-   <td>FLOAT8_E8M0, FLOAT32</td>
+   <td>Required for pre-quantized x with dispatchQuantMode set to 0. Use FLOAT8_E8M0 of shape (BS, CeilDiv(H, 32)) for MXFP, or HIFLOAT4_SCALE of shape (BS, H / 64) for HiF4 on Ascend 960DT UBMEM. Omit scales otherwise, including for BF16 input with dispatchQuantMode set to 4.</td>
+   <td>FLOAT8_E8M0, FLOAT32, HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
    <td>sharedWeight1</td>
    <td>Optional input</td>
    <td>Weight matrix of the first linear layer of the shared expert network (including gating and up-projection), used to map the input to the intermediate dimension, with the output fed to the activation function. The data type can differ from weight1 (the weight of the first linear layer of the MoE experts). MoE experts and shared experts can use different weight types and quantization types (for example, W8 for MoE experts with W4 for shared experts, or W4 for MoE experts with W8 for shared experts). The data types of sharedWeight1 and sharedWeight2 must be the same.</td>
-   <td>BF16, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
+   <td>BF16, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1, HIFLOAT4</td>
    <td>ND, FRACTAL_NZ, FORMAT_FRACTAL_NZ_C0_32</td>
   </tr>
   <tr>
    <td>sharedWeight2</td>
    <td>Optional input</td>
    <td>Weight matrix of the second linear layer of the shared expert network, which projects the activated intermediate features back to the hidden dimension. The data type can differ from weight2 (the weight of the second linear layer of the MoE experts); the value requirements are the same as those of sharedWeight1.</td>
-   <td>BF16, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
+   <td>BF16, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1, HIFLOAT4</td>
    <td>ND, FRACTAL_NZ, FORMAT_FRACTAL_NZ_C0_32</td>
   </tr>
   <tr>
    <td>sharedWeightScales1</td>
    <td>Optional input</td>
    <td>Quantization scale factors of the weight matrix of the first linear layer of the shared expert network.</td>
-   <td>FLOAT8_E8M0</td>
+   <td>FLOAT8_E8M0, HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
    <td>sharedWeightScales2</td>
    <td>Optional input</td>
    <td>Quantization scale factors of the weight matrix of the second linear layer of the shared expert network.</td>
-   <td>FLOAT8_E8M0</td>
+   <td>FLOAT8_E8M0, HIFLOAT4_SCALE</td>
    <td>ND</td>
   </tr>
   <tr>
@@ -782,21 +782,21 @@ English | [简体中文](./README.md)
   <tr>
    <td>dispatchQuantMode</td>
    <td>Optional attribute</td>
-   <td>Quantization mode during dispatch communication. 0 indicates that the operator does not perform dispatch quantization internally, 2 indicates INT8 pertoken quantization, and 4 indicates that the operator performs MX group-wise quantization internally. The default value is 0. For the values supported by each product, the corresponding computation scenarios, and the specific meaning of value 0, see the Constraints section.</td>
+   <td>Quantization mode during dispatch communication. 0 indicates that the operator does not perform dispatch quantization internally, 2 indicates INT8 pertoken quantization, and 4 indicates that the operator performs MX group-wise quantization or HiF4 quantization (Ascend 960DT UBMEM only) internally. The default value is 0. For the values supported by each product, the corresponding computation scenarios, and the specific meaning of value 0, see the Constraints section.</td>
    <td>INT64</td>
    <td></td>
   </tr>
   <tr>
    <td>dispatchQuantOutDtype</td>
    <td>Optional attribute</td>
-   <td>Data type of the output after dispatch quantization. Supported values are 1 (INT8), 23 (FLOAT8_E5M2), 24 (FLOAT8_E4M3FN), and 296 (FLOAT4_E2M1). The default value is DT_UNDEFINED. When dispatchQuantMode is 4, this attribute indicates the output type of quantization inside the operator. In the pre-quantized pass-through scenario (dispatchQuantMode is 0 and this attribute is 23, 24, or 296), it indicates the logical type of the pre-quantized x, and in this case it must be consistent with the actual data type of x. For the value ranges actually supported by each product, see the Constraints section. See the constraints for the values actually supported on each product and for the requirement on this attribute in the A16W16 non-quantization scenario (dispatchQuantMode is 0 and x is BF16).</td>
+   <td>Logical dispatch output type: INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1, or HIFLOAT4 (Ascend 960DT UBMEM only). The default is DT_UNDEFINED. For dispatchQuantMode 4, this selects the internal quantization output type. For pre-quantized input in mode 0, it must match the logical type of x. See Constraints for product-specific values and A16W16 requirements.</td>
    <td>INT64</td>
    <td></td>
   </tr>
   <tr>
    <td>sharedExpertQuantOutDtype</td>
    <td>Optional attribute</td>
-   <td>Quantization data type of the shared expert inputs. The default value is DT_UNDEFINED, which indicates consistency with dispatchQuantOutDtype. When explicitly configured, supported values are 23 (FLOAT8_E5M2), 24 (FLOAT8_E4M3FN), 296 (FLOAT4_E2M1), and 27 (BFLOAT16), for scenarios where shared experts and MoE experts use different quantization configurations; 27 (BFLOAT16) corresponds to the A16W16 scenario and is equivalent to keeping the default value. In the pre-quantized pass-through scenario (dispatchQuantMode is 0 and dispatchQuantOutDtype is 23, 24, or 296), only DT_UNDEFINED or the same value as dispatchQuantOutDtype can be used. See the constraints for the values actually supported on each product.</td>
+   <td>Shared GMM1 input type. The default (DT_UNDEFINED) inherits dispatchQuantOutDtype. Supported types are FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1, HIFLOAT4 (Ascend 960DT UBMEM only), and BFLOAT16 (A16W16). For pre-quantized input, use the default or the same value as dispatchQuantOutDtype. See Constraints for product-specific values.</td>
    <td>INT64</td>
    <td></td>
   </tr>
@@ -836,9 +836,9 @@ English | [简体中文](./README.md)
    <td></td>
   </tr>
   <tr>
-   <td>activationOutDtype</td>
+   <td>activationQuantType</td>
    <td>Optional attribute</td>
-   <td>Data type of the activation function output. The default value is DT_UNDEFINED.</td>
+   <td>Activation quantization type for routed experts. The default (0) keeps the existing scheme. Type 1 quantizes to HiF4 and requires Ascend 960DT UBMEM, HiF4 GMM1 input and HiF4 weights in both layers.</td>
    <td>INT64</td>
    <td></td>
   </tr>
@@ -892,6 +892,13 @@ English | [简体中文](./README.md)
    <td></td>
   </tr>
   <tr>
+   <td>sharedActivationQuantType</td>
+   <td>Optional attribute</td>
+   <td>Activation quantization type for shared experts. The same rules as activationQuantType apply independently. The default is 0. Use 0 when there are no shared experts.</td>
+   <td>INT64</td>
+   <td></td>
+  </tr>
+  <tr>
    <td>y</td>
    <td>Output</td>
    <td>Computation output result. The shape is (BS, H), consistent with the shape of x. For the data type, see the Constraints section.</td>
@@ -909,6 +916,12 @@ English | [简体中文](./README.md)
 </table>
 
 ## Constraints
+
+- **HiF4 on Ascend 960DT products** (UBMEM only, `topoType=0`):
+  - Both layers of a HiF4 expert group use HIFLOAT4 weights and HIFLOAT4_SCALE scales. Each group of 64 K elements has one 32-bit scale; the last scale dimension is 1. Do not mix HiF4 and MXFP4 weights across routed and shared experts.
+  - Each layer accepts ND or FRACTAL_NZ weights for HiF4 input. For MXFP8 input, only FLOAT8_E4M3FN with FRACTAL_NZ weights is supported.
+  - `dispatchQuantOutDtype` and `sharedExpertQuantOutDtype` select the GMM1 inputs. Mode 4 takes BF16 `x` without `scales`. In mode 0, both groups share the same pre-quantized input type, `x`, and `scales`. HiF4 requires HIFLOAT4_SCALE scales of shape (BS, H / 64).
+  - `activationQuantType` and `sharedActivationQuantType` independently select the GMM2 input type. Type 0 keeps the default (FLOAT8_E4M3FN for HiF4 weights). Type 1 requires HiF4 GMM1 input and both weights to be HiF4, and produces HIFLOAT4.
 
 - **Reserved and non-public parameter description**:
   - Some parameters and data types in the parameter table are not yet publicly available and are reserved or used for internal implementation. The introduction to the interface parameters and their constraints are described in detail in the interface document [MegaMoE Operator Interface Document](docs/torchapi_mega_moe_en.md).
@@ -1020,7 +1033,7 @@ English | [简体中文](./README.md)
 
   - **<term>Ascend 960DT products</term>**:
 
-    The operator supports UBMEM (MTE, `topoType=0`) and URMA (`topoType=1`). Select a configuration for each group of routed or shared experts. E5M2 and E4M3FN denote MXFP8, E2M1 denotes MXFP4, and NZ denotes FRACTAL_NZ.
+    The operator supports UBMEM (MTE, `topoType=0`) and URMA (`topoType=1`). Select a configuration for each group of routed or shared experts. HiF4 requires UBMEM. E5M2 and E4M3FN denote MXFP8, E2M1 denotes MXFP4, and NZ denotes FRACTAL_NZ.
 
     | Mode | GMM1 input | Both weights | GMM2 input | W1 / W2 formats |
     | --- | --- | --- | --- | --- |
@@ -1028,23 +1041,26 @@ English | [简体中文](./README.md)
     | A8W8-FP | E4M3FN | E4M3FN | E4M3FN | ND / ND or NZ / NZ |
     | A8W4-FP | E4M3FN | E2M1 | E4M3FN | NZ / NZ |
     | A4W4-FP | E2M1 | E2M1 | E4M3FN | ND / NZ or NZ / NZ |
+    | A8W4-FP | E4M3FN | HiF4 | E4M3FN | NZ / NZ |
+    | A4W4-FP | HiF4 | HiF4 | E4M3FN | ND or NZ / NZ |
+    | A4W4-FP | HiF4 | HiF4 | HiF4 | ND or NZ / ND or NZ |
 
-    - W4 in NZ uses native FP4 (C0=64), not FORMAT_FRACTAL_NZ_C0_32. A4W4-FP describes GMM1 only. Quantization after activation produces E4M3FN, so GMM2 runs in A8W4 mode.
+    - MXFP4 in NZ uses native FP4 (C0=64), not FORMAT_FRACTAL_NZ_C0_32. For MXFP4, A4W4-FP describes GMM1 only. Quantization after activation produces E4M3FN, so GMM2 runs in A8W4 mode.
     - Let `H` be the logical input width, `N` the full Linear1 output width, and `I` the activation output width. Use `I=N/2` for gated activations and `I=N` for GELU. H must be a multiple of 64 in [1024, 8192] and N a multiple of 256 in [512, 8192]. Pass `hidden=H` and `intermediate_hidden=I` when creating the Torch communication buffer.
-    - For a group of E local experts, the logical weight shapes are `(E, N, H)` and `(E, H, I)`. Their FLOAT8_E8M0 scales have shapes `(E, N, CeilDiv(H, 64), 2)` and `(E, H, CeilDiv(I, 64), 2)`. For per-expert lists, drop the leading dimension and supply E tensors per list. For stacked lists, supply one tensor per list. Both expert groups must use the same list layout.
+    - For a group of E local experts, the logical weight shapes are `(E, N, H)` and `(E, H, I)`. For MXFP weights, the FLOAT8_E8M0 scales have shapes `(E, N, CeilDiv(H, 64), 2)` and `(E, H, CeilDiv(I, 64), 2)`. For HiF4 weights, use HIFLOAT4_SCALE and change the last dimension from 2 to 1. For per-expert lists, drop the leading dimension and supply E tensors per list. For stacked lists, supply one tensor per list. Both expert groups must use the same list layout.
     - The EP size is in [2, 1024]. The total routed expert count must be a multiple of the EP size and at most 2048. Each rank has 1 to 1024 routed experts and 0 to 4 additional shared experts. Select 1 to 32 experts per token without repeating valid IDs. Use INT32 for `topkIds` and BF16 or FLOAT32 for `topkWeights`. The output `y` is BF16. The INT32 output `expertTokenNums` counts only local routed experts.
     - Both topologies support `topkWeightsType=0/1` and `combineQuantMode=0/3/4`. Combine deduplication or reduction requires `combineQuantMode=0`. Omit biases, `xActiveMask`, and `maskBuffer`.
     - URMA requires equal numbers of AICs and AIVs (1C1V), with at most 64 AICs.
 
     | Constraint | UBMEM | URMA |
     | --- | --- | --- |
-    | Dispatch | `dispatchQuantMode=4`: BF16 input with internal MX quantization. Mode `0`: pre-quantized input with mandatory `scales`. | Only mode `4`, BF16 input without `scales` |
+    | Dispatch | `dispatchQuantMode=4`: BF16 input with internal MX or HiF4 quantization. Mode `0`: pre-quantized input with mandatory `scales`. | Only mode `4`, BF16 input with internal MX quantization and no `scales` |
     | Shared experts | Independent configurations with internal quantization. Pre-quantized input requires the same input type and scales as the routed group. | Match the routed GMM1 input type and both weight types and formats. |
     | Activations | swiglu, swiglustep, swigluoai, situglu, gelu | swiglu, situglu, gelu |
     | Disabled routes | A `topkIds` entry of -1 skips that route. An entirely disabled row produces zeros without shared expert contributions. | No -1 entries |
     | `combineCommMode` | 0 or 1 (intra-rank deduplication). With pre-quantized input, mode 1 requires `topkWeightsType=1`. | 0 or 2 (intra-server reduction followed by inter-domain transfer) |
 
-    For pre-quantized input, `dispatchQuantOutDtype` specifies the logical type of `x`. Use FLOAT8_E8M0 `scales` of shape `(BS, H / 32)`. See the [MegaMoE Torch API](docs/torchapi_mega_moe_en.md) for communicator and capacity constraints, FP4 packing, and an example.
+    For pre-quantized input, `dispatchQuantOutDtype` specifies the logical type of `x`. Use FLOAT8_E8M0 `scales` of shape `(BS, H / 32)` for MXFP or HIFLOAT4_SCALE of shape `(BS, H / 64)` for HiF4. See the [MegaMoE Torch API](docs/torchapi_mega_moe_en.md) for communicator and capacity constraints, FP4 packing, and an example.
 
 ## Invocation Description
 

@@ -110,8 +110,8 @@
   | A8W8-INT | INT8   | INT8         |
   | A8W8-FP  | FLOAT8_E4M3FN、FLOAT8_E5M2 |FLOAT8_E4M3FN、FLOAT8_E5M2 |
   | A8W4-INT | INT8        | INT4            |
-  | A8W4-FP | FLOAT8_E4M3FN        | FLOAT4_E2M1          |
-  | A4W4-FP | FLOAT4_E2M1        | FLOAT4_E2M1            |
+  | A8W4-FP | FLOAT8_E4M3FN        | FLOAT4_E2M1、HIFLOAT4 |
+  | A4W4-FP | FLOAT4_E2M1、HIFLOAT4 | FLOAT4_E2M1、HIFLOAT4 |
 
   <!-- npu="A3,910b" id7 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持A16W16、A8W8-INT和A8W4-INT场景。
@@ -120,7 +120,7 @@
   - <term>Ascend 950PR&950DT系列产品</term>：支持A16W16、A8W8-FP、A8W4-FP和A4W4-FP场景。
   <!-- end id8 -->
   <!-- npu="960" id39 -->
-  - <term>Ascend 960DT系列产品</term>：支持A8W8-FP、A8W4-FP和A4W4-FP，不支持A16W16和INT量化。场景名按GMM1命名，A4W4-FP的GMM2使用A8W4。以下MXFP公式以算子内量化为例，预量化输入省略第一步量化。
+  - <term>Ascend 960DT系列产品</term>：支持A8W8-FP、A8W4-FP和A4W4-FP，不支持A16W16和INT量化。场景名按GMM1命名，MXFP4的A4W4-FP场景中GMM2使用A8W4；HiF4仅支持UBMEM，GMM2输入类型由激活量化类型决定。以下MXFP公式以算子内量化为例，预量化输入省略第一步量化。
   <!-- end id39 -->
 
     <details>
@@ -641,7 +641,7 @@ get_symm_buffer_for_mega_moe(group, num_experts, num_max_tokens_per_rank, num_to
 ```
 
 ```python
-mega_moe(x, topk_ids, topk_weights, l1_weights, l2_weights, sym_buffer, *, l1_weights_sf=None, l2_weights_sf=None, l1_bias=None, l2_bias=None, x_active_mask=None, scales=None, activation="swiglu", activation_clamp=None, activation_params=None, weight1_type=None, weight2_type=None, shared_expert_quant_out_dtype=None, shared_weight1_type=None, shared_weight2_type=None, shared_l1_weights=None, shared_l2_weights=None, shared_l1_weights_sf=None, shared_l2_weights_sf=None, shared_l1_bias=None, shared_l2_bias=None) -> (Tensor, Tensor)
+mega_moe(x, topk_ids, topk_weights, l1_weights, l2_weights, sym_buffer, *, l1_weights_sf=None, l2_weights_sf=None, l1_bias=None, l2_bias=None, x_active_mask=None, scales=None, activation="swiglu", activation_clamp=None, activation_params=None, weight1_type=None, weight2_type=None, shared_expert_quant_out_dtype=None, shared_weight1_type=None, shared_weight2_type=None, shared_l1_weights=None, shared_l2_weights=None, shared_l1_weights_sf=None, shared_l2_weights_sf=None, shared_l1_bias=None, shared_l2_bias=None, activation_quant_type=0, shared_activation_quant_type=0) -> (Tensor, Tensor)
 ```
 
 ### 弹性扩缩容接口
@@ -727,7 +727,7 @@ sym_buffer.update_group(group) -> None
         <td>hidden</td>
         <td>int</td>
         <td>必选</td>
-        <td>每个token的逻辑隐藏维H，1024 ≤ hidden ≤ 8192。未打包时为x.size(1)；预量化FP4以uint8打包，hidden为2 × x.size(1)。</td>
+        <td>每个token的逻辑隐藏维H，1024≤hidden≤8192。未打包时为x.size(1)；预量化的HiF4或MXFP4以uint8打包，hidden为2 × x.size(1)。</td>
     </tr>
     <tr>
         <td>intermediate_hidden</td>
@@ -745,13 +745,13 @@ sym_buffer.update_group(group) -> None
         <td>dispatch_quant_mode</td>
         <td>int</td>
         <td>可选</td>
-        <td>dispatch通信时量化模式。0表示算子内部不做dispatch量化，2表示int8 pertoken量化，4表示算子内部做MX逐组量化。各产品支持的取值、对应的计算场景以及取值0的具体含义见约束说明。默认值为0。</td>
+        <td>dispatch通信时量化模式。0表示算子内部不做dispatch量化，2表示int8 pertoken量化，4表示算子内部做MX逐组量化或HiF4量化（仅Ascend 960DT UBMEM）。各产品支持的取值、对应的计算场景以及取值0的具体含义见约束说明。默认值为0。</td>
     </tr>
     <tr>
         <td>dispatch_quant_out_dtype</td>
         <td>torch.dtype 或 int</td>
         <td>可选</td>
-        <td>dispatch量化后输出的数据类型。支持torch.int8、torch.bfloat16、torch.float8_e5m2、torch.float8_e4m3fn、torch_npu.float4_e2m1fn_x2。其中FLOAT4_E2M1只能传类型枚举torch_npu.float4_e2m1fn_x2（int，取值296），不能传torch.dtype。dispatch_quant_mode为4时该参数表示算子内量化的输出类型；预量化直通场景（dispatch_quant_mode为0且该参数为torch.float8_e5m2、torch.float8_e4m3fn或torch_npu.float4_e2m1fn_x2）下表示预量化x的逻辑类型，此时必须与x的实际数据类型一致；各产品支持的取值、该参数是否必须显式指定，均见约束说明。默认值为None，表示不显式指定dispatch量化输出类型；在A16W16非量化场景（dispatch_quant_mode为0且x为BFLOAT16）下，该默认值表示不进行量化，dispatch直通x的原始数据，通信容量也按该口径计算。</td>
+        <td>dispatch量化后输出的数据类型。支持torch.int8、torch.bfloat16、torch.float8_e5m2、torch.float8_e4m3fn、torch_npu.float4_e2m1fn_x2和HiF4（int，取值298，仅Ascend 960DT UBMEM）。其中FLOAT4_E2M1只能传类型枚举torch_npu.float4_e2m1fn_x2（int，取值296），不能传torch.dtype。dispatch_quant_mode为4时该参数表示算子内量化的输出类型；预量化直通场景（dispatch_quant_mode为0且该参数为torch.float8_e5m2、torch.float8_e4m3fn、torch_npu.float4_e2m1fn_x2或298）下表示预量化x的逻辑类型，此时必须与x的逻辑类型一致；各产品支持的取值、该参数是否必须显式指定，均见约束说明。默认值为None，表示不显式指定dispatch量化输出类型；在A16W16非量化场景（dispatch_quant_mode为0且x为BFLOAT16）下，该默认值表示不进行量化，dispatch直通x的原始数据，通信容量也按该口径计算。</td>
     </tr>
     <tr>
         <td>combine_quant_mode</td>
@@ -797,9 +797,10 @@ sym_buffer.update_group(group) -> None
   - `dispatch_quant_mode` = 0时，取23、24或296表示预量化直通，该值是预量化`x`的逻辑类型、必须与`x`的实际数据类型一致；**保持默认值None即表示A16W16非量化直通**（`x`为BFLOAT16），创建`sym_buffer`时不需要、也不应显式传入该参数，通信容量按BF16口径计算，`mega_moe`下发算子属性时自动置为DT_UNDEFINED，调用方无需额外处理。
 <!-- end id29 -->
 <!-- npu="960" id41 -->
-- <term>Ascend 960DT系列产品</term>：建窗时必须显式传入`dispatch_quant_out_dtype`，取`torch.float8_e5m2`（23）、`torch.float8_e4m3fn`（24）或`torch_npu.float4_e2m1fn_x2`（296）。不能以`None`表示BF16直通。
-  - `dispatch_quant_mode=4`：传入BF16的`x`，由算子执行MX量化，不传`scales`。`dispatch_quant_mode=0`：传入预量化的`x`和`scales`，仅UBMEM支持。
-  - `hidden`传逻辑宽度H。设N为第一层完整输出宽度，I为第二层输入宽度，建窗传`intermediate_hidden=I`。例如N=4096时，门控激活传2048，GELU传4096。预量化FP4的`x.shape=(128, 3584)`时，传`hidden=7168`，`scales.shape=(128, 224)`。
+- <term>Ascend 960DT系列产品</term>：建窗时必须显式传入`dispatch_quant_out_dtype`，取`torch.float8_e5m2`（23）、`torch.float8_e4m3fn`（24）、`torch_npu.float4_e2m1fn_x2`（296）或HiF4（298，仅UBMEM）。不能以`None`表示BF16直通。
+  - `dispatch_quant_mode=4`：传入BF16的`x`，由算子执行MX或HiF4量化，不传`scales`。`dispatch_quant_mode=0`：传入预量化的`x`和`scales`，仅UBMEM支持。
+  - `hidden`传逻辑宽度H。设N为第一层完整输出宽度，I为第二层输入宽度，建窗传`intermediate_hidden=I`。例如N=4096时，门控激活传2048，GELU传4096。预量化MXFP4的`x.shape=(128, 3584)`时，传`hidden=7168`，`scales.shape=(128, 224)`。
+  - 预量化HiF4输入`x.shape=(1, 512)`时，传`hidden=1024`，`scales.shape=(1, 16)`。
 <!-- end id41 -->
 
 ### mega_moe
@@ -813,7 +814,7 @@ sym_buffer.update_group(group) -> None
 - <term>Ascend 950PR&950DT系列产品</term>：不支持参数表上角标<sup>2</sup>的描述，不支持的参数使用默认值即可。
 <!-- end id10 -->
 <!-- npu="960" id42 -->
-- <term>Ascend 960DT系列产品</term>：只使用下表中的MXFP权重及其缩放因子，不传bias和`x_active_mask`。下表的权重形状按门控激活、堆叠布局举例。GELU和逐专家布局请按下方Ascend 960DT的N、I和E换算。
+- <term>Ascend 960DT系列产品</term>：支持MXFP权重和UBMEM下的HiF4权重，均须传入对应的缩放因子，不传bias和`x_active_mask`。下表的权重形状按门控激活、堆叠布局举例。GELU和逐专家布局请按下方Ascend 960DT的N、I和E换算。
 <!-- end id42 -->
 
 <table style="undefined;table-layout: fixed; width:1400px"><colgroup>
@@ -841,7 +842,7 @@ sym_buffer.update_group(group) -> None
         <td rowspan="4">x</td>
         <td rowspan="4">Tensor</td>
         <td rowspan="4">必选</td>
-        <td rowspan="4">MoE层输入的token隐藏状态。除预量化直通场景外，x的数据类型必须为BFLOAT16，量化（若有）由算子内部完成；预量化直通场景（dispatch_quant_mode为0且dispatch_quant_out_dtype为FLOAT8_E5M2、float8_e4m3fn或torch_npu.float4_e2m1fn_x2）下算子内部不做量化，此时x的数据类型必须与dispatch_quant_out_dtype指定的逻辑类型一致，并且必须同时传入scales。float4_e2m1在PyTorch侧以uint8打包传入，每字节2个元素。各产品支持的数据类型见约束说明。</td>
+        <td rowspan="4">MoE层输入的token隐藏状态。预量化直通（dispatch_quant_mode为0且指定量化类型）时，x的逻辑类型必须与dispatch_quant_out_dtype一致，并且必须传入scales。MXFP4与HiF4均用uint8打包，每字节2个元素。其他场景传入BFLOAT16。HiF4仅支持Ascend 960DT UBMEM，权重及其scale的类型和形状见表后的HiF4配置。</td>
         <td>BFLOAT16</td>
         <td>ND</td>
         <td>(num_tokens, hidden)</td>
@@ -857,7 +858,7 @@ sym_buffer.update_group(group) -> None
         <td>(num_tokens, hidden)</td>
     </tr>
     <tr>
-        <td>FLOAT4_E2M1(uint8)<sup>1</sup></td>
+        <td>FLOAT4_E2M1(uint8)<sup>1</sup><br>HIFLOAT4(uint8)（仅960DT UBMEM）</td>
         <td>ND</td>
         <td>(num_tokens, hidden / 2)</td>
     </tr>
@@ -1025,10 +1026,10 @@ sym_buffer.update_group(group) -> None
         <td>scales<sup>1</sup></td>
         <td>Tensor</td>
         <td>可选</td>
-        <td>dispatch阶段的缩放因子输入。预量化直通场景（dispatch_quant_mode为0且dispatch_quant_out_dtype为FLOAT8_E5M2、float8_e4m3fn或torch_npu.float4_e2m1fn_x2）下为预量化x的MX反量化缩放因子，该场景下必选；其余场景必须传入None。各产品支持情况见约束说明。</td>
-        <td>float8_e8m0</td>
+        <td>预量化直通时必传。MXFP输入使用float8_e8m0；HiF4输入（仅Ascend 960DT UBMEM）使用连续ND格式的torch.int32，保存HIFLOAT4_SCALE原始位模式。其余场景传入None。</td>
+        <td>float8_e8m0<br>HIFLOAT4_SCALE(int32)</td>
         <td>ND</td>
-        <td>(num_tokens, CeilDiv(hidden, 32))</td>
+        <td>MXFP：(num_tokens, CeilDiv(hidden, 32))<br>HiF4：(num_tokens, hidden / 64)</td>
     </tr>
     <tr>
         <td>activation</td>
@@ -1164,9 +1165,19 @@ sym_buffer.update_group(group) -> None
 <!-- npu="960" id43 -->
 <term>Ascend 960DT系列产品</term>的权重与共享专家参数：
 
-- <code>weight1_type</code>和<code>weight2_type</code>（int，可选）：两层权重的逻辑类型必须一致。FP8默认从权重Tensor推导；FP4权重用<code>torch.uint8</code>打包，两项都传<code>torch_npu.float4_e2m1fn_x2</code>。
+- <code>weight1_type</code>和<code>weight2_type</code>（int，可选）：两层权重的逻辑类型必须一致。FP8默认从权重Tensor推导；MXFP4和HiF4权重均用<code>torch.uint8</code>打包，MXFP4两项都传<code>torch_npu.float4_e2m1fn_x2</code>，HiF4两项都传<code>298</code>。
 - <code>shared_expert_quant_out_dtype</code>（torch.dtype或int，可选）：共享专家的GMM1输入类型，默认沿用<code>dispatch_quant_out_dtype</code>。<code>shared_weight1_type</code>、<code>shared_weight2_type</code>默认沿用路由专家对应层的权重类型。共享专家类型不同时，显式指定相应参数。
 - <code>shared_l1_weights</code>、<code>shared_l2_weights</code>、<code>shared_l1_weights_sf</code>、<code>shared_l2_weights_sf</code>同时传入或同时省略。共享专家使用同一份本地输入，不参与EP路由，也不计入<code>expert_token_nums</code>。
+
+**HiF4配置（仅UBMEM）**：
+
+- **activation_quant_type**（int，可选）：路由专家的激活量化类型，默认值为0。
+- **shared_activation_quant_type**（int，可选）：共享专家的激活量化类型，独立于路由专家，默认值为0。未启用共享专家时必须为0。
+- 取值0沿用各自的默认激活量化方案，使用HiF4权重时激活输出为`torch.float8_e4m3fn`。取值1将激活输出量化为HiF4，仅当对应专家的GMM1输入和两层权重均为HiF4时可用。这两个参数不改变Dispatch量化方式。
+- 对每层使用HiF4权重的GMM，左矩阵为HiF4时权重支持ND或FRACTAL_NZ；左矩阵为MXFP8时只支持`torch.float8_e4m3fn`，权重必须为FRACTAL_NZ。
+- 两层HiF4权重的逻辑类型均指定为`298`（路由用`weight1_type`、`weight2_type`，共享用`shared_weight1_type`、`shared_weight2_type`）。共享权重类型默认继承路由权重类型。两组专家不能混用HiF4与MXFP4权重。
+- HiF4权重和预量化HiF4输入均用`torch.uint8`打包，每字节存两个元素，物理末维为逻辑末维的一半。HiF4的scale用连续ND格式的`torch.int32`保存原始位模式，每64个元素对应一个scale，权重scale的末两维为`(CeilDiv(K, 64), 1)`，K为对应层的输入宽度。
+- `shared_expert_quant_out_dtype`控制共享专家的GMM1输入，默认继承`dispatch_quant_out_dtype`。`298`是HiF4逻辑类型的枚举值，不是激活量化类型。预量化时两组专家必须使用相同的GMM1输入类型，HiF4的`x`和`scales`均须为连续ND格式，形状分别为`(num_tokens, hidden / 2)`和`(num_tokens, hidden / 64)`。
 <!-- end id43 -->
 
 ## 返回值说明
@@ -1540,7 +1551,7 @@ sym_buffer.update_group(group) -> None
 
     **专家配置**
 
-    每组专家按下表选择一组数据类型和格式。E5M2和E4M3FN表示MXFP8，E2M1表示MXFP4。NZ指FRACTAL_NZ。
+    每组专家按下表选择一组数据类型和格式。E5M2和E4M3FN表示MXFP8，E2M1表示MXFP4。NZ指FRACTAL_NZ。HiF4仅支持UBMEM。
 
     <table>
     <thead>
@@ -1551,20 +1562,23 @@ sym_buffer.update_group(group) -> None
     <tr><td>A8W8-FP</td><td>E4M3FN</td><td>E4M3FN</td><td>E4M3FN</td><td>ND / ND或NZ / NZ</td></tr>
     <tr><td>A8W4-FP</td><td>E4M3FN</td><td>E2M1</td><td>E4M3FN</td><td>NZ / NZ</td></tr>
     <tr><td>A4W4-FP</td><td>E2M1</td><td>E2M1</td><td>E4M3FN</td><td>ND / NZ或NZ / NZ</td></tr>
+    <tr><td>A8W4-FP</td><td>E4M3FN</td><td>HiF4</td><td>E4M3FN</td><td>NZ / NZ</td></tr>
+    <tr><td>A4W4-FP</td><td>HiF4</td><td>HiF4</td><td>E4M3FN</td><td>ND或NZ / NZ</td></tr>
+    <tr><td>A4W4-FP</td><td>HiF4</td><td>HiF4</td><td>HiF4</td><td>ND或NZ / ND或NZ</td></tr>
     </tbody>
     </table>
 
-    - UBMEM内部量化允许路由和共享专家分别选择表中的配置。预量化时两组共用同一份`x`和`scales`，GMM1输入类型必须相同，但权重仍可不同，例如E4M3FN输入可搭配路由A8W8-FP、共享A8W4-FP。
+    - UBMEM内部量化允许路由和共享专家分别选择表中的配置，但两组不能混用HiF4与MXFP4权重。预量化时两组共用同一份`x`和`scales`，GMM1输入类型必须相同，但权重仍可不同，例如E4M3FN输入可搭配路由A8W8-FP、共享A8W4-FP。
     - URMA仅支持BF16输入、`dispatch_quant_mode=4`。启用共享专家时，两组的GMM1输入类型、权重类型以及W1、W2格式均须一致。
-    - FP4权重按原生FP4的NZ格式转换，C0=64，不使用FORMAT_FRACTAL_NZ_C0_32。A4W4-FP可以只将W2转成NZ；A8W4-FP两层都需要NZ。
+    - MXFP4权重按原生FP4的NZ格式转换，C0=64，不使用FORMAT_FRACTAL_NZ_C0_32。使用MXFP4权重时，A4W4-FP可以只将W2转成NZ；A8W4-FP两层都需要NZ。
 
     **形状与参数**
 
     - EP大小P的取值范围为[2, 1024]。`num_experts`在[P, 2048]内且能被P整除。每Rank的路由专家数`L = num_experts / P`在[1, 1024]内。每Rank另有0至4个共享专家，不计入`num_experts`。
     - `B = x.size(0)`，满足`1 ≤ B ≤ num_max_tokens_per_rank ≤ UINT32_MAX`。逻辑输入宽度H范围为[1024, 8192]，64对齐。第一层完整输出宽度N范围为[512, 8192]，256对齐。两组专家共用H、N和激活函数。
     - UBMEM支持`swiglu`、`swiglustep`、`swigluoai`、`situglu`、`gelu`。URMA仅支持`swiglu`、`situglu`、`gelu`。UBMEM支持的前四种激活函数为门控激活，`I=N/2`；`gelu`不拆分，`I=N`，不传`activation_clamp`和激活参数键。
-    - 每组有E个本地专家时，堆叠布局的四个列表各含一个Tensor。W1、W2的逻辑形状为`(E, N, H)`、`(E, H, I)`。对应的`l1_weights_sf`、`l2_weights_sf`形状为`(E, N, CeilDiv(H, 64), 2)`、`(E, H, CeilDiv(I, 64), 2)`。逐专家布局改为每个列表含E个Tensor，去掉上述形状的首维。权重和scale须连续；scale使用ND格式的`torch.float8_e8m0fnu`。
-    - FP4的`x`和权重以`torch.uint8`传入，每字节存两个元素，末维减半。预量化时FP4的`x`为`(B, H / 2)`，FP8的`x`为`(B, H)`，`scales`均为ND格式的`torch.float8_e8m0fnu`，形状`(B, H / 32)`。内部量化时`x`为`(B, H)`，`scales=None`。
+    - 每组有E个本地专家时，堆叠布局的四个列表各含一个Tensor。W1、W2的逻辑形状为`(E, N, H)`、`(E, H, I)`。MXFP权重对应的`l1_weights_sf`、`l2_weights_sf`形状为`(E, N, CeilDiv(H, 64), 2)`、`(E, H, CeilDiv(I, 64), 2)`。逐专家布局改为每个列表含E个Tensor，去掉上述形状的首维。权重和scale须连续；MXFP的scale使用ND格式的`torch.float8_e8m0fnu`。HiF4权重的scale使用连续ND格式的`torch.int32`，将上述形状的末维2改为1。
+    - MXFP4和HiF4的`x`和权重均以`torch.uint8`打包，每字节两个元素。预量化时，4位`x`的形状为`(B, H / 2)`，FP8的`x`为`(B, H)`。MXFP输入要求`scales`为`(B, H / 32)`的ND `torch.float8_e8m0fnu`；HiF4输入要求`scales`为`(B, H / 64)`的连续ND `torch.int32`。内部量化时`x`为`(B, H)`，`scales=None`。
     - `topk_ids`（INT32）和`topk_weights`（BF16或FLOAT32）形状均为`(B, num_topk)`。`num_topk`在[1, 32]内，URMA还要求不超过`num_experts`。同一token的有效专家编号在`[0, num_experts)`内且不能重复。只有UBMEM支持`-1`，表示跳过该项，不重新归一化其他权重。整行均为`-1`时输出全零，不叠加共享专家。
     - `y`为BF16，形状`(B, H)`。`expert_token_nums`为INT32，形状`(L,)`，按本地路由专家分别计数，不是前缀和。
 

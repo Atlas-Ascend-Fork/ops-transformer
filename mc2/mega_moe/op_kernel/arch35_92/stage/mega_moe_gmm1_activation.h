@@ -190,7 +190,7 @@ __aicore__ inline void Gmm1AicMmadTileToGmGeneric(BlockMmad& blockMmad, const Co
     auto gmBlockB = gmB.slice(asc::te::make_coord(kLoc, nLoc / config.activationOutputDivisor),
                               asc::te::make_shape(Get<K_VALUE>(actualShape), Get<N_VALUE>(singleShape)));
     auto gmBlockScaleB = gmScaleB.slice(asc::te::make_coord(0, nLoc / config.activationOutputDivisor),
-                                        asc::te::make_shape(config.scaleK, Get<N_VALUE>(singleShape)));
+                                        asc::te::make_shape(config.ScaleBK(), Get<N_VALUE>(singleShape)));
     auto tensorBlockGm = gmC.slice(asc::te::make_coord(mLoc, nLoc),
                                    asc::te::make_shape(Get<M_VALUE>(actualShape), Get<N_VALUE>(actualShape)));
     Gmm1OutputView<decltype(tensorBlockGm)> outputView{tensorBlockGm};
@@ -223,7 +223,7 @@ __aicore__ inline void Gmm1AicMmadTileToUbGeneric(BlockMmad& blockMmad, const Co
     auto gmBlockB = gmB.slice(asc::te::make_coord(kLoc, nLoc / config.activationOutputDivisor),
                               asc::te::make_shape(Get<K_VALUE>(actualShape), Get<N_VALUE>(singleShape)));
     auto gmBlockScaleB = gmScaleB.slice(asc::te::make_coord(0, nLoc / config.activationOutputDivisor),
-                                        asc::te::make_shape(config.scaleK, Get<N_VALUE>(singleShape)));
+                                        asc::te::make_shape(config.ScaleBK(), Get<N_VALUE>(singleShape)));
     auto tensorUb = pingpongIdx == 0U ? l0cOutUbFirst : l0cOutUbSecond;
     auto tensorBlockUb = tensorUb.slice(asc::te::make_coord(0, 0),
                                         asc::te::make_shape(Get<M_VALUE>(actualShape), Get<N_VALUE>(actualShape)));
@@ -252,15 +252,21 @@ __aicore__ inline void Gmm1AicMmadTileA8W4(BlockMmad& blockMmad, TensorA& gmA, T
 {
     auto gmBlockA = gmA.slice(asc::te::make_coord(mLoc, 0), asc::te::make_shape(Get<M_VALUE>(actualShape), config.k));
     auto gmBlockScaleA =
-        gmScaleA.slice(asc::te::make_coord(mLoc, 0), asc::te::make_shape(Get<M_VALUE>(actualShape), config.scaleK));
+        gmScaleA.slice(asc::te::make_coord(mLoc, 0), asc::te::make_shape(Get<M_VALUE>(actualShape), config.ScaleAK()));
 
     uint32_t nOffset = nLoc / config.activationOutputDivisor;
-    auto gmBlockScaleB =
-        gmScaleB.slice(asc::te::make_coord(0, nOffset), asc::te::make_shape(config.scaleK, Get<N_VALUE>(actualShape)));
+    auto gmBlockScaleB = gmScaleB.slice(asc::te::make_coord(0, nOffset),
+                                        asc::te::make_shape(config.ScaleBK(), Get<N_VALUE>(actualShape)));
     auto tensorBlockGm = l0cOutGm.slice(asc::te::make_coord(mLoc, nLoc),
                                         asc::te::make_shape(Get<M_VALUE>(actualShape), Get<N_VALUE>(actualShape)));
     blockMmad(gmBlockA, gmBlockScaleA, gmBlockScaleB, tensorBlockGm);
 }
+
+template <typename BlockMmad, typename Config, typename WorkSet, typename ActualShape, typename TensorA,
+          typename TensorScaleA>
+__aicore__ inline void Gmm1AicMmadTileToGmHif4(BlockMmad& blockMmad, const Config& config, WorkSet& workSet,
+                                               const ActualShape& actualShape, uint32_t mLoc, uint32_t nLoc,
+                                               uint32_t kLoc, TensorA& gmBlockA, TensorScaleA& gmBlockScaleA);
 
 // GM 交接路径的 AIC 将 GMM1 tile 写入 GM，再通过硬同步通知 AIV 后处理。
 template <typename MmadContext, bool IsShared, typename WorkSet, typename Config>
@@ -287,7 +293,7 @@ __aicore__ inline void Gmm1AicMmadToGmGeneric(WorkSet& workSet, const Params& pa
          * GM->L1 搬运将每一对 scale 作为一个 16 位元素读取。
          */
         auto gmBlockScaleA = workSet.gmScaleA.slice(asc::te::make_coord(mLoc, 0),
-                                                    asc::te::make_shape(Get<M_VALUE>(actualShape), config.scaleK));
+                                                    asc::te::make_shape(Get<M_VALUE>(actualShape), config.ScaleAK()));
         uint32_t mGroupIdx = mLoc / config.tileM;
         if (mGroupIdx != lastWaitedMGroupIdx) {
             WaitForGmm1InputReady<IsShared>(gmmAddrInfo, config, mLoc);
@@ -297,8 +303,12 @@ __aicore__ inline void Gmm1AicMmadToGmGeneric(WorkSet& workSet, const Params& pa
 #ifdef MEGA_MOE_ARCH35_DEVICE
         WaitForGmm1RingTileReuse(gmmAddrInfo, mLoc, nLoc, config.n);
 #endif
-        Gmm1AicMmadTileToGmGeneric<BlockMmad>(blockMmad, config, workSet.gmB, workSet.gmScaleB, workSet.gmC,
-                                              actualShape, mLoc, nLoc, kLoc, gmBlockA, gmBlockScaleA);
+        if constexpr (Config::KernelConfig::IS_HIF4_WEIGHT) {
+            Gmm1AicMmadTileToGmHif4(blockMmad, config, workSet, actualShape, mLoc, nLoc, kLoc, gmBlockA, gmBlockScaleA);
+        } else {
+            Gmm1AicMmadTileToGmGeneric<BlockMmad>(blockMmad, config, workSet.gmB, workSet.gmScaleB, workSet.gmC,
+                                                  actualShape, mLoc, nLoc, kLoc, gmBlockA, gmBlockScaleA);
+        }
         sync.NotifyActivation();
     }
 }
@@ -336,7 +346,7 @@ __aicore__ inline void Gmm1AicMmadGeneric(WorkSet& workSet, const GMMAddrInfo& g
         auto gmBlockA = workSet.gmA.slice(asc::te::make_coord(mLoc, kLoc),
                                           asc::te::make_shape(Get<M_VALUE>(actualShape), Get<K_VALUE>(actualShape)));
         auto gmBlockScaleA = workSet.gmScaleA.slice(asc::te::make_coord(mLoc, 0),
-                                                    asc::te::make_shape(Get<M_VALUE>(actualShape), config.scaleK));
+                                                    asc::te::make_shape(Get<M_VALUE>(actualShape), config.ScaleAK()));
         uint32_t mGroupIdx = mLoc / config.tileM;
         if (mGroupIdx != lastWaitedMGroupIdx) {
             WaitForGmm1InputReady<IsShared>(gmmAddrInfo, config, mLoc);
@@ -665,8 +675,9 @@ __aicore__ inline void UpdateSharedExpertGmm1GlobalBuffer(const MoeStageCommonCo
     if constexpr (Std::IsSame<QuantScaleType, void>::value) {
         gmmAddrInfo.bScaleGlobal = nullptr;
     } else {
-        uint64_t scaleK = Ops::Base::CeilDiv(k, static_cast<uint64_t>(MXFP_DIVISOR_SIZE)) * MXFP_MULTI_BASE_SIZE;
-        gmmAddrInfo.bScaleGlobal = GetExpertWeightAddr<QuantScaleType>(
+        using WeightScaleType = GmmScaleTypeT<WeightType>;
+        const uint64_t scaleK = CalcGmmScaleSpan<WeightType>(k);
+        gmmAddrInfo.bScaleGlobal = GetExpertWeightAddr<WeightScaleType>(
             weights.weightScales1, gmmConfig.isPerExpertWeightTensor, sharedExpertIdx, expertIdx * n * scaleK);
     }
     gmmAddrInfo.activationToGmm2Flag = nullptr;

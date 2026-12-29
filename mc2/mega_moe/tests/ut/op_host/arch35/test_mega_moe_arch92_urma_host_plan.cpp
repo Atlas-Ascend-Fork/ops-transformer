@@ -46,7 +46,7 @@ CclCommLayoutParams MakeUrmaCommParams(const CclComputeLayoutParams& params, boo
     comm.h = params.h;
     comm.yDtypeSize = SIZE_BF_16;
     comm.elemsPerByte = fp4 ? 2U : 1U;
-    comm.dispatchStorage = {fp4 ? MemoryLayoutDetail::FP4_BITS : MemoryLayoutDetail::FP8_BITS};
+    comm.dispatchStorage = {fp4 ? StorageFormat::MXFP4 : StorageFormat::MXFP8};
     comm.serverCombineReduce = IsServerCombineDedupOn(params.dedupMode);
     comm.topkWeightsPrefetch = params.topkWeightsPrefetch || comm.serverCombineReduce;
     comm.isQuantCombine = params.combineQuant;

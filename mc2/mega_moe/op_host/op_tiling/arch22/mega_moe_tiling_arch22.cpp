@@ -62,7 +62,7 @@ constexpr uint32_t ATTR_COMM_ALG_INDEX = 8;                     // 通信算法�
 constexpr uint32_t ATTR_NUM_MAX_TOKENS_PER_RANK_INDEX = 9;      // 每个 rank 的最大 token 数(bs数量)
 constexpr uint32_t ATTR_ACTIVATION_INDEX = 10;                  // 激活函数类型（如 "swiglu"）
 constexpr uint32_t ATTR_ACTIVATION_PARAMS_INDEX = 11;           // 激活函数参数列表
-constexpr uint32_t ATTR_ACTIVATION_OUT_DTYPE_INDEX = 12;        // 激活函数输出数据类型
+constexpr uint32_t ATTR_ACTIVATION_QUANT_TYPE_INDEX = 12;       // 激活量化类型
 constexpr uint32_t ATTR_TRANSPOSE_WEIGHT1_INDEX = 13;           // weight1 是否转置
 constexpr uint32_t ATTR_TRANSPOSE_WEIGHT2_INDEX = 14;           // weight2 是否转置
 constexpr uint32_t ATTR_WEIGHT1_INTERLEAVE_INDEX = 15;          // weight1 交错模式
@@ -574,14 +574,13 @@ static ge::graphStatus CheckActivationParamsAttr(const gert::TypedContinuousVect
     return ValidateActivationParams(paramCount, info);
 }
 
-static ge::graphStatus CheckActivationOutDtypeAttr(const int64_t* ptr)
+static ge::graphStatus CheckActivationQuantTypeAttr(const int64_t* ptr)
 {
-    OP_TILING_CHECK(ptr == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "activation_out_dtype"), return GRAPH_FAILED);
-    OP_TILING_CHECK(
-        *ptr != static_cast<int64_t>(ge::DT_UNDEFINED),
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(K_OP_NAME, "activation_out_dtype", std::to_string(*ptr).c_str(),
-                                              std::to_string(static_cast<int64_t>(ge::DT_UNDEFINED)).c_str()),
-        return GRAPH_FAILED);
+    OP_TILING_CHECK(ptr == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "activation_quant_type"),
+                    return GRAPH_FAILED);
+    OP_TILING_CHECK(*ptr != 0,
+                    OP_LOGE_FOR_INVALID_VALUE(K_OP_NAME, "activation_quant_type", std::to_string(*ptr).c_str(), "0"),
+                    return GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -717,7 +716,7 @@ static ge::graphStatus CheckRankMaskAttr(gert::TilingContext* context, MegaMoeA2
 static ge::graphStatus CheckActivationAndWeightAttrs(gert::TilingContext* context, MegaMoeA2A3TilingData& info,
                                                      const char* activationPtr,
                                                      const gert::TypedContinuousVector<float>* activationParamsPtr,
-                                                     const int64_t* activationOutDtypePtr,
+                                                     const int64_t* activationQuantTypePtr,
                                                      const bool* transposeWeight1Ptr, const bool* transposeWeight2Ptr,
                                                      const int64_t* weight1InterleavePtr)
 {
@@ -729,11 +728,11 @@ static ge::graphStatus CheckActivationAndWeightAttrs(gert::TilingContext* contex
     OP_TILING_CHECK(CheckActivationParamsAttr(activationParamsPtr, info) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "CheckActivationParamsAttr failed."), return GRAPH_FAILED);
 
-    // 11. activation_out_dtype
-    OP_TILING_CHECK(CheckActivationOutDtypeAttr(activationOutDtypePtr) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "CheckActivationOutDtypeAttr failed."), return GRAPH_FAILED);
-    info.activationOutDtype = activationOutDtypePtr != nullptr ? static_cast<uint32_t>(*activationOutDtypePtr) :
-                                                                 static_cast<uint32_t>(ge::DT_UNDEFINED);
+    // 11. activation_quant_type
+    OP_TILING_CHECK(CheckActivationQuantTypeAttr(activationQuantTypePtr) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "CheckActivationQuantTypeAttr failed."), return GRAPH_FAILED);
+    // A2/A3 仅支持默认模式，沿用原有 TilingData 中的激活输出类型占位值。
+    info.activationOutDtype = static_cast<int32_t>(ge::DT_UNDEFINED);
 
     // 12-13. transpose_weight1/2
     OP_TILING_CHECK(CheckTransposeWeightAttr(transposeWeight1Ptr, transposeWeight2Ptr) != ge::GRAPH_SUCCESS,
@@ -853,7 +852,7 @@ static ge::graphStatus MegaMoeA2A3CheckAttrAndSetTiling(gert::TilingContext* con
     auto numMaxTokensPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_MAX_TOKENS_PER_RANK_INDEX);
     auto activationPtr = attrs->GetAttrPointer<char>(static_cast<int>(ATTR_ACTIVATION_INDEX));
     auto activationParamsPtr = attrs->GetListFloat(ATTR_ACTIVATION_PARAMS_INDEX);
-    auto activationOutDtypePtr = attrs->GetAttrPointer<int64_t>(ATTR_ACTIVATION_OUT_DTYPE_INDEX);
+    auto activationQuantTypePtr = attrs->GetAttrPointer<int64_t>(ATTR_ACTIVATION_QUANT_TYPE_INDEX);
     auto transposeWeight1Ptr = attrs->GetAttrPointer<bool>(ATTR_TRANSPOSE_WEIGHT1_INDEX);
     auto transposeWeight2Ptr = attrs->GetAttrPointer<bool>(ATTR_TRANSPOSE_WEIGHT2_INDEX);
     auto weight1InterleavePtr = attrs->GetAttrPointer<int64_t>(ATTR_WEIGHT1_INTERLEAVE_INDEX);
@@ -874,7 +873,7 @@ static ge::graphStatus MegaMoeA2A3CheckAttrAndSetTiling(gert::TilingContext* con
         return ge::GRAPH_FAILED;
     }
 
-    if (CheckActivationAndWeightAttrs(context, info, activationPtr, activationParamsPtr, activationOutDtypePtr,
+    if (CheckActivationAndWeightAttrs(context, info, activationPtr, activationParamsPtr, activationQuantTypePtr,
                                       transposeWeight1Ptr, transposeWeight2Ptr,
                                       weight1InterleavePtr) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;

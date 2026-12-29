@@ -18,6 +18,18 @@ if (BUILD_OPEN_PROJECT)  # custom
         OP_MC2_ENABLE ON
         OPTYPE mega_moe ACLNNTYPE aclnn_inner)
 
+    # CI 先加载 tests，再创建 Tiling 目标。仅在 950 Host UT 中补编 arch92，并隔离同名注册。
+    if((UT_TEST_ALL OR OP_HOST_UT) AND "arch35" IN_LIST ARCH_DIRECTORY AND
+       (ASCEND_OP_NAME STREQUAL "ALL" OR "mega_moe" IN_LIST ASCEND_OP_NAME))
+        set(ARCH92_TILING ${CMAKE_CURRENT_SOURCE_DIR}/op_tiling/arch92/mega_moe_tiling.cpp)
+        if(NOT "arch92" IN_LIST ARCH_DIRECTORY)
+            target_sources(${OPHOST_NAME}_tiling_obj PRIVATE ${ARCH92_TILING})
+        endif()
+        set_property(SOURCE ${ARCH92_TILING} TARGET_DIRECTORY ${OPHOST_NAME}_tiling_obj
+            APPEND PROPERTY COMPILE_OPTIONS -include
+            ${CMAKE_CURRENT_SOURCE_DIR}/../tests/ut/op_host/arch92/mega_moe_arch92_ut_register.h)
+    endif()
+
     set(SUB_MC2_COMPILE TRUE PARENT_SCOPE)
     set(MC2_OPT ON PARENT_SCOPE)
     set(mega_moe_depends mc2/common mc2/3rd  PARENT_SCOPE)

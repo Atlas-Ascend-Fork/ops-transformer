@@ -17,6 +17,7 @@
 #include "platform/platform_info.h"
 #include "runtime/rt_external_base.h"
 #include "op_host/util/op_const_def.h"
+#include "common/include/op_host/op_const_def_transformer.h"
 
 using namespace ge;
 namespace ops {
@@ -81,9 +82,9 @@ static ge::graphStatus InferDataTypeMegaMoe(gert::InferDataTypeContext* context)
     OP_LOGD(context->GetNodeName(), "Begin to do InferDataTypeMegaMoe.");
 
     auto xDtype = context->GetInputDataType(MEGA_MOE_INPUT_X_INDEX);
-    const bool isPreQuantizedX =
-        xDtype == ge::DT_FLOAT8_E5M2 || xDtype == ge::DT_FLOAT8_E4M3FN || xDtype == ge::DT_FLOAT4_E2M1;
-    // A5 预量化 token 输入由 MX GMM 消费，公共输出仍保持 BF16。
+    const bool isPreQuantizedX = xDtype == ge::DT_FLOAT8_E5M2 || xDtype == ge::DT_FLOAT8_E4M3FN ||
+                                 xDtype == ge::DT_FLOAT4_E2M1 || xDtype == Ops::Transformer::DT_HIFLOAT4;
+    // 预量化只改变 GMM1 的输入类型，算子输出仍为 BF16。
     // 对 FP16/BF16 输入保留历史 Arch22 行为。
     context->SetOutputDataType(MEGA_MOE_OUTPUT_Y_INDEX, isPreQuantizedX ? ge::DT_BF16 : xDtype);
     context->SetOutputDataType(MEGA_MOE_OUTPUT_EXPERT_TOKEN_NUMS_INDEX, ge::DT_INT32);

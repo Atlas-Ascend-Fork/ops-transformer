@@ -24,6 +24,7 @@
 #include "common/op_host/op_api/mc2_3rd_matmul_util.h"
 #include "aclnn_kernels/common/op_error_check.h"
 #include "aclnnInner_mega_moe.h"
+#include "common/include/op_host/op_const_def_transformer.h"
 
 using namespace Ops::Transformer;
 using namespace op;
@@ -123,10 +124,13 @@ static aclnnStatus CreateEmptyTensorWithFormat(aclDataType dataType, ge::Format 
     return ACLNN_SUCCESS;
 }
 
-static aclnnStatus PrepareOptionalBiasAndScales(
-    const aclTensorList*& bias1, const aclTensorList*& bias2, const aclTensorList*& sharedBias1,
-    const aclTensorList*& sharedBias2, const aclTensorList*& weightScales1, const aclTensorList*& weightScales2,
-    const aclTensorList*& sharedWeightScales1, const aclTensorList*& sharedWeightScales2, EmptyTensorListHolder& holder)
+static aclnnStatus PrepareOptionalBiasAndScales(const aclTensorList*& bias1, const aclTensorList*& bias2,
+                                                const aclTensorList*& sharedBias1, const aclTensorList*& sharedBias2,
+                                                const aclTensorList*& weightScales1,
+                                                const aclTensorList*& weightScales2,
+                                                const aclTensorList*& sharedWeightScales1,
+                                                const aclTensorList*& sharedWeightScales2, aclDataType moeScaleDtype,
+                                                aclDataType sharedScaleDtype, EmptyTensorListHolder& holder)
 {
     // 任一占位列表创建失败就返回；已入 holder 的列表由调用方统一销毁。
     CHECK_COND(CreateEmptyTensor(ACL_FLOAT, bias1, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
@@ -138,16 +142,13 @@ static aclnnStatus PrepareOptionalBiasAndScales(
     CHECK_COND(CreateEmptyTensor(ACL_FLOAT, sharedBias2, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
                "Failed to create empty tensor list for sharedBias2.");
 
-    // Weight scales use E8M0 on arch35 and UINT64 on arch22.
-    const bool isArch22 = GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_2201;
-    const aclDataType weightScalesDtype = isArch22 ? ACL_UINT64 : ACL_FLOAT8_E8M0;
-    CHECK_COND(CreateEmptyTensor(weightScalesDtype, weightScales1, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
+    CHECK_COND(CreateEmptyTensor(moeScaleDtype, weightScales1, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
                "Failed to create empty tensor list for weightScales1.");
-    CHECK_COND(CreateEmptyTensor(weightScalesDtype, weightScales2, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
+    CHECK_COND(CreateEmptyTensor(moeScaleDtype, weightScales2, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
                "Failed to create empty tensor list for weightScales2.");
-    CHECK_COND(CreateEmptyTensor(weightScalesDtype, sharedWeightScales1, holder) == ACLNN_SUCCESS,
+    CHECK_COND(CreateEmptyTensor(sharedScaleDtype, sharedWeightScales1, holder) == ACLNN_SUCCESS,
                ACLNN_ERR_INNER_NULLPTR, "Failed to create empty tensor list for sharedWeightScales1.");
-    CHECK_COND(CreateEmptyTensor(weightScalesDtype, sharedWeightScales2, holder) == ACLNN_SUCCESS,
+    CHECK_COND(CreateEmptyTensor(sharedScaleDtype, sharedWeightScales2, holder) == ACLNN_SUCCESS,
                ACLNN_ERR_INNER_NULLPTR, "Failed to create empty tensor list for sharedWeightScales2.");
     return ACLNN_SUCCESS;
 }
@@ -189,8 +190,9 @@ aclnnStatus aclnnMegaMoeGetWorkspaceSize(
     int64_t epWorldSize, int64_t cclBufferSize, int64_t maxRecvTokenNum, int64_t dispatchQuantMode,
     int64_t dispatchQuantOutDtype, int64_t sharedExpertQuantOutDtype, int64_t combineQuantMode, const char* commAlg,
     int64_t numMaxTokensPerRank, const char* activation, const aclFloatArray* activationParams, int64_t topoType,
-    int64_t rankNumPerServer, int64_t topkWeightsType, int64_t combineCommMode, aclTensor* yOut,
-    aclTensor* expertTokenNumsOut, uint64_t* workspaceSize, aclOpExecutor** executor)
+    int64_t rankNumPerServer, int64_t topkWeightsType, int64_t combineCommMode, int64_t activationQuantType,
+    int64_t sharedActivationQuantType, aclTensor* yOut, aclTensor* expertTokenNumsOut, uint64_t* workspaceSize,
+    aclOpExecutor** executor)
 {
     OP_LOGD("aclnn_mega_moe WorkspaceSize start");
 
@@ -210,12 +212,37 @@ aclnnStatus aclnnMegaMoeGetWorkspaceSize(
     CHECK_COND(maxRecvTokenNum >= 0, ACLNN_ERR_PARAM_INVALID, "maxRecvTokenNum must be >= 0, got %ld.",
                maxRecvTokenNum);
 
+    const auto arch = GetCurrentPlatformInfo().GetCurNpuArch();
+    const bool isArch92Mte = (arch == Ops::Base::DAV_9201 || arch == Ops::Base::DAV_9202) && topoType == 0;
+    CHECK_COND(isArch92Mte || (activationQuantType == 0 && sharedActivationQuantType == 0), ACLNN_ERR_PARAM_INVALID,
+               "Nonzero activation quantization types require A6 UBMEM.");
+
+    const aclDataType defaultScaleDtype = arch == Ops::Base::DAV_2201 ? ACL_UINT64 : ACL_FLOAT8_E8M0;
+    aclDataType moeScaleDtype = defaultScaleDtype;
+    aclDataType sharedScaleDtype = defaultScaleDtype;
+    if (isArch92Mte && (weightScales1Optional == nullptr || weightScales2Optional == nullptr ||
+                        sharedWeightScales1Optional == nullptr || sharedWeightScales2Optional == nullptr)) {
+        // 同组两层权重类型一致，只看 W1 即可确定占位 scale 类型。共享权重缺省时沿用路由类型。
+        const auto scaleFor = [defaultScaleDtype](const aclTensorList* weights, aclDataType absentDtype) {
+            if (weights == nullptr || weights->Size() == 0) {
+                return absentDtype;
+            }
+            return static_cast<aclDataType>((*weights)[0]->GetDataType()) ==
+                           static_cast<aclDataType>(Ops::Transformer::DT_HIFLOAT4) ?
+                       static_cast<aclDataType>(Ops::Transformer::DT_HIFLOAT4_SCALE) :
+                       defaultScaleDtype;
+        };
+        moeScaleDtype = scaleFor(weight1, defaultScaleDtype);
+        sharedScaleDtype = scaleFor(sharedWeight1Optional, moeScaleDtype);
+    }
+
     // 可选动态参数为 nullptr 时创建带指定数据类型的空张量列表，以满足原型匹配。这些列表由
     // emptyTensorLists 持有，本函数返回时统一释放。
     EmptyTensorListHolder emptyTensorLists;
-    aclnnStatus ret = PrepareOptionalBiasAndScales(
-        bias1Optional, bias2Optional, sharedBias1Optional, sharedBias2Optional, weightScales1Optional,
-        weightScales2Optional, sharedWeightScales1Optional, sharedWeightScales2Optional, emptyTensorLists);
+    aclnnStatus ret =
+        PrepareOptionalBiasAndScales(bias1Optional, bias2Optional, sharedBias1Optional, sharedBias2Optional,
+                                     weightScales1Optional, weightScales2Optional, sharedWeightScales1Optional,
+                                     sharedWeightScales2Optional, moeScaleDtype, sharedScaleDtype, emptyTensorLists);
     if (ret != ACLNN_SUCCESS) {
         return ret;
     }
@@ -235,8 +262,8 @@ aclnnStatus aclnnMegaMoeGetWorkspaceSize(
         sharedWeightScales1Optional, sharedWeightScales2Optional, sharedBias1Optional, sharedBias2Optional,
         maskBufferOptional, moeExpertNum, epWorldSize, cclBufferSize, maxRecvTokenNum, dispatchQuantMode,
         dispatchQuantOutDtype, sharedExpertQuantOutDtype, combineQuantMode, commAlgData, numMaxTokensPerRank,
-        activationValue.data(), activationParams, ge::DT_UNDEFINED, false, false, 0, topoType, rankNumPerServer,
-        topkWeightsType, combineCommMode, yOut, expertTokenNumsOut, workspaceSize, executor);
+        activationValue.data(), activationParams, activationQuantType, false, false, 0, topoType, rankNumPerServer,
+        topkWeightsType, combineCommMode, sharedActivationQuantType, yOut, expertTokenNumsOut, workspaceSize, executor);
 }
 
 aclnnStatus aclnnMegaMoe(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor, aclrtStream stream)

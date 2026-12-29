@@ -32,10 +32,11 @@ struct QuantProcessConfig {
  * 记录布局 = Align256(token 数据) + Align32(scale) + topk 权重在激活量化阶段同步计算时附加 Align32(topk 权重)，
  * 与 host CalcDispatchBufferConfig 的 copyBufferBytes 契约恒相等。
  */
-template <typename ActivationType, typename QuantScaleOutType, uint32_t AElemsPerByte, bool DedupWeightsEligible = true>
+template <typename ActivationType, typename QuantScaleOutType, uint32_t AElemsPerByte, bool DedupWeightsEligible = true,
+          uint32_t ScaleGroupElements = ALIGN_32>
 __aicore__ inline QuantProcessConfig CreateQuantProcessConfig(uint32_t tokenHiddenDim, const Params& params)
 {
-    uint32_t quantScaleValidCountPerToken = Ops::Base::CeilDiv(tokenHiddenDim, static_cast<uint32_t>(ALIGN_32));
+    uint32_t quantScaleValidCountPerToken = Ops::Base::CeilDiv(tokenHiddenDim, ScaleGroupElements);
     uint32_t quantTokenAlignBytes =
         Ops::Base::CeilAlign(tokenHiddenDim / AElemsPerByte, static_cast<uint32_t>(ALIGN_256)) * sizeof(ActivationType);
     uint32_t quantScaleAlignBytes =
@@ -69,6 +70,11 @@ struct QuantProcessScratch {
     __ubuf__ ActivationType* xOutTensor0 = nullptr;
     __ubuf__ ActivationType* xOutTensor1 = nullptr;
     __ubuf__ uint16_t* mxTempTensor = nullptr;
+#ifdef MEGA_MOE_ARCH92_DEVICE
+    __ubuf__ uint8_t* hif4E1p8 = nullptr;
+    __ubuf__ uint8_t* hif4E1p16 = nullptr;
+    __ubuf__ bfloat16_t* topkWeightTemp = nullptr;
+#endif
 };
 
 struct PreQuantScratch {
@@ -76,7 +82,7 @@ struct PreQuantScratch {
     __ubuf__ uint8_t* preQuantStage1 = nullptr;
 };
 
-template <typename TopkWeightsType, typename ActivationType, bool NeedMte2VSync = true>
+template <typename TopkWeightsType, typename ActivationType, bool NeedMte2VSync = true, bool SeparateWeightTemp = false>
 __aicore__ inline void PrefetchTopkWeights(GM_ADDR tokenTopkWeightsAddr, uint32_t topK,
                                            const QuantProcessConfig& config,
                                            QuantProcessScratch<ActivationType>& scratch,
@@ -85,13 +91,19 @@ __aicore__ inline void PrefetchTopkWeights(GM_ADDR tokenTopkWeightsAddr, uint32_
     __gm__ TopkWeightsType* weightGm = reinterpret_cast<__gm__ TopkWeightsType*>(tokenTopkWeightsAddr);
     uint32_t weightOffsetInUb = config.quantTokenAlignBytes + config.quantScaleAlignBytes;
     if constexpr (Std::IsSame<TopkWeightsType, bfloat16_t>::value) {
-        // 前两段保存 maxExp 和 halfScale，下一 token 的预取不能覆盖当前 token 的量化中间结果。
-        // 权重暂存与输入使用同一双缓冲槽；H<=8192 时前两段最多 1024B，两个权重槽共 128B。
-        uint32_t weightTempOffset =
-            2U * Ops::Base::CeilAlign(config.quantScaleValidCountPerToken, static_cast<uint32_t>(ALIGN_32)) +
-            static_cast<uint32_t>(event) * ALIGN_32;
-        __ubuf__ TopkWeightsType* weightBf16Tmp =
-            reinterpret_cast<__ubuf__ TopkWeightsType*>(scratch.mxTempTensor + weightTempOffset);
+        const uint32_t slotOffset = static_cast<uint32_t>(event) * ALIGN_32;
+        __ubuf__ bfloat16_t* weightBf16Tmp;
+        if constexpr (SeparateWeightTemp) {
+            // 路由或共享专家使用 HiF4 动态量化时，沿用 MX 的偏移可能使下一 token 的权重预取覆盖当前 token 的 e1p8。
+            // 因此在量化临时区之后单独预留两个 BF16 TopK 权重槽，共 128B。
+            weightBf16Tmp = scratch.topkWeightTemp + slotOffset;
+        } else {
+            // 纯 MX 量化时，权重双缓冲复用 mxTempTensor 中 maxExp 和 halfScale 之后的空间。
+            const uint32_t scaleTempElements =
+                2U * Ops::Base::CeilAlign(config.quantScaleValidCountPerToken, static_cast<uint32_t>(ALIGN_32));
+            weightBf16Tmp =
+                reinterpret_cast<__ubuf__ bfloat16_t*>(scratch.mxTempTensor + scaleTempElements + slotOffset);
+        }
         CopyGmToUb(weightBf16Tmp, weightGm, static_cast<uint32_t>(topK * sizeof(TopkWeightsType)));
         PipeNotify<PIPE_MTE2, PIPE_V>(event);
         PipeWait<PIPE_MTE2, PIPE_V>(event);
@@ -141,7 +153,7 @@ __aicore__ inline void QuantizeTokenInUb(__ubuf__ bfloat16_t* input, __ubuf__ Ac
 
 // 装载一个 token 的输入到 xInTensor；记录带权重段（topk 提前乘权或 tkw=0 combine 去重）时随后
 // 搬入整 token 的 topk 权重至 xOutTensor 尾段。
-template <typename TopkWeightsType, typename ActivationType, typename ScratchType>
+template <typename TopkWeightsType, bool SeparateWeightTemp, typename ActivationType, typename ScratchType>
 __aicore__ inline void LoadTokenInputAndWeights(bool topkWeightsPrefetch, const MoeStageCommonConfig& common,
                                                 const QuantProcessConfig& config, ScratchType& scratch,
                                                 GM_ADDR topkWeightsAddr, uint32_t tokenIndex,
@@ -155,7 +167,8 @@ __aicore__ inline void LoadTokenInputAndWeights(bool topkWeightsPrefetch, const 
     if (topkWeightsPrefetch || QuantRecordHasWeights(config)) {
         GM_ADDR tokenTopkWeightsAddr =
             topkWeightsAddr + static_cast<uint64_t>(tokenIndex) * common.topK * sizeof(TopkWeightsType);
-        PrefetchTopkWeights<TopkWeightsType>(tokenTopkWeightsAddr, common.topK, config, scratch, xOutTensor, event);
+        PrefetchTopkWeights<TopkWeightsType, ActivationType, true, SeparateWeightTemp>(
+            tokenTopkWeightsAddr, common.topK, config, scratch, xOutTensor, event);
     } else {
         PipeNotify<PIPE_MTE2, PIPE_V>(event);
         PipeWait<PIPE_MTE2, PIPE_V>(event);
@@ -174,6 +187,8 @@ __aicore__ inline void QuantizeLocalTokens(const Params& params, const WorkRange
     auto& scratch = moeQuant.scratch;
     const auto& config = moeQuant.config;
     uint32_t hiddenDim = common.tokenHiddenDim;
+    constexpr bool useMxOnly = !IsHiF4Element<typename MoeQuantParams::QuantOutType> &&
+                               (!IsHiF4Element<typename SharedQuantParams::QuantOutType> && ...);
     // 量化 scratch（mxTemp/xOut0/xOut1/xIn0/xIn1）的跨 launch 残留清零由各编排的
     // SendAndQuantBuffInit 在分配处一次性完成（span 清零，与布局同源），见其注释。
     PipeNotify<PIPE_MTE3, PIPE_MTE2>(EVENT_ID0);
@@ -184,18 +199,35 @@ __aicore__ inline void QuantizeLocalTokens(const Params& params, const WorkRange
         auto xInTensor = useFirstBuffer ? scratch.xInTensor0 : scratch.xInTensor1;
         auto xOutTensor = useFirstBuffer ? scratch.xOutTensor0 : scratch.xOutTensor1;
         uint32_t tokenIndex = tokenRange.start + index;
-        LoadTokenInputAndWeights<TopkWeightsType>(topkWeightsPrefetch, common, config, scratch, topkWeightsAddr,
-                                                  tokenIndex, xInTensor, xOutTensor, event);
+        LoadTokenInputAndWeights<TopkWeightsType, !useMxOnly>(
+            topkWeightsPrefetch, common, config, scratch, topkWeightsAddr, tokenIndex, xInTensor, xOutTensor, event);
         // 同一 token 的输入与分组方式相同，分组最大值只统计一次。
-        ComputeDispatchGroupMax(xInTensor, scratch.mxTempTensor, hiddenDim, useScaleAlg);
+        if constexpr (useMxOnly) {
+            ComputeDispatchGroupMax(xInTensor, scratch.mxTempTensor, hiddenDim, useScaleAlg);
+        }
         // 每个目标使用相同的量化和搬出流程；空参数包不生成共享量化代码。
         auto processQuantOutput = [&](auto quant) __attribute__((cce_aicore))
         {
             using QuantParams = decltype(quant);
             const auto& outputConfig = quant.config;
             auto outputTensor = useFirstBuffer ? quant.scratch.xOutTensor0 : quant.scratch.xOutTensor1;
-            QuantizeTokenInUb<typename QuantParams::QuantOutType>(xInTensor, outputTensor, scratch.mxTempTensor,
-                                                                  outputConfig, hiddenDim, useScaleAlg);
+#ifdef MEGA_MOE_ARCH92_DEVICE
+            if constexpr (IsHiF4Element<typename QuantParams::QuantOutType>) {
+                auto* bytes = reinterpret_cast<__ubuf__ uint8_t*>(outputTensor);
+                Quant::Hif4Compute<bfloat16_t, typename QuantParams::QuantOutType>(
+                    xInTensor, bytes, reinterpret_cast<__ubuf__ bfloat16_t*>(scratch.mxTempTensor), scratch.hif4E1p8,
+                    scratch.hif4E1p16, reinterpret_cast<__ubuf__ float*>(bytes + outputConfig.quantTokenAlignBytes),
+                    hiddenDim);
+            } else
+#endif
+            {
+                if constexpr (!useMxOnly) {
+                    // HiF4 与 MX 复用临时区，混合格式时在当前 MX 量化前生成分组最大值。
+                    ComputeDispatchGroupMax(xInTensor, scratch.mxTempTensor, hiddenDim, useScaleAlg);
+                }
+                QuantizeTokenInUb<typename QuantParams::QuantOutType>(xInTensor, outputTensor, scratch.mxTempTensor,
+                                                                      outputConfig, hiddenDim, useScaleAlg);
+            }
             PipeNotify<PIPE_V, PIPE_MTE3>(event);
             PipeWait<PIPE_V, PIPE_MTE3>(event);
             auto outputBytes = reinterpret_cast<__ubuf__ uint8_t*>(outputTensor);
@@ -386,9 +418,9 @@ __aicore__ inline void PackPreQuantizedTokenRange(bool topkWeightsPrefetch, cons
     PipeWait<PIPE_MTE3, PIPE_MTE2>(EVENT_ID1);
 }
 
-// 仅由 AIV 调用，tokenRange 非空；将已量化的 x 和逐 32 元素 scale 按 dispatch 布局拼接，按需附加 topK 权重。
+// 仅由 AIV 调用，tokenRange 非空；按 dispatch 布局拼接预量化 x、scale 和可选 topK 权重。
 // 不对 x/scales 做数值转换。
-template <typename XType, typename TopkWeightsType>
+template <typename XType, typename TopkWeightsType, typename ScaleType = fp8_e8m0_t>
 __aicore__ inline void PackPreQuantizedLocalTokens(bool topkWeightsPrefetch, const WorkRange& tokenRange,
                                                    const MoeStageCommonConfig& common, const Params& params,
                                                    const QuantProcessConfig& config, GM_ADDR outputAddr,
@@ -397,7 +429,7 @@ __aicore__ inline void PackPreQuantizedLocalTokens(bool topkWeightsPrefetch, con
     constexpr uint32_t X_ELEMS_PER_BYTE = PackedElementTraits<XType>::ELEMENTS_PER_BYTE;
     PreQuantizedCopyContext copyContext;
     copyContext.dataValidBytes = common.tokenHiddenDim / X_ELEMS_PER_BYTE;
-    copyContext.scaleValidBytes = config.quantScaleValidCountPerToken * static_cast<uint32_t>(sizeof(fp8_e8m0_t));
+    copyContext.scaleValidBytes = config.quantScaleValidCountPerToken * static_cast<uint32_t>(sizeof(ScaleType));
     uint64_t dataRangeOffset =
         static_cast<uint64_t>(tokenRange.start) * static_cast<uint64_t>(copyContext.dataValidBytes);
     uint64_t scaleRangeOffset =

@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 #include "op_common/op_host/util/math_util.h"
 #include "../../../../op_host/op_tiling/arch35_92/mega_moe_dedup_gate.h"
+#include "../../../../op_host/op_tiling/mega_moe_tiling_host.h"
 #include "../../../../op_kernel/arch35_92/common/mega_moe_gm_layout.h"
 #include "../../../../op_kernel/arch35_92/common/mega_moe_utils.h"
 #include "../../../../op_kernel/arch35_92/mega_moe_tiling.h"
@@ -51,11 +52,10 @@ static void FinalizeTestLayoutParams(MegaMoeTilingData& tilingData)
     params.reserveGmm1Output = tilingData.moeGmmMode == GMM_MODE_A8W4_NZ || params.topkWeightsPrefetch;
     params.reserveCumsum = IsW4GmmMode(tilingData.moeGmmMode);
     params.sharedInputElementsPerByte = IsA4W4GmmMode(tilingData.sharedGmmMode) ? 2U : 1U;
-    params.dispatchInputStorage = {params.dispatchFp4 ? MemoryLayoutDetail::FP4_BITS : MemoryLayoutDetail::FP8_BITS};
-    params.activationOutputStorage = {MemoryLayoutDetail::FP8_BITS};
-    params.sharedInputStorage = {IsA4W4GmmMode(tilingData.sharedGmmMode) ? MemoryLayoutDetail::FP4_BITS :
-                                                                           MemoryLayoutDetail::FP8_BITS};
-    params.sharedActivationStorage = {MemoryLayoutDetail::FP8_BITS};
+    params.dispatchInputStorage = {params.dispatchFp4 ? StorageFormat::MXFP4 : StorageFormat::MXFP8};
+    params.activationOutputStorage = {StorageFormat::MXFP8};
+    params.sharedInputStorage = {IsA4W4GmmMode(tilingData.sharedGmmMode) ? StorageFormat::MXFP4 : StorageFormat::MXFP8};
+    params.sharedActivationStorage = {StorageFormat::MXFP8};
     const int64_t rankNumPerServer =
         tilingData.rankNumPerServer == 0 || tilingData.rankNumPerServer > params.epWorldSize ?
             params.epWorldSize :
@@ -348,21 +348,21 @@ TEST_F(MegaMoeArch35TilingTest, GmBuffersKeepCapacityOptionsIndependent)
     EXPECT_GT(a8.maskRecv.offsetBytes, a8.syncCount.offsetBytes + a8.syncCount.sizeBytes);
     auto fp4Comm = params.comm;
     fp4Comm.elemsPerByte = 2U;
-    fp4Comm.dispatchStorage = {MemoryLayoutDetail::FP4_BITS};
+    fp4Comm.dispatchStorage = {StorageFormat::MXFP4};
     const PeermemInfo a4(fp4Comm);
     EXPECT_LT(a4.dispatchReceive.sizeBytes, a8.dispatchReceive.sizeBytes);
     EXPECT_LE(a4.totalSize, a8.totalSize); // Host 的 1 byte 容量上界覆盖 A4。
     params.isTopkWeightsPrefetch = true;
     FinalizeTestLayoutParams(params);
     params.comm.elemsPerByte = 2U;
-    params.comm.dispatchStorage = {MemoryLayoutDetail::FP4_BITS};
+    params.comm.dispatchStorage = {StorageFormat::MXFP4};
     const PeermemInfo weights(params.comm);
     EXPECT_GE(weights.dispatchReceive.sizeBytes, a4.dispatchReceive.sizeBytes);
     EXPECT_EQ(weights.combineSend.sizeBytes, a4.combineSend.sizeBytes);
     params.combineQuantMode = 1;
     FinalizeTestLayoutParams(params);
     params.comm.elemsPerByte = 2U;
-    params.comm.dispatchStorage = {MemoryLayoutDetail::FP4_BITS};
+    params.comm.dispatchStorage = {StorageFormat::MXFP4};
     const PeermemInfo quant(params.comm);
     EXPECT_EQ(quant.dispatchReceive.sizeBytes, weights.dispatchReceive.sizeBytes);
     EXPECT_LT(quant.combineSend.sizeBytes, weights.combineSend.sizeBytes);
@@ -443,8 +443,7 @@ static bool RunMteCclBufferCase(int64_t cclBufferSize, TilingInfo& tilingInfo, i
             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
             {"activation_params",
              Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-            {"activation_out_dtype",
-             Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+            {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -454,6 +453,17 @@ static bool RunMteCclBufferCase(int64_t cclBufferSize, TilingInfo& tilingInfo, i
             {"combine_comm_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(combineCommMode)},
         },
         &compileInfo);
+    if (dispatchQuantMode == 0 && dispatchQuantOutDtype == ge::DT_UNDEFINED) {
+        // BF16 直通：路由和共享专家均使用 BF16 权重，不传权重 scale。
+        constexpr optiling::MegaMoeConfig config{};
+        auto& inputs = tilingContextPara.inputTensorDesc_;
+        inputs[config.weight1Index].dtype_ = ge::DT_BF16;
+        inputs[config.weight2Index].dtype_ = ge::DT_BF16;
+        inputs[config.weightScales1Index] = {{}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND};
+        inputs[config.weightScales2Index] = {{}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND};
+        inputs[config.sharedWeight1Index] = {{{1, 2048, 4096}, {1, 2048, 4096}}, ge::DT_BF16, ge::FORMAT_ND};
+        inputs[config.sharedWeight2Index] = {{{1, 4096, 1024}, {1, 4096, 1024}}, ge::DT_BF16, ge::FORMAT_ND};
+    }
     if (!includeCombineCommMode) {
         // Combine 可选开关位于属性表末尾，模拟旧图省略该属性的情况。
         tilingContextPara.attrs_.pop_back();
@@ -505,6 +515,21 @@ TEST_F(MegaMoeArch35TilingTest, H4096_BS128_FP8E4M3FN)
     ASSERT_TRUE(RunMteCclBufferCase(ARCH35_CCL_BUFFER_SIZE, tilingInfo));
     EXPECT_EQ(tilingInfo.tilingKey, 336932UL);
     ExpectCclBufferCapacity(tilingInfo);
+}
+
+TEST_F(MegaMoeArch35TilingTest, Bf16PassthroughPreservesExpertStorage)
+{
+    TilingInfo info;
+    ASSERT_TRUE(RunMteCclBufferCase(ARCH35_CCL_BUFFER_SIZE, info, 0, 128, 0, MegaMoeImpl::TOPO_TYPE_MTE, true, 4, 0,
+                                    ge::DT_UNDEFINED));
+    MegaMoeTilingData data{};
+    ASSERT_GE(info.tilingDataSize, sizeof(data));
+    std::memcpy(&data, info.tilingData.get(), sizeof(data));
+    EXPECT_EQ(data.compute.sharedExpertNum, 1U);
+    EXPECT_EQ(data.compute.dispatchInputStorage.format, MegaMoeImpl::StorageFormat::BF16);
+    EXPECT_EQ(data.compute.activationOutputStorage.format, MegaMoeImpl::StorageFormat::BF16);
+    EXPECT_EQ(data.compute.sharedInputStorage.format, MegaMoeImpl::StorageFormat::BF16);
+    EXPECT_EQ(data.compute.sharedActivationStorage.format, MegaMoeImpl::StorageFormat::BF16);
 }
 
 // dispatch_quant_mode=5 与 4 走同一条执行路径，只换 scale 的求法，tilingKey 不应变化。
@@ -700,7 +725,7 @@ TEST_F(MegaMoeArch35TilingTest, CclDataOffsetFitsFp4CapacityBudget)
                     FinalizeTestLayoutParams(params);
                     auto budgetParams = params;
                     budgetParams.comm.elemsPerByte = 1U;
-                    budgetParams.comm.dispatchStorage = {MegaMoeImpl::MemoryLayoutDetail::FP8_BITS};
+                    budgetParams.comm.dispatchStorage = {MegaMoeImpl::StorageFormat::MXFP8};
                     const int64_t dumpBytes =
                         topoType == MegaMoeImpl::TOPO_TYPE_MTE ? MegaMoeImpl::EXCEPTION_DUMP_REGION_SIZE : 0;
                     const int64_t communicationCapacity = Ops::Base::CeilAlign(
@@ -776,8 +801,7 @@ TEST_F(MegaMoeArch35TilingTest, H5120_BS256_URMA_InvalidRankNumPerServer)
             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
             {"activation_params",
              Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-            {"activation_out_dtype",
-             Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+            {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -837,8 +861,7 @@ TEST_F(MegaMoeArch35TilingTest, H7168_BS512_MTE_RankNumIgnored)
             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
             {"activation_params",
              Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-            {"activation_out_dtype",
-             Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+            {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -898,8 +921,7 @@ TEST_F(MegaMoeArch35TilingTest, DifferentNConfig)
             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
             {"activation_params",
              Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-            {"activation_out_dtype",
-             Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+            {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -971,8 +993,7 @@ static void RunUrmaTilingCase(int64_t xBs, int64_t topkIdsBs, int64_t topkWeight
             {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(numMaxTokensPerRank)},
             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>(activation)},
             {"activation_params", Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>(activationParams)},
-            {"activation_out_dtype",
-             Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+            {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -1446,8 +1467,7 @@ static void RunA8W4FormatCase(ge::Format weightOneFormat, ge::Format weightTwoFo
             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
             {"activation_params",
              Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-            {"activation_out_dtype",
-             Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+            {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -1545,8 +1565,7 @@ TEST_F(MegaMoeArch35TilingTest, H4096_BS128_A4W4_URMA)
             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
             {"activation_params",
              Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-            {"activation_out_dtype",
-             Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+            {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -1610,8 +1629,7 @@ static void RunA4W4NzFormatCase(ge::Format weightOneFormat, ge::Format weightTwo
             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
             {"activation_params",
              Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-            {"activation_out_dtype",
-             Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+            {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
             {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -1754,8 +1772,7 @@ static void RunPerExpertTensorListCase(uint32_t weightTwoTensorCount, ge::graphS
         {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
         {"activation_params",
          Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
-        {"activation_out_dtype",
-         Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+        {"activation_quant_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -2533,8 +2550,8 @@ static void ExpectSharedMemoryBudgetCoversExact(MegaMoeTilingData tilingData)
     budgetParams.reserveCumsum = true;
     budgetParams.sharedInputIndependent = true;
     budgetParams.sharedInputElementsPerByte = 1;
-    budgetParams.dispatchInputStorage = {MegaMoeImpl::MemoryLayoutDetail::FP8_BITS};
-    budgetParams.sharedInputStorage = {MegaMoeImpl::MemoryLayoutDetail::FP8_BITS};
+    budgetParams.dispatchInputStorage = {MegaMoeImpl::StorageFormat::MXFP8};
+    budgetParams.sharedInputStorage = {MegaMoeImpl::StorageFormat::MXFP8};
     budgetParams.ring = MegaMoeImpl::CalcCclStageRingConfig(budgetParams);
     auto dispatchOnParams = budgetParams;
     if (budgetParams.topoType == MegaMoeImpl::TOPO_TYPE_MTE) {
@@ -2549,7 +2566,7 @@ static void ExpectSharedMemoryBudgetCoversExact(MegaMoeTilingData tilingData)
     EXPECT_GE(budget.workspaceSize, exact.workspaceSize);
     auto commBudgetParams = tilingData.comm;
     commBudgetParams.elemsPerByte = 1;
-    commBudgetParams.dispatchStorage = {MegaMoeImpl::MemoryLayoutDetail::FP8_BITS};
+    commBudgetParams.dispatchStorage = {MegaMoeImpl::StorageFormat::MXFP8};
     EXPECT_GE(MegaMoeImpl::CalcCclCommLayout(commBudgetParams).totalSize,
               MegaMoeImpl::CalcCclCommLayout(tilingData.comm).totalSize);
 

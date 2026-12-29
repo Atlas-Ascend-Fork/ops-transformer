@@ -14,6 +14,7 @@
 #include <type_traits>
 #include <vector>
 #include <gtest/gtest.h>
+#include "graph/types.h"
 #include "op_api_ut_common/array_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "op_api_ut_common/tensor_desc.h"
@@ -26,6 +27,7 @@ using namespace op;
 using namespace std;
 
 namespace {
+constexpr int64_t kDefaultActivationQuantType = 0;
 constexpr uint64_t kMockWorkspaceSize = 128;
 
 struct WorkspaceInputs {
@@ -33,6 +35,9 @@ struct WorkspaceInputs {
     NpuArch npuArch = NpuArch::DAV_RESV;
     std::string activation;
     std::vector<float> activationParams;
+    int64_t activationQuantType = -1;
+    int64_t sharedActivationQuantType = -1;
+    int64_t sharedScaleDtype = -1;
     std::array<const aclTensorList*, 8> weightsAndScales{};
     std::array<const aclTensorList*, 4> biases{};
     // inner 入口看到的 *executor。用于固化「本函数不预先创建 executor」这一前提：
@@ -67,12 +72,18 @@ extern "C" aclnnStatus CaptureWorkspaceInputs(
     const aclTensorList* sharedWeight1, const aclTensorList* sharedWeight2, const aclTensorList* sharedWeightScales1,
     const aclTensorList* sharedWeightScales2, const aclTensorList* sharedBias1, const aclTensorList* sharedBias2,
     const aclTensor*, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, char*, int64_t,
-    char* activation, const aclFloatArray* activationParams, int64_t, bool, bool, int64_t, int64_t, int64_t, int64_t,
-    int64_t, const aclTensor*, const aclTensor*, uint64_t* workspaceSize, aclOpExecutor** executor)
+    char* activation, const aclFloatArray* activationParams, int64_t activationQuantType, bool, bool, int64_t, int64_t,
+    int64_t, int64_t, int64_t, int64_t sharedActivationQuantType, const aclTensor*, const aclTensor*,
+    uint64_t* workspaceSize, aclOpExecutor** executor)
 {
     ++workspaceInputs.callCount;
     workspaceInputs.npuArch = GetCurrentPlatformInfo().GetCurNpuArch();
     workspaceInputs.activation = activation == nullptr ? "" : activation;
+    workspaceInputs.activationQuantType = activationQuantType;
+    workspaceInputs.sharedActivationQuantType = sharedActivationQuantType;
+    if (sharedWeightScales1 != nullptr && sharedWeightScales1->Size() > 0 && (*sharedWeightScales1)[0] != nullptr) {
+        workspaceInputs.sharedScaleDtype = static_cast<int64_t>((*sharedWeightScales1)[0]->GetDataType());
+    }
     if (executor != nullptr) {
         // 记录入口状态，再按用例配置模拟真实 inner 覆盖 *executor。
         workspaceInputs.executorOnEntry = *executor;
@@ -221,17 +232,25 @@ protected:
     }
 };
 
-static void ExpectActivationParamsForwarded(const char* activation, const std::vector<float>& activationParams)
+static void ExpectActivationParamsForwarded(const char* activation, const std::vector<float>& activationParams,
+                                            bool hif4 = false)
 {
     SCOPED_TRACE(::testing::Message() << activation << " params=" << ::testing::PrintToString(activationParams));
+    const auto weightType = hif4 ? static_cast<aclDataType>(Ops::Transformer::DT_HIFLOAT4) : ACL_FLOAT8_E4M3FN;
+    const auto scaleType = hif4 ? static_cast<aclDataType>(Ops::Transformer::DT_HIFLOAT4_SCALE) : ACL_FLOAT8_E8M0;
+    const int64_t activationQuantType = hif4 ? 1 : kDefaultActivationQuantType;
     auto context = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND).ToAclType();
     auto x = TensorDesc({128, 4096}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
     auto topkIds = TensorDesc({128, 8}, ACL_INT32, ACL_FORMAT_ND).ToAclType();
     auto topkWeights = TensorDesc({128, 8}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
-    auto weight1 = TensorListDesc(4, TensorDesc({2048, 4096}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND)).ToAclType();
-    auto weight2 = TensorListDesc(4, TensorDesc({4096, 1024}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND)).ToAclType();
-    auto weightScales1 = TensorListDesc(4, TensorDesc({2048}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND)).ToAclType();
-    auto weightScales2 = TensorListDesc(4, TensorDesc({4096}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND)).ToAclType();
+    auto weight1 = TensorListDesc(4, TensorDesc({2048, 4096}, weightType, ACL_FORMAT_ND)).ToAclType();
+    auto weight2 = TensorListDesc(4, TensorDesc({4096, 1024}, weightType, ACL_FORMAT_ND)).ToAclType();
+    auto weightScales1 = TensorListDesc(4, hif4 ? TensorDesc({2048, 64, 1}, scaleType, ACL_FORMAT_ND) :
+                                                  TensorDesc({2048}, scaleType, ACL_FORMAT_ND))
+                             .ToAclType();
+    auto weightScales2 = TensorListDesc(4, hif4 ? TensorDesc({4096, 16, 1}, scaleType, ACL_FORMAT_ND) :
+                                                  TensorDesc({4096}, scaleType, ACL_FORMAT_ND))
+                             .ToAclType();
     auto y = TensorDesc({128, 4096}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
     auto expertTokenNums = TensorDesc({4}, ACL_INT32, ACL_FORMAT_ND).ToAclType();
     auto params = FloatArrayDesc(activationParams).ToAclType();
@@ -245,16 +264,20 @@ static void ExpectActivationParamsForwarded(const char* activation, const std::v
     const aclnnStatus ret = MegaMoeUtGetWorkspaceSize(
         context.get(), x.get(), topkIds.get(), topkWeights.get(), weight1.get(), weight2.get(), weightScales1.get(),
         weightScales2.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, activation, params.get(), 0, 2, 0, 0, y.get(),
-        expertTokenNums.get(), &workspaceSize, &executor);
+        nullptr, 16, 4, 2097152, 0, hif4 ? 4 : 0, hif4 ? static_cast<int64_t>(weightType) : 0, 0, 0, "", 0, activation,
+        params.get(), 0, 2, 0, 0, activationQuantType, kDefaultActivationQuantType, y.get(), expertTokenNums.get(),
+        &workspaceSize, &executor);
 
     EXPECT_EQ(ret, ACLNN_SUCCESS);
     EXPECT_EQ(workspaceSize, kMockWorkspaceSize);
     EXPECT_EQ(executor, executorOwner.get());
     ASSERT_EQ(workspaceInputs.callCount, 1U);
-    EXPECT_EQ(workspaceInputs.npuArch, Ops::Base::DAV_3510);
+    EXPECT_EQ(workspaceInputs.npuArch, hif4 ? Ops::Base::DAV_9201 : Ops::Base::DAV_3510);
     EXPECT_EQ(workspaceInputs.activation, activation);
     EXPECT_EQ(workspaceInputs.activationParams, activationParams);
+    EXPECT_EQ(workspaceInputs.activationQuantType, activationQuantType);
+    EXPECT_EQ(workspaceInputs.sharedActivationQuantType, kDefaultActivationQuantType);
+    EXPECT_EQ(workspaceInputs.sharedScaleDtype, static_cast<int64_t>(scaleType));
 }
 
 static void ExpectArch22SharedQuantInputsForwarded(bool isInt4)
@@ -305,8 +328,8 @@ static void ExpectArch22SharedQuantInputsForwarded(bool isInt4)
         weightScales2.get(), isInt4 ? bias1.get() : nullptr, isInt4 ? bias2.get() : nullptr, nullptr, nullptr,
         sharedWeight1.get(), sharedWeight2.get(), sharedWeightScales1.get(), sharedWeightScales2.get(),
         isInt4 ? sharedBias1.get() : nullptr, isInt4 ? sharedBias2.get() : nullptr, nullptr, kMoeExpertNum, 2, 2097152,
-        0, 0, 0, 0, 0, "", 0, "swiglu", activationParams.get(), 0, 2, 0, 0, y.get(), expertTokenNums.get(),
-        &workspaceSize, &executor);
+        0, 0, 0, 0, 0, "", 0, "swiglu", activationParams.get(), 0, 2, 0, 0, kDefaultActivationQuantType,
+        kDefaultActivationQuantType, y.get(), expertTokenNums.get(), &workspaceSize, &executor);
 
     EXPECT_EQ(ret, ACLNN_SUCCESS);
     EXPECT_EQ(workspaceSize, kMockWorkspaceSize);
@@ -343,6 +366,10 @@ TEST_F(AclnnMegaMoeTest, activation_param_domain)
     ExpectActivationParamsForwarded("swigluoai", {kMax, 0.0f, -1.0f});
     ExpectActivationParamsForwarded("situglu", {4.0f});
     ExpectActivationParamsForwarded("situglu", {4.0f, 25.0f});
+    // 路由使用 HiF4，未启用共享专家。非对称取值可检出两个属性传反。
+    op::SetPlatformNpuArch(Ops::Base::DAV_9201);
+    ExpectActivationParamsForwarded("swiglu", {}, true);
+    op::SetPlatformNpuArch(Ops::Base::DAV_3510);
 }
 
 // 混合所有权：10 个可选列表中 bias1、sharedWeight2 由调用方真实传入（外部持有），
@@ -376,8 +403,8 @@ static void RunEmptyOptionalListsCase(aclnnStatus innerStatus)
     const aclnnStatus ret = MegaMoeUtGetWorkspaceSize(
         context.get(), x.get(), topkIds.get(), topkWeights.get(), weight1.get(), weight2.get(), nullptr, nullptr,
         bias1.get(), nullptr, nullptr, nullptr, nullptr, sharedWeight2.get(), nullptr, nullptr, nullptr, nullptr,
-        nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", params.get(), 0, 2, 0, 0, y.get(),
-        expertTokenNums.get(), &workspaceSize, &executor);
+        nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", params.get(), 0, 2, 0, 0, kDefaultActivationQuantType,
+        kDefaultActivationQuantType, y.get(), expertTokenNums.get(), &workspaceSize, &executor);
     mockInnerStatus = ACLNN_SUCCESS;
 
     // 释放流程不得改写 inner 的状态码。
@@ -445,8 +472,8 @@ static void RunPlaceholderCreationFailureCase(bool failAtCreateTensor, uint64_t 
     const aclnnStatus ret = MegaMoeUtGetWorkspaceSize(
         context.get(), x.get(), topkIds.get(), topkWeights.get(), weight1.get(), weight2.get(), weightScales1.get(),
         weightScales2.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", params.get(), 0, 2, 0, 0, y.get(),
-        expertTokenNums.get(), &workspaceSize, &executor);
+        nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", params.get(), 0, 2, 0, 0, kDefaultActivationQuantType,
+        kDefaultActivationQuantType, y.get(), expertTokenNums.get(), &workspaceSize, &executor);
     createTensorFailAt = 0;
     createListFailAt = 0;
 
@@ -510,8 +537,8 @@ TEST_F(AclnnMegaMoeTest, empty_optional_lists_start_from_null_executor)
     const aclnnStatus ret = MegaMoeUtGetWorkspaceSize(
         context.get(), x.get(), topkIds.get(), topkWeights.get(), weight1.get(), weight2.get(), nullptr, nullptr,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 16, 4,
-        2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", params.get(), 0, 2, 0, 0, y.get(), expertTokenNums.get(),
-        &workspaceSize, &executor);
+        2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", params.get(), 0, 2, 0, 0, kDefaultActivationQuantType,
+        kDefaultActivationQuantType, y.get(), expertTokenNums.get(), &workspaceSize, &executor);
     mockBackfillExecutor = nullptr;
 
     EXPECT_EQ(ret, ACLNN_SUCCESS);
@@ -600,7 +627,8 @@ TEST_F(AclnnMegaMoeTest, dav3510_nullptr_context)
         aclnnMegaMoe,
         INPUT(nullptr, x_desc, topk_ids_desc, topk_weights_desc, weight1_descs, weight2_descs, weight_scales1_descs,
               weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0),
+              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0,
+              kDefaultActivationQuantType, kDefaultActivationQuantType),
         OUTPUT(y_desc, expert_token_nums_desc));
 
     uint64_t workspace_size = 0;
@@ -624,12 +652,13 @@ TEST_F(AclnnMegaMoeTest, dav3510_nullptr_x)
     auto expert_token_nums_desc = TensorDesc({4}, ACL_INT32, ACL_FORMAT_ND);
     auto activation_params_desc = FloatArrayDesc(std::vector<float>{std::numeric_limits<float>::max()});
 
-    auto ut = OP_API_UT(aclnnMegaMoe,
-                        INPUT(context_desc, nullptr, topk_ids_desc, topk_weights_desc, weight1_descs, weight2_descs,
-                              weight_scales1_descs, weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr,
-                              nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "",
-                              0, "swiglu", activation_params_desc, 0, 2, 0, 0),
-                        OUTPUT(y_desc, expert_token_nums_desc));
+    auto ut = OP_API_UT(
+        aclnnMegaMoe,
+        INPUT(context_desc, nullptr, topk_ids_desc, topk_weights_desc, weight1_descs, weight2_descs,
+              weight_scales1_descs, weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+              nullptr, nullptr, nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu",
+              activation_params_desc, 0, 2, 0, 0, kDefaultActivationQuantType, kDefaultActivationQuantType),
+        OUTPUT(y_desc, expert_token_nums_desc));
 
     uint64_t workspace_size = 0;
     aclOpExecutor* executor = nullptr;
@@ -656,7 +685,8 @@ TEST_F(AclnnMegaMoeTest, dav3510_nullptr_topk_ids)
         aclnnMegaMoe,
         INPUT(context_desc, x_desc, nullptr, topk_weights_desc, weight1_descs, weight2_descs, weight_scales1_descs,
               weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0),
+              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0,
+              kDefaultActivationQuantType, kDefaultActivationQuantType),
         OUTPUT(y_desc, expert_token_nums_desc));
 
     uint64_t workspace_size = 0;
@@ -684,7 +714,8 @@ TEST_F(AclnnMegaMoeTest, dav3510_nullptr_topk_weights)
         aclnnMegaMoe,
         INPUT(context_desc, x_desc, topk_ids_desc, nullptr, weight1_descs, weight2_descs, weight_scales1_descs,
               weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0),
+              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0,
+              kDefaultActivationQuantType, kDefaultActivationQuantType),
         OUTPUT(y_desc, expert_token_nums_desc));
 
     uint64_t workspace_size = 0;
@@ -712,7 +743,8 @@ TEST_F(AclnnMegaMoeTest, dav3510_nullptr_weight1)
         aclnnMegaMoe,
         INPUT(context_desc, x_desc, topk_ids_desc, topk_weights_desc, nullptr, weight2_descs, weight_scales1_descs,
               weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0),
+              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0,
+              kDefaultActivationQuantType, kDefaultActivationQuantType),
         OUTPUT(y_desc, expert_token_nums_desc));
 
     uint64_t workspace_size = 0;
@@ -740,7 +772,8 @@ TEST_F(AclnnMegaMoeTest, dav3510_nullptr_weight2)
         aclnnMegaMoe,
         INPUT(context_desc, x_desc, topk_ids_desc, topk_weights_desc, weight1_descs, nullptr, weight_scales1_descs,
               weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0),
+              nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu", activation_params_desc, 0, 2, 0, 0,
+              kDefaultActivationQuantType, kDefaultActivationQuantType),
         OUTPUT(y_desc, expert_token_nums_desc));
 
     uint64_t workspace_size = 0;
@@ -764,12 +797,13 @@ TEST_F(AclnnMegaMoeTest, dav3510_nullptr_y_out)
     auto expert_token_nums_desc = TensorDesc({4}, ACL_INT32, ACL_FORMAT_ND);
     auto activation_params_desc = FloatArrayDesc(std::vector<float>{std::numeric_limits<float>::max()});
 
-    auto ut = OP_API_UT(aclnnMegaMoe,
-                        INPUT(context_desc, x_desc, topk_ids_desc, topk_weights_desc, weight1_descs, weight2_descs,
-                              weight_scales1_descs, weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr,
-                              nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "",
-                              0, "swiglu", activation_params_desc, 0, 2, 0, 0),
-                        OUTPUT(nullptr, expert_token_nums_desc));
+    auto ut = OP_API_UT(
+        aclnnMegaMoe,
+        INPUT(context_desc, x_desc, topk_ids_desc, topk_weights_desc, weight1_descs, weight2_descs,
+              weight_scales1_descs, weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+              nullptr, nullptr, nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu",
+              activation_params_desc, 0, 2, 0, 0, kDefaultActivationQuantType, kDefaultActivationQuantType),
+        OUTPUT(nullptr, expert_token_nums_desc));
 
     uint64_t workspace_size = 0;
     aclOpExecutor* executor = nullptr;
@@ -792,12 +826,13 @@ TEST_F(AclnnMegaMoeTest, dav3510_nullptr_expert_token_nums_out)
     auto y_desc = TensorDesc({128, 4096}, ACL_BF16, ACL_FORMAT_ND);
     auto activation_params_desc = FloatArrayDesc(std::vector<float>{std::numeric_limits<float>::max()});
 
-    auto ut = OP_API_UT(aclnnMegaMoe,
-                        INPUT(context_desc, x_desc, topk_ids_desc, topk_weights_desc, weight1_descs, weight2_descs,
-                              weight_scales1_descs, weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr,
-                              nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "",
-                              0, "swiglu", activation_params_desc, 0, 2, 0, 0),
-                        OUTPUT(y_desc, nullptr));
+    auto ut = OP_API_UT(
+        aclnnMegaMoe,
+        INPUT(context_desc, x_desc, topk_ids_desc, topk_weights_desc, weight1_descs, weight2_descs,
+              weight_scales1_descs, weight_scales2_descs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+              nullptr, nullptr, nullptr, nullptr, 16, 4, 2097152, 0, 0, 0, 0, 0, "", 0, "swiglu",
+              activation_params_desc, 0, 2, 0, 0, kDefaultActivationQuantType, kDefaultActivationQuantType),
+        OUTPUT(y_desc, nullptr));
 
     uint64_t workspace_size = 0;
     aclOpExecutor* executor = nullptr;

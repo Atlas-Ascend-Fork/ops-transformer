@@ -86,6 +86,7 @@ template <bool IsA8W4, typename ElementA, typename ElementB, typename ElementC, 
 struct Config {
     static constexpr bool IS_SHARED = IsShared;
     static constexpr bool IS_WEIGHT_NZ = IsWeightNZ;
+    static constexpr bool IS_HIF4_WEIGHT = IsHiF4Element<ElementB>;
     static constexpr bool IS_GENERIC_A4W4 = !IsA8W4 && !IsShared && !IsLayered && IsWaveFlagGrained &&
                                             Std::IsSame<ElementA, fp4x2_e2m1_t>::value &&
                                             Std::IsSame<ElementB, fp4x2_e2m1_t>::value;
@@ -103,9 +104,11 @@ struct Config {
     using ElementMxScaleBType = ElementMxScaleB;
     using BiasType = float;
 
+    // HiF4 场景下，AuxGetC0Size 应返回 64。
     static constexpr uint32_t C0_SIZE_A = AuxGetC0Size<ElementA>();
     static constexpr uint32_t C0_SIZE_C = AuxGetC0Size<ElementC>();
-    static constexpr uint32_t C0_SIZE_SCALE = 2U;
+    static constexpr uint32_t C0_SIZE_SCALE_A = GmmScalesPerGroup<ElementA>;
+    static constexpr uint32_t C0_SIZE_SCALE_B = GmmScalesPerGroup<ElementB>;
     static constexpr uint32_t C0_SIZE_B = IsA8W4 ? 32U : AuxGetC0Size<ElementB>();
     static constexpr uint32_t C0_SIZE_BIAS = AuxGetC0Size<BiasType>();
 
@@ -123,8 +126,8 @@ struct Config {
 
     using MakeLayoutA = asc::te::frame_layout_format<LayoutA, Std::Int<C0_SIZE_A>>;
     using MakeLayoutB = asc::te::frame_layout_format<LayoutB, Std::Int<C0_SIZE_B>>;
-    using MakeLayoutScaleA = asc::te::frame_layout_format<LayoutScaleA, Std::Int<C0_SIZE_SCALE>>;
-    using MakeLayoutScaleB = asc::te::frame_layout_format<LayoutScaleB, Std::Int<C0_SIZE_SCALE>>;
+    using MakeLayoutScaleA = asc::te::frame_layout_format<LayoutScaleA, Std::Int<C0_SIZE_SCALE_A>>;
+    using MakeLayoutScaleB = asc::te::frame_layout_format<LayoutScaleB, Std::Int<C0_SIZE_SCALE_B>>;
     using MakeLayoutC = asc::te::frame_layout_format<LayoutC, Std::Int<C0_SIZE_C>>;
     using MakeLayoutBias = asc::te::frame_layout_format<LayoutBias, Std::Int<C0_SIZE_BIAS>>;
 
@@ -318,13 +321,24 @@ struct Config {
         uint32_t activationOutputDivisor = ACTIVATION_N_HALF;
         uint32_t blockNum = 0;
         uint32_t blockIdx = 0;
-        uint32_t scaleK = 0;
+        uint32_t scaleKGroups = 0;
         uint32_t tileM = 0;
         uint32_t activationTileM = L1_TILE_M_256;
         bool topkWeightsPrefetch = false;
         uint8_t combineQuantMode = COMBINE_NO_QUANT;
         BlockMmadTilingConfig blockMmadTiling{};
         const MegaMoeFp4Gmm1L1Layout* fp4Gmm1L1Layout = nullptr;
+
+        // A、B 共用 K 维分组数，每组的 scale 元素数由各自的量化格式决定。
+        __aicore__ inline uint32_t ScaleAK() const
+        {
+            return scaleKGroups * C0_SIZE_SCALE_A;
+        }
+
+        __aicore__ inline uint32_t ScaleBK() const
+        {
+            return scaleKGroups * C0_SIZE_SCALE_B;
+        }
     };
 
     struct LayoutBundle {
@@ -341,7 +355,7 @@ struct Config {
     {
         config.blockNum = blockJob.totalJobs;
         config.blockIdx = blockJob.jobIndex;
-        config.scaleK = CeilDiv(config.k, MXFP_DIVISOR_SIZE) * MXFP_MULTI_BASE_SIZE;
+        config.scaleKGroups = CeilDiv(config.k, MXFP_DIVISOR_SIZE);
         config.activationTileM = gmm1TileM;
         config.blockMmadTiling = SelectBlockMmadTilingConfig(config.m, config.k, config.tileM);
     }
@@ -383,8 +397,8 @@ struct Config {
         LayoutBundle layouts;
         layouts.a = MakeLayoutA{}(config.m, config.k);
         layouts.b = MakeLayoutB{}(config.k, config.n);
-        layouts.scaleA = MakeLayoutScaleA{}(config.m, config.scaleK);
-        layouts.scaleB = MakeLayoutScaleB{}(config.scaleK, config.n);
+        layouts.scaleA = MakeLayoutScaleA{}(config.m, config.ScaleAK());
+        layouts.scaleB = MakeLayoutScaleB{}(config.ScaleBK(), config.n);
         layouts.c = MakeLayoutC{}(config.m, config.n);
         layouts.bias = MakeLayoutBias{}(1U, config.n);
         return layouts;
@@ -398,11 +412,12 @@ struct Config {
             Te::make_stride(Te::make_stride(Te::_0{}, aConfig.rowStrideElements), Te::make_stride(Te::_0{}, Te::_1{}));
         layouts.a = Te::make_pattern_layout<LayoutA, LayoutATrait>(aShape, aStride);
         layouts.b = MakeLayoutB{}(config.k, config.n);
-        auto scaleAShape = Te::make_shape(Te::make_shape(Te::_1{}, config.m), Te::make_shape(Te::_1{}, config.scaleK));
+        auto scaleAShape =
+            Te::make_shape(Te::make_shape(Te::_1{}, config.m), Te::make_shape(Te::_1{}, config.ScaleAK()));
         auto scaleAStride = Te::make_stride(Te::make_stride(Te::_0{}, aConfig.scaleRowStrideElements),
                                             Te::make_stride(Te::_0{}, Te::_1{}));
         layouts.scaleA = Te::make_pattern_layout<LayoutScaleA, LayoutScaleATrait>(scaleAShape, scaleAStride);
-        layouts.scaleB = MakeLayoutScaleB{}(config.scaleK, config.n);
+        layouts.scaleB = MakeLayoutScaleB{}(config.ScaleBK(), config.n);
         layouts.c = MakeLayoutC{}(config.m, config.n);
         layouts.bias = MakeLayoutBias{}(1U, config.n);
         return layouts;
@@ -535,13 +550,13 @@ __aicore__ inline void SetWaveWeightL2CacheHint(const typename MatmulConfig::Pro
     gmB.set_l2_cache_hint(bypassWeightL2 ? asc::te::cache_mode::disable : asc::te::cache_mode::normal);
 
     /*
-     * ScaleBDN 的连续维是 N，每个 logical N 含 C0_SIZE_SCALE 个 scale。这里检查完整 N 行跨度；
+     * ScaleBDN 的连续维是 N，每个 logical N 含 C0_SIZE_SCALE_B 个 scale。这里检查完整 N 行跨度；
      * tile-N 固定为 256，其 tile 行跨度天然满足 128B 对齐，因此无需再做动态 baseN 检查。
      */
-    constexpr uint64_t scaleTileNStrideBytes = static_cast<uint64_t>(L1_TILE_N) * MatmulConfig::C0_SIZE_SCALE *
+    constexpr uint64_t scaleTileNStrideBytes = static_cast<uint64_t>(L1_TILE_N) * MatmulConfig::C0_SIZE_SCALE_B *
                                                sizeof(typename MatmulConfig::ElementMxScaleBType);
     static_assert(scaleTileNStrideBytes % cacheLineBytes == 0U, "ScaleB tile-N stride must be cache-line aligned");
-    uint64_t scaleNStrideBytes = static_cast<uint64_t>(config.n) * MatmulConfig::C0_SIZE_SCALE *
+    uint64_t scaleNStrideBytes = static_cast<uint64_t>(config.n) * MatmulConfig::C0_SIZE_SCALE_B *
                                  sizeof(typename MatmulConfig::ElementMxScaleBType);
     bool bypassScaleL2 = hasNoLaterWeightReuse && scaleNStrideBytes % cacheLineBytes == 0U;
     gmScaleB.set_l2_cache_hint(bypassScaleL2 ? asc::te::cache_mode::disable : asc::te::cache_mode::normal);

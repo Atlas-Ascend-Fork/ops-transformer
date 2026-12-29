@@ -35,6 +35,7 @@
 #endif
 
 #include "../arch35_92/mega_moe_tiling.h"
+#define MEGA_MOE_ARCH92_TPL
 #include "../arch35_92/mega_moe_arch35_92_tiling_key.h"
 #include <type_traits>
 
@@ -46,8 +47,18 @@ using namespace AscendC;
 #define FORMAT_FRACTAL_NZ_C0_32 51
 #endif
 
+#if defined(MEGA_MOE_HAS_HIF4_KEYS) && defined(DT_HIFLOAT4)
+#define MEGA_MOE_ROUTED_HIF4_DTYPE (ORIG_DTYPE_WEIGHT1 == DT_HIFLOAT4)
+#else
+#define MEGA_MOE_ROUTED_HIF4_DTYPE 0
+#endif
+
 #ifdef ENABLE_TENSOR_API
 namespace MegaMoeImpl {
+
+#ifdef MEGA_MOE_HAS_HIF4_KEYS
+static_assert(TILINGKEY_HIF4_INPUT == E2M1_QUANT && TILINGKEY_MXFP8_INPUT_HIF4 == E4M3_QUANT);
+#endif
 
 template <typename XType, typename OutputType, typename TopkWeightsType, typename MoeWeightType,
           int32_t MoeWeight1Format, int32_t MoeWeight2Format, typename SharedWeightType, int32_t SharedWeight1Format,
@@ -75,7 +86,7 @@ __global__ __aicore__ void mega_moe(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds,
 #if defined(ENABLE_TENSOR_API) && defined(ORIG_DTYPE_X) && defined(ORIG_DTYPE_Y) && (ORIG_DTYPE_Y == DT_BF16) && \
     defined(ORIG_DTYPE_WEIGHT1) && \
     ((ORIG_DTYPE_WEIGHT1 == DT_FLOAT8_E5M2) || (ORIG_DTYPE_WEIGHT1 == DT_FLOAT8_E4M3FN) || \
-     (ORIG_DTYPE_WEIGHT1 == DT_FLOAT4_E2M1)) && \
+     (ORIG_DTYPE_WEIGHT1 == DT_FLOAT4_E2M1) || MEGA_MOE_ROUTED_HIF4_DTYPE) && \
     defined(ORIG_DTYPE_WEIGHT2) && (ORIG_DTYPE_WEIGHT2 == ORIG_DTYPE_WEIGHT1)
     if constexpr (CommModeType == TILINGKEY_TPL_MTE) {
         MegaMoeImpl::MegaMoeMteWave<DTYPE_X, DTYPE_Y, DTYPE_TOPK_WEIGHTS, MoeWeightType, FORMAT_WEIGHT1, FORMAT_WEIGHT2,
@@ -88,8 +99,8 @@ __global__ __aicore__ void mega_moe(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds,
         op.Process();
     }
 #if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL) && (ORIG_DTYPE_X == DT_BF16)
-    if constexpr (CommModeType == TILINGKEY_TPL_URMA && std::is_same_v<MoeWeightType, SharedWeightType> &&
-                  DispatchQuantOutType == SharedQuantOutType) {
+    if constexpr (CommModeType == TILINGKEY_TPL_URMA && !MegaMoeImpl::IsHiF4Element<MoeWeightType> &&
+                  std::is_same_v<MoeWeightType, SharedWeightType> && DispatchQuantOutType == SharedQuantOutType) {
         if (tilingData.compute.topoType == MegaMoeImpl::TOPO_TYPE_URMA &&
             tilingData.dispatchQuantMode == DISPATCH_QUANT_MODE_MXFP) {
             MegaMoeImpl::MegaMoeLayeredWave<DTYPE_X, DTYPE_Y, DTYPE_TOPK_WEIGHTS, MoeWeightType, DispatchQuantOutType,

@@ -17,20 +17,46 @@
 #if ASC_DEVKIT_MAJOR > 9 || (ASC_DEVKIT_MAJOR == 9 && ASC_DEVKIT_MINOR > 0)
 #define ENABLE_FORMAT_NZ_C0_32
 #endif
+#if ASC_DEVKIT_MAJOR > 9 || (ASC_DEVKIT_MAJOR == 9 && ASC_DEVKIT_MINOR >= 3)
+#define ENABLE_MEGA_MOE_HIF4_REGISTRATION
+#endif
 #else
 #define ENABLE_FORMAT_NZ_C0_32
 #endif
 
 #include <vector>
 #include "register/op_def_registry.h"
+#include "common/include/op_host/op_const_def_transformer.h"
 
 namespace ops {
-static void DefineArch92WeightSignatures(OpAICoreConfig& config)
+static void DefineArch92Inputs(OpAICoreConfig& config)
 {
+    config.Input("x")
+        .ParamType(REQUIRED)
+        .DataTypeList({
+            ge::DT_BF16, ge::DT_FLOAT8_E5M2, ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT4_E2M1,
+#ifdef ENABLE_MEGA_MOE_HIF4_REGISTRATION
+            Ops::Transformer::DT_HIFLOAT4,
+#endif
+        })
+        .FormatList({ge::FORMAT_ND})
+        .AutoContiguous();
+    config.Input("scales")
+        .ParamType(OPTIONAL)
+        .DataTypeList({
+            ge::DT_FLOAT8_E8M0,
+#ifdef ENABLE_MEGA_MOE_HIF4_REGISTRATION
+            Ops::Transformer::DT_HIFLOAT4_SCALE,
+#endif
+        })
+        .FormatList({ge::FORMAT_ND})
+        .AutoContiguous();
+
     struct WeightSignature {
         ge::DataType dtype;
         ge::Format weight1Format;
         ge::Format weight2Format;
+        ge::DataType scaleDtype = ge::DT_FLOAT8_E8M0;
     };
     const WeightSignature signatures[] = {
         {ge::DT_FLOAT8_E5M2, ge::FORMAT_ND, ge::FORMAT_ND},
@@ -38,32 +64,56 @@ static void DefineArch92WeightSignatures(OpAICoreConfig& config)
         {ge::DT_FLOAT8_E4M3FN, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ},
         {ge::DT_FLOAT4_E2M1, ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ},
         {ge::DT_FLOAT4_E2M1, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ},
+#ifdef ENABLE_MEGA_MOE_HIF4_REGISTRATION
+        {Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_ND, ge::FORMAT_ND, Ops::Transformer::DT_HIFLOAT4_SCALE},
+        {Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ, Ops::Transformer::DT_HIFLOAT4_SCALE},
+        {Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_ND, Ops::Transformer::DT_HIFLOAT4_SCALE},
+        {Ops::Transformer::DT_HIFLOAT4, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ,
+         Ops::Transformer::DT_HIFLOAT4_SCALE},
+#endif
     };
     std::vector<ge::DataType> moeDtypes;
     std::vector<ge::DataType> sharedDtypes;
+    std::vector<ge::DataType> moeScaleDtypes;
+    std::vector<ge::DataType> sharedScaleDtypes;
     std::vector<ge::Format> moeWeight1Formats;
     std::vector<ge::Format> moeWeight2Formats;
     std::vector<ge::Format> sharedWeight1Formats;
     std::vector<ge::Format> sharedWeight2Formats;
-    // W1/W2 按行配对；原生 FP4 使用普通 NZ，避免独立列表展开无效的 dtype/format 组合。
+    // W1、W2 和对应 scale 按行配对；原生 FP4 使用普通 NZ。
     for (const auto& moe : signatures) {
         for (const auto& shared : signatures) {
+            if ((moe.dtype == Ops::Transformer::DT_HIFLOAT4 && shared.dtype == ge::DT_FLOAT4_E2M1) ||
+                (moe.dtype == ge::DT_FLOAT4_E2M1 && shared.dtype == Ops::Transformer::DT_HIFLOAT4)) {
+                continue;
+            }
             moeDtypes.push_back(moe.dtype);
             sharedDtypes.push_back(shared.dtype);
             moeWeight1Formats.push_back(moe.weight1Format);
             moeWeight2Formats.push_back(moe.weight2Format);
             sharedWeight1Formats.push_back(shared.weight1Format);
             sharedWeight2Formats.push_back(shared.weight2Format);
+            moeScaleDtypes.push_back(moe.scaleDtype);
+            sharedScaleDtypes.push_back(shared.scaleDtype);
         }
     }
     auto defineWeight = [&](const char* name, const std::vector<ge::DataType>& dtypes,
                             const std::vector<ge::Format>& formats) {
         config.Input(name).ParamType(DYNAMIC).DataType(dtypes).Format(formats).IgnoreContiguous();
     };
+    const std::vector<ge::Format> scaleFormats(moeScaleDtypes.size(), ge::FORMAT_ND);
+    auto defineScale = [&](const char* name, const std::vector<ge::DataType>& dtypes) {
+        config.Input(name).ParamType(DYNAMIC).DataType(dtypes).Format(scaleFormats).AutoContiguous();
+    };
     defineWeight("weight1", moeDtypes, moeWeight1Formats);
     defineWeight("weight2", moeDtypes, moeWeight2Formats);
+    defineScale("weight_scales1", moeScaleDtypes);
+    defineScale("weight_scales2", moeScaleDtypes);
+
     defineWeight("shared_weight1", sharedDtypes, sharedWeight1Formats);
     defineWeight("shared_weight2", sharedDtypes, sharedWeight2Formats);
+    defineScale("shared_weight_scales1", sharedScaleDtypes);
+    defineScale("shared_weight_scales2", sharedScaleDtypes);
 }
 
 class MegaMoe : public OpDef {
@@ -330,7 +380,7 @@ public:
         this->Attr("num_max_tokens_per_rank").AttrType(OPTIONAL).Int(0);
         this->Attr("activation").AttrType(OPTIONAL).String("swiglu");
         this->Attr("activation_params").AttrType(OPTIONAL).ListFloat({});
-        this->Attr("activation_out_dtype").AttrType(OPTIONAL).Int(static_cast<int>(ge::DT_UNDEFINED));
+        this->Attr("activation_quant_type").AttrType(OPTIONAL).Int(0);
         this->Attr("transpose_weight1").AttrType(OPTIONAL).Bool(false);
         this->Attr("transpose_weight2").AttrType(OPTIONAL).Bool(false);
         this->Attr("weight1_interleave").AttrType(OPTIONAL).Int(0);
@@ -338,6 +388,7 @@ public:
         this->Attr("rank_num_per_server").AttrType(OPTIONAL).Int(2); // 最少2个rank
         this->Attr("topk_weights_type").AttrType(OPTIONAL).Int(0);
         this->Attr("combine_comm_mode").AttrType(OPTIONAL).Int(0);
+        this->Attr("shared_activation_quant_type").AttrType(OPTIONAL).Int(0);
         OpAICoreConfig aicore_config;
         aicore_config.DynamicCompileStaticFlag(true)
             .DynamicFormatFlag(true)
@@ -365,7 +416,7 @@ public:
             .ExtendCfgInfo("jitCompile.flag", "static_true")
             .ExtendCfgInfo("multiKernelSupportDynamicGraph.value", "multi_kernel")
             .ExtendCfgInfo("opFile.value", "mega_moe_apt_arch92");
-        DefineArch92WeightSignatures(aicore_config_arch92);
+        DefineArch92Inputs(aicore_config_arch92);
         this->AICore().AddConfig("ascend960dt", aicore_config_arch92);
 
         const std::vector<ge::DataType> ioTypes = {

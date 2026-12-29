@@ -112,8 +112,8 @@
     | A8W8-INT | INT8   | INT8         |
     | A8W8-FP  | FLOAT8_E4M3FN,FLOAT8_E5M2 |FLOAT8_E4M3FN,FLOAT8_E5M2 |
     | A8W4-INT | INT8        | INT4            |
-    | A8W4-FP | FLOAT8_E4M3FN        | FLOAT4_E2M1          |
-    | A4W4-FP | FLOAT4_E2M1        | FLOAT4_E2M1            |
+    | A8W4-FP | FLOAT8_E4M3FN        | FLOAT4_E2M1, HIFLOAT4 |
+    | A4W4-FP | FLOAT4_E2M1, HIFLOAT4 | FLOAT4_E2M1, HIFLOAT4 |
 
     <!-- npu="A3,910b" id7 -->
     - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: support the A16W16, A8W8-INT, and A8W4-INT use cases.
@@ -122,7 +122,7 @@
     - <term>Ascend 950PR&950DT products</term>: supports the A16W16, A8W8-FP, A8W4-FP, and A4W4-FP use cases.
     <!-- end id8 -->
     <!-- npu="960" id39 -->
-    - <term>Ascend 960DT products</term>: A8W8-FP, A8W4-FP, and A4W4-FP are supported. A16W16 and integer quantization are not supported. The mode name describes GMM1. GMM2 uses A8W4 in A4W4-FP mode. The MXFP formulas below illustrate internal quantization. Pre-quantized inputs skip the initial quantization step.
+    - <term>Ascend 960DT products</term>: A8W8-FP, A8W4-FP, and A4W4-FP are supported. A16W16 and integer quantization are not supported. The mode name describes GMM1. For MXFP4, GMM2 uses A8W4 in A4W4-FP mode. HiF4 requires UBMEM. The activation quantization type selects the GMM2 input for HiF4 weights. The MXFP formulas below illustrate internal quantization. Pre-quantized inputs skip the initial quantization step.
     <!-- end id39 -->
 
     <details>
@@ -643,7 +643,7 @@ get_symm_buffer_for_mega_moe(group, num_experts, num_max_tokens_per_rank, num_to
 ```
 
 ```python
-mega_moe(x, topk_ids, topk_weights, l1_weights, l2_weights, sym_buffer, *, l1_weights_sf=None, l2_weights_sf=None, l1_bias=None, l2_bias=None, x_active_mask=None, scales=None, activation="swiglu", activation_clamp=None, activation_params=None, weight1_type=None, weight2_type=None, shared_expert_quant_out_dtype=None, shared_weight1_type=None, shared_weight2_type=None, shared_l1_weights=None, shared_l2_weights=None, shared_l1_weights_sf=None, shared_l2_weights_sf=None, shared_l1_bias=None, shared_l2_bias=None) -> (Tensor, Tensor)
+mega_moe(x, topk_ids, topk_weights, l1_weights, l2_weights, sym_buffer, *, l1_weights_sf=None, l2_weights_sf=None, l1_bias=None, l2_bias=None, x_active_mask=None, scales=None, activation="swiglu", activation_clamp=None, activation_params=None, weight1_type=None, weight2_type=None, shared_expert_quant_out_dtype=None, shared_weight1_type=None, shared_weight2_type=None, shared_l1_weights=None, shared_l2_weights=None, shared_l1_weights_sf=None, shared_l2_weights_sf=None, shared_l1_bias=None, shared_l2_bias=None, activation_quant_type=0, shared_activation_quant_type=0) -> (Tensor, Tensor)
 ```
 
 ### Elastic Scaling APIs
@@ -729,7 +729,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>hidden</td>
         <td>int</td>
         <td>Required</td>
-        <td>Logical hidden dimension H of each token, 1024 ≤ hidden ≤ 8192. Use x.size(1) for unpacked input or 2 × x.size(1) for pre-quantized FP4 packed in uint8.</td>
+        <td>Logical hidden dimension H of each token, 1024 ≤ hidden ≤ 8192. Use x.size(1) for unpacked input or 2 × x.size(1) for pre-quantized HiF4 or MXFP4 packed in uint8.</td>
     </tr>
     <tr>
         <td>intermediate_hidden</td>
@@ -747,13 +747,13 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>dispatch_quant_mode</td>
         <td>int</td>
         <td>Optional</td>
-        <td>Quantization mode for dispatch communication. 0 indicates that the operator does not perform dispatch quantization internally, 2 indicates int8 per-token quantization, and 4 indicates that the operator performs MX per-group quantization internally. For the values supported by each product, the corresponding computation use cases, and the specific meaning of value 0, see Constraints. Default value: 0.</td>
+        <td>Quantization mode for dispatch communication. 0 indicates that the operator does not perform dispatch quantization internally, 2 indicates int8 per-token quantization, and 4 indicates that the operator performs MX per-group quantization or HiF4 quantization (Ascend 960DT UBMEM only) internally. For the values supported by each product, the corresponding computation use cases, and the specific meaning of value 0, see Constraints. Default value: 0.</td>
     </tr>
     <tr>
         <td>dispatch_quant_out_dtype</td>
         <td>torch.dtype or int</td>
         <td>Optional</td>
-        <td>Data type of the output after dispatch quantization. Supported values: torch.int8, torch.bfloat16, torch.float8_e5m2, torch.float8_e4m3fn, and torch_npu.float4_e2m1fn_x2. FLOAT4_E2M1 can only be passed as the type enum torch_npu.float4_e2m1fn_x2 (an int with value 296), not as torch.dtype. When dispatch_quant_mode is 4, this parameter indicates the output type of in-operator quantization. In the pre-quantized pass-through use case (dispatch_quant_mode is 0 and this parameter is torch.float8_e5m2, torch.float8_e4m3fn, or torch_npu.float4_e2m1fn_x2), it indicates the logical type of the pre-quantized x and must be consistent with the actual data type of x. For the values supported by each product and whether this parameter must be explicitly specified, see Constraints. The default value is None, indicating that the dispatch quantization output type is not explicitly specified; in the A16W16 non-quantization use case (dispatch_quant_mode is 0 and x is bfloat16), the default value indicates no quantization, dispatch passes through the original data of x, and the communication capacity is calculated accordingly.</td>
+        <td>Data type of the output after dispatch quantization. Supported values: torch.int8, torch.bfloat16, torch.float8_e5m2, torch.float8_e4m3fn, torch_npu.float4_e2m1fn_x2, and HiF4 (integer 298, Ascend 960DT UBMEM only). FLOAT4_E2M1 can only be passed as the type enum torch_npu.float4_e2m1fn_x2 (an int with value 296), not as torch.dtype. When dispatch_quant_mode is 4, this parameter indicates the output type of in-operator quantization. In the pre-quantized pass-through use case (dispatch_quant_mode is 0 and this parameter is torch.float8_e5m2, torch.float8_e4m3fn, torch_npu.float4_e2m1fn_x2, or 298), it indicates the logical type of the pre-quantized x and must be consistent with the logical type of x. For the values supported by each product and whether this parameter must be explicitly specified, see Constraints. The default value is None, indicating that the dispatch quantization output type is not explicitly specified; in the A16W16 non-quantization use case (dispatch_quant_mode is 0 and x is bfloat16), the default value indicates no quantization, dispatch passes through the original data of x, and the communication capacity is calculated accordingly.</td>
     </tr>
     <tr>
         <td>combine_quant_mode</td>
@@ -803,9 +803,10 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
   - When `dispatch_quant_mode` = 0, specifying 23, 24, or 296 indicates pre-quantized pass-through, where the value is the logical type of the pre-quantized `x` and must be consistent with the actual data type of `x`. **Keeping the default value None indicates A16W16 non-quantized pass-through** (`x` is bfloat16); when creating `sym_buffer`, this parameter does not need to and should not be explicitly passed in, the communication capacity is calculated at the BF16 level, and when `mega_moe` issues the operator attributes it is automatically set to DT_UNDEFINED, requiring no additional handling by the caller.
 <!-- end id29 -->
 <!-- npu="960" id41 -->
-- <term>Ascend 960DT products</term>: Set `dispatch_quant_out_dtype` explicitly to `torch.float8_e5m2` (23), `torch.float8_e4m3fn` (24), or `torch_npu.float4_e2m1fn_x2` (296). BF16 pass-through with `None` is not supported.
-  - For `dispatch_quant_mode=4`, pass BF16 `x` without `scales` for internal MX quantization. For `dispatch_quant_mode=0`, pass pre-quantized `x` with `scales` (UBMEM only).
-  - Pass the logical width H as `hidden`. Let N be the full Linear1 output width and I the Linear2 input width. Pass `intermediate_hidden=I`. For N=4096, use 2048 for gated activations or 4096 for GELU. For pre-quantized FP4 with `x.shape=(128, 3584)`, use `hidden=7168` and `scales.shape=(128, 224)`.
+- <term>Ascend 960DT products</term>: Set `dispatch_quant_out_dtype` explicitly to `torch.float8_e5m2` (23), `torch.float8_e4m3fn` (24), `torch_npu.float4_e2m1fn_x2` (296), or HiF4 (298, UBMEM only). BF16 pass-through with `None` is not supported.
+  - For `dispatch_quant_mode=4`, pass BF16 `x` without `scales` for internal MX or HiF4 quantization. For `dispatch_quant_mode=0`, pass pre-quantized `x` with `scales` (UBMEM only).
+  - Pass the logical width H as `hidden`. Let N be the full Linear1 output width and I the Linear2 input width. Pass `intermediate_hidden=I`. For N=4096, use 2048 for gated activations or 4096 for GELU. For pre-quantized MXFP4 with `x.shape=(128, 3584)`, use `hidden=7168` and `scales.shape=(128, 224)`.
+  - For pre-quantized HiF4 with `x.shape=(1, 512)`, use `hidden=1024` and `scales.shape=(1, 16)`.
 <!-- end id41 -->
 
 ### mega_moe
@@ -817,7 +818,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 - <term>Ascend 950PR&950DT products</term>: Descriptions with superscript <sup>2</sup> in the parameter table are not supported. Use default values for the unsupported parameters.
 <!-- end id10 -->
 <!-- npu="960" id42 -->
-- <term>Ascend 960DT products</term>: Use only MXFP weights and their scales from the table. Omit biases and `x_active_mask`. The weight shapes illustrate gated activations with stacked weights. For GELU or per-expert lists, use N, I, and E as defined in the Ascend 960DT constraints below.
+- <term>Ascend 960DT products</term>: Supply the corresponding scales for MXFP or HiF4 weights. HiF4 is available only on UBMEM. Omit biases and `x_active_mask`. The weight shapes illustrate gated activations with stacked weights. For GELU or per-expert lists, use N, I, and E as defined in the Ascend 960DT constraints below.
 <!-- end id42 -->
 
 <table style="undefined;table-layout: fixed; width:1400px"><colgroup>
@@ -845,7 +846,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td rowspan="4">x</td>
         <td rowspan="4">Tensor</td>
         <td rowspan="4">Required</td>
-        <td rowspan="4">Hidden states of tokens input to the MoE layer. Except in the pre-quantized pass-through use case, the data type of x must be bfloat16, and quantization (if any) is performed inside the operator; in the pre-quantized pass-through use case (dispatch_quant_mode is 0 and dispatch_quant_out_dtype is FLOAT8_E5M2, float8_e4m3fn, or torch_npu.float4_e2m1fn_x2), the operator does not perform quantization, and in this case the data type of x must be consistent with the logical type specified by dispatch_quant_out_dtype, and scales must also be passed in at the same time. float4_e2m1 is passed in packed as uint8 on the PyTorch side, with 2 elements per byte. For the data types supported by each product, see Constraints.</td>
+        <td rowspan="4">Token hidden states. For pre-quantized input (dispatch_quant_mode 0 with a quantized type), the logical type of x must match dispatch_quant_out_dtype, and scales is required. MXFP4 and HiF4 pack two elements per uint8. Otherwise, pass bfloat16. HiF4 is available only on Ascend 960DT UBMEM. See the HiF4 section below the table for weight and scale types and shapes.</td>
         <td>bfloat16</td>
         <td>ND</td>
         <td>(num_tokens, hidden)</td>
@@ -861,7 +862,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>(num_tokens, hidden)</td>
     </tr>
     <tr>
-        <td>FLOAT4_E2M1(uint8)<sup>1</sup></td>
+        <td>FLOAT4_E2M1(uint8)<sup>1</sup><br>HIFLOAT4(uint8) (960DT UBMEM only)</td>
         <td>ND</td>
         <td>(num_tokens, hidden / 2)</td>
     </tr>
@@ -1029,10 +1030,10 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>scales<sup>1</sup></td>
         <td>Tensor</td>
         <td>Optional</td>
-        <td>Scale factor input of the dispatch stage. In the pre-quantized pass-through use case (dispatch_quant_mode is 0 and dispatch_quant_out_dtype is FLOAT8_E5M2, float8_e4m3fn, or torch_npu.float4_e2m1fn_x2), it is the MX dequantization scale factor of the pre-quantized x and is required in this use case; in other use cases, None must be passed in. For the support status of each product, see Constraints.</td>
-        <td>float8_e8m0</td>
+        <td>Required for pre-quantized input. Use float8_e8m0 for MXFP. For HiF4 (Ascend 960DT UBMEM only), use contiguous ND torch.int32 storage for the HIFLOAT4_SCALE bit patterns. Otherwise, pass None.</td>
+        <td>float8_e8m0<br>HIFLOAT4_SCALE(int32)</td>
         <td>ND</td>
-        <td>(num_tokens, CeilDiv(hidden, 32))</td>
+        <td>MXFP: (num_tokens, CeilDiv(hidden, 32))<br>HiF4: (num_tokens, hidden / 64)</td>
     </tr>
     <tr>
         <td>activation</td>
@@ -1168,9 +1169,18 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 <!-- npu="960" id43 -->
 Weight and shared expert parameters for <term>Ascend 960DT products</term>:
 
-- <code>weight1_type</code> and <code>weight2_type</code> (optional int): Both layers must have the same logical weight type. FP8 types are inferred from the weight tensors by default. For FP4 weights packed in <code>torch.uint8</code>, set both arguments to <code>torch_npu.float4_e2m1fn_x2</code>.
+- <code>weight1_type</code> and <code>weight2_type</code> (optional int): Both layers must have the same logical weight type. FP8 types are inferred from the weight tensors by default. For weights packed in <code>torch.uint8</code>, set both arguments to <code>torch_npu.float4_e2m1fn_x2</code> for MXFP4 or <code>298</code> for HiF4.
 - <code>shared_expert_quant_out_dtype</code> (optional torch.dtype or int) selects the shared GMM1 input type and defaults to <code>dispatch_quant_out_dtype</code>. <code>shared_weight1_type</code> and <code>shared_weight2_type</code> default to the corresponding routed weight types. Specify any types that differ.
 - Supply <code>shared_l1_weights</code>, <code>shared_l2_weights</code>, <code>shared_l1_weights_sf</code>, and <code>shared_l2_weights_sf</code> together or omit all four. Shared experts use the local input, do not participate in EP routing, and are not counted in <code>expert_token_nums</code>.
+
+**HiF4 settings (UBMEM only):**
+
+- `activation_quant_type` and `shared_activation_quant_type` are optional integers for routed and shared experts, respectively. Both default to 0 independently. Use 0 for absent shared experts.
+- Type 0 keeps the existing activation quantization scheme (E4M3 for HiF4 weights). Type 1 quantizes the activation output to HiF4. It requires Ascend 960DT UBMEM, HiF4 GMM1 input and HiF4 weights in both layers of the corresponding expert group. These types do not change Dispatch quantization.
+- For each GMM with HiF4 weights, HiF4 input allows ND or FRACTAL_NZ weights. MXFP8 input requires `torch.float8_e4m3fn` and FRACTAL_NZ weights.
+- Set both weight types to `298` for a HiF4 expert group: `weight1_type` and `weight2_type` for routed experts, or `shared_weight1_type` and `shared_weight2_type` for shared experts. Shared weights inherit routed types by default. Do not mix HiF4 and MXFP4 weights across groups.
+- HiF4 weights and pre-quantized inputs use `torch.uint8`, with two elements per byte and half the logical last dimension. Store scale bit patterns in contiguous ND `torch.int32`, one scale per 64 elements. The last two weight scale dimensions are `(CeilDiv(K, 64), 1)`, where K is the input width of that layer.
+- `shared_expert_quant_out_dtype` selects the shared GMM1 input type and defaults to `dispatch_quant_out_dtype`. The value `298` denotes the HiF4 logical type, not an activation quantization type. For pre-quantized input, both groups must use the same GMM1 input type. HiF4 `x` and `scales` must be contiguous ND tensors of shapes `(num_tokens, hidden / 2)` and `(num_tokens, hidden / 64)`, respectively.
 <!-- end id43 -->
 
 ## Return Values
@@ -1542,7 +1552,7 @@ Weight and shared expert parameters for <term>Ascend 960DT products</term>:
 
     **Expert configurations**
 
-    Select one type and format combination per expert group. E5M2 and E4M3FN denote MXFP8, E2M1 denotes MXFP4, and NZ denotes FRACTAL_NZ.
+    Select one type and format combination per expert group. E5M2 and E4M3FN denote MXFP8, E2M1 denotes MXFP4, and NZ denotes FRACTAL_NZ. HiF4 requires UBMEM.
 
     <table>
     <thead>
@@ -1553,20 +1563,23 @@ Weight and shared expert parameters for <term>Ascend 960DT products</term>:
     <tr><td>A8W8-FP</td><td>E4M3FN</td><td>E4M3FN</td><td>E4M3FN</td><td>ND / ND or NZ / NZ</td></tr>
     <tr><td>A8W4-FP</td><td>E4M3FN</td><td>E2M1</td><td>E4M3FN</td><td>NZ / NZ</td></tr>
     <tr><td>A4W4-FP</td><td>E2M1</td><td>E2M1</td><td>E4M3FN</td><td>ND / NZ or NZ / NZ</td></tr>
+    <tr><td>A8W4-FP</td><td>E4M3FN</td><td>HiF4</td><td>E4M3FN</td><td>NZ / NZ</td></tr>
+    <tr><td>A4W4-FP</td><td>HiF4</td><td>HiF4</td><td>E4M3FN</td><td>ND or NZ / NZ</td></tr>
+    <tr><td>A4W4-FP</td><td>HiF4</td><td>HiF4</td><td>HiF4</td><td>ND or NZ / ND or NZ</td></tr>
     </tbody>
     </table>
 
-    - With internal quantization, UBMEM allows routed and shared experts to select configurations independently. With pre-quantized input, both groups share `x` and `scales` and require identical GMM1 input types. Weight types can still differ. For example, E4M3FN input supports routed A8W8-FP and shared A8W4-FP.
+    - With internal quantization, UBMEM allows routed and shared experts to select configurations independently. Do not mix HiF4 and MXFP4 weights across groups. With pre-quantized input, both groups share `x` and `scales` and require identical GMM1 input types. Weight types can still differ. For example, E4M3FN input supports routed A8W8-FP and shared A8W4-FP.
     - URMA accepts only BF16 input with `dispatch_quant_mode=4`. When shared experts are enabled, both groups must use the same GMM1 input type, weight type, and W1 and W2 formats.
-    - Convert FP4 weights to native FP4 NZ (C0=64), not FORMAT_FRACTAL_NZ_C0_32. A4W4-FP allows W1 to remain ND when W2 is NZ. A8W4-FP requires NZ for both weights.
+    - Convert MXFP4 weights to native FP4 NZ (C0=64), not FORMAT_FRACTAL_NZ_C0_32. With MXFP4 weights, A4W4-FP allows W1 to remain ND when W2 is NZ. A8W4-FP requires NZ for both weights.
 
     **Shapes and arguments**
 
     - The EP size P is in [2, 1024]. `num_experts` is in [P, 2048] and divisible by P. Each rank has `L = num_experts / P` routed experts in [1, 1024] and 0 to 4 additional shared experts. Do not include shared experts in `num_experts`.
     - `B = x.size(0)` must satisfy `1 ≤ B ≤ num_max_tokens_per_rank ≤ UINT32_MAX`. The logical input width H must be a multiple of 64 in [1024, 8192]. The full Linear1 output width N must be a multiple of 256 in [512, 8192]. Both groups use the same H, N, and activation.
     - UBMEM supports `swiglu`, `swiglustep`, `swigluoai`, `situglu`, and `gelu`. URMA supports only `swiglu`, `situglu`, and `gelu`. The first four UBMEM activations are gated and use `I=N/2`. GELU uses `I=N`. For GELU, omit `activation_clamp` and all activation parameter keys.
-    - For E local experts in a group, each stacked list contains one tensor. The logical W1 and W2 shapes are `(E, N, H)` and `(E, H, I)`. The corresponding `l1_weights_sf` and `l2_weights_sf` shapes are `(E, N, CeilDiv(H, 64), 2)` and `(E, H, CeilDiv(I, 64), 2)`. For per-expert lists, supply E tensors per list without the leading dimension. Use contiguous weights and scales. Use ND `torch.float8_e8m0fnu` for scales.
-    - Pack FP4 `x` and weights as `torch.uint8` with two elements per byte, halving the last dimension. For pre-quantized input, `x` has shape `(B, H / 2)` for FP4 or `(B, H)` for FP8. Both require ND `torch.float8_e8m0fnu` `scales` of shape `(B, H / 32)`. For internal quantization, use `x` of shape `(B, H)` and `scales=None`.
+    - For E local experts in a group, each stacked list contains one tensor. The logical W1 and W2 shapes are `(E, N, H)` and `(E, H, I)`. For MXFP weights, the corresponding `l1_weights_sf` and `l2_weights_sf` shapes are `(E, N, CeilDiv(H, 64), 2)` and `(E, H, CeilDiv(I, 64), 2)`. For per-expert lists, supply E tensors per list without the leading dimension. Use contiguous weights and scales. Use ND `torch.float8_e8m0fnu` for MXFP scales. For HiF4 weights, use contiguous ND `torch.int32` scales and change the last dimension from 2 to 1.
+    - Pack MXFP4 and HiF4 inputs and weights in `torch.uint8` with two elements per byte. Pre-quantized `x` has shape `(B, H / 2)` for 4-bit input or `(B, H)` for FP8. MXFP input requires ND `torch.float8_e8m0fnu` scales of shape `(B, H / 32)`. HiF4 input requires contiguous ND `torch.int32` scales of shape `(B, H / 64)`. For internal quantization, use `x` of shape `(B, H)` and `scales=None`.
     - `topk_ids` (INT32) and `topk_weights` (BF16 or FLOAT32) have shape `(B, num_topk)`. `num_topk` is in [1, 32] and must not exceed `num_experts` on URMA. Valid expert IDs are in `[0, num_experts)` and must be distinct within each token. Only UBMEM allows -1 to skip a route. Other weights are not renormalized. An entirely disabled row produces zeros without shared expert contributions.
     - `y` is BF16 of shape `(B, H)`. `expert_token_nums` is INT32 of shape `(L,)` and contains individual local routed expert counts, not prefix sums.
 

@@ -179,7 +179,8 @@ static ge::graphStatus CheckMteDedupCapacityAndBenefit(MegaMoeTilingData* tiling
     // 故此处不重复校验；本函数唯一调用点已在 topoType == TOPO_TYPE_MTE 分支内。
     OP_TILING_CHECK(ApplyDedupPrepassChunkGuard(tilingData, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "dedup prepass capacity check failed."), return ge::GRAPH_FAILED);
-    ApplyDedupBenefitGate(tilingData, nodeName);
+    const auto dispatchStorage = GetLegacyTokenStorage(tilingData, IsA4W4GmmMode(tilingData->moeGmmMode) ? 2U : 1U);
+    ApplyDedupBenefitGate(tilingData, nodeName, dispatchStorage);
     OP_TILING_CHECK(ApplyDedupCombineCapacityGate(tilingData, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "combine dedup capacity check failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
@@ -350,21 +351,21 @@ static void SetCclLayoutParams(MegaMoeTilingData* tilingData)
     compute.combineQuant = tilingData->combineQuantMode != COMBINE_NO_QUANT;
     compute.topkWeightsPrefetch = tilingData->isTopkWeightsPrefetch;
     compute.dispatchFp4 = IsA4W4GmmMode(tilingData->moeGmmMode);
+    compute.sharedInputElementsPerByte = IsA4W4GmmMode(tilingData->sharedGmmMode) ? 2U : 1U;
     compute.reserveGmm1Output = tilingData->moeGmmMode == GMM_MODE_A8W4_NZ || compute.topkWeightsPrefetch;
     compute.reserveCumsum = IsW4GmmMode(tilingData->moeGmmMode);
-    compute.sharedInputElementsPerByte = IsA4W4GmmMode(tilingData->sharedGmmMode) ? 2U : 1U;
-    compute.dispatchInputStorage = {compute.dispatchFp4 ? MemoryLayoutDetail::FP4_BITS : MemoryLayoutDetail::FP8_BITS};
+    compute.dispatchInputStorage = {compute.dispatchFp4 ? StorageFormat::MXFP4 : StorageFormat::MXFP8};
     compute.activationOutputStorage = {};
-    compute.sharedInputStorage = {IsA4W4GmmMode(tilingData->sharedGmmMode) ? MemoryLayoutDetail::FP4_BITS :
-                                                                             MemoryLayoutDetail::FP8_BITS};
+    compute.sharedInputStorage = {compute.sharedInputElementsPerByte == 2U ? StorageFormat::MXFP4 :
+                                                                             StorageFormat::MXFP8};
     compute.sharedActivationStorage = {};
     if (IsA16W16GmmMode(tilingData->moeGmmMode)) {
-        compute.dispatchInputStorage = {MemoryLayoutDetail::BF16_BITS};
-        compute.activationOutputStorage = {MemoryLayoutDetail::BF16_BITS};
+        compute.dispatchInputStorage = {StorageFormat::BF16};
+        compute.activationOutputStorage = {StorageFormat::BF16};
     }
     if (IsA16W16GmmMode(tilingData->sharedGmmMode)) {
-        compute.sharedInputStorage = {MemoryLayoutDetail::BF16_BITS};
-        compute.sharedActivationStorage = {MemoryLayoutDetail::BF16_BITS};
+        compute.sharedInputStorage = {StorageFormat::BF16};
+        compute.sharedActivationStorage = {StorageFormat::BF16};
     }
     compute.ring = CalcCclStageRingConfig(compute, true);
 

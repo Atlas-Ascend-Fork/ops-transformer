@@ -203,8 +203,40 @@ struct BlockWorkspaceContext {
 };
 
 template <typename T>
+inline constexpr bool IsHiF4Element = false;
+
+template <typename Element>
+struct GmmScaleType {
+    using Type = fp8_e8m0_t;
+};
+
+#if defined(MEGA_MOE_ARCH92_DEVICE) && (ASC_DEVKIT_MAJOR > 9 || (ASC_DEVKIT_MAJOR == 9 && ASC_DEVKIT_MINOR >= 3))
+template <>
+inline constexpr bool IsHiF4Element<hifloat4x2_t> = true;
+
+template <>
+struct GmmScaleType<hifloat4x2_t> {
+    using Type = hif4_scale;
+};
+#endif
+
+template <typename Element>
+using GmmScaleTypeT = typename GmmScaleType<Element>::Type;
+
+// GMM 每组 K64 对应的 scale 元素数，不含通信记录的对齐填充。
+template <typename Element>
+inline constexpr uint32_t GmmScalesPerGroup = IsHiF4Element<Element> ? 1U : MXFP_MULTI_BASE_SIZE;
+
+template <typename Element, typename Size>
+__aicore__ inline Size CalcGmmScaleSpan(Size k)
+{
+    constexpr Size scalesPerGroup = GmmScalesPerGroup<Element>;
+    return static_cast<Size>(MemoryLayoutDetail::CeilDiv(k, MXFP_DIVISOR_SIZE)) * scalesPerGroup;
+}
+
+template <typename T>
 struct PackedElementTraits {
-    static constexpr uint32_t ELEMENTS_PER_BYTE = Std::IsSame<T, fp4x2_e2m1_t>::value ? 2U : 1U;
+    static constexpr uint32_t ELEMENTS_PER_BYTE = Std::IsSame<T, fp4x2_e2m1_t>::value || IsHiF4Element<T> ? 2U : 1U;
 };
 
 template <int32_t QuantMode>
@@ -299,6 +331,7 @@ struct QuantConfig {
     using QuantStorageType =
         typename std::conditional<Std::IsSame<QuantOutType, fp4x2_e2m1_t>::value, uint8_t, QuantOutType>::type;
     using QuantScaleType = typename std::conditional<(QuantMode >= E5M2_QUANT), fp8_e8m0_t, float>::type;
+    using WeightScaleType = QuantScaleType;
 
     static constexpr AxWMode AXW_MODE = ResolveAxWMode<WeightType, QuantOutType>();
     using ActivationQuantOutType =
@@ -308,6 +341,22 @@ struct QuantConfig {
     static constexpr uint32_t B_ELEMS_PER_BYTE = PackedElementTraits<WeightType>::ELEMENTS_PER_BYTE;
     static constexpr uint32_t C_ELEMS_PER_BYTE = PackedElementTraits<ActivationQuantOutType>::ELEMENTS_PER_BYTE;
 };
+
+#if ASC_DEVKIT_MAJOR > 9 || (ASC_DEVKIT_MAJOR == 9 && ASC_DEVKIT_MINOR >= 3)
+template <int32_t QuantMode>
+struct QuantConfig<hifloat4x2_t, QuantMode> {
+    // HiF4 权重的 key 只区分 GMM1 输入，GMM2 输入类型由 tiling data 中的激活输出格式决定。
+    using QuantOutType = std::conditional_t<QuantMode == E4M3_QUANT, fp8_e4m3fn_t, hifloat4x2_t>;
+    using ActivationQuantOutType = fp8_e4m3fn_t;
+    using HiF4ActivationOutType = hifloat4x2_t;
+    using QuantStorageType = std::conditional_t<IsHiF4Element<QuantOutType>, uint8_t, QuantOutType>;
+    using QuantScaleType = GmmScaleTypeT<QuantOutType>;
+    using WeightScaleType = hif4_scale;
+    static constexpr AxWMode AXW_MODE = QuantMode == E4M3_QUANT ? AxWMode::A8W4 : AxWMode::A4W4;
+    static constexpr uint32_t A_ELEMS_PER_BYTE = PackedElementTraits<QuantOutType>::ELEMENTS_PER_BYTE;
+    static constexpr uint32_t B_ELEMS_PER_BYTE = PackedElementTraits<hifloat4x2_t>::ELEMENTS_PER_BYTE;
+};
+#endif
 #endif
 
 struct WorkRange {

@@ -16,6 +16,35 @@
 namespace MegaMoeImpl {
 namespace GmmKernel {
 
+// RunConcatN 的 ScaleB 搬运按每组两个 E8M0（共 16 位）处理，HiF4 每组是一个 32 位 scale。
+// 因此 HiF4 权重不走 interleave，门控激活改用普通 MMAD 分别计算 gate 和 up，结果仍在同一 GM tile 内相邻写回。
+template <typename BlockMmad, typename Config, typename WorkSet, typename ActualShape, typename TensorA,
+          typename TensorScaleA>
+__aicore__ inline void Gmm1AicMmadTileToGmHif4(BlockMmad& blockMmad, const Config& config, WorkSet& workSet,
+                                               const ActualShape& actualShape, uint32_t mLoc, uint32_t nLoc,
+                                               uint32_t kLoc, TensorA& gmBlockA, TensorScaleA& gmBlockScaleA)
+{
+    using KernelConfig = typename Config::KernelConfig;
+    using BiasType = typename KernelConfig::BiasType;
+    auto gmBias =
+        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ BiasType*>(0UL)),
+                             typename KernelConfig::MakeLayoutBias{}(1U, config.n));
+    typename BlockMmad::BlockShape singleShape{Get<M_VALUE>(actualShape), Get<N_VALUE>(actualShape),
+                                               Get<K_VALUE>(actualShape), 0};
+    Get<N_VALUE>(singleShape) /= config.activationOutputDivisor;
+    const auto m = Get<M_VALUE>(singleShape);
+    const auto n = Get<N_VALUE>(singleShape);
+    const auto k = Get<K_VALUE>(singleShape);
+    for (uint32_t part = 0U; part < config.activationOutputDivisor; ++part) {
+        const uint32_t weightCol = nLoc / config.activationOutputDivisor + part * config.outputN;
+        auto b = workSet.gmB.slice(asc::te::make_coord(kLoc, weightCol), asc::te::make_shape(k, n));
+        auto scaleB =
+            workSet.gmScaleB.slice(asc::te::make_coord(0, weightCol), asc::te::make_shape(config.ScaleBK(), n));
+        auto c = workSet.gmC.slice(asc::te::make_coord(mLoc, nLoc + part * n), asc::te::make_shape(m, n));
+        blockMmad(gmBlockA, b, gmBlockScaleA, scaleB, gmBias, c, singleShape);
+    }
+}
+
 template <bool UsePersistentMmad, typename BlockMmad, typename ElementC, typename MakeLayoutC, bool IsShared = false,
           bool IsWaveFlagGrained = false, typename Scheduler, typename Config, typename ActivationQuantOp,
           typename LayoutBundle>
@@ -135,8 +164,8 @@ __aicore__ inline void RunGmm1Generic(bool topkWeightsPrefetch, BlockEpilogue& e
 }
 
 // 绑定 routed GMM1 的输入、权重、GM 结果及 Activation 输出地址。
-template <typename ActivationType, typename WeightType, typename ActivationOutType, typename QuantScaleType,
-          uint32_t ActivationElementsPerByte, typename BlockEpilogue>
+template <typename ActivationType, typename WeightType, typename ActivationOutType, typename QuantOutType,
+          typename BlockEpilogue>
 __aicore__ inline void UpdateMoeExpertGmm1GlobalBufferToGm(const GmmExecutionConfig& gmmConfig,
                                                            const MoeSyncWorkspaceLayout& syncLayout,
                                                            const WorkspaceLayout& workspace, GM_ADDR workspaceBase,
@@ -145,14 +174,18 @@ __aicore__ inline void UpdateMoeExpertGmm1GlobalBufferToGm(const GmmExecutionCon
                                                            const ExpertLoopState& state, uint32_t activationOutputWidth,
                                                            uint32_t rowOffsetInExpert = 0U)
 {
+    constexpr uint32_t activationElementsPerByte = PackedElementTraits<QuantOutType>::ELEMENTS_PER_BYTE;
     constexpr uint32_t weightElementsPerByte = PackedElementTraits<WeightType>::ELEMENTS_PER_BYTE;
     constexpr uint32_t outputElementsPerByte = PackedElementTraits<ActivationOutType>::ELEMENTS_PER_BYTE;
+    using QuantScaleType = GmmScaleTypeT<QuantOutType>;
+    using WeightScaleType = GmmScaleTypeT<WeightType>;
     int64_t n = Get<N_VALUE>(state.problemShape);
     int64_t k = Get<K_VALUE>(state.problemShape);
     int64_t expertOffset = state.expertIdx;
     int64_t globalTokenStartIndex = state.globalTokenStartIndex + rowOffsetInExpert;
     uint32_t expertMGroupOffset = rowOffsetInExpert / L1_TILE_M_256;
-    int64_t scaleK = Ops::Base::CeilDiv(k, static_cast<int64_t>(MXFP_DIVISOR_SIZE)) * MXFP_MULTI_BASE_SIZE;
+    const int64_t scaleAK = CalcGmmScaleSpan<QuantOutType>(k);
+    const int64_t scaleBK = CalcGmmScaleSpan<WeightType>(k);
 
     gmmAddrInfo.gmm1OutGlobal =
         workspace.routed.gmm1Output.get_ptr(workspaceBase) + globalTokenStartIndex * n * sizeof(bfloat16_t);
@@ -162,15 +195,15 @@ __aicore__ inline void UpdateMoeExpertGmm1GlobalBufferToGm(const GmmExecutionCon
         expertOffset * syncLayout.activationFlagSlotCountPerExpert +
         static_cast<uint64_t>(expertMGroupOffset) * INT_CACHELINE;
     gmmAddrInfo.aGlobal = workspace.routed.gmm1Input.data.get_ptr(workspaceBase) +
-                          globalTokenStartIndex * k / ActivationElementsPerByte * sizeof(ActivationType);
+                          globalTokenStartIndex * k / activationElementsPerByte * sizeof(ActivationType);
     gmmAddrInfo.aScaleGlobal = workspace.routed.gmm1Input.scale.get_ptr(workspaceBase) +
-                               globalTokenStartIndex * scaleK * sizeof(QuantScaleType);
+                               globalTokenStartIndex * scaleAK * sizeof(QuantScaleType);
     gmmAddrInfo.bGlobal =
         GetExpertWeightAddr<WeightType>(weights.weight1, gmmConfig.isPerExpertWeightTensor, state.expertIdx,
                                         static_cast<uint64_t>(state.expertIdx) * n * k / weightElementsPerByte);
     gmmAddrInfo.bScaleGlobal =
-        GetExpertWeightAddr<QuantScaleType>(weights.weightScales1, gmmConfig.isPerExpertWeightTensor, state.expertIdx,
-                                            static_cast<uint64_t>(state.expertIdx) * n * scaleK);
+        GetExpertWeightAddr<WeightScaleType>(weights.weightScales1, gmmConfig.isPerExpertWeightTensor, state.expertIdx,
+                                             static_cast<uint64_t>(state.expertIdx) * n * scaleBK);
     if constexpr (g_coreType == AIV) {
         int64_t scaleN =
             Ops::Base::CeilDiv(static_cast<int64_t>(activationOutputWidth), static_cast<int64_t>(MXFP_DIVISOR_SIZE)) *

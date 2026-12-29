@@ -70,6 +70,8 @@ extern "C" {
  * @param [in] activationParams: 计算属性，host侧的aclFloatArray。参数格式由activation决定。
  * @param [in] topoType: 计算可选输入，int。通信拓扑类型，默认值为0。
  * @param [in] topkWeightsType: 计算可选输入，int。权重前移模式，0=不开启（默认），1=开启权重前移。
+ * @param [in] activationQuantType: 路由专家激活量化类型。0 沿用默认方案，1 量化为 HiF4。
+ * @param [in] sharedActivationQuantType: 共享专家激活量化类型。0 沿用默认方案，1 量化为 HiF4。无共享专家时传 0。
  * @param [out] yOut: 计算输出，Tensor，必选输出，数据类型bfloat16，仅支持2维，数据格式支持ND。
  *                    计算输出结果，与输入x shape相同。
  * @param [out] expertTokenNumsOut: 计算输出，Tensor，必选输出，数据类型int32，仅支持1维，数据格式支持ND。
@@ -90,8 +92,9 @@ ACLNN_API aclnnStatus aclnnMegaMoeGetWorkspaceSize(
     int64_t epWorldSize, int64_t cclBufferSize, int64_t maxRecvTokenNum, int64_t dispatchQuantMode,
     int64_t dispatchQuantOutDtype, int64_t sharedExpertQuantOutDtype, int64_t combineQuantMode, const char* commAlg,
     int64_t numMaxTokensPerRank, const char* activation, const aclFloatArray* activationParams, int64_t topoType,
-    int64_t rankNumPerServer, int64_t topkWeightsType, int64_t combineCommMode, aclTensor* yOut,
-    aclTensor* expertTokenNumsOut, uint64_t* workspaceSize, aclOpExecutor** executor);
+    int64_t rankNumPerServer, int64_t topkWeightsType, int64_t combineCommMode, int64_t activationQuantType,
+    int64_t sharedActivationQuantType, aclTensor* yOut, aclTensor* expertTokenNumsOut, uint64_t* workspaceSize,
+    aclOpExecutor** executor);
 
 /**
  * @brief aclnnMegaMoe的第二段接口，用于执行计算。

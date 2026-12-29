@@ -35,6 +35,7 @@
 #include "common/mega_moe_layout_arch92.h"
 #include "stage/mega_moe_gmm1_activation_arch92.h"
 #include "stage/mega_moe_gmm2_combine_arch92.h"
+#include "stage/mega_moe_hif4_activation_arch92.h"
 #include "../arch35_92/stage/mega_moe_gmm2_combine_dedup.h"
 #include "../arch35_92/stage/mega_moe_unpermute.h"
 #include "../../../common/moe/op_kernel/quantize_functions.h"
@@ -62,6 +63,16 @@ public:
     using SharedActivationType = typename SharedQuantConfig::QuantStorageType;
     using SharedActivationOutType = typename SharedQuantConfig::ActivationQuantOutType;
     using SharedQuantScaleType = typename SharedQuantConfig::QuantScaleType;
+
+    using WeightScaleType = typename MoeQuantConfig::WeightScaleType;
+    using SharedWeightScaleType = typename SharedQuantConfig::WeightScaleType;
+
+protected:
+    using ActivationQuantOutType = typename MoeQuantConfig::ActivationQuantOutType;
+    using ActivationScaleType = GmmScaleTypeT<ActivationQuantOutType>;
+    using SharedActivationScaleType = GmmScaleTypeT<SharedActivationOutType>;
+
+public:
     __aicore__ inline MegaMoe(){};
     __aicore__ inline void Init(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds, GM_ADDR topkWeights, GM_ADDR weight1,
                                 GM_ADDR weight2, GM_ADDR xActiveMask, GM_ADDR weightScales1, GM_ADDR weightScales2,
@@ -108,6 +119,7 @@ protected:
                                                          const ProblemShape& problemShape,
                                                          const GmmExecutionConfig& gmmConfig, uint32_t& startBlockIdx,
                                                          uint32_t sharedExpertIdx, void* blockMmadContext);
+    template <typename ActivationOut>
     __aicore__ inline void RunSharedExpertGmm2(const GMMAddrInfo& gmmAddrInfo, const ProblemShape& problemShape,
                                                void* blockMmadContext);
     __aicore__ inline void ProcessSharedExpertGmm1Loop(GMMAddrInfo& gmmAddrInfo, const ProblemShape& problemShape,
@@ -115,6 +127,7 @@ protected:
                                                        uint32_t& startBlockIdx, void* blockMmadContext);
     __aicore__ inline void ProcessSharedExpertGmm1(Gmm1ActivationSync& sharedGmm1ActivationSync,
                                                    void* blockMmadContext);
+    template <typename ActivationOut>
     __aicore__ inline void ProcessSharedExpertGmm2Loop(GMMAddrInfo& gmmAddrInfo, const ProblemShape& problemShape,
                                                        void* blockMmadContext);
     __aicore__ inline void ProcessSharedExpertGmm2(void* blockMmadContext);
@@ -168,22 +181,20 @@ protected:
     SendMaskScratch sendMaskScratch_;
     __ubuf__ int32_t* resetTensor_ = nullptr;
 
-    using ActivationQuantOutType = typename MoeQuantConfig::ActivationQuantOutType;
-    static constexpr uint32_t C_ELEMS_PER_BYTE = MoeQuantConfig::C_ELEMS_PER_BYTE;
+    static constexpr uint32_t C_ELEMS_PER_BYTE = PackedElementTraits<ActivationQuantOutType>::ELEMENTS_PER_BYTE;
 
-    using Gmm1PersistentConfig =
-        GmmKernel::Config<false, QuantOutType, MoeWeightType, bfloat16_t, QuantScaleOutType, QuantScaleOutType,
-                          MoeWeight1Format != FORMAT_ND, false, false, true>;
+    using Gmm1PersistentConfig = GmmKernel::Config<false, QuantOutType, MoeWeightType, bfloat16_t, QuantScaleOutType,
+                                                   WeightScaleType, MoeWeight1Format != FORMAT_ND, false, false, true>;
     using Gmm2PersistentConfig =
-        GmmKernel::Config<false, ActivationQuantOutType, MoeWeightType, bfloat16_t, QuantScaleOutType,
-                          QuantScaleOutType, MoeWeight2Format != FORMAT_ND, false, false, true>;
+        GmmKernel::Config<false, ActivationQuantOutType, MoeWeightType, bfloat16_t, ActivationScaleType,
+                          WeightScaleType, MoeWeight2Format != FORMAT_ND, false, false, true>;
     using SharedGmm1PersistentConfig =
         GmmKernel::Config<false, typename SharedQuantConfig::QuantOutType, SharedWeightType, bfloat16_t,
-                          SharedQuantScaleType, SharedQuantScaleType, SharedWeight1Format != FORMAT_ND, true, false,
+                          SharedQuantScaleType, SharedWeightScaleType, SharedWeight1Format != FORMAT_ND, true, false,
                           true>;
     using SharedGmm2PersistentConfig =
-        GmmKernel::Config<false, SharedActivationOutType, SharedWeightType, bfloat16_t, SharedQuantScaleType,
-                          SharedQuantScaleType, SharedWeight2Format != FORMAT_ND, true, false, true>;
+        GmmKernel::Config<false, SharedActivationOutType, SharedWeightType, bfloat16_t, SharedActivationScaleType,
+                          SharedWeightScaleType, SharedWeight2Format != FORMAT_ND, true, false, true>;
     using Gmm1BlockMmad = typename Gmm1PersistentConfig::BlockMmad;
     using Gmm2BlockMmad = typename Gmm2PersistentConfig::BlockMmad;
     using SharedGmm1BlockMmad = typename SharedGmm1PersistentConfig::BlockMmad;
@@ -196,8 +207,11 @@ protected:
         !Blaze::Gemm::IsFp4<MoeWeightType>() && !Blaze::Gemm::IsFp4<SharedWeightType>() &&
         ROUTED_STAGES_USE_SAME_MMAD && SHARED_STAGES_USE_SAME_MMAD && ROUTED_AND_SHARED_USE_SAME_MMAD;
 
-    using BlockEpilogue = BlockEpilogueActivationMxQuant<ActivationQuantOutType, bfloat16_t, L1_TILE_N>;
-    using SharedBlockEpilogue = BlockEpilogueActivationMxQuant<SharedActivationOutType, bfloat16_t, L1_TILE_N>;
+    template <typename Input, typename MxOut>
+    using Epilogue = std::conditional_t<IsHiF4Element<Input>, Arch92Hif4InputEpilogue<Input>,
+                                        BlockEpilogueActivationMxQuant<MxOut, bfloat16_t, L1_TILE_N>>;
+    using BlockEpilogue = Epilogue<QuantOutType, ActivationQuantOutType>;
+    using SharedBlockEpilogue = Epilogue<typename SharedQuantConfig::QuantOutType, SharedActivationOutType>;
     BlockEpilogue epilogueOp_;
     SharedBlockEpilogue sharedEpilogueOp_;
     TokenDispatchScratch<ActivationType> tokenDispatchScratch_;
@@ -213,15 +227,18 @@ template <TemplateMegaMoeTypeClass>
 __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::InitInputPrepareConfigs()
 {
     aivJob_ = {.jobIndex = aivCoreIdx_, .totalJobs = blockAivNum_};
-    quantProcessConfig_ =
-        CreateQuantProcessConfig<typename MoeQuantConfig::QuantStorageType, typename MoeQuantConfig::QuantScaleType,
-                                 MoeQuantConfig::A_ELEMS_PER_BYTE>(k_, params_);
+    quantProcessConfig_ = CreateQuantProcessConfig < typename MoeQuantConfig::QuantStorageType,
+    typename MoeQuantConfig::QuantScaleType, MoeQuantConfig::A_ELEMS_PER_BYTE, true,
+    IsHiF4Element<QuantOutType> ? TensorStorageSpec::HIF4_SCALE_GROUP_ELEMENTS : ALIGN_32 > (k_, params_);
     if constexpr (SHARED_INPUT_REUSES_MOE_QUANT) {
         sharedQuantProcessConfig_ = quantProcessConfig_;
     } else {
-        sharedQuantProcessConfig_ = CreateQuantProcessConfig<typename SharedQuantConfig::QuantStorageType,
-                                                             typename SharedQuantConfig::QuantScaleType,
-                                                             SharedQuantConfig::A_ELEMS_PER_BYTE, false>(k_, params_);
+        constexpr uint32_t sharedScaleGroup = IsHiF4Element<typename SharedQuantConfig::QuantOutType> ?
+                                                  TensorStorageSpec::HIF4_SCALE_GROUP_ELEMENTS :
+                                                  ALIGN_32;
+        sharedQuantProcessConfig_ =
+            CreateQuantProcessConfig<SharedActivationType, SharedQuantScaleType, SharedQuantConfig::A_ELEMS_PER_BYTE,
+                                     false, sharedScaleGroup>(k_, params_);
     }
     // 共享专家启用时仅 AIV1 计算发送 topK 有效下标，其余情况保留全 AIV 分工。
     const uint32_t topkValidIndexCoreIdx = sharedExpertNum_ > 0U ? blockIdx_ : aivCoreIdx_;
@@ -263,14 +280,19 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::InitEpilogueAndCommonCo
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
     const uint32_t activationOutputDivisor = GetActivationOutputDivisor(tilingData->actMode);
-    epilogueOp_.Init({.yGmAddr = workspace.routed.gmm2Input.data.get_ptr(buffer),
-                      .yScaleGmAddr = workspace.routed.gmm2Input.scale.get_ptr(buffer),
-                      .clampLimit = tilingData->clampLimit,
-                      .actMode = tilingData->actMode,
-                      .actSubMode = tilingData->actSubMode,
-                      .activationAlpha = tilingData->activationAlpha,
-                      .activationBeta = tilingData->activationBeta,
-                      .topkWeightsPrefetch = tilingData->isTopkWeightsPrefetch});
+    typename BlockEpilogue::Params epilogueParams{.yGmAddr = workspace.routed.gmm2Input.data.get_ptr(buffer),
+                                                  .yScaleGmAddr = workspace.routed.gmm2Input.scale.get_ptr(buffer),
+                                                  .clampLimit = tilingData->clampLimit,
+                                                  .actMode = tilingData->actMode,
+                                                  .actSubMode = tilingData->actSubMode,
+                                                  .activationAlpha = tilingData->activationAlpha,
+                                                  .activationBeta = tilingData->activationBeta,
+                                                  .topkWeightsPrefetch = tilingData->isTopkWeightsPrefetch};
+    if constexpr (IsHiF4Element<QuantOutType>) {
+        epilogueOp_.Init(epilogueParams, tilingData->compute.activationOutputStorage);
+    } else {
+        epilogueOp_.Init(epilogueParams);
+    }
     commonConfig_ = {.rankId = rankId_,
                      .worldSize = worldSize_,
                      .moeExpertPerRank = moeExpertPerRank_,
@@ -382,9 +404,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::DispatchBuffInit()
 
     const MegaMoeDispatchBufferConfig& bufferConfig = context.bufferConfig;
     scratch.recvTokenDataBytes = commonConfig_.tokenHiddenDim / A_ELEMS_PER_BYTE * sizeof(ActivationType);
-    scratch.revScaleElemCnt = Ops::Base::CeilDiv(static_cast<int64_t>(commonConfig_.tokenHiddenDim),
-                                                 static_cast<int64_t>(MXFP_DIVISOR_SIZE)) *
-                              MXFP_MULTI_BASE_SIZE;
+    scratch.revScaleElemCnt = CalcGmmScaleSpan<QuantOutType>(commonConfig_.tokenHiddenDim);
     static_assert(GetVecLen() <= DISPATCH_CUMSUM_VECTOR_BYTES, "persistent count tables must cover a full vector load");
     constexpr uint32_t cumsumInfoTensorSize = ARCH92_DISPATCH_CUMSUM_BYTES;
 
@@ -494,9 +514,27 @@ __aicore__ inline uint32_t MegaMoe<TemplateMegaMoeTypeFunc>::InitQuantScratchTen
     const auto& buffer = params_.workspace.base;
     const auto& peermem = params_.communication.layout;
     const auto& commBuffer = params_.communication.base;
-    uint32_t mxTempTensorSize = 2 * 1024;
+    uint32_t mxTempTensorSize = LayoutArch92::MX_DISPATCH_SCRATCH_BYTES;
     uint32_t xOutTensorSize = quantProcessConfig_.quantTokenScaleAlignBytes;
     uint32_t xInAlignSize = Ops::Base::CeilAlign(k_, static_cast<uint32_t>(ALIGN_128)) * sizeof(bfloat16_t);
+
+    constexpr bool routedHif4 = IsHiF4Element<QuantOutType>;
+    constexpr bool sharedHif4 = IsHiF4Element<typename SharedQuantConfig::QuantOutType>;
+    if constexpr (routedHif4 || sharedHif4) {
+        const auto hif4 = LayoutArch92::CalcHif4QuantUbLayout(k_);
+        const bool hasMx = !routedHif4 || (!sharedHif4 && sharedExpertNum_ > 0U);
+        mxTempTensorSize = static_cast<uint32_t>(LayoutArch92::CalcHif4DispatchScratchBytes(hif4, hasMx));
+        xInAlignSize = static_cast<uint32_t>(hif4.sourceBytes);
+        quantScratch_.hif4E1p8 = reinterpret_cast<__ubuf__ uint8_t*>(mxTempTensorAddr + hif4.e8Bytes);
+        quantScratch_.hif4E1p16 = quantScratch_.hif4E1p8 + hif4.e1p8Bytes;
+        if constexpr (Std::IsSame<TopkWeightsType, bfloat16_t>::value) {
+            if (QuantRecordHasWeights(quantProcessConfig_)) {
+                quantScratch_.topkWeightTemp =
+                    reinterpret_cast<__ubuf__ bfloat16_t*>(mxTempTensorAddr + mxTempTensorSize);
+                mxTempTensorSize += LayoutArch92::HIF4_DISPATCH_TOPK_TEMP_BYTES;
+            }
+        }
+    }
 
     quantScratch_.inputGm = reinterpret_cast<__gm__ bfloat16_t*>(params_.aGmAddr);
     quantScratch_.outputGm = reinterpret_cast<__gm__ uint8_t*>(peermem.quantTokenScale.get_ptr(commBuffer));
@@ -528,7 +566,7 @@ __aicore__ inline uint32_t MegaMoe<TemplateMegaMoeTypeFunc>::InitQuantScratchTen
 
     /*
      * 输入尾部、临时乘法 scale 尾部和输出 scale 补偶槽必须保持为零，保护 H%64==32 的尾块。
-     * 两种量化共用 mxTemp，有效 scale 数相同；独立输出避免不同格式覆盖彼此的 padding。
+     * 两种量化共用临时区，分别按各自的 scale 个数写入独立输出槽。
      * 每个 AIV 在每次 launch 初始化一次，临时 scale 的 padding 在两次量化中均不写入。
      */
     LocalTensor<int16_t> quantScratchSpan(TPosition::VECCALC, mxTempTensorAddr,
@@ -646,7 +684,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::RunSharedExpertGmm1Acti
     auto runGmm = [&](const auto&... layoutArgs) __attribute__((cce_aicore))
     {
         RunGmm1Generic<USE_PERSISTENT_MMAD, typename SharedQuantConfig::QuantOutType, SharedActivationOutType,
-                       SharedWeightType, bfloat16_t, SharedQuantScaleType, SharedQuantScaleType,
+                       SharedWeightType, bfloat16_t, SharedQuantScaleType, SharedWeightScaleType,
                        SharedWeight1Format != FORMAT_ND, GMM1_TILE_M, true, true>(
             sharedTopkWeightsPrefetch, sharedEpilogueOp_, params_, problemShape, gmmAddrInfo, startBlockIdx,
             gmmConfig.blockJob, expertBeforeCnt, sharedExpertIdx, commonConfig_.activationOutputDivisor,
@@ -732,7 +770,11 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessSharedExpertGmm1
         .actSubMode = params_.tilingData->actSubMode,
         .activationAlpha = params_.tilingData->activationAlpha,
         .activationBeta = params_.tilingData->activationBeta};
-    sharedEpilogueOp_.Init(epilogueParams);
+    if constexpr (IsHiF4Element<typename SharedQuantConfig::QuantOutType>) {
+        sharedEpilogueOp_.Init(epilogueParams, params_.tilingData->compute.sharedActivationStorage);
+    } else {
+        sharedEpilogueOp_.Init(epilogueParams);
+    }
 
     ProblemShape problemShape;
     Get<M_VALUE>(problemShape) = commonConfig_.tokenNum;
@@ -745,33 +787,36 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessSharedExpertGmm1
 }
 
 template <TemplateMegaMoeTypeClass>
+template <typename ActivationOut>
 __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::RunSharedExpertGmm2(const GMMAddrInfo& gmmAddrInfo,
                                                                              const ProblemShape& problemShape,
                                                                              void* blockMmadContext)
 {
     constexpr bool sharedTopkWeightsPrefetch = false;
     constexpr bool notifyCombineTileReady = false;
+    using Scale = GmmScaleTypeT<ActivationOut>;
     // 共享 GMM1 和 GMM2 的所有量化模式都按 256-token group 交接 activation；
     // topk 权重在激活量化阶段同步计算仍关闭，权重 L2 bypass 仍仅用于 A8W8。
-    RunGmm2Generic<USE_PERSISTENT_MMAD, SharedActivationOutType, SharedWeightType, bfloat16_t, SharedQuantScaleType,
-                   SharedQuantScaleType, SharedWeight2Format != FORMAT_ND, false, GMM1_TILE_M, true, true,
-                   notifyCombineTileReady>(COMBINE_NO_QUANT, sharedTopkWeightsPrefetch, problemShape, gmmAddrInfo,
-                                           startBlockIdx_, gmmExecutionConfig_.blockJob, blockMmadContext, true, 0U,
-                                           nullptr, commonConfig_.activationOutputDivisor, 0U);
+    RunGmm2Generic<USE_PERSISTENT_MMAD, ActivationOut, SharedWeightType, bfloat16_t, Scale, SharedWeightScaleType,
+                   SharedWeight2Format != FORMAT_ND, false, GMM1_TILE_M, true, true, notifyCombineTileReady>(
+        COMBINE_NO_QUANT, sharedTopkWeightsPrefetch, problemShape, gmmAddrInfo, startBlockIdx_,
+        gmmExecutionConfig_.blockJob, blockMmadContext, true, 0U, nullptr, commonConfig_.activationOutputDivisor, 0U);
 }
 
 template <TemplateMegaMoeTypeClass>
+template <typename ActivationOut>
 __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessSharedExpertGmm2Loop(GMMAddrInfo& gmmAddrInfo,
                                                                                      const ProblemShape& problemShape,
                                                                                      void* blockMmadContext)
 {
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
+    using Scale = GmmScaleTypeT<ActivationOut>;
     for (uint32_t sharedExpertIdx = 0U; sharedExpertIdx < sharedExpertNum_; ++sharedExpertIdx) {
-        UpdateSharedExpertGmm2GlobalBuffer<SharedActivationOutType, SharedWeightType, SharedQuantScaleType,
-                                           GMM1_TILE_M>(commonConfig_, gmmExecutionConfig_, workspace, buffer,
-                                                        sharedWeightTensorListAddrs_, gmmAddrInfo, sharedExpertIdx);
-        RunSharedExpertGmm2(gmmAddrInfo, problemShape, blockMmadContext);
+        UpdateSharedExpertGmm2GlobalBuffer<ActivationOut, SharedWeightType, Scale, GMM1_TILE_M>(
+            commonConfig_, gmmExecutionConfig_, workspace, buffer, sharedWeightTensorListAddrs_, gmmAddrInfo,
+            sharedExpertIdx);
+        RunSharedExpertGmm2<ActivationOut>(gmmAddrInfo, problemShape, blockMmadContext);
     }
 }
 
@@ -783,7 +828,14 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessSharedExpertGmm2
     Get<N_VALUE>(problemShape) = commonConfig_.gmm1OutputDim;
     Get<K_VALUE>(problemShape) = commonConfig_.tokenHiddenDim;
     GMMAddrInfo gmmAddrInfo{};
-    ProcessSharedExpertGmm2Loop(gmmAddrInfo, problemShape, blockMmadContext);
+    if constexpr (IsHiF4Element<typename SharedQuantConfig::QuantOutType>) {
+        if (params_.tilingData->compute.sharedActivationStorage.format == StorageFormat::HIF4) {
+            ProcessSharedExpertGmm2Loop<typename SharedQuantConfig::HiF4ActivationOutType>(gmmAddrInfo, problemShape,
+                                                                                           blockMmadContext);
+            return;
+        }
+    }
+    ProcessSharedExpertGmm2Loop<SharedActivationOutType>(gmmAddrInfo, problemShape, blockMmadContext);
 }
 
 // 只有量化类型不同且启用了共享专家，才传入独立共享量化参数。
@@ -855,7 +907,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PrepareLocalInput()
         if constexpr (Std::IsSame<XType, bfloat16_t>::value) {
             QuantizeInputTokens(tokenRange);
         } else {
-            PackPreQuantizedLocalTokens<XType, TopkWeightsType>(
+            PackPreQuantizedLocalTokens<XType, TopkWeightsType, QuantScaleOutType>(
                 topkWeightsPrefetch, tokenRange, commonConfig_, params_, quantProcessConfig_,
                 peermem.quantTokenScale.get_ptr(commBuffer), preQuantScratch_);
             // 预量化共享专家与 MoE 类型一致；64 对齐时直接读取原始输入，

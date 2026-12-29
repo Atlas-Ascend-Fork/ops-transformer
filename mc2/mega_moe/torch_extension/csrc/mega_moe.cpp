@@ -35,6 +35,83 @@ const int64_t PACKED_FLOAT4_ELEMENTS_PER_BYTE = 2;
 constexpr int64_t GE_DTYPE_UNDEFINED = 28;
 constexpr int64_t INT4_PER_INT32 = 8;
 constexpr size_t A3_MAX_SHARED_EXPERT_NUM = 2U;
+constexpr auto HIF4_DTYPE = cann_ops_transformer::ACL_HIFLOAT4;
+constexpr auto HIF4_SCALE_DTYPE = cann_ops_transformer::ACL_HIFLOAT4_SCALE;
+
+static bool IsHif4Type(c10::optional<int64_t> dtype)
+{
+    return dtype.has_value() && *dtype == g_toAclOffset + static_cast<int64_t>(HIF4_DTYPE);
+}
+
+struct MegaMoeHiF4Scale {
+    const at::Tensor& tensor;
+};
+
+static void CheckHiF4ScaleInput(const at::Tensor& tensor, const char* name, size_t index)
+{
+    TORCH_CHECK(tensor.scalar_type() == at::kInt && tensor.is_contiguous() && IsOpInputBaseFormat(tensor), name, "[",
+                index, "] must use contiguous ND torch.int32 storage for HiF4 scales, got ", tensor.scalar_type(),
+                ", contiguous=", tensor.is_contiguous(), ".");
+}
+
+aclTensor* ConvertType(const MegaMoeHiF4Scale& scale)
+{
+    const auto& tensor = scale.tensor;
+    static const auto createTensor = GET_OP_API_FUNC(aclCreateTensor);
+    TORCH_CHECK(createTensor != nullptr, "aclCreateTensor is not available.");
+    const auto shape = tensor.sizes();
+    const auto strides = tensor.strides();
+    const int64_t storageSize = static_cast<int64_t>(tensor.storage().nbytes() / tensor.itemsize());
+    auto* desc = createTensor(shape.data(), shape.size(), HIF4_SCALE_DTYPE, strides.data(), tensor.storage_offset(),
+                              ACL_FORMAT_ND, &storageSize, 1, const_cast<void*>(tensor.storage().data()));
+    TORCH_CHECK(desc != nullptr, "Failed to create HiF4 scale descriptor.");
+    return desc;
+}
+
+struct MegaMoeScaleList {
+    at::TensorList tensors;
+    aclDataType weightDtype;
+    const char* name;
+};
+
+aclTensorList* ConvertType(const MegaMoeScaleList& scales)
+{
+    if (scales.weightDtype != HIF4_DTYPE) {
+        return ::ConvertType(scales.tensors);
+    }
+    if (scales.tensors.empty()) {
+        return nullptr;
+    }
+    static const auto createList = GET_OP_API_FUNC(aclCreateTensorList);
+    TORCH_CHECK(createList != nullptr, "aclCreateTensorList is not available.");
+    std::vector<aclTensor*> converted;
+    converted.reserve(scales.tensors.size());
+    try {
+        for (const auto& tensor : scales.tensors) {
+            converted.push_back(ConvertType(MegaMoeHiF4Scale{tensor}));
+        }
+        std::vector<const aclTensor*> descs(converted.begin(), converted.end());
+        auto* list = createList(descs.data(), descs.size());
+        TORCH_CHECK(list != nullptr, "Failed to create HiF4 scale TensorList for ", scales.name, ".");
+        return list;
+    } catch (...) {
+        for (auto* desc : converted) {
+            Release(desc);
+        }
+        throw;
+    }
+}
+
+struct MegaMoeInputScale {
+    const c10::optional<at::Tensor>& tensor;
+    bool hif4;
+};
+
+aclTensor* ConvertType(const MegaMoeInputScale& scale)
+{
+    return scale.hif4 && scale.tensor.has_value() ? ConvertType(MegaMoeHiF4Scale{*scale.tensor}) :
+                                                    ::ConvertType(scale.tensor);
+}
 
 struct MegaMoeWeightList {
     at::TensorList tensors;
@@ -136,12 +213,13 @@ static void CheckWeightType(const c10::optional<int64_t>& weightType, const char
     TORCH_CHECK(value == static_cast<int64_t>(at::ScalarType::BFloat16) || value == static_cast<int64_t>(DType::BF16) ||
                     value == static_cast<int64_t>(at::ScalarType::Float8_e5m2) ||
                     value == static_cast<int64_t>(at::ScalarType::Float8_e4m3fn) ||
-                    value == static_cast<int64_t>(DType::FLOAT4_E2M1),
+                    value == static_cast<int64_t>(DType::FLOAT4_E2M1) || IsHif4Type(weightType),
                 name, " must be None, bfloat16 (", static_cast<int64_t>(at::ScalarType::BFloat16), " or ",
                 static_cast<int64_t>(DType::BF16), "), float8_e5m2 (",
                 static_cast<int64_t>(at::ScalarType::Float8_e5m2), "), float8_e4m3fn (",
                 static_cast<int64_t>(at::ScalarType::Float8_e4m3fn), ") or float4_e2m1 (",
-                static_cast<int64_t>(DType::FLOAT4_E2M1), ") on ", socName, ", but got ", value, ".");
+                static_cast<int64_t>(DType::FLOAT4_E2M1), ") or hifloat4 (",
+                g_toAclOffset + static_cast<int64_t>(HIF4_DTYPE), ") on ", socName, ", but got ", value, ".");
 }
 
 static void CheckWeightDtype(at::TensorList weights, aclDataType expectedDtype, const char* name, const char* socName)
@@ -163,12 +241,16 @@ static void CheckWeightDtype(at::TensorList weights, aclDataType expectedDtype, 
         case aclDataType::ACL_FLOAT4_E2M1:
             expectedName = "uint8 (packed FP4)";
             break;
+        case HIF4_DTYPE:
+            expectedName = "uint8 (packed HiF4)";
+            break;
         default:
             TORCH_CHECK(false, name, "[0] has unsupported dtype ", weights[0].scalar_type(), " on ", socName,
                         ". Without an explicit weight type, only bfloat16, float8_e5m2 and float8_e4m3fn "
                         "are supported. "
-                        "For uint8 packed FP4, specify the corresponding weight type as ",
-                        static_cast<int64_t>(DType::FLOAT4_E2M1), ".");
+                        "For packed uint8 weights, specify ",
+                        static_cast<int64_t>(DType::FLOAT4_E2M1), " for MXFP4 or ",
+                        g_toAclOffset + static_cast<int64_t>(HIF4_DTYPE), " for HiF4 on Ascend960DT.");
     }
     for (size_t i = 0; i < weights.size(); ++i) {
         const auto dtype = weights[i].scalar_type();
@@ -176,7 +258,8 @@ static void CheckWeightDtype(at::TensorList weights, aclDataType expectedDtype, 
             (expectedDtype == aclDataType::ACL_BF16 && dtype == at::ScalarType::BFloat16) ||
             (expectedDtype == aclDataType::ACL_FLOAT8_E5M2 && dtype == at::ScalarType::Float8_e5m2) ||
             (expectedDtype == aclDataType::ACL_FLOAT8_E4M3FN && dtype == at::ScalarType::Float8_e4m3fn) ||
-            (expectedDtype == aclDataType::ACL_FLOAT4_E2M1 && dtype == at::ScalarType::Byte);
+            ((expectedDtype == aclDataType::ACL_FLOAT4_E2M1 || expectedDtype == HIF4_DTYPE) &&
+             dtype == at::ScalarType::Byte);
         TORCH_CHECK(matches, name, "[", i, "] dtype must be ", expectedName, " on ", socName, ", but got ", dtype, ".");
     }
 }
@@ -283,7 +366,7 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
     c10::optional<int64_t> dispatchQuantOutDtype, c10::optional<int64_t> sharedExpertQuantOutDtype,
     c10::optional<int64_t> weight1Type, c10::optional<int64_t> weight2Type, c10::optional<int64_t> sharedWeight1Type,
     c10::optional<int64_t> sharedWeight2Type, c10::optional<int64_t> topoType, c10::optional<int64_t> rankNumPerServer,
-    int64_t topkWeightsType, int64_t combineCommMode)
+    int64_t topkWeightsType, int64_t combineCommMode, int64_t activationQuantType, int64_t sharedActivationQuantType)
 {
     const MegaMoeTensorInputs inputs{context,
                                      x,
@@ -308,6 +391,13 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
     const char* socName = aclrtGetSocName();
     const bool isA3 = socName != nullptr && std::strstr(socName, "Ascend910_93") != nullptr;
     const bool isArch22 = isA3 || (socName != nullptr && std::strstr(socName, "Ascend910B") != nullptr);
+    const bool hif4Request = IsHif4Type(weight1Type) || IsHif4Type(weight2Type) || IsHif4Type(sharedWeight1Type) ||
+                             IsHif4Type(sharedWeight2Type) || IsHif4Type(dispatchQuantOutDtype) ||
+                             IsHif4Type(sharedExpertQuantOutDtype);
+    if (hif4Request) {
+        TORCH_CHECK(socName != nullptr && std::strstr(socName, "Ascend960DT") != nullptr && topoType.value_or(0) == 0,
+                    "HiF4 tensor conversion requires Ascend960DT UBMEM.");
+    }
 
     const bool isArch35_92 = socName != nullptr && (std::strstr(socName, "Ascend950") != nullptr ||
                                                     std::strstr(socName, "Ascend960DT") != nullptr);
@@ -328,11 +418,16 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
         sharedExpertQuantOutDtype.has_value() && sharedExpertQuantOutDtype.value() != GE_DTYPE_UNDEFINED;
     aclDataType dispatchQuantAclDtype =
         hasDispatchQuantOutDtype ? GetAclDataType(dispatchQuantOutDtype.value()) : ACL_DT_UNDEFINED;
-    // 当前 Torch C++ ScalarType 未统一提供 FP4 枚举；只有协议明确声明 FP4 时，uint8 才承载两个 E2M1 元素。
-    const bool isPackedFp4X = !isBf16PassthroughX && dispatchQuantMode == 0 && dispatchQuantAclDtype == ACL_FLOAT4_E2M1;
+    // 仅按显式声明的 E2M1 或 HiF4 类型，将每个 uint8 解释为两个打包元素。
+    const bool isPackedHiF4X = !isBf16PassthroughX && dispatchQuantMode == 0 && dispatchQuantAclDtype == HIF4_DTYPE;
+    const bool isPackedFp4X =
+        isPackedHiF4X || (!isBf16PassthroughX && dispatchQuantMode == 0 && dispatchQuantAclDtype == ACL_FLOAT4_E2M1);
     if (isPackedFp4X) {
         // TensorWrapper 会隐藏原始 Torch dtype，因此重解释前必须确认物理存储确实是 uint8。
         TORCH_CHECK(xScalarType == at::kByte, "FP4 pre-quantized x must use packed torch.uint8 storage.");
+    }
+    if (isPackedHiF4X) {
+        TORCH_CHECK(x.is_contiguous() && IsOpInputBaseFormat(x), "Prequantized HiF4 x must use contiguous ND storage.");
     }
 
     at::TensorList weight1Ref = weight1;
@@ -361,8 +456,6 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
                    aclDataType::ACL_FLOAT8_E8M0 :
                    aclDataType::ACL_UINT64;
     };
-    const aclDataType weightScales1Dtype = getWeightScaleDtype(weight1RefDtype);
-    const aclDataType weightScales2Dtype = getWeightScaleDtype(weight2RefDtype);
 
     auto xSize = x.sizes();
     int64_t bs = xSize[0];
@@ -403,7 +496,7 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
 
     const bool isPreQuantizedDtype = dispatchQuantAclDtype == ACL_FLOAT8_E5M2 ||
                                      dispatchQuantAclDtype == ACL_FLOAT8_E4M3FN ||
-                                     dispatchQuantAclDtype == ACL_FLOAT4_E2M1;
+                                     dispatchQuantAclDtype == ACL_FLOAT4_E2M1 || dispatchQuantAclDtype == HIF4_DTYPE;
     const bool isPreQuantizedX = !isBf16PassthroughX && dispatchQuantMode == 0 && isPreQuantizedDtype;
     at::ScalarType outputScalarType = isPreQuantizedX ? at::kBFloat16 : xScalarType;
     if (isPackedFp4X) {
@@ -411,8 +504,13 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
     }
     at::Tensor y = at::empty({bs, h}, x.options().dtype(outputScalarType));
 
-    aclDataType xAclDtype = isPackedFp4X ? ACL_FLOAT4_E2M1 : ConvertToAclDataType(xScalarType);
-    TensorWrapper xWrapper = {x, xAclDtype};
+    aclDataType xAclDtype = isPackedFp4X ? dispatchQuantAclDtype : ConvertToAclDataType(xScalarType);
+    // 单行连续视图的两个步长都可能为 1，公共打包逻辑会误将 BS 展开。仅规范行距，保留原存储偏移。
+    at::Tensor packedRow;
+    if (isPackedHiF4X && bs == 1 && x.stride(0) == 1) {
+        packedRow = x.as_strided(xSize, {xSize[1], 1}, x.storage_offset());
+    }
+    TensorWrapper xWrapper = {packedRow.defined() ? packedRow : x, xAclDtype};
 
     if (isArch35_92) {
         CheckWeightDtype(weight1Ref, weight1RefDtype, "l1_weights", socName);
@@ -468,28 +566,44 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
     TensorListWrapper sharedBias1Wrapper = {sharedBias1Ref, aclDataType::ACL_FLOAT};
     TensorListWrapper sharedBias2Wrapper = {sharedBias2Ref, aclDataType::ACL_FLOAT};
 
-    // Arch35 保留 scale 实际类型，Arch92 沿用现有透传行为；Arch22 使用原有 TensorListWrapper。
-    // 已转换的 ACL TensorList 由 ACLNN_CMD 的 ReleaseConvertTypes 统一释放。
-    auto weightScales1Wrapper = isArch35_92 ? ::ConvertType(weightScales1Ref) :
-                                              ::ConvertType(TensorListWrapper{weightScales1Ref, weightScales1Dtype});
-    auto weightScales2Wrapper = isArch35_92 ? ::ConvertType(weightScales2Ref) :
-                                              ::ConvertType(TensorListWrapper{weightScales2Ref, weightScales2Dtype});
-    auto sharedWeightScales1Wrapper =
-        isArch35_92 ?
-            ::ConvertType(sharedWeightScales1Ref) :
-            ::ConvertType(TensorListWrapper{sharedWeightScales1Ref, getWeightScaleDtype(sharedWeight1RefDtype)});
-    auto sharedWeightScales2Wrapper =
-        isArch35_92 ?
-            ::ConvertType(sharedWeightScales2Ref) :
-            ::ConvertType(TensorListWrapper{sharedWeightScales2Ref, getWeightScaleDtype(sharedWeight2RefDtype)});
-
-    ACLNN_CMD(aclnnMegaMoe, context, xWrapper, topkIds, topkWeights, weight1Wrapper, weight2Wrapper,
-              weightScales1Wrapper, weightScales2Wrapper, bias1Wrapper, bias2Wrapper, xActiveMask, scales,
-              sharedWeight1Wrapper, sharedWeight2Wrapper, sharedWeightScales1Wrapper, sharedWeightScales2Wrapper,
-              sharedBias1Wrapper, sharedBias2Wrapper, maskBuffer, moeExpertNum, epWorldSize, cclBufferSize,
-              maxRecvTokenNum, dispatchQuantMode, dispatchQuantResultType, sharedExpertQuantResultType,
-              combineQuantMode, commAlgPtr, numMaxTokensPerRank, activationPtr, activationParams, topoTypeValue,
-              rankNumPerServerValue, topkWeightsType, combineCommMode, y, expertTokenNums);
+    auto launch = [&](auto& w1Scale, auto& w2Scale, auto& sharedW1Scale, auto& sharedW2Scale, auto& xScale) {
+        ACLNN_CMD(aclnnMegaMoe, context, xWrapper, topkIds, topkWeights, weight1Wrapper, weight2Wrapper, w1Scale,
+                  w2Scale, bias1Wrapper, bias2Wrapper, xActiveMask, xScale, sharedWeight1Wrapper, sharedWeight2Wrapper,
+                  sharedW1Scale, sharedW2Scale, sharedBias1Wrapper, sharedBias2Wrapper, maskBuffer, moeExpertNum,
+                  epWorldSize, cclBufferSize, maxRecvTokenNum, dispatchQuantMode, dispatchQuantResultType,
+                  sharedExpertQuantResultType, combineQuantMode, commAlgPtr, numMaxTokensPerRank, activationPtr,
+                  activationParams, topoTypeValue, rankNumPerServerValue, topkWeightsType, combineCommMode,
+                  activationQuantType, sharedActivationQuantType, y, expertTokenNums);
+    };
+    if (hif4Request) {
+        MegaMoeScaleList w1{weightScales1Ref, weight1RefDtype, "l1_weights_sf"};
+        MegaMoeScaleList w2{weightScales2Ref, weight2RefDtype, "l2_weights_sf"};
+        MegaMoeScaleList sw1{sharedWeightScales1Ref, sharedWeight1RefDtype, "shared_l1_weights_sf"};
+        MegaMoeScaleList sw2{sharedWeightScales2Ref, sharedWeight2RefDtype, "shared_l2_weights_sf"};
+        MegaMoeInputScale xScale{scales, isPackedHiF4X};
+        if (isPackedHiF4X && scales.has_value()) {
+            CheckHiF4ScaleInput(*scales, "scales", 0);
+        }
+        for (const auto& list : {w1, w2, sw1, sw2}) {
+            if (list.weightDtype == HIF4_DTYPE) {
+                for (size_t i = 0; i < list.tensors.size(); ++i) {
+                    CheckHiF4ScaleInput(list.tensors[i], list.name, i);
+                }
+            }
+        }
+        launch(w1, w2, sw1, sw2, xScale);
+    } else {
+        // 旧路径在调用 ACLNN 前转换 scale；Arch35/92 使用张量自身的类型，Arch22 由权重类型决定。
+        auto convertScale = [&](at::TensorList tensors, aclDataType weightDtype) {
+            return isArch35_92 ? ::ConvertType(tensors) :
+                                 ::ConvertType(TensorListWrapper{tensors, getWeightScaleDtype(weightDtype)});
+        };
+        auto w1 = convertScale(weightScales1Ref, weight1RefDtype);
+        auto w2 = convertScale(weightScales2Ref, weight2RefDtype);
+        auto sw1 = convertScale(sharedWeightScales1Ref, sharedWeight1RefDtype);
+        auto sw2 = convertScale(sharedWeightScales2Ref, sharedWeight2RefDtype);
+        launch(w1, w2, sw1, sw2, scales);
+    }
     return std::tie(y, expertTokenNums);
 }
 
@@ -862,6 +976,10 @@ MemoryBudgetParams BuildMemoryBudgetParams(int64_t epWorldSize, int64_t moeExper
                                numMaxTokensPerRank * epWorldSize *
                                    (numTopk < moeExpertNum / epWorldSize ? numTopk : moeExpertNum / epWorldSize) :
                                maxRecvTokenNum;
+    if (dispatchQuantOutDtype == HIF4_DTYPE) {
+        TORCH_CHECK(static_cast<uint64_t>(params.maxOutputSize) <= std::numeric_limits<uint32_t>::max(),
+                    "HiF4 effective receive capacity must fit in uint32, got ", params.maxOutputSize, ".");
+    }
     params.h = h;
     params.hiddenDim = intermediateHidden * 2;
     params.bs = numMaxTokensPerRank;
@@ -886,8 +1004,7 @@ MemoryBudgetParams BuildMemoryBudgetParams(int64_t epWorldSize, int64_t moeExper
     const bool isFp4 = dispatchQuantOutDtype == ACL_FLOAT4_E2M1;
     const bool isE5M2 = dispatchQuantOutDtype == ACL_FLOAT8_E5M2;
     params.dispatchFp4 = isFp4;
-    params.dispatchInputStorage = {isFp4 ? MegaMoeImpl::MemoryLayoutDetail::FP4_BITS :
-                                           MegaMoeImpl::MemoryLayoutDetail::FP8_BITS};
+    params.dispatchInputStorage = {isFp4 ? MegaMoeImpl::StorageFormat::MXFP4 : MegaMoeImpl::StorageFormat::MXFP8};
     // E5M2 仅支持 A8W8，FP4 仅支持 A4W4；两者的 GMM1 仅在权重前移时落 GM。
     params.reserveGmm1Output = params.topkWeightsPrefetch || (!isFp4 && !isE5M2);
     params.reserveCumsum = !isE5M2;
@@ -898,10 +1015,10 @@ MemoryBudgetParams BuildMemoryBudgetParams(int64_t epWorldSize, int64_t moeExper
     const bool isBf16 = dispatchQuantOutDtype == ACL_BF16;
     if (isBf16) {
         // 路由专家与共享专家的输入、激活输出均按 BF16 保存，不分配 MX scale。
-        params.dispatchInputStorage = {MegaMoeImpl::MemoryLayoutDetail::BF16_BITS};
-        params.activationOutputStorage = {MegaMoeImpl::MemoryLayoutDetail::BF16_BITS};
-        params.sharedInputStorage = {MegaMoeImpl::MemoryLayoutDetail::BF16_BITS};
-        params.sharedActivationStorage = {MegaMoeImpl::MemoryLayoutDetail::BF16_BITS};
+        params.dispatchInputStorage = {MegaMoeImpl::StorageFormat::BF16};
+        params.activationOutputStorage = {MegaMoeImpl::StorageFormat::BF16};
+        params.sharedInputStorage = {MegaMoeImpl::StorageFormat::BF16};
+        params.sharedActivationStorage = {MegaMoeImpl::StorageFormat::BF16};
 
         // 与 A16W16 tiling 的中间结果及输入复用策略保持一致。
         params.reserveGmm1Output = params.topkWeightsPrefetch;
@@ -984,6 +1101,8 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
     bool isA2 = (socName != nullptr && std::strstr(socName, "Ascend910B") != nullptr);
     bool isA3 = (socName != nullptr && std::strstr(socName, "Ascend910_93") != nullptr);
     const bool isArch92 = socName != nullptr && std::strstr(socName, "Ascend960DT") != nullptr;
+    const bool isHif4Dispatch = IsHif4Type(dispatchQuantOutDtype);
+    TORCH_CHECK(!isHif4Dispatch || (isArch92 && serverNum == 0), "HiF4 CCL sizing requires A6 UBMEM.");
     if (isA2 || isA3) {
         TORCH_CHECK(serverNum == 0, "server_num is only supported by the Ascend950 channel backend");
         TORCH_CHECK(epWorldSize == 2 || epWorldSize == 4 || epWorldSize == 8 || epWorldSize == 16 ||
@@ -1118,6 +1237,17 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
                     "BF16 CCL buffer sizing requires MTE (server_num=0) and combine_quant_mode=0.");
     }
     if (isArch92) {
+        // 只有 HiF4 Dispatch 需要收紧通信记录和接收矩阵的预算；MXFP8 上界已覆盖 HiF4 权重及共享专家。
+        if (isHif4Dispatch) {
+            TORCH_CHECK(intermediateHidden > 0 && intermediateHidden <= 8192,
+                        "HiF4 intermediate_hidden must be in [1, 8192].");
+            auto budget = BuildMemoryBudgetParams(epWorldSize, moeExpertNum, numMaxTokensPerRank, numTopk, hidden,
+                                                  intermediateHidden, maxRecvTokenNum, topkWeightsType, serverNum,
+                                                  combineQuantMode, combineCommMode, quantOutDtype, ARCH92_MAX_AIC_NUM);
+            // 预量化只有一份 x 和 scales，共享专家不会再生成独立输入。
+            budget.compute.sharedInputIndependent = dispatchQuantMode != 0;
+            return MegaMoeImpl::LayoutArch92::CalcHif4MteWindowBudget(budget.compute);
+        }
         if (serverNum > 0) {
             TORCH_CHECK(dispatchQuantMode == 4, "Ascend960DT URMA requires internal MX quantization");
             TORCH_CHECK(combineCommMode == 0 || combineCommMode == 2,
@@ -1202,7 +1332,7 @@ static bool MayBenefitFromUrmaCombine(int64_t numMaxTokensPerRank, int64_t topK,
     const double aicUs =
         AIC_US_PER_TERAOP * teraOps + AIC_US_PER_M_GROUP * totalMGroups + SHARED_EXPERT_AIC_COMPENSATION_US;
     const int64_t dispatchRowBytes =
-        MegaMoeImpl::CalcTokenScaleLayout(h, {MegaMoeImpl::MemoryLayoutDetail::FP4_BITS}, topK, topkWeightsPrefetch)
+        MegaMoeImpl::CalcTokenScaleLayout(h, {MegaMoeImpl::StorageFormat::MXFP4}, topK, topkWeightsPrefetch)
             .tokenScaleBytes;
     const int64_t combineRowBytes = MegaMoeImpl::CalcCombineTokenBytes(h, MegaMoeImpl::SIZE_BF_16, false);
     // 均衡路由下，每个远端收到 routedRows / EP 行。

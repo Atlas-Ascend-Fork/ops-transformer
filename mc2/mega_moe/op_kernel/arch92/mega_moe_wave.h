@@ -54,6 +54,7 @@ private:
     using ActivationType = typename MegaMoeBase::ActivationType;
     using QuantScaleOutType = typename MegaMoeBase::QuantScaleOutType;
     using ActivationQuantOutType = typename MegaMoeBase::ActivationQuantOutType;
+    using WeightScaleType = typename MegaMoeBase::WeightScaleType;
     using SharedQuantConfig = typename MegaMoeBase::SharedQuantConfig;
     using MoeQuantConfig = typename MegaMoeBase::MoeQuantConfig;
     using SharedActivationOutType = typename MegaMoeBase::SharedActivationOutType;
@@ -152,6 +153,7 @@ private:
     __aicore__ inline void ProcessGmm2Wave(ExpertTokenPosition& gmm2Position,
                                            const ExpertTokenPosition& waveEndPosition, ExpertLoopState& gmm2ExpertState,
                                            GMMAddrInfo& gmm2AddrInfo, uint32_t& startBlockIdx);
+    template <typename ActivationOut>
     __aicore__ inline void ProcessGmm2WaveProblem(const ExpertTokenPosition& gmm2Position,
                                                   uint32_t waveEndTokenIndexInExpert,
                                                   const ExpertLoopState& gmm2ExpertState, GMMAddrInfo& gmm2AddrInfo,
@@ -325,8 +327,7 @@ MegaMoeArch92Wave<TemplateMegaMoeArch92WaveTypeFunc>::ProcessNextDispatchAndCurr
         }
         ProblemShape gmm1WaveProblemShape = gmm1ExpertState.problemShape;
         Get<M_VALUE>(gmm1WaveProblemShape) = waveEndTokenIndexInExpert - gmm1Position.tokenIndexInExpert;
-        UpdateMoeExpertGmm1GlobalBufferToGm<ActivationType, MoeWeightType, ActivationQuantOutType, QuantScaleOutType,
-                                            PackedElementTraits<QuantOutType>::ELEMENTS_PER_BYTE>(
+        UpdateMoeExpertGmm1GlobalBufferToGm<ActivationType, MoeWeightType, ActivationQuantOutType, QuantOutType>(
             gmmExecutionConfig_, syncWorkspaceLayout_, workspace, buffer, moeWeightTensorListAddrs_, epilogueOp_,
             gmm1AddrInfo, gmm1ExpertState, commonConfig_.gmm1OutputDim / commonConfig_.activationOutputDivisor,
             gmm1Position.tokenIndexInExpert);
@@ -340,7 +341,7 @@ MegaMoeArch92Wave<TemplateMegaMoeArch92WaveTypeFunc>::ProcessNextDispatchAndCurr
             static_cast<uint32_t>(gmm1ExpertState.globalTokenStartIndex) + gmm1Position.tokenIndexInExpert;
         void* blockMmadContext = GetRoutedMmadContext();
         RunGmm1Generic<USE_PERSISTENT_MMAD, QuantOutType, ActivationType, MoeWeightType, bfloat16_t, QuantScaleOutType,
-                       QuantScaleOutType, MoeWeight1Format != FORMAT_ND, GMM1_TILE_M, false, true>(
+                       WeightScaleType, MoeWeight1Format != FORMAT_ND, GMM1_TILE_M, false, true>(
             topkWeightsPrefetch, epilogueOp_, params_, gmm1WaveProblemShape, gmm1AddrInfo, startBlockIdx_,
             gmmExecutionConfig_.blockJob, waveTokenStartIndex, gmm1Position.expertIdx,
             commonConfig_.activationOutputDivisor, blockMmadContext, isWholeExpert);
@@ -357,6 +358,7 @@ MegaMoeArch92Wave<TemplateMegaMoeArch92WaveTypeFunc>::ProcessNextDispatchAndCurr
 }
 
 template <TemplateMegaMoeArch92WaveTypeClass>
+template <typename ActivationOut>
 __aicore__ inline void MegaMoeArch92Wave<TemplateMegaMoeArch92WaveTypeFunc>::ProcessGmm2WaveProblem(
     const ExpertTokenPosition& gmm2Position, uint32_t waveEndTokenIndexInExpert, const ExpertLoopState& gmm2ExpertState,
     GMMAddrInfo& gmm2AddrInfo, uint32_t& startBlockIdx)
@@ -379,7 +381,8 @@ __aicore__ inline void MegaMoeArch92Wave<TemplateMegaMoeArch92WaveTypeFunc>::Pro
 
     ProblemShape gmm2WaveProblemShape = gmm2ExpertState.problemShape;
     Get<M_VALUE>(gmm2WaveProblemShape) = waveEndTokenIndexInExpert - gmm2Position.tokenIndexInExpert;
-    UpdateMoeExpertGmm2GlobalBuffer<MoeWeightType, ActivationQuantOutType, QuantScaleOutType>(
+    using Scale = GmmScaleTypeT<ActivationOut>;
+    UpdateMoeExpertGmm2GlobalBuffer<MoeWeightType, ActivationOut, Scale>(
         gmmExecutionConfig_, syncWorkspaceLayout_, workspace, buffer, moeWeightTensorListAddrs_, gmm2AddrInfo,
         gmm2ExpertState, commonConfig_.gmm1OutputDim / commonConfig_.activationOutputDivisor,
         gmm2Position.tokenIndexInExpert);
@@ -388,17 +391,17 @@ __aicore__ inline void MegaMoeArch92Wave<TemplateMegaMoeArch92WaveTypeFunc>::Pro
         gmm2Position.tokenIndexInExpert == 0U && static_cast<uint64_t>(waveEndTokenIndexInExpert) == expertRowCount;
     void* blockMmadContext = GetRoutedGmm2MmadContext();
     if (UseWholeRowCombine()) {
-        RunGmm2Generic<USE_PERSISTENT_MMAD, ActivationQuantOutType, MoeWeightType, bfloat16_t, QuantScaleOutType,
-                       QuantScaleOutType, MoeWeight2Format != FORMAT_ND, false, GMM1_TILE_M, false, true, false>(
+        RunGmm2Generic<USE_PERSISTENT_MMAD, ActivationOut, MoeWeightType, bfloat16_t, Scale, WeightScaleType,
+                       MoeWeight2Format != FORMAT_ND, false, GMM1_TILE_M, false, true, false>(
             COMBINE_NO_QUANT, topkWeightsPrefetch, gmm2WaveProblemShape, gmm2AddrInfo, startBlockIdx,
             gmmExecutionConfig_.blockJob, blockMmadContext, isWholeExpert, gmm2Position.tokenIndexInExpert, &params_,
             commonConfig_.activationOutputDivisor, 0U);
     } else {
         SelectRuntimeBool(
             combineQuantMode == COMBINE_NO_QUANT, [&](auto notifyTag) __attribute__((cce_aicore)) {
-                RunGmm2Generic<USE_PERSISTENT_MMAD, ActivationQuantOutType, MoeWeightType, bfloat16_t,
-                               QuantScaleOutType, QuantScaleOutType, MoeWeight2Format != FORMAT_ND, false, GMM1_TILE_M,
-                               false, true, decltype(notifyTag)::value>(
+                RunGmm2Generic<USE_PERSISTENT_MMAD, ActivationOut, MoeWeightType, bfloat16_t, Scale, WeightScaleType,
+                               MoeWeight2Format != FORMAT_ND, false, GMM1_TILE_M, false, true,
+                               decltype(notifyTag)::value>(
                     COMBINE_NO_QUANT, topkWeightsPrefetch, gmm2WaveProblemShape, gmm2AddrInfo, startBlockIdx,
                     gmmExecutionConfig_.blockJob, blockMmadContext, isWholeExpert, gmm2Position.tokenIndexInExpert,
                     &params_, commonConfig_.activationOutputDivisor, 0U);
@@ -445,7 +448,16 @@ __aicore__ inline void MegaMoeArch92Wave<TemplateMegaMoeArch92WaveTypeFunc>::Pro
         if (gmm2Position.expertIdx == waveEndPosition.expertIdx) {
             waveEndTokenIndexInExpert = waveEndPosition.tokenIndexInExpert;
         }
-        ProcessGmm2WaveProblem(gmm2Position, waveEndTokenIndexInExpert, gmm2ExpertState, gmm2AddrInfo, startBlockIdx);
+        if constexpr (!IsHiF4Element<QuantOutType>) {
+            ProcessGmm2WaveProblem<ActivationQuantOutType>(gmm2Position, waveEndTokenIndexInExpert, gmm2ExpertState,
+                                                           gmm2AddrInfo, startBlockIdx);
+        } else if (params_.tilingData->compute.activationOutputStorage.format == StorageFormat::HIF4) {
+            ProcessGmm2WaveProblem<typename MoeQuantConfig::HiF4ActivationOutType>(
+                gmm2Position, waveEndTokenIndexInExpert, gmm2ExpertState, gmm2AddrInfo, startBlockIdx);
+        } else {
+            ProcessGmm2WaveProblem<ActivationQuantOutType>(gmm2Position, waveEndTokenIndexInExpert, gmm2ExpertState,
+                                                           gmm2AddrInfo, startBlockIdx);
+        }
         AdvanceGmm2WavePosition(gmm2Position, waveEndTokenIndexInExpert, gmm2ExpertState);
     }
 }

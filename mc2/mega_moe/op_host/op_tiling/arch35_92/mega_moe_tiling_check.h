@@ -11,6 +11,7 @@
 #ifndef MEGA_MOE_TILING_CHECK_H
 #define MEGA_MOE_TILING_CHECK_H
 
+#include <initializer_list>
 #include "mega_moe_dedup_gate.h"
 #include "mega_moe_tiling_buffer_calc.h"
 namespace optiling {
@@ -354,9 +355,24 @@ static bool IsBf16PassthroughX(const gert::TilingContext* context, const MegaMoe
            context->GetInputDesc(config.xIndex)->GetDataType() == ge::DT_BF16;
 }
 
+// 调用方提供当前执行路径支持的量化类型；公共校验只检查输入是否在列表中。
+struct QuantizedDtypeList {
+    std::initializer_list<ge::DataType> types;
+    const char* names;
+
+    bool Contains(ge::DataType dtype) const
+    {
+        return std::find(types.begin(), types.end(), dtype) != types.end();
+    }
+};
+
+constexpr QuantizedDtypeList MX_QUANTIZED_DTYPES{{ge::DT_FLOAT8_E5M2, ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT4_E2M1},
+                                                 "DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN or DT_FLOAT4_E2M1"};
+
 // BF16 直通从 x 推导执行类型，dispatch_quant_out_dtype 必须缺省；其余路径沿用量化属性。
 static ge::graphStatus CheckAndResolveDispatchDtype(const gert::TilingContext* context, const MegaMoeConfig& config,
-                                                    ge::DataType& dispatchDtype, const char* nodeName)
+                                                    ge::DataType& dispatchDtype, const char* nodeName,
+                                                    const QuantizedDtypeList& supportedDtypes)
 {
     const auto attrs = context->GetAttrs();
     const auto attrDtype =
@@ -371,9 +387,9 @@ static ge::graphStatus CheckAndResolveDispatchDtype(const gert::TilingContext* c
         return ge::GRAPH_SUCCESS;
     }
     OP_TILING_CHECK(
-        !IsPreQuantizedXType(attrDtype),
+        !supportedDtypes.Contains(attrDtype),
         OP_LOGE_FOR_INVALID_DTYPE(nodeName, "dispatch_quant_out_dtype", Ops::Base::ToString(attrDtype).c_str(),
-                                  "DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN or DT_FLOAT4_E2M1 for quantized input"),
+                                  (std::string(supportedDtypes.names) + " for quantized input").c_str()),
         return ge::GRAPH_FAILED);
     dispatchDtype = attrDtype;
     return ge::GRAPH_SUCCESS;
@@ -482,7 +498,7 @@ static std::string BuildSupportedExpertGmmModeHint(ge::DataType quantOutDtype, g
 
 /*
  * 校验 dispatch 和 combine 阶段的量化模式，并将两种模式写入 tiling data。
- * dispatch_quant_mode 为 0 表示不在算子内部量化，为 4 表示算子内部执行 MX 量化。
+ * dispatch_quant_mode 为 0 表示不在算子内部量化，为 4 表示内部量化，具体算法由输出 dtype 决定。
  */
 // allowMxScaleAlgMode 为 true 的架构才接受 dispatch_quant_mode=5；缺省拒绝，未适配的架构无需改动。
 static ge::graphStatus CheckAndSetQuantModeAttrs(const gert::TilingContext* context, const MegaMoeConfig& config,
@@ -498,14 +514,14 @@ static ge::graphStatus CheckAndSetQuantModeAttrs(const gert::TilingContext* cont
                         nodeName, "dispatch_quant_mode", std::to_string(*dispatchQuantModePtr).c_str(),
                         allowMxScaleAlgMode ? "0 (no internal quantization), 4 (internal MXFP quantization) or "
                                               "5 (internal MXFP quantization with DynamicMxQuant scale_alg)" :
-                                              "0 (no internal quantization) or 4 (internal MXFP quantization)"),
+                                              "0 (no internal quantization) or 4 (internal quantization)"),
                     return ge::GRAPH_FAILED);
     // mode 5 只改 scale 的求法，其余约束与 mode 4 相同；BF16 直通由 mode 0 表达，故这里拒绝 BF16 输出类型。
     // x 必须为 BF16 一条由 CheckAndSetQuantOutDtypes 的非预量化分支统一校验，不在此重复。
     if (isMxScaleAlgMode) {
         const auto dispatchQuantOutDtype =
             static_cast<ge::DataType>(*attrs->GetAttrPointer<int64_t>(config.attrDispatchQuantOutDtypeIndex));
-        OP_TILING_CHECK(!IsPreQuantizedXType(dispatchQuantOutDtype),
+        OP_TILING_CHECK(!MX_QUANTIZED_DTYPES.Contains(dispatchQuantOutDtype),
                         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
                             nodeName, "dispatch_quant_out_dtype", Ops::Base::ToString(dispatchQuantOutDtype).c_str(),
                             "DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN or DT_FLOAT4_E2M1 when dispatch_quant_mode=5 "
@@ -584,22 +600,24 @@ static ge::graphStatus CheckPreQuantizedXAttrs(const gert::TilingContext* contex
  * mode 0 下 BF16 x 直接推导执行类型，FP8/FP4 x 沿用属性声明的预量化类型；共享专家继承解析结果。
  */
 static ge::graphStatus CheckAndSetQuantOutDtypes(const gert::TilingContext* context, const MegaMoeConfig& config,
-                                                 MegaMoeExpertParams& params, int64_t topoType, const char* nodeName)
+                                                 MegaMoeExpertParams& params, int64_t topoType, const char* nodeName,
+                                                 const QuantizedDtypeList& supportedDtypes = MX_QUANTIZED_DTYPES)
 {
     auto attrs = context->GetAttrs();
     auto dispatchQuantModePtr = attrs->GetAttrPointer<int64_t>((config.attrDispatchQuantModeIndex));
     ge::DataType moeQuantOutDtype = ge::DT_UNDEFINED;
-    OP_TILING_CHECK(CheckAndResolveDispatchDtype(context, config, moeQuantOutDtype, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "dispatch input dtype is invalid."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        CheckAndResolveDispatchDtype(context, config, moeQuantOutDtype, nodeName, supportedDtypes) != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(nodeName, "dispatch input dtype is invalid."), return ge::GRAPH_FAILED);
 
     auto sharedQuantOutDtypePtr = attrs->GetAttrPointer<int64_t>(config.attrSharedExpertQuantOutDtypeIndex);
     ge::DataType sharedQuantOutDtype = static_cast<ge::DataType>(*sharedQuantOutDtypePtr);
     bool hasExplicitSharedQuantDtype = sharedQuantOutDtype != ge::DT_UNDEFINED;
     OP_TILING_CHECK(params.shared.expertCount > 0 && hasExplicitSharedQuantDtype &&
-                        sharedQuantOutDtype != ge::DT_BF16 && !IsPreQuantizedXType(sharedQuantOutDtype),
-                    OP_LOGE_FOR_INVALID_DTYPE(
-                        nodeName, "shared_expert_quant_out_dtype", Ops::Base::ToString(sharedQuantOutDtype).c_str(),
-                        "DT_UNDEFINED, DT_BF16, DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN or DT_FLOAT4_E2M1"),
+                        sharedQuantOutDtype != ge::DT_BF16 && !supportedDtypes.Contains(sharedQuantOutDtype),
+                    OP_LOGE_FOR_INVALID_DTYPE(nodeName, "shared_expert_quant_out_dtype",
+                                              Ops::Base::ToString(sharedQuantOutDtype).c_str(),
+                                              (std::string("DT_UNDEFINED, DT_BF16, ") + supportedDtypes.names).c_str()),
                     return ge::GRAPH_FAILED);
 
     const bool isPreQuantizedX =
@@ -1139,12 +1157,16 @@ static ge::graphStatus CheckEmptyWeightScales(const gert::TilingContext* context
     return ge::GRAPH_SUCCESS;
 }
 
-// 元数据层按权重实际类型决定是否读取 MX scale 描述符；类型组合由 GMM mode 层判断。
+// BF16 权重不使用 scale，其余权重按调用方设置的 scale 类型校验。
 static ge::graphStatus CheckAndSetWeightScalePolicy(const gert::TilingContext* context, ExpertParams& expertParams,
-                                                    const char* nodeName)
+                                                    const char* nodeName, bool allowHif4)
 {
     const auto* weightOneDesc = context->GetDynamicInputDesc(expertParams.inputs.weightOne, 0);
     const auto* weightTwoDesc = context->GetDynamicInputDesc(expertParams.inputs.weightTwo, 0);
+    if (allowHif4 && weightOneDesc->GetDataType() == Ops::Transformer::DT_HIFLOAT4 &&
+        weightTwoDesc->GetDataType() == Ops::Transformer::DT_HIFLOAT4) {
+        expertParams.weightScaleDtype = Ops::Transformer::DT_HIFLOAT4_SCALE;
+    }
     expertParams.hasWeightScales =
         weightOneDesc->GetDataType() != ge::DT_BF16 || weightTwoDesc->GetDataType() != ge::DT_BF16;
     if (!expertParams.hasWeightScales) {
@@ -1206,11 +1228,13 @@ static ge::graphStatus CheckWeightScaleTrailingDim(const gert::TilingContext* co
         std::string(expertParams.names.weightScalesOne) + ", " + expertParams.names.weightScalesTwo;
     const std::string trailingDimensions =
         "[" + std::to_string(scaleOneMultiBase) + ", " + std::to_string(scaleTwoMultiBase) + "]";
-    OP_TILING_CHECK(
-        scaleOneMultiBase != WEIGHT_SCALE_MULTI_BASE_DIM_SIZE || scaleTwoMultiBase != WEIGHT_SCALE_MULTI_BASE_DIM_SIZE,
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(nodeName, scaleNames.c_str(), trailingDimensions.c_str(),
-                                               "The trailing dimension of each weight scale tensor must be 2"),
-        return ge::GRAPH_FAILED);
+    const int64_t expected =
+        expertParams.weightScaleDtype == Ops::Transformer::DT_HIFLOAT4_SCALE ? 1 : WEIGHT_SCALE_MULTI_BASE_DIM_SIZE;
+    OP_TILING_CHECK(scaleOneMultiBase != expected || scaleTwoMultiBase != expected,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        nodeName, scaleNames.c_str(), trailingDimensions.c_str(),
+                        "The trailing dimension of each weight scale tensor must be " + std::to_string(expected)),
+                    return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1343,7 +1367,8 @@ static ge::graphStatus CheckExpertWeightAndScaleLayout(const gert::TilingContext
  * 本函数不校验 GMM 矩阵维关系，也不判断 dtype/format 组合是否受支持。
  */
 static ge::graphStatus CheckAndSetWeightAndScaleLayout(const gert::TilingContext* context, MegaMoeExpertParams& params,
-                                                       MegaMoeTilingData* tilingData, const char* nodeName)
+                                                       MegaMoeTilingData* tilingData, const char* nodeName,
+                                                       bool allowHif4 = false)
 {
     auto weightOneShape = context->GetDynamicInputShape(params.moe.inputs.weightOne, 0);
     uint32_t weightDimNum = weightOneShape->GetStorageShape().GetDimNum();
@@ -1354,7 +1379,7 @@ static ge::graphStatus CheckAndSetWeightAndScaleLayout(const gert::TilingContext
             std::string(params.moe.names.weightOne) + " must be one stacked 3D tensor or a list of 2D tensors"),
         return ge::GRAPH_FAILED);
     params.isPerExpertWeightTensor = weightDimNum == TWO_DIMS;
-    OP_TILING_CHECK(CheckAndSetWeightScalePolicy(context, params.moe, nodeName) != ge::GRAPH_SUCCESS,
+    OP_TILING_CHECK(CheckAndSetWeightScalePolicy(context, params.moe, nodeName, allowHif4) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "MoE expert weight scale policy is invalid."),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckExpertWeightAndScaleLayout(context, params.moe, weightDimNum, nodeName) != ge::GRAPH_SUCCESS,
@@ -1376,7 +1401,7 @@ static ge::graphStatus CheckAndSetWeightAndScaleLayout(const gert::TilingContext
         std::string(params.shared.names.weightOne) + ", " + params.shared.names.weightTwo + ", " +
         params.shared.names.weightScalesOne + ", " + params.shared.names.weightScalesTwo;
     if (hasSharedWeightOne && hasSharedWeightTwo) {
-        OP_TILING_CHECK(CheckAndSetWeightScalePolicy(context, params.shared, nodeName) != ge::GRAPH_SUCCESS,
+        OP_TILING_CHECK(CheckAndSetWeightScalePolicy(context, params.shared, nodeName, allowHif4) != ge::GRAPH_SUCCESS,
                         OP_LOGE_WITHOUT_REPORT(nodeName, "Shared expert weight scale policy is invalid."),
                         return ge::GRAPH_FAILED);
     }
@@ -1617,17 +1642,21 @@ static ge::graphStatus CheckXScalesShape(const gert::TilingContext* context, con
         OP_LOGE_FOR_INVALID_SHAPEDIM(nodeName, "scales", (std::to_string(scalesShape.GetDimNum()) + "D").c_str(),
                                      (std::to_string(TWO_DIMS) + "D").c_str()),
         return ge::GRAPH_FAILED);
-    const int64_t expectedScaleDim1 = ops::CeilDiv<int64_t>(h, MX_SCALE_GROUP);
-    OP_TILING_CHECK(scalesShape.GetDim(0) != bs || scalesShape.GetDim(1) != expectedScaleDim1,
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                        nodeName, "scales",
-                        (std::string("[") + std::to_string(scalesShape.GetDim(0)) + ", " +
-                         std::to_string(scalesShape.GetDim(1)) + "]")
-                            .c_str(),
-                        (std::string("For pre-quantized x, scales must be [BS, CeilDiv(H, 32)] = [") +
-                         std::to_string(bs) + ", " + std::to_string(expectedScaleDim1) + "]")
-                            .c_str()),
-                    return ge::GRAPH_FAILED);
+    const int64_t scaleGroup = scalesDesc->GetDataType() == Ops::Transformer::DT_HIFLOAT4_SCALE ?
+                                   TensorStorageSpec::HIF4_SCALE_GROUP_ELEMENTS :
+                                   MX_SCALE_GROUP;
+    const int64_t expectedScaleDim1 = ops::CeilDiv<int64_t>(h, scaleGroup);
+    OP_TILING_CHECK(
+        scalesShape.GetDim(0) != bs || scalesShape.GetDim(1) != expectedScaleDim1,
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            nodeName, "scales",
+            (std::string("[") + std::to_string(scalesShape.GetDim(0)) + ", " + std::to_string(scalesShape.GetDim(1)) +
+             "]")
+                .c_str(),
+            (std::string("For pre-quantized x, scales must be [BS, CeilDiv(H, ") + std::to_string(scaleGroup) +
+             ")] = [" + std::to_string(bs) + ", " + std::to_string(expectedScaleDim1) + "]")
+                .c_str()),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1752,7 +1781,8 @@ static ge::graphStatus CheckWeightAndScaleShapeRelations(const gert::TilingConte
  * 校验非权重输入张量的 dtype：context / x / topkIds / topkWeights。
  */
 static ge::graphStatus CheckNonWeightInputDataTypes(const gert::TilingContext* context, const MegaMoeConfig& config,
-                                                    const char* nodeName)
+                                                    const char* nodeName,
+                                                    const QuantizedDtypeList& supportedDtypes = MX_QUANTIZED_DTYPES)
 {
     auto contextDesc = context->GetInputDesc(config.contextIndex);
     auto xDesc = context->GetInputDesc(config.xIndex);
@@ -1764,16 +1794,21 @@ static ge::graphStatus CheckNonWeightInputDataTypes(const gert::TilingContext* c
                                               Ops::Base::ToString(contextDesc->GetDataType()).c_str(), "DT_INT32"),
                     return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(xDesc->GetDataType() != ge::DT_BF16 && !IsPreQuantizedXType(xDesc->GetDataType()),
+    OP_TILING_CHECK(xDesc->GetDataType() != ge::DT_BF16 && !supportedDtypes.Contains(xDesc->GetDataType()),
                     OP_LOGE_FOR_INVALID_DTYPE(nodeName, "x", Ops::Base::ToString(xDesc->GetDataType()).c_str(),
-                                              "DT_BF16, DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN or DT_FLOAT4_E2M1"),
+                                              (std::string("DT_BF16, ") + supportedDtypes.names).c_str()),
                     return ge::GRAPH_FAILED);
 
     auto scalesDesc = context->GetOptionalInputDesc(config.scalesIndex);
-    OP_TILING_CHECK(scalesDesc != nullptr && scalesDesc->GetDataType() != ge::DT_FLOAT8_E8M0,
-                    OP_LOGE_FOR_INVALID_DTYPE(nodeName, "scales",
-                                              Ops::Base::ToString(scalesDesc->GetDataType()).c_str(), "DT_FLOAT8_E8M0"),
-                    return ge::GRAPH_FAILED);
+    const ge::DataType expectedScaleDtype = xDesc->GetDataType() == Ops::Transformer::DT_HIFLOAT4 ?
+                                                Ops::Transformer::DT_HIFLOAT4_SCALE :
+                                                ge::DT_FLOAT8_E8M0;
+    OP_TILING_CHECK(
+        scalesDesc != nullptr && scalesDesc->GetDataType() != expectedScaleDtype,
+        OP_LOGE_FOR_INVALID_DTYPE(
+            nodeName, "scales", Ops::Base::ToString(scalesDesc->GetDataType()).c_str(),
+            expectedScaleDtype == Ops::Transformer::DT_HIFLOAT4_SCALE ? "DT_HIFLOAT4_SCALE" : "DT_FLOAT8_E8M0"),
+        return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(topkIdsDesc->GetDataType() != ge::DT_INT32,
                     OP_LOGE_FOR_INVALID_DTYPE(nodeName, "topk_ids",
@@ -1858,13 +1893,15 @@ static ge::graphStatus CheckExpertScaleDataTypesAndFormats(const gert::TilingCon
     const std::string scaleNames =
         std::string(expertParams.names.weightScalesOne) + ", " + expertParams.names.weightScalesTwo;
 
-    bool invalidDtype =
-        scaleOneDesc->GetDataType() != ge::DT_FLOAT8_E8M0 || scaleTwoDesc->GetDataType() != ge::DT_FLOAT8_E8M0;
+    const auto expectedDtype = expertParams.weightScaleDtype;
+    bool invalidDtype = scaleOneDesc->GetDataType() != expectedDtype || scaleTwoDesc->GetDataType() != expectedDtype;
     const std::string scaleDtypes = "[" + Ops::Base::ToString(scaleOneDesc->GetDataType()) + ", " +
                                     Ops::Base::ToString(scaleTwoDesc->GetDataType()) + "]";
     OP_TILING_CHECK(invalidDtype,
                     OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(nodeName, scaleNames.c_str(), scaleDtypes.c_str(),
-                                                           "Both weight scale dtypes must be DT_FLOAT8_E8M0."),
+                                                           expectedDtype == Ops::Transformer::DT_HIFLOAT4_SCALE ?
+                                                               "Both weight scale dtypes must be DT_HIFLOAT4_SCALE." :
+                                                               "Both weight scale dtypes must be DT_FLOAT8_E8M0."),
                     return ge::GRAPH_FAILED);
 
     const std::string scaleFormats = "[" + Ops::Base::ToString(scaleOneDesc->GetStorageFormat()) + ", " +
@@ -2086,7 +2123,8 @@ static bool TryBuildDedupGateShape(const MegaMoeTilingData* tilingData, MegaMoeI
  * 可变 bs 下各卡 bs 不同，而记录是否带权重段、combine 的 canonical 槽协议都要求各卡 dedupMode 一致，
  * 按本卡 bs 裁决会一卡开一卡关、跨卡读记录错位。attr 为 0 时 numMaxTokensPerRank 回落 bs，定长场景行为不变。
  */
-static void ApplyDedupBenefitGate(MegaMoeTilingData* tilingData, const char* nodeName)
+static void ApplyDedupBenefitGate(MegaMoeTilingData* tilingData, const char* nodeName,
+                                  TensorStorageSpec dispatchStorage)
 {
     if (IsDispatchDedupOn(tilingData->compute.dedupMode)) {
         const bool combineDedupOn = IsCombineDedupOn(tilingData->compute.dedupMode);
@@ -2111,9 +2149,8 @@ static void ApplyDedupBenefitGate(MegaMoeTilingData* tilingData, const char* nod
         // 重复率取均匀路由模型 E[distinct ranks] = world*(1-(1-1/world)^topK)，是真实路由的保守下界。
         double distinctRanks = world * (1.0 - std::pow(1.0 - 1.0 / world, topKf));
         double dupRatio = 1.0 - distinctRanks / topKf;
-        // 按激活实际存储位宽估算：BF16 为 2 字节，FP8 为 1 字节，FP4 为半字节。
         const double actBytesPerElem =
-            IsA16W16GmmMode(tilingData->moeGmmMode) ? 2.0 : (IsA4W4GmmMode(tilingData->moeGmmMode) ? 0.5 : 1.0);
+            static_cast<double>(dispatchStorage.ElementBits()) / MemoryLayoutDetail::BITS_PER_BYTE;
         double savedBytes = static_cast<double>(tilingData->compute.numMaxTokensPerRank) * topKf * dupRatio *
                             static_cast<double>(tilingData->compute.h) * actBytesPerElem;
         /*
@@ -2184,13 +2221,15 @@ static ge::graphStatus ApplyDedupCombineCapacityGate(MegaMoeTilingData* tilingDa
  */
 static ge::graphStatus CheckAndSetTensorMetadata(const gert::TilingContext* context, const MegaMoeConfig& config,
                                                  MegaMoeExpertParams& expertParams, MegaMoeTilingData* tilingData,
-                                                 const char* nodeName)
+                                                 const char* nodeName,
+                                                 const QuantizedDtypeList& supportedDtypes = MX_QUANTIZED_DTYPES)
 {
+    const bool allowHif4 = supportedDtypes.Contains(Ops::Transformer::DT_HIFLOAT4);
     OP_TILING_CHECK(
-        CheckAndSetWeightAndScaleLayout(context, expertParams, tilingData, nodeName) != ge::GRAPH_SUCCESS,
+        CheckAndSetWeightAndScaleLayout(context, expertParams, tilingData, nodeName, allowHif4) != ge::GRAPH_SUCCESS,
         OP_LOGE_WITHOUT_REPORT(nodeName, "The layout, dtype, or format of expert weight or scale tensors is invalid."),
         return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckNonWeightInputDataTypes(context, config, nodeName) != ge::GRAPH_SUCCESS,
+    OP_TILING_CHECK(CheckNonWeightInputDataTypes(context, config, nodeName, supportedDtypes) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype of a non-weight input is invalid."),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckNonWeightTensorFormats(context, config, nodeName) != ge::GRAPH_SUCCESS,

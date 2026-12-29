@@ -235,19 +235,21 @@ HOST_DEVICE constexpr int64_t CalcExpertCountRecvSize(int64_t moeExpertPerRank, 
                                          MemoryLayoutDetail::ALIGN_512);
 }
 
-// dedupMode 的值就是门控后实际开启的去重模式：
-// 0 = dispatch 关、combine 关；1 = dispatch 关、combine 开；
-// 2 表示开启 Dispatch 去重、关闭 Combine 去重。3 表示两者均开启。4 表示 URMA 服务端 Combine。
-// 去重判断由本头统一提供，host 和 kernel 不再各自比较模式数值。
+// tilingData->compute.dedupMode 表示门控后实际开启的去重模式。MTE 的两种去重可按位组合。
+constexpr int32_t DEDUP_MODE_OFF = 0;
+constexpr int32_t DEDUP_MODE_COMBINE_ONLY = 1;
+constexpr int32_t DEDUP_MODE_DISPATCH_ONLY = 2;
+constexpr int32_t DEDUP_MODE_BOTH = 3;
 constexpr int32_t DEDUP_MODE_SERVER_COMBINE = 4;
+
 HOST_DEVICE constexpr bool IsDispatchDedupOn(int32_t dedupMode)
 {
-    return dedupMode == 2 || dedupMode == 3;
+    return dedupMode == DEDUP_MODE_DISPATCH_ONLY || dedupMode == DEDUP_MODE_BOTH;
 }
 
 HOST_DEVICE constexpr bool IsCombineDedupOn(int32_t dedupMode)
 {
-    return dedupMode == 1 || dedupMode == 3;
+    return dedupMode == DEDUP_MODE_COMBINE_ONLY || dedupMode == DEDUP_MODE_BOTH;
 }
 
 HOST_DEVICE constexpr bool IsServerCombineDedupOn(int32_t dedupMode)
@@ -289,19 +291,59 @@ HOST_DEVICE constexpr int64_t CalcCombineTokenBytes(int64_t h, int64_t yDtypeSiz
     return MemoryLayoutDetail::CeilAlign(tokenStorageBytes + storedScaleBytes, MemoryLayoutDetail::ALIGN_32);
 }
 
-// 位宽直接描述物理存储；当前 FP4/FP8 使用 MX scale，BF16 不使用。
+// 保持 Host 与 Kernel 共用布局中的既有格式枚举值不变。
+enum class StorageFormat : uint32_t {
+    MXFP4 = MemoryLayoutDetail::FP4_BITS,
+    MXFP8 = MemoryLayoutDetail::FP8_BITS,
+    BF16 = MemoryLayoutDetail::BF16_BITS,
+    HIF4,
+};
+
 struct TensorStorageSpec {
-    uint32_t elementBits{MemoryLayoutDetail::FP8_BITS};
+    static constexpr uint32_t HIF4_SCALE_GROUP_ELEMENTS = 64U;
+    static constexpr uint32_t HIF4_SCALE_BYTES = 4U;
+    StorageFormat format{StorageFormat::MXFP8};
+
+    HOST_DEVICE constexpr uint32_t ElementBits() const
+    {
+        switch (format) {
+            case StorageFormat::MXFP4:
+            case StorageFormat::HIF4:
+                return MemoryLayoutDetail::FP4_BITS;
+            case StorageFormat::MXFP8:
+                return MemoryLayoutDetail::FP8_BITS;
+            case StorageFormat::BF16:
+                return MemoryLayoutDetail::BF16_BITS;
+        }
+        return 0U;
+    }
+
+    HOST_DEVICE constexpr bool IsPacked4Bit() const
+    {
+        return ElementBits() == MemoryLayoutDetail::FP4_BITS;
+    }
 
     HOST_DEVICE constexpr bool HasMxScale() const
     {
-        return elementBits == MemoryLayoutDetail::FP4_BITS || elementBits == MemoryLayoutDetail::FP8_BITS;
+        return format == StorageFormat::MXFP4 || format == StorageFormat::MXFP8;
+    }
+
+    HOST_DEVICE constexpr int64_t ScaleRowBytes(int64_t elements) const
+    {
+        if (format == StorageFormat::HIF4) {
+            return MemoryLayoutDetail::CeilDiv(elements, static_cast<int64_t>(HIF4_SCALE_GROUP_ELEMENTS)) *
+                   HIF4_SCALE_BYTES;
+        }
+        return HasMxScale() ?
+                   MemoryLayoutDetail::CeilDiv(elements, static_cast<int64_t>(MemoryLayoutDetail::MXFP_DIVISOR_SIZE)) *
+                       MemoryLayoutDetail::MXFP_MULTI_BASE_SIZE :
+                   0;
     }
 };
 
 HOST_DEVICE constexpr int64_t CalcStorageDataBytes(int64_t elements, const TensorStorageSpec& storage)
 {
-    return MemoryLayoutDetail::CeilDiv(elements * storage.elementBits, MemoryLayoutDetail::BITS_PER_BYTE);
+    return MemoryLayoutDetail::CeilDiv(elements * storage.ElementBits(), MemoryLayoutDetail::BITS_PER_BYTE);
 }
 
 struct TokenScaleLayout {
@@ -317,17 +359,17 @@ HOST_DEVICE constexpr int64_t CalcRelayRecordStride(int64_t tokenScaleBytes)
     return MemoryLayoutDetail::CeilAlign(tokenScaleBytes, MemoryLayoutDetail::ALIGN_512);
 }
 
-// TokenScale 统一包含数据、可选 MX scale 和可选 FP32 topK 路由权重。
+// TokenScale 依次存放打包数据、可选的 scale 和可选的 FP32 TopK 权重。
 HOST_DEVICE constexpr TokenScaleLayout CalcTokenScaleLayout(int64_t h, const TensorStorageSpec& storage, int64_t topK,
                                                             bool carryTopkWeights)
 {
     const int64_t dataValidBytes = CalcStorageDataBytes(h, storage);
     const int64_t dataBytes = MemoryLayoutDetail::CeilAlign(dataValidBytes, MemoryLayoutDetail::ALIGN_256);
-    const int64_t scaleBytes =
-        storage.HasMxScale() ?
-            MemoryLayoutDetail::CeilAlign(MemoryLayoutDetail::CeilDiv(h, MemoryLayoutDetail::MXFP_SCALE_GROUP_NUM),
-                                          MemoryLayoutDetail::ALIGN_32) :
-            0;
+    // 通信记录沿用 MX 的 K32 scale 个数，紧凑 GMM 矩阵另按 K64 成对存放。
+    const int64_t scaleValidBytes = storage.HasMxScale() ?
+                                        MemoryLayoutDetail::CeilDiv(h, MemoryLayoutDetail::MXFP_SCALE_GROUP_NUM) :
+                                        storage.ScaleRowBytes(h);
+    const int64_t scaleBytes = MemoryLayoutDetail::CeilAlign(scaleValidBytes, MemoryLayoutDetail::ALIGN_32);
     const int64_t weightOffsetBytes = dataBytes + scaleBytes;
     const int64_t weightBytes =
         carryTopkWeights ?
@@ -340,7 +382,7 @@ HOST_DEVICE constexpr TokenScaleLayout CalcTokenScaleLayout(int64_t h, const Ten
 HOST_DEVICE constexpr int64_t CalcQuantTokenScaleBytes(int64_t h, uint32_t elemsPerByte, int64_t topK,
                                                        bool topkWeightsPrefetch)
 {
-    const TensorStorageSpec storage{static_cast<uint32_t>(MemoryLayoutDetail::BITS_PER_BYTE) / elemsPerByte};
+    const TensorStorageSpec storage{elemsPerByte == 2U ? StorageFormat::MXFP4 : StorageFormat::MXFP8};
     return CalcTokenScaleLayout(h, storage, topK, topkWeightsPrefetch).tokenScaleBytes;
 }
 
@@ -645,11 +687,11 @@ struct CclComputeLayoutParams {
     int32_t dedupMode{0};
     bool combineQuant{false};
     bool topkWeightsPrefetch{false};
-    bool dispatchFp4{false};
+    bool dispatchFp4{false}; // 保留旧 tiling 布局，实际存储格式由 dispatchInputStorage 描述。
     bool reserveGmm1Output{false};
     bool reserveCumsum{false};
     bool sharedInputIndependent{false};
-    uint32_t sharedInputElementsPerByte{1};
+    uint32_t sharedInputElementsPerByte{1}; // 保留旧 tiling 布局及 MXFP4 字段值。
     TensorStorageSpec dispatchInputStorage{};
     TensorStorageSpec activationOutputStorage{};
     TensorStorageSpec sharedInputStorage{};
@@ -1122,14 +1164,10 @@ private:
         Allocate(routed.gmm1Input.data,
                  MemoryLayoutDetail::CeilAlign(dataRows * dispatchDataBytesPerToken, MemoryLayoutDetail::ALIGN_512));
 
-        if (params.dispatchInputStorage.HasMxScale()) {
-            int64_t dispatchScaleElementsPerToken =
-                MemoryLayoutDetail::CeilDiv(static_cast<int64_t>(params.h),
-                                            static_cast<int64_t>(MemoryLayoutDetail::MXFP_DIVISOR_SIZE)) *
-                MemoryLayoutDetail::MXFP_MULTI_BASE_SIZE;
+        const int64_t dispatchScaleBytes = params.dispatchInputStorage.ScaleRowBytes(params.h);
+        if (dispatchScaleBytes != 0) {
             Allocate(routed.gmm1Input.scale,
-                     MemoryLayoutDetail::CeilAlign(SIZE_INT_8 * dataRows * dispatchScaleElementsPerToken,
-                                                   MemoryLayoutDetail::ALIGN_512));
+                     MemoryLayoutDetail::CeilAlign(dataRows * dispatchScaleBytes, MemoryLayoutDetail::ALIGN_512));
         }
     }
 
@@ -1142,15 +1180,11 @@ private:
                                                      params.activationOutputStorage),
                      MemoryLayoutDetail::ALIGN_512));
 
-        if (params.activationOutputStorage.HasMxScale()) {
+        const int64_t scaleBytes =
+            params.activationOutputStorage.ScaleRowBytes(params.hiddenDim / params.activationOutputDivisor);
+        if (scaleBytes != 0) {
             Allocate(routed.gmm2Input.scale,
-                     MemoryLayoutDetail::CeilAlign(
-                         SIZE_INT_8 * dataRows *
-                             MemoryLayoutDetail::CeilDiv(
-                                 static_cast<int64_t>(params.hiddenDim / params.activationOutputDivisor),
-                                 static_cast<int64_t>(MemoryLayoutDetail::MXFP_DIVISOR_SIZE)) *
-                             MemoryLayoutDetail::MXFP_MULTI_BASE_SIZE,
-                         MemoryLayoutDetail::ALIGN_512));
+                     MemoryLayoutDetail::CeilAlign(dataRows * scaleBytes, MemoryLayoutDetail::ALIGN_512));
         }
     }
 
@@ -1324,7 +1358,7 @@ private:
         const int64_t rows = params.bs * params.sharedExpertNum;
         const int64_t gmm2Bytes =
             MemoryLayoutDetail::CeilAlign(SIZE_BF_16 * rows * params.h, MemoryLayoutDetail::ALIGN_512);
-        if (params.sharedActivationStorage.elementBits == MemoryLayoutDetail::BF16_BITS) {
+        if (params.sharedActivationStorage.format == StorageFormat::BF16) {
             Allocate(shared.gmm2Output, gmm2Bytes); // BF16 的共享 GMM1 直接写 UB。
             return;
         }
@@ -1358,17 +1392,12 @@ private:
                                                 CalcStorageDataBytes(params.hiddenDim / params.activationOutputDivisor,
                                                                      params.sharedActivationStorage),
                                             MemoryLayoutDetail::ALIGN_512));
-        // sharedExpertActivationScale：每个 MXFP 缩放组保存两个多基数分量。
-        // BF16 激活输出不分配 scale。
-        if (params.sharedActivationStorage.HasMxScale()) {
+        const int64_t scaleBytes =
+            params.sharedActivationStorage.ScaleRowBytes(params.hiddenDim / params.activationOutputDivisor);
+        if (scaleBytes != 0) {
             Allocate(shared.gmm2Input.scale,
-                     MemoryLayoutDetail::CeilAlign(
-                         SIZE_INT_8 * params.bs * params.sharedExpertNum *
-                             MemoryLayoutDetail::CeilDiv(
-                                 static_cast<int64_t>(params.hiddenDim / params.activationOutputDivisor),
-                                 static_cast<int64_t>(MemoryLayoutDetail::MXFP_DIVISOR_SIZE)) *
-                             MemoryLayoutDetail::MXFP_MULTI_BASE_SIZE,
-                         MemoryLayoutDetail::ALIGN_512));
+                     MemoryLayoutDetail::CeilAlign(params.bs * params.sharedExpertNum * scaleBytes,
+                                                   MemoryLayoutDetail::ALIGN_512));
         }
     }
 };

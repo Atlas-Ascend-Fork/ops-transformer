@@ -31,6 +31,7 @@
 #include "graph/utils/type_utils.h"
 #include "register/op_def_registry.h"
 #include "platform/platform_infos_def.h"
+#include "common/include/op_host/op_const_def_transformer.h"
 #include "mc2_hcom_topo_info.h"
 #include "mc2_exception_dump.h"
 #include "../mega_moe_tiling_host.h"
@@ -114,6 +115,7 @@ struct ExpertParams {
     ge::DataType quantOutDtype;
     uint8_t gmmMode;
     bool hasWeightScales{true};
+    ge::DataType weightScaleDtype{ge::DT_FLOAT8_E8M0};
 };
 
 struct MegaMoeExpertParams {
@@ -148,7 +150,8 @@ static MegaMoeExpertParams MakeExpertParams(const MegaMoeConfig& config)
 
 static bool IsPreQuantizedXType(ge::DataType dataType)
 {
-    return dataType == ge::DT_FLOAT8_E5M2 || dataType == ge::DT_FLOAT8_E4M3FN || dataType == ge::DT_FLOAT4_E2M1;
+    return dataType == ge::DT_FLOAT8_E5M2 || dataType == ge::DT_FLOAT8_E4M3FN || dataType == ge::DT_FLOAT4_E2M1 ||
+           dataType == Ops::Transformer::DT_HIFLOAT4;
 }
 
 /*
@@ -305,12 +308,17 @@ static void SetWaveParams(MegaMoeTilingData* tilingData, const uint32_t aicNum)
 /*
  * 计算一个 token 的交织量化记录大小。dispatch peermem、SendMask UB 和共享专家量化都必须复用该口径。
  */
+static TensorStorageSpec GetLegacyTokenStorage(const MegaMoeTilingData* tilingData, uint32_t activationElementsPerByte)
+{
+    if (IsA16W16GmmMode(tilingData->moeGmmMode)) {
+        return {StorageFormat::BF16};
+    }
+    return {activationElementsPerByte == 2U ? StorageFormat::MXFP4 : StorageFormat::MXFP8};
+}
+
 static uint32_t CalcTokenAndScaleBytes(const MegaMoeTilingData* tilingData, uint32_t activationElementsPerByte)
 {
-    const TensorStorageSpec storage{IsA16W16GmmMode(tilingData->moeGmmMode) ?
-                                        MemoryLayoutDetail::BF16_BITS :
-                                        static_cast<uint32_t>(MemoryLayoutDetail::BITS_PER_BYTE) /
-                                            activationElementsPerByte};
+    const auto storage = GetLegacyTokenStorage(tilingData, activationElementsPerByte);
     return static_cast<uint32_t>(CalcTokenScaleLayout(tilingData->compute.h, storage, 0, false).tokenScaleBytes);
 }
 
@@ -318,16 +326,18 @@ static uint32_t CalcTokenAndScaleBytes(const MegaMoeTilingData* tilingData, uint
  * 计算每个 dispatch ring slot 的量化 token 与 scale 拷贝区字节数。记录带权重段（tkw=1 或 combine
  * 去重开）时再追加，该判定式 host 与 kernel 各用点必须保持同式，否则记录布局两侧错位。
  */
-static uint32_t CalcDispatchCopyBufferBytes(const MegaMoeTilingData* tilingData, uint32_t activationElementsPerByte)
+static uint32_t CalcDispatchCopyBufferBytes(const MegaMoeTilingData* tilingData, TensorStorageSpec storage)
 {
-    uint32_t copyBufferBytes = CalcTokenAndScaleBytes(tilingData, activationElementsPerByte);
-    if (tilingData->isTopkWeightsPrefetch || IsCombineDedupOn(tilingData->compute.dedupMode) ||
-        IsServerCombineDedupOn(tilingData->compute.dedupMode)) {
-        uint32_t weightBytes = ops::CeilAlign(static_cast<uint32_t>(tilingData->compute.topK * sizeof(float)),
-                                              static_cast<uint32_t>(ALIGN_32));
-        copyBufferBytes += weightBytes;
-    }
-    return copyBufferBytes;
+    const bool carryWeights = tilingData->isTopkWeightsPrefetch || IsCombineDedupOn(tilingData->compute.dedupMode) ||
+                              IsServerCombineDedupOn(tilingData->compute.dedupMode);
+    return static_cast<uint32_t>(
+        CalcTokenScaleLayout(tilingData->compute.h, storage, tilingData->compute.topK, carryWeights).tokenScaleBytes);
+}
+
+static inline uint32_t CalcDispatchCopyBufferBytes(const MegaMoeTilingData* tilingData,
+                                                   uint32_t activationElementsPerByte)
+{
+    return CalcDispatchCopyBufferBytes(tilingData, GetLegacyTokenStorage(tilingData, activationElementsPerByte));
 }
 
 /*
@@ -666,12 +676,11 @@ static MegaMoeUnpermuteBufferConfig CalcUrmaUnpermuteBufferConfig(const MegaMoeT
  * stage 中保存完整 dispatch record，token、scale 和 weight 按记录布局相加；BF16 topK weight
  * 的 Cast 输入与输出需要同时保留额外的源数据区。
  */
-static uint32_t CalcPreQuantStageBytes(const MegaMoeTilingData* tilingData, uint32_t activationElementsPerByte,
+static uint32_t CalcPreQuantStageBytes(const MegaMoeTilingData* tilingData, TensorStorageSpec storage,
                                        uint32_t tileTokens, ge::DataType topKWeightsDataType)
 {
     // 保存完整的 dispatch 记录，使 MTE3 能一次写出整个 tile。
-    uint64_t stageBytes =
-        static_cast<uint64_t>(CalcDispatchCopyBufferBytes(tilingData, activationElementsPerByte)) * tileTokens;
+    uint64_t stageBytes = static_cast<uint64_t>(CalcDispatchCopyBufferBytes(tilingData, storage)) * tileTokens;
     if (tilingData->isTopkWeightsPrefetch && topKWeightsDataType == ge::DT_BF16) {
         uint64_t weightSrcRowBytes =
             ops::CeilAlign(static_cast<uint64_t>(tilingData->compute.topK) * ge::GetSizeByDataType(topKWeightsDataType),
@@ -685,8 +694,8 @@ static uint32_t CalcPreQuantStageBytes(const MegaMoeTilingData* tilingData, uint
  * 计算预量化 tile 的 B 和双 buffer stage 空间。route ring 的核数及 UB 配置
  * 由 SetTopkValidIndexBufferConfigs 统一处理。
  */
-static void SetPreQuantTileConfig(MegaMoeTilingData* tilingData, bool isPreQuantizedX,
-                                  uint32_t activationElementsPerByte, ge::DataType topKWeightsDataType)
+static void SetPreQuantTileConfig(MegaMoeTilingData* tilingData, bool isPreQuantizedX, TensorStorageSpec storage,
+                                  ge::DataType topKWeightsDataType)
 {
     tilingData->preQuantTileTokens = 0U;
     tilingData->preQuantStageBytes = 0U;
@@ -698,17 +707,22 @@ static void SetPreQuantTileConfig(MegaMoeTilingData* tilingData, bool isPreQuant
     uint32_t maxTokensPerAiv =
         ops::CeilDiv(static_cast<uint32_t>(tilingData->compute.bs), std::max(tilingData->blockAivNum, 1U));
     // 仅以单个 token 的 scale 行宽作为 B 的性能基准。
-    uint32_t scaleRowBytes = static_cast<uint32_t>(
-        ops::CeilAlign(ops::CeilDiv(static_cast<uint64_t>(tilingData->compute.h), static_cast<uint64_t>(ALIGN_32)),
-                       static_cast<uint64_t>(ALIGN_32)));
+    const auto record = CalcTokenScaleLayout(tilingData->compute.h, storage, 0, false);
+    const auto scaleRowBytes = record.weightOffsetBytes - record.dataBytes;
     uint32_t scaleBasedTokens = std::max(1U, static_cast<uint32_t>(ops::CeilDiv(static_cast<uint64_t>(ALIGN_512),
                                                                                 static_cast<uint64_t>(scaleRowBytes))));
     uint32_t tileTokens = std::min(scaleBasedTokens, maxTokensPerAiv);
     tileTokens = std::max(tileTokens, 1U);
 
     tilingData->preQuantTileTokens = tileTokens;
-    tilingData->preQuantStageBytes =
-        CalcPreQuantStageBytes(tilingData, activationElementsPerByte, tileTokens, topKWeightsDataType);
+    tilingData->preQuantStageBytes = CalcPreQuantStageBytes(tilingData, storage, tileTokens, topKWeightsDataType);
+}
+
+static inline void SetPreQuantTileConfig(MegaMoeTilingData* tilingData, bool isPreQuantizedX,
+                                         uint32_t activationElementsPerByte, ge::DataType topKWeightsDataType)
+{
+    SetPreQuantTileConfig(tilingData, isPreQuantizedX, GetLegacyTokenStorage(tilingData, activationElementsPerByte),
+                          topKWeightsDataType);
 }
 
 /*

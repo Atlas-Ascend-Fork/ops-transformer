@@ -9,11 +9,135 @@
  */
 
 #include "../../../op_kernel/arch92/common/mega_moe_layout_arch92.h"
+#if __has_include("version/asc_devkit_version.h")
+#include "version/asc_devkit_version.h"
+#endif
+#define MEGA_MOE_ARCH92_TPL
 #include "../arch35_92/mega_moe_tiling_check.h"
 #include "../arch35_92/mega_moe_tiling_print.h"
 
 namespace optiling {
 namespace {
+
+using LayoutArch92::Hif4Mode;
+using LayoutArch92::GMM_MODE_HIF4;
+constexpr QuantizedDtypeList ARCH92_MTE_QUANTIZED_DTYPES{
+    {ge::DT_FLOAT8_E5M2, ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT4_E2M1, Ops::Transformer::DT_HIFLOAT4},
+    "DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN, DT_FLOAT4_E2M1 or DT_HIFLOAT4"};
+
+struct ExpertHif4Modes {
+    Hif4Mode moe{Hif4Mode::DISABLED};
+    Hif4Mode shared{Hif4Mode::DISABLED};
+
+    bool Enabled() const
+    {
+        return moe != Hif4Mode::DISABLED || shared != Hif4Mode::DISABLED;
+    }
+};
+
+enum class ActivationQuantType : int64_t {
+    DEFAULT = 0,
+    HIF4 = 1,
+};
+
+// 仅用于 HiF4 权重。默认模式保持激活后量化为 E4M3，与 Dispatch 是否预量化无关。
+static constexpr Hif4Mode ResolveHif4Mode(ge::DataType inputDtype, ActivationQuantType activationQuantType)
+{
+    if (activationQuantType == ActivationQuantType::HIF4) {
+        return inputDtype == Ops::Transformer::DT_HIFLOAT4 ? Hif4Mode::HIF4_TO_HIF4 : Hif4Mode::DISABLED;
+    }
+    if (activationQuantType != ActivationQuantType::DEFAULT) {
+        return Hif4Mode::DISABLED;
+    }
+    if (inputDtype == Ops::Transformer::DT_HIFLOAT4) {
+        return Hif4Mode::HIF4_TO_MXFP8;
+    }
+    return inputDtype == ge::DT_FLOAT8_E4M3FN ? Hif4Mode::MXFP8_TO_MXFP8 : Hif4Mode::DISABLED;
+}
+
+static ge::graphStatus CheckAndSetArch92GmmModes(const gert::TilingContext* context, const MegaMoeConfig& config,
+                                                 MegaMoeExpertParams& experts, MegaMoeTilingData* tilingData,
+                                                 ExpertHif4Modes& hif4Modes, const char* nodeName)
+{
+    const auto* attrs = context->GetAttrs();
+    const auto getActivationQuantType = [attrs](uint32_t index) {
+        const auto* value = attrs->GetAttrPointer<int64_t>(index);
+        return value == nullptr ? ActivationQuantType::DEFAULT : static_cast<ActivationQuantType>(*value);
+    };
+    const auto moeActQuantType = getActivationQuantType(config.attrActivationQuantTypeIndex);
+    const auto sharedActQuantType = getActivationQuantType(config.attrSharedActivationQuantTypeIndex);
+    const auto topo = tilingData->compute.topoType;
+    if (topo != TOPO_TYPE_MTE) {
+        OP_TILING_CHECK(
+            moeActQuantType != ActivationQuantType::DEFAULT || sharedActQuantType != ActivationQuantType::DEFAULT,
+            OP_LOGE_WITHOUT_REPORT(nodeName, "Nonzero activation quantization types require A6 UBMEM."),
+            return ge::GRAPH_FAILED);
+        return CheckAndSetExpertGmmModes(context, experts, topo, tilingData, nodeName, true);
+    }
+    const bool moeHif4 = experts.moe.weightScaleDtype == Ops::Transformer::DT_HIFLOAT4_SCALE;
+    const bool sharedHif4 = experts.shared.weightScaleDtype == Ops::Transformer::DT_HIFLOAT4_SCALE;
+    OP_TILING_CHECK(experts.shared.expertCount == 0 && sharedActQuantType != ActivationQuantType::DEFAULT,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "shared_activation_quant_type must be 0 without shared experts."),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (!moeHif4 && moeActQuantType != ActivationQuantType::DEFAULT) ||
+            (!sharedHif4 && sharedActQuantType != ActivationQuantType::DEFAULT),
+        OP_LOGE_WITHOUT_REPORT(nodeName, "Experts without HiF4 weights require activation quantization type 0."),
+        return ge::GRAPH_FAILED);
+    if (!moeHif4 && !sharedHif4) {
+        return CheckAndSetExpertGmmModes(context, experts, topo, tilingData, nodeName, true);
+    }
+
+    auto resolve = [&](ExpertParams& expert, ActivationQuantType activationQuantType,
+                       Hif4Mode& mode) -> ge::graphStatus {
+        if (expert.weightScaleDtype != Ops::Transformer::DT_HIFLOAT4_SCALE) {
+            return CheckAndSetExpertGmmMode(context, expert, nodeName, true);
+        }
+        mode = ResolveHif4Mode(expert.quantOutDtype, activationQuantType);
+        OP_TILING_CHECK(
+            mode == Hif4Mode::DISABLED,
+            OP_LOGE_WITHOUT_REPORT(nodeName,
+                                   "%s HiF4 weights require type 0 for E4M3 input or type 0/1 for HiF4 input, "
+                                   "got input dtype %d, activation quantization type %ld.",
+                                   expert.expertTypeName, static_cast<int>(expert.quantOutDtype),
+                                   static_cast<int64_t>(activationQuantType)),
+            return ge::GRAPH_FAILED);
+        // 两段 GMM 分别按左矩阵类型校验权重格式，只有 HiF4 乘 HiF4 时允许 ND 权重。
+        const auto validWeightFormat = [](ge::Format format, bool hif4Input) {
+            return format == ge::FORMAT_FRACTAL_NZ || (hif4Input && format == ge::FORMAT_ND);
+        };
+        const auto w1Format = context->GetDynamicInputDesc(expert.inputs.weightOne, 0)->GetStorageFormat();
+        const auto w2Format = context->GetDynamicInputDesc(expert.inputs.weightTwo, 0)->GetStorageFormat();
+        OP_TILING_CHECK(
+            !validWeightFormat(w1Format, mode != Hif4Mode::MXFP8_TO_MXFP8) ||
+                !validWeightFormat(w2Format, mode == Hif4Mode::HIF4_TO_HIF4),
+            OP_LOGE_WITHOUT_REPORT(nodeName,
+                                   "%s HiF4 weights require ND or NZ for HiF4 input and NZ for MXFP8 input, "
+                                   "got W1 format %d, W2 format %d.",
+                                   expert.expertTypeName, static_cast<int>(w1Format), static_cast<int>(w2Format)),
+            return ge::GRAPH_FAILED);
+        expert.gmmMode = GMM_MODE_HIF4;
+        return ge::GRAPH_SUCCESS;
+    };
+
+    if (resolve(experts.moe, moeActQuantType, hif4Modes.moe) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    experts.shared.gmmMode = experts.moe.gmmMode;
+    if (experts.shared.expertCount > 0 &&
+        resolve(experts.shared, sharedActQuantType, hif4Modes.shared) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    OP_TILING_CHECK(
+        (moeHif4 && IsW4GmmMode(experts.shared.gmmMode)) || (sharedHif4 && IsW4GmmMode(experts.moe.gmmMode)),
+        OP_LOGE_WITHOUT_REPORT(nodeName, "MoE and shared experts cannot mix HiF4 and MXFP4 weights."),
+        return ge::GRAPH_FAILED);
+    tilingData->moeGmmMode = experts.moe.gmmMode;
+    tilingData->sharedGmmMode = experts.shared.gmmMode;
+    tilingData->compute.sharedInputIndependent =
+        experts.shared.expertCount > 0 && experts.shared.quantOutDtype != experts.moe.quantOutDtype;
+    return ge::GRAPH_SUCCESS;
+}
 
 /*
  * 校验并记录不依赖权重元数据或问题规模的算子属性；dispatch_quant_mode 区分内部 MX 量化与预量化直通。
@@ -59,15 +183,16 @@ static ge::graphStatus CheckAndSetIndependentAttrs(const gert::TilingContext* co
  */
 static ge::graphStatus CheckAndSetExpertExecutionParams(const gert::TilingContext* context, const MegaMoeConfig& config,
                                                         MegaMoeExpertParams& expertParams,
-                                                        MegaMoeTilingData* tilingData, const char* nodeName)
+                                                        MegaMoeTilingData* tilingData, ExpertHif4Modes& hif4Modes,
+                                                        const char* nodeName, const QuantizedDtypeList& supportedDtypes)
 {
-    OP_TILING_CHECK(CheckAndSetQuantOutDtypes(context, config, expertParams, tilingData->compute.topoType, nodeName) !=
-                        ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "expert quantization settings are invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckAndSetExpertGmmModes(context, expertParams, tilingData->compute.topoType, tilingData, nodeName,
-                                              true) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "expert GMM modes are invalid."), return ge::GRAPH_FAILED);
+    const auto topo = tilingData->compute.topoType;
+    OP_TILING_CHECK(
+        CheckAndSetQuantOutDtypes(context, config, expertParams, topo, nodeName, supportedDtypes) != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(nodeName, "expert quantization settings are invalid."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        CheckAndSetArch92GmmModes(context, config, expertParams, tilingData, hif4Modes, nodeName) != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(nodeName, "expert GMM modes are invalid."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckAndSetTokenDimensions(context, tilingData, config, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "token dimensions are invalid."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckAndSetHiddenDim(context, tilingData, expertParams, nodeName) != ge::GRAPH_SUCCESS,
@@ -101,11 +226,15 @@ static ge::graphStatus CheckAndSetCapacityAttrs(const gert::TilingContext* conte
  * dispatch 位保持内部自动裁决。必须在 bs/h/topK/epWorldSize/numMaxTokensPerRank 全部写入
  * tilingData 之后、workspace 与自适应 buffer 规划之前调用（两者按 dedupMode 定布局）。
  */
-static ge::graphStatus SetMteDedupModeParams(MegaMoeTilingData* tilingData, const char* nodeName)
+static ge::graphStatus SetMteDedupModeParams(MegaMoeTilingData* tilingData, const char* nodeName,
+                                             ge::DataType moeQuantOutDtype)
 {
     OP_TILING_CHECK(ApplyDedupPrepassChunkGuard(tilingData, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "dedup prepass capacity check failed."), return ge::GRAPH_FAILED);
-    ApplyDedupBenefitGate(tilingData, nodeName);
+    const auto dispatchStorage = moeQuantOutDtype == Ops::Transformer::DT_HIFLOAT4 ?
+                                     TensorStorageSpec{StorageFormat::HIF4} :
+                                     GetLegacyTokenStorage(tilingData, IsA4W4GmmMode(tilingData->moeGmmMode) ? 2U : 1U);
+    ApplyDedupBenefitGate(tilingData, nodeName, dispatchStorage);
     OP_TILING_CHECK(ApplyDedupCombineCapacityGate(tilingData, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "combine dedup capacity check failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
@@ -149,7 +278,7 @@ static ge::graphStatus CheckArchitectureCapability(gert::TilingContext* context,
     } else {
         auto supportedGmmMode = [](uint8_t mode) {
             return mode == GMM_MODE_A8W8_ND || mode == GMM_MODE_A8W8_NZ || mode == GMM_MODE_A8W4_NZ ||
-                   mode == GMM_MODE_A4W4_ND || mode == GMM_MODE_A4W4_NZ;
+                   mode == GMM_MODE_A4W4_ND || mode == GMM_MODE_A4W4_NZ || mode == GMM_MODE_HIF4;
         };
         bool moeSupported = supportedGmmMode(tilingData->moeGmmMode);
         bool sharedSupported = tilingData->compute.sharedExpertNum == 0U || supportedGmmMode(tilingData->sharedGmmMode);
@@ -162,7 +291,7 @@ static ge::graphStatus CheckArchitectureCapability(gert::TilingContext* context,
                     (tilingData->compute.sharedExpertNum == 0U ? std::string("absent") :
                                                                  std::to_string(tilingData->sharedGmmMode)) +
                     "]",
-                "arch92 only supports A8W8/A8W4/A4W4 GMM modes with topo_type=MTE(0)"),
+                "arch92 supports A8W8/A8W4/A4W4 and HiF4 GMM modes with topo_type=MTE(0)"),
             return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -172,8 +301,8 @@ static ge::graphStatus CheckArchitectureCapability(gert::TilingContext* context,
  * 根据路由规模和可用 UB 计算 dispatch 阶段的分批大小、ring 深度及拷贝缓冲区大小。
  */
 static MegaMoeDispatchBufferConfig CalcDispatchBufferConfig(const MegaMoeTilingData* tilingData,
-                                                            uint32_t activationElementsPerByte,
-                                                            uint32_t availableUbBytes, uint32_t fixedBufferBytes = 0U)
+                                                            TensorStorageSpec storage, uint32_t availableUbBytes,
+                                                            uint32_t fixedBufferBytes = 0U)
 {
     MegaMoeDispatchBufferConfig bufferConfig{};
     // 调用方传入的预算已扣除 UB 尾部常驻表。
@@ -186,7 +315,7 @@ static MegaMoeDispatchBufferConfig CalcDispatchBufferConfig(const MegaMoeTilingD
     }
     uint64_t sendTotalNum = static_cast<uint64_t>(tilingData->compute.numMaxTokensPerRank);
     uint64_t alignedTotalRouteItems = ops::CeilAlign(sendTotalNum, static_cast<uint64_t>(ALIGN_256));
-    uint32_t copyBufferBytes = CalcDispatchCopyBufferBytes(tilingData, activationElementsPerByte);
+    uint32_t copyBufferBytes = CalcDispatchCopyBufferBytes(tilingData, storage);
     bufferConfig.copyBufferBytes = copyBufferBytes;
 
     // 一个 dispatch ring slot 包含 token/scale copy buffer 和一条 32B triple。
@@ -215,51 +344,24 @@ static uint64_t CalcCombineSyncSlotCountPerExpert(const MegaMoeTilingData* tilin
 }
 
 /*
- * 汇总各执行路径在 workspace 中需要的 host flag 与同步计数器元素数量。
+ * URMA 保持原有的 SendMask 固定区预算；MTE 直接使用实际的 workspace 清零范围。
  */
-static uint64_t CalcHostFlagElementCount(const MegaMoeTilingData* tilingData)
+static uint64_t CalcUrmaHostFlagElementCount(const MegaMoeTilingData* tilingData)
 {
     uint64_t maxWavesPerExpert = ops::CeilDiv<uint64_t>(tilingData->compute.maxOutputSize, L1_TILE_M_256);
     uint64_t waveFlagSlotsPerExpert = maxWavesPerExpert * INT_CACHELINE;
-    uint64_t activationFlagSlotsPerExpert = waveFlagSlotsPerExpert;
     uint64_t moeExpertCount = tilingData->compute.moeExpertPerRank;
-
-    uint64_t flagElementCount = moeExpertCount * (activationFlagSlotsPerExpert + waveFlagSlotsPerExpert +
-                                                  static_cast<uint64_t>(INT_CACHELINE) * tilingData->compute.aicNum);
-    // 去重附加计数与 A6 的 Workspace 分配、Kernel 清零范围保持一致。
-    if (tilingData->compute.topoType == TOPO_TYPE_MTE &&
-        LayoutArch92::NeedsExpertGmm2Ready(tilingData->compute, tilingData->comm.combineRowAlignmentBytes != 0U)) {
-        flagElementCount += moeExpertCount * tilingData->compute.aicNum * INT_CACHELINE;
-    }
-    if (tilingData->compute.topoType == TOPO_TYPE_MTE && tilingData->compute.dedupMode != 0) {
-        flagElementCount += static_cast<uint64_t>(INT_CACHELINE) *
-                            (1U + static_cast<uint64_t>(tilingData->compute.epWorldSize) * DEDUP_PREPASS_MAX_CHUNKS);
-    }
-    if (tilingData->compute.topoType == TOPO_TYPE_URMA) {
-        flagElementCount += tilingData->compute.combineSyncSlotCountPerExpert * moeExpertCount * INT_CACHELINE;
-    }
-    if (tilingData->compute.sharedExpertNum > 0 && tilingData->compute.topoType == TOPO_TYPE_MTE) {
-        uint64_t tokenGroupCount = ops::CeilDiv<uint64_t>(tilingData->compute.bs, L1_TILE_M_256);
-        flagElementCount += tokenGroupCount * tilingData->compute.sharedExpertNum * INT_CACHELINE;
-        flagElementCount += static_cast<uint64_t>(CalcSharedActivationFlagElementsPerExpert(
-                                static_cast<int64_t>(tilingData->compute.bs))) *
-                            tilingData->compute.sharedExpertNum;
-    }
-    if (tilingData->compute.sharedExpertNum > 0 && tilingData->compute.topoType == TOPO_TYPE_MTE) {
-        flagElementCount += static_cast<uint64_t>(tilingData->compute.aicNum) * INT_CACHELINE;
-    }
-    return flagElementCount;
+    return moeExpertCount * (2 * waveFlagSlotsPerExpert +
+                             static_cast<uint64_t>(INT_CACHELINE) *
+                                 (tilingData->compute.aicNum + tilingData->compute.combineSyncSlotCountPerExpert));
 }
 
 /*
  * 计算 topK 有效下标发送阶段与路由 ring 深度无关的固定 UB 占用。
  */
-static uint32_t CalcTopkValidIndexFixedBufferBytes(const MegaMoeTilingData* tilingData,
-                                                   uint32_t moeActivationElementsPerByte,
-                                                   uint32_t sharedActivationElementsPerByte,
-                                                   bool isSharedQuantIndependent, uint32_t topkValidIndexCoreNum)
+static uint32_t CalcTopkValidIndexFixedBufferBytes(const MegaMoeTilingData* tilingData, uint32_t topkValidIndexCoreNum,
+                                                   uint64_t totalFlagElementCount, bool bf16TopkWeights)
 {
-    uint64_t totalFlagElementCount = CalcHostFlagElementCount(tilingData);
     uint32_t resetElementCountPerCore =
         static_cast<uint32_t>(ops::CeilDiv(totalFlagElementCount, static_cast<uint64_t>(tilingData->blockAivNum)));
     uint32_t resetBatchElementCount = std::min(resetElementCountPerCore, static_cast<uint32_t>(DISPATCH_RESET_BATCH));
@@ -277,37 +379,34 @@ static uint32_t CalcTopkValidIndexFixedBufferBytes(const MegaMoeTilingData* tili
         return resetTensorBytes + DOUBLE_BUFFER * tilingData->preQuantStageBytes + sendCountAccumulatorBytes;
     }
 
-    uint32_t moeQuantOutputBufferBytes = CalcDispatchCopyBufferBytes(tilingData, moeActivationElementsPerByte);
-    uint32_t quantOutputBufferBytes = moeQuantOutputBufferBytes;
-    if (isSharedQuantIndependent) {
-        // 独立共享量化增加一组输出双缓冲，输入和 mxTemp 共用；共享输出不包含 topK weight。
-        uint32_t sharedQuantOutputBufferBytes = CalcTokenAndScaleBytes(tilingData, sharedActivationElementsPerByte);
-        quantOutputBufferBytes += sharedQuantOutputBufferBytes;
+    const auto& compute = tilingData->compute;
+    if (compute.topoType == TOPO_TYPE_MTE) {
+        return resetTensorBytes + sendCountAccumulatorBytes +
+               static_cast<uint32_t>(LayoutArch92::CalcMteDispatchQuantUbBytes(compute, bf16TopkWeights));
     }
 
-    uint32_t quantInputBufferBytes =
-        ops::CeilAlign(static_cast<uint32_t>(tilingData->compute.h), static_cast<uint32_t>(ALIGN_128)) *
-        sizeof(uint16_t);
-    // mxTempTensor_ 占 2KB，xOutTensor_ 和 xInTensor_ 各使用双 buffer。
-    constexpr uint32_t mxTempTensorBytes = 2U * 1024U;
-    return resetTensorBytes + mxTempTensorBytes + 2U * quantOutputBufferBytes + 2U * quantInputBufferBytes +
-           sendCountAccumulatorBytes;
+    // URMA 沿用单路 MXFP8 容量上界，保留服务端 Combine 所需的权重段。
+    const uint32_t outputBytes = CalcDispatchCopyBufferBytes(tilingData, 1U);
+    const uint32_t inputBytes =
+        ops::CeilAlign(static_cast<uint32_t>(compute.h), static_cast<uint32_t>(ALIGN_128)) * sizeof(uint16_t);
+    return resetTensorBytes + sendCountAccumulatorBytes + LayoutArch92::MX_DISPATCH_SCRATCH_BYTES +
+           DOUBLE_BUFFER * (outputBytes + inputBytes);
 }
 
 /*
  * 设置 topK 有效下标发送的两套 UB 配置：先算固定占用，再按 expert 分核的两类 core 各算一套。
- * 本函数读 tilingData->compute.combineSyncSlotCountPerExpert（经 CalcHostFlagElementCount），
- * 该字段必须在调用前写好。
+ * MTE 的清零范围与 Kernel 使用同一份 WorkspaceLayout。
  */
-static void SetTopkValidIndexBufferConfigs(MegaMoeTilingData* tilingData, uint32_t moeActivationElementsPerByte,
-                                           uint32_t sharedActivationElementsPerByte, bool isSharedQuantIndependent,
-                                           uint32_t availableUbBytes)
+static void SetTopkValidIndexBufferConfigs(MegaMoeTilingData* tilingData, uint32_t availableUbBytes,
+                                           const WorkspaceLayout& workspace, bool bf16TopkWeights)
 {
-    const bool sharedMte = tilingData->compute.sharedExpertNum > 0U && tilingData->compute.topoType == TOPO_TYPE_MTE;
+    const bool mte = tilingData->compute.topoType == TOPO_TYPE_MTE;
+    const bool sharedMte = tilingData->compute.sharedExpertNum > 0U && mte;
     const uint32_t topkValidIndexCoreNum = sharedMte ? tilingData->compute.aicNum : tilingData->blockAivNum;
+    const uint64_t flagElements = mte ? static_cast<uint64_t>(workspace.reset.flags.sizeBytes) / SIZE_INT_32 :
+                                        CalcUrmaHostFlagElementCount(tilingData);
     uint32_t sendMaskFixedBufferBytes =
-        CalcTopkValidIndexFixedBufferBytes(tilingData, moeActivationElementsPerByte, sharedActivationElementsPerByte,
-                                           isSharedQuantIndependent, topkValidIndexCoreNum);
+        CalcTopkValidIndexFixedBufferBytes(tilingData, topkValidIndexCoreNum, flagElements, bf16TopkWeights);
 
     /*
      * 按发送核数均衡分配专家，前 remainder 个发送核多处理一个专家。
@@ -323,7 +422,9 @@ static void SetTopkValidIndexBufferConfigs(MegaMoeTilingData* tilingData, uint32
         tilingData, sendMaskFixedBufferBytes, expertCountPerCoreWithoutExtraExpert, availableUbBytes);
 }
 
-static void SetCclLayoutParams(MegaMoeTilingData* tilingData)
+static void SetCclLayoutParams(MegaMoeTilingData* tilingData,
+                               LayoutArch92::Hif4Mode moeHif4 = LayoutArch92::Hif4Mode::DISABLED,
+                               LayoutArch92::Hif4Mode sharedHif4 = LayoutArch92::Hif4Mode::DISABLED)
 {
     auto& compute = tilingData->compute;
     const bool isUrma = compute.topoType == TOPO_TYPE_URMA;
@@ -334,26 +435,12 @@ static void SetCclLayoutParams(MegaMoeTilingData* tilingData)
     compute.serverNum = ops::CeilDiv(compute.epWorldSize, static_cast<int64_t>(rankNumPerServer));
     compute.reserveGmm1Output = true;
     compute.reserveCumsum = isUrma;
-    LayoutArch92::SetTensorStorage(compute, tilingData->moeGmmMode, tilingData->sharedGmmMode);
+    LayoutArch92::SetTensorStorage(compute, tilingData->moeGmmMode, tilingData->sharedGmmMode, moeHif4, sharedHif4);
+    compute.dispatchFp4 = compute.dispatchInputStorage.format == StorageFormat::MXFP4;
+    compute.sharedInputElementsPerByte = compute.sharedInputStorage.format == StorageFormat::MXFP4 ? 2U : 1U;
     compute.ring = LayoutArch92::GetStageRingConfig(compute);
 
-    auto& comm = tilingData->comm;
-    comm.numMaxTokensPerRank = compute.numMaxTokensPerRank;
-    comm.topK = compute.topK;
-    comm.h = compute.h;
-    comm.moeExpertPerRank = compute.moeExpertPerRank;
-    comm.epWorldSize = compute.epWorldSize;
-    comm.yDtypeSize = SIZE_BF_16;
-    comm.elemsPerByte = compute.dispatchFp4 ? 2U : 1U;
-    comm.dispatchStorage = compute.dispatchInputStorage;
-    comm.serverCombineReduce = IsServerCombineDedupOn(compute.dedupMode);
-    comm.topkWeightsPrefetch =
-        compute.topkWeightsPrefetch || IsCombineDedupOn(compute.dedupMode) || comm.serverCombineReduce;
-    comm.isQuantCombine = compute.combineQuant;
-    comm.topoType = compute.topoType;
-    comm.combineRowAlignmentBytes =
-        CommPacketArch92::GetCombineRowAlignmentBytes(comm.topoType == TOPO_TYPE_MTE, comm.isQuantCombine);
-    comm.serverNum = compute.serverNum;
+    tilingData->comm = LayoutArch92::MakeCclCommLayoutParams(compute);
 }
 
 /*
@@ -372,20 +459,24 @@ static void ReportPlatformTilingFailure(const char* nodeName, const std::string&
  * 按依赖顺序生成 dispatch、SendMask 和 unpermute 的自适应 UB 配置。
  */
 static ge::graphStatus SetAdaptiveBufferConfigs(const gert::TilingContext* context, const MegaMoeConfig& config,
-                                                const MegaMoeExpertParams& expertParams, MegaMoeTilingData* tilingData,
-                                                uint32_t availableUbBytes, const char* nodeName)
+                                                MegaMoeTilingData* tilingData, uint32_t availableUbBytes,
+                                                const char* nodeName, const ExpertHif4Modes& hif4Modes,
+                                                WorkspaceLayout& workspace)
 {
     // 两种拓扑都需要先解析属性，再计算 CCL 布局。
     auto& compute = tilingData->compute;
     compute.activationOutputDivisor = GetActivationOutputDivisor(tilingData->actMode);
     compute.combineQuant = tilingData->combineQuantMode != COMBINE_NO_QUANT;
     compute.topkWeightsPrefetch = tilingData->isTopkWeightsPrefetch;
+    compute.combineSyncSlotCountPerExpert = CalcCombineSyncSlotCountPerExpert(tilingData);
+    SetCclLayoutParams(tilingData, hif4Modes.moe, hif4Modes.shared);
+    workspace = LayoutArch92::MakeWorkspaceLayout(compute, tilingData->moeGmmMode, tilingData->sharedGmmMode,
+                                                  tilingData->comm.combineRowAlignmentBytes != 0U);
 
     auto topKWeightsDesc = context->GetInputDesc(config.topkWeightsIndex);
+    const auto topKWeightsDataType = topKWeightsDesc->GetDataType();
     auto xDesc = context->GetInputDesc(config.xIndex);
     if (compute.topoType == TOPO_TYPE_URMA) {
-        compute.combineSyncSlotCountPerExpert = CalcCombineSyncSlotCountPerExpert(tilingData);
-        SetCclLayoutParams(tilingData);
         const auto& comm = tilingData->comm;
         tilingData->dispatchTableUbBaseAddr = 0U;
         OP_TILING_CHECK(availableUbBytes < ARCH92_LAYERED_UB_BYTES,
@@ -412,10 +503,10 @@ static ge::graphStatus SetAdaptiveBufferConfigs(const gert::TilingContext* conte
                                           " bytes, required=" + std::to_string(minimumDispatchBytes) + " bytes."),
                         return ge::GRAPH_FAILED);
         tilingData->dispatchBufferConfig =
-            CalcDispatchBufferConfig(tilingData, comm.elemsPerByte, workUbBytes, static_cast<uint32_t>(fixedBytes));
-        SetPreQuantTileConfig(tilingData, false, 1U, topKWeightsDesc->GetDataType());
-        SetTopkValidIndexBufferConfigs(tilingData, 1U, 1U, false, workUbBytes);
-        SetUrmaUnpermuteBufferConfigs(tilingData, topKWeightsDesc->GetDataType(), ARCH92_LAYERED_UB_BYTES,
+            CalcDispatchBufferConfig(tilingData, comm.dispatchStorage, workUbBytes, static_cast<uint32_t>(fixedBytes));
+        SetPreQuantTileConfig(tilingData, false, 1U, topKWeightsDataType);
+        SetTopkValidIndexBufferConfigs(tilingData, workUbBytes, workspace, false);
+        SetUrmaUnpermuteBufferConfigs(tilingData, topKWeightsDataType, ARCH92_LAYERED_UB_BYTES,
                                       ARCH92_LAYERED_UB_BYTES);
     } else {
         OP_TILING_CHECK(
@@ -429,26 +520,13 @@ static ge::graphStatus SetAdaptiveBufferConfigs(const gert::TilingContext* conte
                                          static_cast<uint32_t>(ALIGN_512) * static_cast<uint32_t>(ALIGN_512);
         tilingData->dispatchTableUbBaseAddr = dispatchUbBytes;
 
-        uint32_t activationElementsPerByte = expertParams.moe.quantOutDtype == ge::DT_FLOAT4_E2M1 ? 2U : 1U;
-        uint32_t sharedActivationElementsPerByte = expertParams.shared.quantOutDtype == ge::DT_FLOAT4_E2M1 ? 2U : 1U;
-        // 所有 AIV 核共用同一套 dispatch UB 配置，该布局与分核方式无关。
-        // 若 kernel 改为按核拆分 tensor 或调整 copyTmp 槽位布局，需同步更新此处计算。
         tilingData->dispatchBufferConfig =
-            CalcDispatchBufferConfig(tilingData, activationElementsPerByte, dispatchUbBytes);
-
-        // 先于 topK 有效下标配置写入：CalcHostFlagElementCount 会读这个字段累加 flag 区大小，
-        // 该依赖只经 tilingData 传递，调换顺序会静默改变 flag 区尺寸。
-        tilingData->compute.combineSyncSlotCountPerExpert = CalcCombineSyncSlotCountPerExpert(tilingData);
-        SetCclLayoutParams(tilingData);
+            CalcDispatchBufferConfig(tilingData, compute.dispatchInputStorage, dispatchUbBytes);
 
         const bool isPreQuantizedX = xDesc != nullptr && IsPreQuantizedXType(xDesc->GetDataType());
-        SetPreQuantTileConfig(tilingData, isPreQuantizedX, activationElementsPerByte,
-                              topKWeightsDesc == nullptr ? ge::DT_FLOAT : topKWeightsDesc->GetDataType());
+        SetPreQuantTileConfig(tilingData, isPreQuantizedX, compute.dispatchInputStorage, topKWeightsDataType);
+        SetTopkValidIndexBufferConfigs(tilingData, availableUbBytes, workspace, topKWeightsDataType == ge::DT_BF16);
 
-        SetTopkValidIndexBufferConfigs(tilingData, activationElementsPerByte, sharedActivationElementsPerByte,
-                                       tilingData->compute.sharedInputIndependent == 1U, availableUbBytes);
-
-        ge::DataType topKWeightsDataType = topKWeightsDesc->GetDataType();
         SetUnpermuteBufferConfigs(tilingData, topKWeightsDataType, availableUbBytes,
                                   UnpermuteBufferPolicy::SEPARATE_DEQUANTIZATION);
         const uint32_t rowAlignment = tilingData->comm.combineRowAlignmentBytes;
@@ -542,32 +620,92 @@ static ge::graphStatus CalcMegaMoeL1Layout(uint64_t maxGmmK, uint64_t l1Bytes, M
     return ge::GRAPH_SUCCESS;
 }
 
+// HiF4 按实际存储格式检查 L1 容量下限。
+static ge::graphStatus CheckHif4L1Capacity(const MegaMoeTilingData* tilingData, const ExpertHif4Modes& hif4Modes,
+                                           uint64_t l1Size, const char* nodeName)
+{
+    const auto& compute = tilingData->compute;
+    int64_t minimumL1 = 0;
+    if (hif4Modes.moe != Hif4Mode::DISABLED) {
+        minimumL1 =
+            std::max(LayoutArch92::CalcHif4GmmL1Bytes(compute.dispatchInputStorage, L1_TILE_M_256, L1_TILE_N),
+                     LayoutArch92::CalcHif4GmmL1Bytes(compute.activationOutputStorage, L1_TILE_M_256, L1_TILE_N));
+    }
+    if (hif4Modes.shared != Hif4Mode::DISABLED) {
+        minimumL1 =
+            std::max({minimumL1, LayoutArch92::CalcHif4GmmL1Bytes(compute.sharedInputStorage, L1_TILE_M_256, L1_TILE_N),
+                      LayoutArch92::CalcHif4GmmL1Bytes(compute.sharedActivationStorage, L1_TILE_M_256, L1_TILE_N)});
+    }
+    OP_TILING_CHECK(l1Size < static_cast<uint64_t>(minimumL1),
+                    ReportPlatformTilingFailure(
+                        nodeName, "Insufficient L1 for a HiF4 GMM tile: available=" + std::to_string(l1Size) +
+                                      " bytes, required=" + std::to_string(minimumL1) + " bytes."),
+                    return ge::GRAPH_FAILED);
+
+    return ge::GRAPH_SUCCESS;
+}
+
+#ifdef MEGA_MOE_HAS_HIF4_KEYS
+static uint64_t CalcHif4TilingKey(const gert::TilingContext* context, const MegaMoeExpertParams& experts,
+                                  const ExpertHif4Modes& modes)
+{
+    const auto encodeQuant = [](const ExpertParams& expert, Hif4Mode mode) -> int64_t {
+        switch (mode) {
+            case Hif4Mode::HIF4_TO_HIF4:
+            case Hif4Mode::HIF4_TO_MXFP8:
+                return TILINGKEY_HIF4_INPUT;
+            case Hif4Mode::MXFP8_TO_MXFP8:
+                return TILINGKEY_MXFP8_INPUT_HIF4;
+            default:
+                return EXPERT_QUANT_MODE_MAP.at(expert.quantOutDtype);
+        }
+    };
+    const auto moeWeight = context->GetDynamicInputDesc(experts.moe.inputs.weightOne, 0)->GetDataType();
+    const bool hasShared = experts.shared.expertCount > 0;
+    const auto sharedWeight =
+        hasShared ? context->GetDynamicInputDesc(experts.shared.inputs.weightOne, 0)->GetDataType() : moeWeight;
+    const auto moeQuant = encodeQuant(experts.moe, modes.moe);
+    const auto sharedQuant = hasShared ? encodeQuant(experts.shared, modes.shared) : moeQuant;
+    return GET_TPL_TILING_KEY(static_cast<int64_t>(moeWeight), static_cast<int64_t>(sharedWeight), moeQuant,
+                              sharedQuant, TILINGKEY_TPL_MTE);
+}
+#endif
+
 /*
- * 在所有校验和资源规划完成后，统一提交 workspace、block dim、tiling key 及诊断信息。
+ * 完成提交前的资源检查，再统一提交 workspace、block dim、tiling key 及诊断信息。
  */
 static ge::graphStatus CommitTilingResult(gert::TilingContext* context, const MegaMoeConfig& config,
                                           const MegaMoeExpertParams& expertParams, MegaMoeTilingData* tilingData,
+                                          const ExpertHif4Modes& hif4Modes, const WorkspaceLayout& workspaceLayout,
                                           const char* nodeName)
 {
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint64_t l1Size = 0U;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, l1Size);
+    if (hif4Modes.Enabled()) {
+        if (CheckHif4L1Capacity(tilingData, hif4Modes, l1Size, nodeName) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+#ifndef MEGA_MOE_HAS_HIF4_KEYS
+        OP_LOGE_WITHOUT_REPORT(nodeName, "HiF4 MegaMoe requires Ascend DevKit 9.3 or newer.");
+        return ge::GRAPH_FAILED;
+#endif
+    } else {
+        // 共享专家与路由专家使用相同且已校验的 H/hiddenDim 维度。
+        const auto maxK = std::max(
+            static_cast<uint64_t>(tilingData->compute.h),
+            static_cast<uint64_t>(GetActivationOutputWidth(tilingData->compute.hiddenDim, tilingData->actMode)));
+        OP_TILING_CHECK(CalcMegaMoeL1Layout(maxK, l1Size, tilingData->a8w4L1Layout, nodeName) != ge::GRAPH_SUCCESS,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "calculate A8W4 L1 layout failed"), return ge::GRAPH_FAILED);
+    }
     OP_LOGD(nodeName, "platform L1 size is %lu bytes", l1Size);
 
-    // 共享专家与路由专家使用相同且已校验的 H/hiddenDim 维度。
-    OP_TILING_CHECK(CalcMegaMoeL1Layout(std::max(static_cast<uint64_t>(tilingData->compute.h),
-                                                 static_cast<uint64_t>(GetActivationOutputWidth(
-                                                     tilingData->compute.hiddenDim, tilingData->actMode))),
-                                        l1Size, tilingData->a8w4L1Layout, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "calculate A8W4 L1 layout failed"), return ge::GRAPH_FAILED);
-
-    const auto workspaceLayout =
-        LayoutArch92::MakeWorkspaceLayout(tilingData->compute, tilingData->moeGmmMode, tilingData->sharedGmmMode,
-                                          tilingData->comm.combineRowAlignmentBytes != 0U);
-    // Preserve Arch92's existing FP8-sized admission bound for packed FP4 records.
     auto capacityComm = tilingData->comm;
-    capacityComm.elemsPerByte = 1U;
-    capacityComm.dispatchStorage = {MemoryLayoutDetail::FP8_BITS};
+    if (!hif4Modes.Enabled()) {
+        // MXFP4 保留 Arch92 既有的 FP8 容量上界；HiF4 已按实际格式检查。
+        capacityComm.elemsPerByte = 1U;
+        capacityComm.dispatchStorage = {StorageFormat::MXFP8};
+    }
     OP_TILING_CHECK(CheckCclBufferCapacity(context, config, tilingData, workspaceLayout, nodeName, &capacityComm) !=
                         ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "CCL buffer capacity is insufficient."), return ge::GRAPH_FAILED);
@@ -585,7 +723,12 @@ static ge::graphStatus CommitTilingResult(gert::TilingContext* context, const Me
     context->SetBlockDim(
         ascendcPlatform.CalcTschBlockDim(tilingData->blockAivNum, tilingData->compute.aicNum, tilingData->blockAivNum));
     context->SetScheduleMode(1);
-    uint64_t tilingKey = CalcTilingKey(context, expertParams, tilingData);
+#ifdef MEGA_MOE_HAS_HIF4_KEYS
+    const uint64_t tilingKey = hif4Modes.Enabled() ? CalcHif4TilingKey(context, expertParams, hif4Modes) :
+                                                     CalcTilingKey(context, expertParams, tilingData);
+#else
+    const uint64_t tilingKey = CalcTilingKey(context, expertParams, tilingData);
+#endif
     OP_LOGI(nodeName, "OP TilingKey is %lu", tilingKey);
     context->SetTilingKey(tilingKey);
 
@@ -623,14 +766,19 @@ ge::graphStatus MegaMoeTilingFuncImplArch92(gert::TilingContext* context, MegaMo
                     return ge::GRAPH_FAILED);
 
     // Tensor 契约：不读取 attr；先确定 weight/scale 组织形式，再校验 dtype、format 和 shape。
+    const auto& supportedDtypes =
+        tilingData->compute.topoType == TOPO_TYPE_MTE ? ARCH92_MTE_QUANTIZED_DTYPES : MX_QUANTIZED_DTYPES;
     MegaMoeExpertParams expertParams = MakeExpertParams(config);
-    OP_TILING_CHECK(CheckAndSetTensorMetadata(context, config, expertParams, tilingData, nodeName) != ge::GRAPH_SUCCESS,
+    OP_TILING_CHECK(CheckAndSetTensorMetadata(context, config, expertParams, tilingData, nodeName, supportedDtypes) !=
+                        ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "tensor metadata is invalid."), return ge::GRAPH_FAILED);
 
     // 专家执行属性：dispatch_quant_out_dtype、shared_expert_quant_out_dtype 和 expert_num。
-    OP_TILING_CHECK(
-        CheckAndSetExpertExecutionParams(context, config, expertParams, tilingData, nodeName) != ge::GRAPH_SUCCESS,
-        OP_LOGE_WITHOUT_REPORT(nodeName, "expert execution parameters are invalid."), return ge::GRAPH_FAILED);
+    ExpertHif4Modes hif4Modes{};
+    OP_TILING_CHECK(CheckAndSetExpertExecutionParams(context, config, expertParams, tilingData, hif4Modes, nodeName,
+                                                     supportedDtypes) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "expert execution parameters are invalid."),
+                    return ge::GRAPH_FAILED);
 
     // 容量属性：num_max_tokens_per_rank、max_recv_token_num 和 ccl_buffer_size。
     OP_TILING_CHECK(CheckAndSetCapacityAttrs(context, config, tilingData, nodeName) != ge::GRAPH_SUCCESS,
@@ -639,8 +787,9 @@ ge::graphStatus MegaMoeTilingFuncImplArch92(gert::TilingContext* context, MegaMo
     // 通信去重：请求位落库 + per-shape 收益/容量门。prepass 容量护栏要读 numMaxTokensPerRank，
     // 故必须排在容量属性落库之后；CCL 窗口下界在收益门确定最终布局后于 CommitTilingResult 中检查。
     if (tilingData->compute.topoType == TOPO_TYPE_MTE) {
-        OP_TILING_CHECK(SetMteDedupModeParams(tilingData, nodeName) != ge::GRAPH_SUCCESS,
-                        OP_LOGE_WITHOUT_REPORT(nodeName, "dedup mode params are invalid."), return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            SetMteDedupModeParams(tilingData, nodeName, expertParams.moe.quantOutDtype) != ge::GRAPH_SUCCESS,
+            OP_LOGE_WITHOUT_REPORT(nodeName, "dedup mode params are invalid."), return ge::GRAPH_FAILED);
     }
 
     // 平台与资源规划。
@@ -653,12 +802,13 @@ ge::graphStatus MegaMoeTilingFuncImplArch92(gert::TilingContext* context, MegaMo
 
     tilingData->dispatchRowOrder = SelectDispatchRowOrder(*tilingData);
     SetWaveParams(tilingData, aicNum);
-    OP_TILING_CHECK(SetAdaptiveBufferConfigs(context, config, expertParams, tilingData, static_cast<uint32_t>(ubSize),
-                                             nodeName) != ge::GRAPH_SUCCESS,
+    WorkspaceLayout workspace{};
+    OP_TILING_CHECK(SetAdaptiveBufferConfigs(context, config, tilingData, static_cast<uint32_t>(ubSize), nodeName,
+                                             hif4Modes, workspace) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "adaptive UB buffer configuration failed."),
                     return ge::GRAPH_FAILED);
 
-    return CommitTilingResult(context, config, expertParams, tilingData, nodeName);
+    return CommitTilingResult(context, config, expertParams, tilingData, hif4Modes, workspace, nodeName);
 }
 
 static ge::graphStatus MegaMoeTilingFuncArch92(gert::TilingContext* context)

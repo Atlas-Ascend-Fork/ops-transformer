@@ -38,16 +38,17 @@ _FLOAT4_E2M1_DTYPE_VALUE = 296
 _DISPATCH_QUANT_MODE_PASSTHROUGH = 0
 _DISPATCH_QUANT_MODE_MXFP = 4
 _DISPATCH_QUANT_MODE_MXFP_SCALE_ALG = 5
+# 打包类型参数使用 ACL dtype 枚举值加 256，不是 Torch ScalarType 或 GE 枚举值。
+_HIFLOAT4_DTYPE_VALUE = 298
 
 
 def _is_packed_fp4_x(
     dispatch_quant_mode: int,
     dispatch_quant_out_dtype: Optional[torch.dtype],
 ) -> bool:
-    return (
-        dispatch_quant_mode == _DISPATCH_QUANT_MODE_PASSTHROUGH
-        and _dtype_to_int(dispatch_quant_out_dtype) == _FLOAT4_E2M1_DTYPE_VALUE
-    )
+    return dispatch_quant_mode == _DISPATCH_QUANT_MODE_PASSTHROUGH and _dtype_to_int(
+        dispatch_quant_out_dtype
+    ) in (_FLOAT4_E2M1_DTYPE_VALUE, _HIFLOAT4_DTYPE_VALUE)
 
 
 def _logical_hidden_size(
@@ -132,7 +133,8 @@ class _MegaMoeOpBuilder(OpBuilder):
             "int? dispatch_quant_out_dtype=None, int? shared_expert_quant_out_dtype=None, "
             "int? weight1_type=None, int? weight2_type=None, "
             "int? shared_weight1_type=None, int? shared_weight2_type=None, int? topo_type=None, "
-            "int? rank_num_per_server=None, int topk_weights_type=0) -> (Tensor, Tensor)"
+            "int? rank_num_per_server=None, int topk_weights_type=0, "
+            "int activation_quant_type=0, int shared_activation_quant_type=0) -> (Tensor, Tensor)"
         )
 
     def register_meta(self):
@@ -178,6 +180,8 @@ class _MegaMoeOpBuilder(OpBuilder):
             topo_type=None,
             rank_num_per_server=None,
             topk_weights_type=0,
+            activation_quant_type=0,
+            shared_activation_quant_type=0,
         ):
             torch._check(
                 ep_world_size != 0,
@@ -237,6 +241,8 @@ def _npu_mega_moe(
     topo_type=None,
     rank_num_per_server=None,
     topk_weights_type=0,
+    activation_quant_type=0,
+    shared_activation_quant_type=0,
 ):
     activation_params_list = _normalize_activation_params(
         activation, activation_clamp, activation_params
@@ -282,6 +288,8 @@ def _npu_mega_moe(
         rank_num_per_server,
         topk_weights_type,
         combine_comm_mode,
+        activation_quant_type,
+        shared_activation_quant_type,
     )
 
 
@@ -458,11 +466,12 @@ class SymmBuffer:
 
     def _check_params(self) -> None:
         soc_name = torch.npu.get_device_name()
-        if "Ascend950" in soc_name or "Ascend960DT" in soc_name:
+        is_a6 = "Ascend960DT" in soc_name
+        is_ascend950 = "Ascend950" in soc_name
+        if is_ascend950 or is_a6:
             _check_int_type(self.dispatch_quant_mode, "dispatch_quant_mode")
             # 5 与 4 同为算子内 MX 逐组量化，只是 scale 改按 DynamicMxQuant 的 scale_alg 求
             # （输出 fp8 对应 scale_alg=1、fp4 对应 scale_alg=2）；只有 Ascend950 系列支持。
-            is_ascend950 = "Ascend950" in soc_name
             allowed_modes = (
                 _DISPATCH_QUANT_MODE_PASSTHROUGH,
                 _DISPATCH_QUANT_MODE_MXFP,
@@ -470,7 +479,8 @@ class SymmBuffer:
             if is_ascend950:
                 allowed_modes += (_DISPATCH_QUANT_MODE_MXFP_SCALE_ALG,)
             if self.dispatch_quant_mode not in allowed_modes:
-                allowed_text = f"{_DISPATCH_QUANT_MODE_PASSTHROUGH} (passthrough) or {_DISPATCH_QUANT_MODE_MXFP} (MXFP)"
+                mode4 = "internal quantization" if is_a6 else "MXFP"
+                allowed_text = f"{_DISPATCH_QUANT_MODE_PASSTHROUGH} (passthrough) or {_DISPATCH_QUANT_MODE_MXFP} ({mode4})"
                 if is_ascend950:
                     allowed_text += f" or {_DISPATCH_QUANT_MODE_MXFP_SCALE_ALG} (MXFP with DynamicMxQuant scale_alg)"
                 raise ValueError(
@@ -488,10 +498,11 @@ class SymmBuffer:
                 _FLOAT8_E5M2_DTYPE_VALUE,
                 _FLOAT8_E4M3FN_DTYPE_VALUE,
                 _FLOAT4_E2M1_DTYPE_VALUE,
-            ):
+            ) and not (is_a6 and quant_dtype == _HIFLOAT4_DTYPE_VALUE):
+                hif4_option = "hifloat4 (298), " if is_a6 else ""
                 raise ValueError(
                     "dispatch_quant_out_dtype only supports float8_e5m2 (23), float8_e4m3fn (24), "
-                    f"float4_e2m1 (296), or None for BF16 passthrough on {soc_name}, "
+                    f"float4_e2m1 (296), {hif4_option}or None for BF16 passthrough on {soc_name}, "
                     f"got {self.dispatch_quant_out_dtype!r} (type: {type(self.dispatch_quant_out_dtype).__name__})."
                 )
             _check_int_type(self.combine_quant_mode, "combine_quant_mode")
@@ -745,10 +756,28 @@ def mega_moe(
     shared_l2_weights_sf: Optional[List[torch.Tensor]] = None,
     shared_l1_bias: Optional[List[torch.Tensor]] = None,
     shared_l2_bias: Optional[List[torch.Tensor]] = None,
+    activation_quant_type: int = 0,
+    shared_activation_quant_type: int = 0,
 ):
+    """路由和共享专家独立设置激活量化类型：0 沿用默认方案，1 量化为 HiF4。
+
+    仅当对应专家的 GMM1 输入和权重均为 HiF4 时支持取值 1。HiF4 输入和权重的类型编码仍为 298。
+    """
+    _check_int_type(activation_quant_type, "activation_quant_type")
+    _check_int_type(shared_activation_quant_type, "shared_activation_quant_type")
     shared_quant_dtype_int = _dtype_to_int(
         shared_expert_quant_out_dtype, "shared_expert_quant_out_dtype"
     )
+    dispatch_dtype = sym_buffer.dispatch_quant_out_dtype
+    if _HIFLOAT4_DTYPE_VALUE in (
+        dispatch_dtype,
+        shared_quant_dtype_int,
+        weight1_type,
+        weight2_type,
+        shared_weight1_type,
+        shared_weight2_type,
+    ):
+        dispatch_dtype = _dtype_to_int(dispatch_dtype)
     return torch.ops.cann_ops_transformer.npu_mega_moe(
         sym_buffer.context,
         x,
@@ -781,7 +810,7 @@ def mega_moe(
         activation=activation,
         activation_clamp=activation_clamp,
         activation_params=activation_params,
-        dispatch_quant_out_dtype=sym_buffer.dispatch_quant_out_dtype,
+        dispatch_quant_out_dtype=dispatch_dtype,
         shared_expert_quant_out_dtype=shared_quant_dtype_int,
         weight1_type=weight1_type,
         weight2_type=weight2_type,
@@ -790,4 +819,6 @@ def mega_moe(
         topo_type=sym_buffer.topo_type,
         rank_num_per_server=sym_buffer.rank_num_per_server,
         topk_weights_type=sym_buffer.topk_weights_type,
+        activation_quant_type=activation_quant_type,
+        shared_activation_quant_type=shared_activation_quant_type,
     )
