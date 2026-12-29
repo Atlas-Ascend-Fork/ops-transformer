@@ -168,9 +168,12 @@ public:
     {
         this->pipe_ = tPipe;
         InitConstInfo(tiling);
+        // metadata header 统一经 GlobalTensor 读取, 不直接解引用 gm 地址
+        GlobalTensor<uint32_t> metaHeaderGm;
+        metaHeaderGm.SetGlobalBuffer((__gm__ uint32_t*)metadata, METADATA_STRIDE);
         // 所有核读取同一 metadata 开关，模板能力关闭时编译期禁止进入 FD。
-        constInfo_.enableFlashDecode = FLASH_DECODE && (((__gm__ uint32_t*)metadata)[QFA_HEAD_IS_FD_INDEX] != 0U);
-        constInfo_.needInitOutput = ((__gm__ uint32_t*)metadata)[QFA_HEAD_NEED_INIT_OUTPUT_INDEX] != 0;
+        constInfo_.enableFlashDecode = FLASH_DECODE && (metaHeaderGm.GetValue(QFA_HEAD_IS_FD_INDEX) != 0U);
+        constInfo_.needInitOutput = metaHeaderGm.GetValue(QFA_HEAD_NEED_INIT_OUTPUT_INDEX) != 0;
         if constexpr (HAS_V_TAIL) {
             seqUsedVTailGm_.SetGlobalBuffer((__gm__ int32_t*)sequsedVTail, constInfo_.seqUsedKvTailSize);
         }
@@ -188,9 +191,9 @@ public:
         } else {
             seqUsedGmKv_.SetGlobalBuffer((__gm__ int32_t*)sequsedKv, constInfo_.seqUsedKvSize);
         }
-        sectionNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_SECTION_NUM_INDEX];
-        metadataAicNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_AIC_NUM_INDEX];
-        metadataAivNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_AIV_NUM_INDEX];
+        sectionNum_ = metaHeaderGm.GetValue(METADATA_HEADER_SECTION_NUM_INDEX);
+        metadataAicNum_ = metaHeaderGm.GetValue(METADATA_HEADER_AIC_NUM_INDEX);
+        metadataAivNum_ = metaHeaderGm.GetValue(METADATA_HEADER_AIV_NUM_INDEX);
 
         faMetaDataGm_.SetGlobalBuffer((__gm__ uint32_t*)(metadata + METADATA_HEADER_OFFSET),
                                       sectionNum_ * metadataAicNum_ * METADATA_STRIDE);
