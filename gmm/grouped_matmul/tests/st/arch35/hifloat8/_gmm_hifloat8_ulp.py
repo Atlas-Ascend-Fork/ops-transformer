@@ -5,7 +5,11 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
-"""TTK precision policy for the dedicated GroupedMatmul HiFloat8 output cases."""
+"""Opt-in TTK precision policy for GroupedMatmul HiFloat8 outputs.
+
+The leading underscore keeps this file out of TTK's recursive plugin discovery.
+Pass the file explicitly with --plugin and select only HiFloat8 output cases.
+"""
 
 import logging
 from functools import lru_cache
