@@ -1,6 +1,6 @@
 # Quantization Introduction
 
-<!-- md-trans-meta sourceCommit=unknown translatedAt=2026-09-23T13:24:49.183Z -->
+<!-- md-trans-meta sourceCommit=unknown translatedAt=2026-09-22T22:54:12.609Z -->
 
 Quantization is widely used in deep learning models, especially during inference. Through quantization, models can run more efficiently on hardware, reducing computational resource consumption and accelerating the inference process while lowering model storage requirements.
 
@@ -22,40 +22,41 @@ A quantization mode (also referred to as quantization granularity) defines the l
 
   Assume the left matrix has a shape of (m, k) and the right matrix has a shape of (k, n), where k is the reduce axis. The shape of the generated quantization parameter is (1, ).
 
-  ![schematic diagram](../figures/pertensor_quantization.png)
+  ![T schematic diagram](../figures/pertensor_quantization.png)
 
 - Per-channel quantization (abbreviated as C quantization): The quantization object is the right matrix, and each channel uses an independent quantization parameter.
 
   Assume the right matrix has a shape of (k, n), where k is the reduce axis, and the generated quantization parameter has a shape of (n, ).
 
-  ![schematic diagram](../figures/perchannel_quantization.png)
+  ![C schematic diagram](../figures/perchannel_quantization.png)
 
 - Per-token quantization (abbreviated as K quantization): The quantization object is the left matrix, and each token uses an independent quantization parameter.
 
   Assume the left matrix has a shape of (m, k), where k is the reduce axis, and the shape of the generated quantization parameter is (m, ).
 
-  ![schematic diagram](../figures/pertoken_quantization.png)
+  ![K schematic diagram](../figures/pertoken_quantization.png)
 
 - Per-group quantization (abbreviated as G quantization): The quantization object can be either the left matrix or the right matrix. Data is grouped along the reduce axis, and each group uses an independent quantization parameter.
   - Assume the left matrix has a shape of (m, k), where k is the reduce axis. Data is grouped along the k axis with a group size of gs, and the shape of the generated quantization parameter is (m, k/gs).
   - Assume the right matrix has a shape of (k, n), where k is the reduce axis. Data is grouped along the k axis with a group size of gs, and the shape of the generated quantization parameter is (k/gs, n).
 
-  ![schematic diagram](../figures/pergroup_quantization.png)
+  ![G schematic diagram](../figures/pergroup_quantization.png)
 
 - Per-block quantization (abbreviated as B quantization): The quantization object can be either the left matrix or the right matrix. Data is partitioned into blocks along all axes, with each block using independent quantization parameters.
 
   - Assuming the left matrix has a shape of (m, k), where k is the reduce axis, data is grouped by (bs, bs) blocks along the m and k axes respectively, where bs is the block size. The resulting quantization parameters have a shape of (m/bs, k/bs).
   - Assuming the right matrix has a shape of (k, n), where k is the reduce axis, data is grouped by (bs, bs) blocks along the k and n axes respectively, where bs is the block size. The resulting quantization parameters have a shape of (k/bs, n/bs).
 
-  ![schematic diagram](../figures/perblock_quantization.png)
+  ![B schematic diagram](../figures/perblock_quantization.png)
 
 ## Common Combined Quantization
 
-- Full quantization: generally refers to the mode in which both the left and right matrices are quantized, including:
+- Full quantization: generally refers to the mode in which both the left and right matrices are quantized, including
   - pertensor-perchannel quantization mode (abbreviated as T-C quantization mode)
   - pertoken-perchannel quantization mode (abbreviated as K-C quantization mode)
   - pergroup-perblock quantization mode (abbreviated as G-B quantization mode)
   - pertensor-perchannel-pergroup quantization mode (T-CG quantization mode for short)
   - perblock-perblock quantization mode (B-B quantization mode for short)
 - Pseudo quantization: generally refers to the mode of quantizing the weight matrix, including the perchannel quantization mode (C quantization mode for short).
-- MX quantization (Microscaling Formats): refers to a low-precision data representation defined by the Open Compute Project (OCP). It belongs to the pergroup quantization mode and is a special case where the quantization parameter type is FLOAT8\_E8M0 and the group size is 32.
+- MX quantization (Microscaling Formats): a low-precision data representation format defined by the Open Compute Project (OCP). It is a special case of the pergroup quantization mode, where the quantization parameter type is FLOAT8\_E8M0 and the group size is 32.
+- HiF4 quantization (HiFloat4): a 4-bit low-precision data representation format defined by Huawei. It is a special case of the pergroup quantization mode, where the quantization parameter type is HIFLOAT4\_SCALE and the group size is 64.
