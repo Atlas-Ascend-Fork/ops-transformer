@@ -606,7 +606,7 @@ static bool IsHif4Quant(const GroupedMatmulParams& params)
            params.x2->GetDataType() == Ops::Transformer::DT_HIFLOAT4;
 }
 
-static aclnnStatus CheckParams(GroupedMatmulParams& params)
+static aclnnStatus CheckParams(GroupedMatmulParams& params, const char* apiName)
 {
     if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 ||
         op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201 ||
@@ -614,10 +614,10 @@ static aclnnStatus CheckParams(GroupedMatmulParams& params)
         aclnnStatus status;
         if (IsMxA8W4(params) || IsMxA8Hif4(params)) {
             // 使用MxA8W4场景专用Checker，与原有Checker解耦
-            GmmFinalizeRouting::GroupedMatmulFinalizeRoutingWeightQuant950Checker checker;
+            GmmFinalizeRouting::GroupedMatmulFinalizeRoutingWeightQuant950Checker checker(apiName);
             status = checker.CheckParams(params);
         } else {
-            GmmFinalizeRouting::AclnnGroupedMatmulFinalizeRoutingDAV3510Checker checker;
+            GmmFinalizeRouting::AclnnGroupedMatmulFinalizeRoutingDAV3510Checker checker(apiName);
             status = checker.CheckParams(params);
         }
         CHECK_RET(status == ACLNN_SUCCESS, status);
@@ -988,7 +988,8 @@ static aclnnStatus PreMatmulCalcProcess(GroupedMatmulParams& params, aclOpExecut
 }
 
 static aclnnStatus aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(GroupedMatmulParams& params,
-                                                                                  aclOpExecutor* executor)
+                                                                                  aclOpExecutor* executor,
+                                                                                  const char* apiName)
 {
     auto ret = PreMatmulCalcProcess(params, executor);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
@@ -1029,7 +1030,7 @@ static aclnnStatus aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProces
     params2.logit = reformatedLogit;
     params2.rowIndex = reformatedRowIndex;
     params2.offset = reformatedOffset;
-    ret = CheckParams(params2);
+    ret = CheckParams(params2, apiName);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
 
     if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 ||
@@ -1226,7 +1227,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzGetWorkspaceSize(
                                      .SetNumbers(sharedInputWeight, sharedInputOffset, groupListType)
                                      .SetTranspose(transposeX1, transposeX2)
                                      .Build();
-    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutor.get());
+    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutor.get(), __func__);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
     uniqueExecutor.ReleaseTo(executor);
@@ -1415,7 +1416,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2GetWorkspaceSize(
                                      .SetDtype(dtype)
                                      .SetTranspose(transposeX1, transposeX2)
                                      .Build();
-    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutor.get());
+    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutor.get(), __func__);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
     uniqueExecutor.ReleaseTo(executor);
@@ -1515,7 +1516,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSize(
                                      .SetNumbers(sharedInputWeight, sharedInputOffset, groupListType)
                                      .SetTranspose(transposeX1, transposeX2)
                                      .Build();
-    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutorND.get());
+    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutorND.get(), __func__);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     *workspaceSize = uniqueExecutorND->GetWorkspaceSize();
     uniqueExecutorND.ReleaseTo(executor);
@@ -1641,7 +1642,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV2GetWorkspaceSize(
                                      .SetNumbers(sharedInputWeight, sharedInputOffset, groupListType)
                                      .SetTranspose(transposeX1, transposeX2)
                                      .Build();
-    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutor.get());
+    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutor.get(), __func__);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
     uniqueExecutor.ReleaseTo(executor);
@@ -1667,12 +1668,16 @@ static inline aclnnStatus CheckSupportSceneforV3(const aclTensor* x1, const aclT
     const bool biasRequired = op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510 &&
                               op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9201 &&
                               op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9202;
-    auto scene = x1 != nullptr && x2 != nullptr && scaleOptional != nullptr && groupListOptional != nullptr &&
-                 pertokenScaleOptional != nullptr && logitOptional != nullptr && rowIndexOptional != nullptr &&
-                 (!biasRequired || biasOptional != nullptr) && antiquantScaleOptional == nullptr &&
-                 antiquantOffsetOptional == nullptr;
+    const bool hasRequiredInputs = x1 != nullptr && x2 != nullptr && scaleOptional != nullptr &&
+                                   groupListOptional != nullptr && pertokenScaleOptional != nullptr &&
+                                   logitOptional != nullptr && rowIndexOptional != nullptr &&
+                                   (!biasRequired || biasOptional != nullptr);
 
-    if (scene) {
+    if (hasRequiredInputs) {
+        CHECK_COND(antiquantScaleOptional == nullptr, ACLNN_ERR_PARAM_INVALID,
+                   "aclnnGroupedMatmulFinalizeRoutingV3: antiquantScaleOptional must be nullptr.");
+        CHECK_COND(antiquantOffsetOptional == nullptr, ACLNN_ERR_PARAM_INVALID,
+                   "aclnnGroupedMatmulFinalizeRoutingV3: antiquantOffsetOptional must be nullptr.");
         return ACLNN_SUCCESS;
     }
 
@@ -1701,12 +1706,6 @@ static inline aclnnStatus CheckSupportSceneforV3(const aclTensor* x1, const aclT
     }
     if (biasRequired && biasOptional == nullptr) {
         errMsg += " Parameter 'bias' must not be null on Atlas A2/A3.";
-    }
-    if (antiquantScaleOptional != nullptr) {
-        errMsg += " Required parameter 'antiquantScale' must be null.";
-    }
-    if (antiquantOffsetOptional != nullptr) {
-        errMsg += " Required parameter 'antiquantOffset' must be null.";
     }
     OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "%s", errMsg.c_str());
     return ACLNN_ERR_PARAM_NULLPTR;
@@ -1857,7 +1856,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3GetWorkspaceSize(
                                      .SetNumbers(sharedInputWeight, sharedInputOffset, groupListType)
                                      .SetTranspose(transposeX1, transposeX2)
                                      .Build();
-    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutor.get());
+    auto ret = aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProcess(params, uniqueExecutor.get(), __func__);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
     uniqueExecutor.ReleaseTo(executor);

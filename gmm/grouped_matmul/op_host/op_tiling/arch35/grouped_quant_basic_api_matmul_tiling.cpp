@@ -879,7 +879,8 @@ bool GroupedS4S4IntQuantTiling::SetMKNListForS4S4()
 bool GroupedS4S4IntQuantTiling::AnalyzeS4S4()
 {
     auto scaleShapePtr = context_->GetDynamicInputShape(SCALE_INDEX, 0);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, scaleShapePtr);
+    OP_CHECK_IF(scaleShapePtr == nullptr, OP_LOGE(context_->GetNodeName(), "S4S4: scale shape is nullptr."),
+                return false);
     uint32_t scaleDimNum = static_cast<uint32_t>(scaleShapePtr->GetStorageShape().GetDimNum());
     if (scaleDimNum == S4S4_PER_GROUP_SCALE_DIM) {
         inputParams_.bQuantMode = QuantMode::PERGROUP_MODE;

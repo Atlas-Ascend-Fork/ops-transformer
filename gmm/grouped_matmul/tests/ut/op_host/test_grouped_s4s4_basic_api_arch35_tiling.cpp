@@ -34,11 +34,16 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <map>
 #include <vector>
 
+#include "../../../op_host/grouped_matmul_host_util.h"
 #include "../../../op_host/op_tiling/arch35/grouped_quant_basic_api_matmul_tiling.h"
 #include "../../../op_host/op_tiling/arch35/grouped_weight_quant_batch_matmul_tiling.h" // AIC_AIV_CORE_RATIO
 #include "../../../op_kernel/arch35/grouped_matmul_tiling_data_apt.h"
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "exe_graph/runtime/tensor.h"
+#include "platform/platform_infos_def.h"
 #include "tiling_case_executor.h"
 #include "gmm_csv_ge_parse_utils.h"
 
@@ -63,6 +68,21 @@ optiling::GMMCompileInfo MakeAscend950CompileInfo()
         platform_ascendc::SocVersion::ASCEND950,        // socVersion
         NpuArch::DAV_3510,
     };
+}
+
+void SetS4S4PlatformInfo(fe::PlatFormInfos& platformInfo, const optiling::GMMCompileInfo& compileInfo)
+{
+    map<string, string> soc = {{"ai_core_cnt", to_string(compileInfo.aicNum)}, {"core_type_list", "AICore"}};
+    map<string, string> resources = {{"ub_size", to_string(compileInfo.ubSize)},
+                                     {"l1_size", to_string(compileInfo.l1Size)},
+                                     {"l0_a_size", to_string(compileInfo.l0ASize)},
+                                     {"l0_b_size", to_string(compileInfo.l0BSize)},
+                                     {"l0_c_size", to_string(compileInfo.l0CSize)}};
+    map<string, string> version = {{"NpuArch", "3510"}, {"Short_SoC_version", "Ascend950"}};
+    platformInfo.SetPlatformRes("SoCInfo", soc);
+    platformInfo.SetCoreNumByCoreType("AICore");
+    platformInfo.SetPlatformRes("AICoreSpec", resources);
+    platformInfo.SetPlatformRes("version", version);
 }
 
 gert::StorageShape MakeEmptyShape()
@@ -224,4 +244,68 @@ TEST_F(TestGroupedS4S4QuantPergroupArch35Tiling, perchannelKZeroRejected)
 {
     TilingInfo info;
     EXPECT_FALSE(RunS4S4Tiling(128, /*k=*/0, 256, 2, /*groupSize=*/0, /*isPergroup=*/false, info));
+}
+
+TEST_F(TestGroupedS4S4QuantPergroupArch35Tiling, missingScaleShapeRejected)
+{
+    auto makeTensor = [](const vector<int64_t>& dims, ge::DataType dtype) {
+        return gert::Tensor(ops::ut::MakeGertStorageShape(dims, dims),
+                            gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                            gert::TensorPlacement::kOnHost, dtype, nullptr);
+    };
+    auto x = makeTensor({128, 1024}, ge::DT_INT4);
+    auto weight = makeTensor({2, 1024, 256}, ge::DT_INT4);
+    auto scale = makeTensor({2, 4, 256}, ge::DT_UINT64);
+    auto groupList = makeTensor({2}, ge::DT_INT64);
+    auto perTokenScale = makeTensor({128}, ge::DT_FLOAT);
+    auto y = makeTensor({128, 256}, ge::DT_FLOAT16);
+    auto compileInfo = MakeAscend950CompileInfo();
+    fe::PlatFormInfos platformInfo;
+    ASSERT_TRUE(platformInfo.Init());
+    SetS4S4PlatformInfo(platformInfo, compileInfo);
+
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    auto* impl = registry->GetOpImpl("GroupedMatmul");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->tiling, nullptr);
+
+    using GroupedMatmul::SCALE_INDEX;
+    for (bool missingShape : {false, true}) {
+        auto tilingData = gert::TilingData::CreateCap(4096);
+        auto workspace = gert::ContinuousVector::Create<size_t>(1);
+        auto holder = gert::TilingContextFaker()
+                          .SetOpType("GroupedMatmul")
+                          .IrInstanceNum({1, 1, 0, 1, 0, 0, 0, 1, 1}, {1})
+                          .InputTensors({&x, &weight, &scale, &groupList, &perTokenScale})
+                          .OutputTensors({&y})
+                          .Attr("split_item", int64_t{3})
+                          .Attr("dtype", int64_t{0})
+                          .Attr("transpose_weight", false)
+                          .Attr("transpose_x", false)
+                          .Attr("group_type", int64_t{0})
+                          .Attr("group_list_type", int64_t{0})
+                          .Attr("act_type", int64_t{0})
+                          .Attr("tuning_config", vector<int64_t>{0})
+                          .CompileInfo(&compileInfo)
+                          .PlatformInfo(&platformInfo)
+                          .TilingData(tilingData.get())
+                          .Workspace(reinterpret_cast<gert::ContinuousVector*>(workspace.get()))
+                          .Build();
+        auto* context = holder.GetContext();
+        ASSERT_NE(context, nullptr);
+        ASSERT_NE(context->GetDynamicInputShape(SCALE_INDEX, 0), nullptr);
+        if (missingShape) {
+            // Clear only the runtime input after Build() to keep the scale descriptor.
+            const auto* instance = context->GetIrInputInstanceInfo(SCALE_INDEX);
+            ASSERT_NE(instance, nullptr);
+            auto* slot = reinterpret_cast<gert::KernelContext*>(context)->MutableInput(instance->GetInstanceStart());
+            ASSERT_NE(slot, nullptr);
+            slot->Set(nullptr, nullptr);
+            ASSERT_EQ(context->GetDynamicInputShape(SCALE_INDEX, 0), nullptr);
+        }
+        ASSERT_NE(context->GetDynamicInputDesc(SCALE_INDEX, 0), nullptr);
+        const auto expected = missingShape ? ge::GRAPH_FAILED : ge::GRAPH_SUCCESS;
+        ASSERT_EQ(impl->tiling(context), expected) << "missingShape=" << missingShape;
+    }
 }

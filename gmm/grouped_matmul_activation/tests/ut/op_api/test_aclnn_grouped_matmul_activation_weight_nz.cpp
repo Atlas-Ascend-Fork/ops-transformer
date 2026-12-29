@@ -182,6 +182,20 @@ TEST_F(grouped_matmul_activation_weight_nz_opapi, invalid_params_and_phase2_chec
                   CLAMP_LIMIT, GLU_ALPHA, GLU_BIAS, y.get(), &workspaceSize, &executor),
               ACLNN_ERR_PARAM_INVALID);
 
+    // Keep one element like the valid (E) input and vary only the rank.
+    const std::vector<std::vector<int64_t>> invalidGroupListShapes = {{}, {1, 1}, {1, 1, 1}};
+    for (const auto& shape : invalidGroupListShapes) {
+        SCOPED_TRACE(shape.size());
+        auto invalidGroupList = TensorDesc(shape, ACL_INT64, ACL_FORMAT_ND).ToAclType();
+        ASSERT_NE(invalidGroupList.get(), nullptr);
+        EXPECT_EQ(aclnnGroupedMatmulActivationWeightNzGetWorkspaceSize(
+                      x.get(), xScale.get(), invalidGroupList.get(), weight.get(), weightScale.get(), nullptr,
+                      MX_DEQUANT_MODE, FLOAT_DEQUANT_DTYPE, SWIGLU_ACT_TYPE, 0L, nullptr, SWIGLU_MODE_FRONT_BACK_HALF,
+                      CLAMP_LIMIT, GLU_ALPHA, GLU_BIAS, y.get(), &workspaceSize, &executor),
+                  ACLNN_ERR_PARAM_INVALID);
+        ASSERT_EQ(executor, nullptr);
+    }
+
     // Unsupported dequantMode / actType
     EXPECT_EQ(aclnnGroupedMatmulActivationWeightNzGetWorkspaceSize(
                   x.get(), xScale.get(), groupList.get(), weight.get(), weightScale.get(), nullptr, 0L,

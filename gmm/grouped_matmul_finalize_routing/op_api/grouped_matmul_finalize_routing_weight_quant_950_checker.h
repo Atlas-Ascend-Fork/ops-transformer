@@ -31,10 +31,6 @@
         } \
     } while (0)
 
-namespace {
-static constexpr const char* ACLNN_NAME = "aclnnGroupedMatmulFinalizeRoutingWeightNzV2GetWorkspaceSize";
-};
-
 namespace GmmFinalizeRouting {
 
 constexpr size_t WQ_DIM_ZERO = 0UL;
@@ -66,14 +62,17 @@ static const std::vector<op::DataType> A8W4_OUT_TYPE_LIST = {op::DataType::DT_FL
 
 class GroupedMatmulFinalizeRoutingWeightQuant950Checker {
 public:
-    GroupedMatmulFinalizeRoutingWeightQuant950Checker() = default;
+    explicit GroupedMatmulFinalizeRoutingWeightQuant950Checker(const char* apiName)
+        : ACLNN_NAME(apiName)
+    {}
 
     aclnnStatus CheckParams(GroupedMatmulParams& gmmParams)
     {
         gmmParams_ = gmmParams;
         npuArch_ = op::GetCurrentPlatformInfo().GetCurNpuArch();
         // 1. 检查参数是否为空指针
-        CHECK_RET(CheckNotNull() == ACLNN_SUCCESS, ACLNN_ERR_PARAM_NULLPTR);
+        const aclnnStatus inputStatus = CheckNotNull();
+        CHECK_RET(inputStatus == ACLNN_SUCCESS, inputStatus);
         // 2. 检查输入的数据类型是否在支持的数据类型范围之内
         CHECK_RET(CheckDtypeValid(), ACLNN_ERR_PARAM_INVALID);
         // 3. 校验转置属性
@@ -341,10 +340,11 @@ public:
                 "Length of groupList must be equal to the number of experts in weight");
             return false;
         }
-        if (unlikely(e > WQ_MAX_NUM_EXPERTS)) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                ACLNN_NAME, "e", std::to_string(e),
-                "In A8W4 quant, e must be less than or equal to " + std::to_string(WQ_MAX_NUM_EXPERTS));
+        if (unlikely(e <= 0 || e > WQ_MAX_NUM_EXPERTS)) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                ACLNN_NAME, "x2", op::ToString(gmmParams_.x2->GetViewShape()).GetString(),
+                "In A8W4 quant, the number of experts must be in [1, " + std::to_string(WQ_MAX_NUM_EXPERTS) +
+                    "], but is " + std::to_string(e));
             return false;
         }
         return true;
@@ -451,6 +451,7 @@ public:
     }
 
 private:
+    const char* const ACLNN_NAME;
     GroupedMatmulParams gmmParams_;
     NpuArch npuArch_ = NpuArch::DAV_RESV;
 };

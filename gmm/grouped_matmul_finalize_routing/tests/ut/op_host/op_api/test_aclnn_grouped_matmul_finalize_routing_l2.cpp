@@ -449,7 +449,8 @@ aclnnStatus Run950(CheckerParams& c)
 {
     ScopedPlatformSoc socGuard(op::SocVersion::ASCEND950);
     c.Bind();
-    GmmFinalizeRouting::AclnnGroupedMatmulFinalizeRoutingDAV3510Checker checker;
+    GmmFinalizeRouting::AclnnGroupedMatmulFinalizeRoutingDAV3510Checker checker(
+        "aclnnGroupedMatmulFinalizeRoutingV3GetWorkspaceSize");
     return checker.CheckParams(c.params);
 }
 
@@ -457,7 +458,8 @@ aclnnStatus RunWeightQuant(CheckerParams& c)
 {
     ScopedPlatformSoc socGuard(op::SocVersion::ASCEND950);
     c.Bind();
-    GmmFinalizeRouting::GroupedMatmulFinalizeRoutingWeightQuant950Checker checker;
+    GmmFinalizeRouting::GroupedMatmulFinalizeRoutingWeightQuant950Checker checker(
+        "aclnnGroupedMatmulFinalizeRoutingWeightNzV2GetWorkspaceSize");
     return checker.CheckParams(c.params);
 }
 
@@ -753,7 +755,7 @@ TEST(GmmfrCheckerExtra, ApiInvalidDtypeAndNullScenePaths)
                   logit.get(), rowIndex.get(), 0, 1.0F, 0, false, false, 1, out.get(), &workspaceSize, &executor),
               ACLNN_ERR_PARAM_INVALID);
 
-    // V3 null-scene error branches.
+    // V3 distinguishes missing required inputs from a non-null antiquantOffsetOptional.
     EXPECT_EQ(aclnnGroupedMatmulFinalizeRoutingV3GetWorkspaceSize(
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, 0, 1.0F, 0, false, false, 1, nullptr, out.get(), &workspaceSize, &executor),
@@ -762,7 +764,7 @@ TEST(GmmfrCheckerExtra, ApiInvalidDtypeAndNullScenePaths)
                   x1.get(), x2.get(), scale.get(), bias.get(), nullptr, nullptr, out.get(), pertoken.get(),
                   groupList.get(), nullptr, logit.get(), rowIndex.get(), 0, 1.0F, 0, false, false, 1, nullptr,
                   out.get(), &workspaceSize, &executor),
-              ACLNN_ERR_PARAM_NULLPTR);
+              ACLNN_ERR_PARAM_INVALID);
 
     // WeightNzV2 dtype branch on Ascend960DT (DAV_9202).
     {

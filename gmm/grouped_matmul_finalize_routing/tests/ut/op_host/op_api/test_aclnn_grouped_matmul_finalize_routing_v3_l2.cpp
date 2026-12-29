@@ -408,7 +408,37 @@ class grouped_matmul_finalize_routing_v3_csv_test : public testing::TestWithPara
 
 TEST_P(grouped_matmul_finalize_routing_v3_csv_test, csvDrivenCase)
 {
+    const auto previousSoc = op::GetCurrentPlatformInfo().GetSocVersion();
     GetParam().Run();
+    op::SetPlatformSocVersion(previousSoc);
+}
+
+TEST(grouped_matmul_finalize_routing_v3, mx_antiquant_parameters_must_be_null)
+{
+    auto x = TensorDesc({8, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND).ToAclType();
+    auto weight = TensorDesc({1, 64, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND).ToAclType();
+    auto scale = TensorDesc({1, 1, 64, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND).ToAclType();
+    auto perTokenScale = TensorDesc({8, 1, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND).ToAclType();
+    auto groupList = TensorDesc({1}, ACL_INT64, ACL_FORMAT_ND).ToAclType();
+    auto logits = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    auto rowIndex = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND).ToAclType();
+    auto out = TensorDesc({8, 64}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    auto extra = TensorDesc({1}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    ASSERT_NE(extra.get(), nullptr);
+    auto check = [&](const aclTensor* antiScale, const aclTensor* antiOffset, const aclTensor* logit) {
+        uint64_t workspaceSize = 0;
+        aclOpExecutor* executor = nullptr;
+        return aclnnGroupedMatmulFinalizeRoutingV3GetWorkspaceSize(
+            x.get(), weight.get(), scale.get(), nullptr, nullptr, antiScale, antiOffset, perTokenScale.get(),
+            groupList.get(), nullptr, logit, rowIndex.get(), 0, 1.0F, 0, false, false, 1, nullptr, out.get(),
+            &workspaceSize, &executor);
+    };
+    const auto previousSoc = op::GetCurrentPlatformInfo().GetSocVersion();
+    SetupPlatformForCase("Ascend950");
+    EXPECT_EQ(check(extra.get(), nullptr, logits.get()), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(check(nullptr, extra.get(), logits.get()), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(check(extra.get(), nullptr, nullptr), ACLNN_ERR_PARAM_NULLPTR);
+    op::SetPlatformSocVersion(previousSoc);
 }
 
 INSTANTIATE_TEST_SUITE_P(GMMFR_V3_L2_CSV, grouped_matmul_finalize_routing_v3_csv_test, testing::ValuesIn(GetV3Cases()),

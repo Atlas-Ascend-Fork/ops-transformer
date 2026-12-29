@@ -432,8 +432,11 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>The parameter passed in is a null pointer for a required input, output, or attribute.</td>
     </tr>
     <tr>
-      <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="5">161002</td>
+      <td rowspan="6">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="6">161002</td>
+      <td>A non-null pointer is passed for a parameter that must be null.</td>
+    </tr>
+    <tr>
       <td>The data type of a checked tensor does not meet the requirements for the applicable scenario, or an unsupported storage format is detected (for example, out is not ND on some platforms).</td>
     </tr>
     <tr>
@@ -534,7 +537,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
     | MXFP8      | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E4M3FN / FLOAT8_E5M2 | FLOAT8_E8M0   | BFLOAT16 / null | FLOAT8_E8M0           | INT64             | BFLOAT16  / null    | FLOAT32       | INT64            | FLOAT32 |
     | MXFP4      | FLOAT4_E2M1  | FLOAT4_E2M1 | FLOAT8_E8M0   | BFLOAT16 / null | FLOAT8_E8M0           | INT64             | BFLOAT16 / null     | FLOAT32       | INT64            | FLOAT32 |
 
-  - In the MXFP4/MXFP8 scenario, offsetOptional, antiQuantScaleOptional, and antiQuantOffsetOptional must be set to null.
+  - In the MXFP4/MXFP8 scenario, offsetOptional, antiquantScaleOptional, and antiquantOffsetOptional must be set to null.
   - In the MXFP4 scenario, the constraint that k must be an even number must be satisfied. When x2 is not transposed, n must be an even number.
   - In the MXFP4/MXFP8 scenario, x2 transpose or non-transpose is supported. The transpose attributes of x2 and scale must be consistent.
   - e must be less than or equal to 1024.

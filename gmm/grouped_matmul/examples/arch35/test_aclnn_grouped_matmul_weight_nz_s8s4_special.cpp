@@ -21,7 +21,7 @@
  *   gmm/grouped_matmul/op_api/grouped_matmul_weight_quant_950_checker.cpp).
  *
  * Weight preparation:
- *   ND INT32 values in ENK order -> FormatCast to NZ -> ConvertWeightToINT4Pack.
+ *   ND INT32 values in ENK order -> FormatCast to NZ -> Cast to INT4.
  *   The final EKN view shares the packed NZ buffer; no data transpose is performed.
  */
 
@@ -38,7 +38,7 @@
 #include "acl/acl.h"
 #include "aclnnop/aclnn_grouped_matmul_weight_nz.h"
 #include "aclnnop/aclnn_npu_format_cast.h"
-#include "aclnnop/aclnn_convert_weight_to_int4_pack.h"
+#include "aclnnop/aclnn_cast.h"
 
 namespace {
 
@@ -141,28 +141,27 @@ int CreateSpecialWeightNzInt4(const std::vector<int8_t>& hostData, int64_t E, in
     CHECK_ACL(aclnnNpuFormatCast(castWorkspace.deviceAddr, workspaceSize, executor, stream));
     CHECK_ACL(aclrtSynchronizeStream(stream));
 
-    // ND aliases describe the physical NZ sequence so that INT4Pack only compresses values.
-    // These descriptors borrow the allocations owned by nz and resource.
+    // Cast the physical NZ sequence through contiguous ND views of the same shape.
+    // Only the final EKN view changes when eight INT4 values share one INT32.
     const int64_t packing = packedInt32 ? 8 : 1;
     const std::vector<int64_t> flatShape = {elements / nzShape.back(), nzShape.back()};
-    const std::vector<int64_t> packedShape = {flatShape[0], flatShape[1] / packing};
     const aclDataType packedDtype = packedInt32 ? ACL_INT32 : ACL_INT4;
     TensorResource flat;
     TensorResource packed;
     flat.tensor = makeView(nz.deviceAddr, flatShape, ACL_INT32, ACL_FORMAT_ND, flatShape);
     CHECK_ACL(aclrtMalloc(&resource.deviceAddr, elements / 2, ACL_MEM_MALLOC_HUGE_FIRST));
-    packed.tensor = makeView(resource.deviceAddr, packedShape, packedDtype, ACL_FORMAT_ND, packedShape);
+    packed.tensor = makeView(resource.deviceAddr, flatShape, ACL_INT4, ACL_FORMAT_ND, flatShape);
     if (flat.tensor == nullptr || packed.tensor == nullptr) {
         return ACL_ERROR_FAILURE;
     }
     workspaceSize = 0;
     executor = nullptr;
-    CHECK_ACL(aclnnConvertWeightToINT4PackGetWorkspaceSize(flat.tensor, packed.tensor, &workspaceSize, &executor));
+    CHECK_ACL(aclnnCastGetWorkspaceSize(flat.tensor, ACL_INT4, packed.tensor, &workspaceSize, &executor));
     TensorResource packWorkspace;
     if (workspaceSize != 0) {
         CHECK_ACL(aclrtMalloc(&packWorkspace.deviceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
     }
-    CHECK_ACL(aclnnConvertWeightToINT4Pack(packWorkspace.deviceAddr, workspaceSize, executor, stream));
+    CHECK_ACL(aclnnCast(packWorkspace.deviceAddr, workspaceSize, executor, stream));
     CHECK_ACL(aclrtSynchronizeStream(stream));
 
     nzShape.back() /= packing;
@@ -171,7 +170,7 @@ int CreateSpecialWeightNzInt4(const std::vector<int8_t>& hostData, int64_t E, in
     if (resource.tensor == nullptr) {
         return ACL_ERROR_FAILURE;
     }
-    std::cout << "FormatCast + INT4Pack: ENK -> EKN view, shared buffer=" << resource.deviceAddr << std::endl;
+    std::cout << "FormatCast + Cast to INT4: ENK -> EKN view, shared buffer=" << resource.deviceAddr << std::endl;
     return ACL_SUCCESS;
 }
 

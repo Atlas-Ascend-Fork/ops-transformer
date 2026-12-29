@@ -355,7 +355,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```c++
+```cpp
 #include <iostream>
 #include <vector>
 #include <memory>
@@ -472,7 +472,7 @@ int aclnnQuantGroupedMatmulInplaceAddTest(int32_t deviceId, aclrtStream &stream)
     int64_t groupListType = 0;
     int64_t groupSize = 0;
     std::vector<uint8_t> xData(GetShapeSize(x1Shape), 0X10); // hifloat8 2.0 converted to hexadecimal 0X10
-    std::vector<int64_t> groupListData = {1, 3};
+    std::vector<int64_t> groupListData = {1, 2};
     std::vector<float> scale2Data(GetShapeSize(scale2Shape), 1);
     std::vector<float> yData(GetShapeSize(yShape), 1);
     std::vector<float> scale1Data(GetShapeSize(scale1Shape), 1);

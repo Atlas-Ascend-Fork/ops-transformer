@@ -427,8 +427,11 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>必选输入或输出参数为空指针。各参数的必选条件请参见参数说明和约束说明。</td>
     </tr>
     <tr>
-      <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="5">161002</td>
+      <td rowspan="6">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="6">161002</td>
+      <td>应传入空指针的参数实际传入了非空指针。</td>
+    </tr>
+    <tr>
       <td>经校验的张量数据类型不满足对应场景约束；或校验到不支持的存储格式（例如部分平台的out非ND）。</td>
     </tr>
     <tr>

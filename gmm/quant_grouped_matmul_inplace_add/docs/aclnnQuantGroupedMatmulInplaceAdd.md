@@ -479,7 +479,7 @@ int aclnnQuantGroupedMatmulInplaceAddTest(int32_t deviceId, aclrtStream &stream)
     int64_t groupListType = 0;
     int64_t groupSize = 0;
     std::vector<uint8_t> xData(GetShapeSize(x1Shape), 0X10); // hifloat8 2.0转16进制0X10
-    std::vector<int64_t> groupListData = {1, 3};
+    std::vector<int64_t> groupListData = {1, 2};
     std::vector<float> scale2Data(GetShapeSize(scale2Shape), 1);
     std::vector<float> yData(GetShapeSize(yShape), 1);
     std::vector<float> scale1Data(GetShapeSize(scale1Shape), 1);

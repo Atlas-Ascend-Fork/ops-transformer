@@ -79,7 +79,6 @@ constexpr int64_t GMMFR_SPLIT_SIZE = 64L;
 constexpr int64_t GMMFR_SPLIT_FACTOR = 2L;
 constexpr int64_t MOD2 = 2L;
 constexpr int64_t MAX_NUM_EXPERTS = 1024L;
-constexpr const char* GMMFR_ACLNN_OP_NAME = "aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSize";
 
 const std::vector<DataType> X_WEIGHT_TYPE_SUPPORT_LIST_MX = {
     op::DataType::DT_FLOAT8_E4M3FN, op::DataType::DT_FLOAT8_E5M2, op::DataType::DT_FLOAT4_E2M1};
@@ -152,7 +151,9 @@ enum class QuantMode {
 
 class AclnnGroupedMatmulFinalizeRoutingDAV3510Checker {
 public:
-    explicit AclnnGroupedMatmulFinalizeRoutingDAV3510Checker() {};
+    explicit AclnnGroupedMatmulFinalizeRoutingDAV3510Checker(const char* apiName)
+        : GMMFR_ACLNN_OP_NAME(apiName)
+    {}
     ~AclnnGroupedMatmulFinalizeRoutingDAV3510Checker() {};
     aclnnStatus CheckParams(GroupedMatmulParams& gmmParams)
     {
@@ -173,7 +174,8 @@ public:
             return ACLNN_ERR_PARAM_INVALID;
         }
         // 1. 检查参数是否为空指针
-        CHECK_RET(CheckNotNull() == ACLNN_SUCCESS, ACLNN_ERR_PARAM_NULLPTR);
+        const aclnnStatus inputStatus = CheckNotNull();
+        CHECK_RET(inputStatus == ACLNN_SUCCESS, inputStatus);
         // 2. 检查输入的数据类型是否在支持的数据类型范围之内
         CHECK_RET(CheckDtypeValid(), ACLNN_ERR_PARAM_INVALID);
         // 3. 校验输入、输出参数维度
@@ -421,15 +423,16 @@ public:
         if (groupListLen != e) {
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 GMMFR_ACLNN_OP_NAME, "groupList", ViewShapeToString(gmmParams_.groupList),
-                "the total number of elements of groupList must be equal to the number of experts in weight [" +
+                "the total number of elements of groupList must be equal to the number of experts in x2 [" +
                     std::to_string(e) + "]");
             return false;
         }
-        if (e > MAX_NUM_EXPERTS) {
+        if (e <= 0 || e > MAX_NUM_EXPERTS) {
             const char* quantModeStr = (quantMode_ == QuantMode::MX) ? "MX quant" : "pertoken quant";
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                GMMFR_ACLNN_OP_NAME, "weight", ViewShapeToString(gmmParams_.x2),
-                "in " + std::string(quantModeStr) + ", e must be less than or equal to 1024");
+                GMMFR_ACLNN_OP_NAME, "x2", ViewShapeToString(gmmParams_.x2),
+                "in " + std::string(quantModeStr) + ", the number of experts must be in [1, " +
+                    std::to_string(MAX_NUM_EXPERTS) + "], but is " + std::to_string(e));
             return false;
         }
         return true;
@@ -696,6 +699,7 @@ public:
     }
 
 private:
+    const char* const GMMFR_ACLNN_OP_NAME;
     GroupedMatmulParams gmmParams_;
     QuantMode quantMode_;
 };

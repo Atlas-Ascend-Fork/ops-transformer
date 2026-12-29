@@ -11,6 +11,7 @@
 #include "aclnn_grouped_matmul_activation_weight_nz.h"
 
 #include <cstring>
+#include <string>
 
 #include "../../grouped_matmul_swiglu_quant_v2/op_api/grouped_matmul_activation_prepare.h"
 #include "../../grouped_matmul_swiglu_quant_v2/op_api/grouped_matmul_activation.h"
@@ -33,6 +34,7 @@ constexpr int64_t FLOAT_DEQUANT_DTYPE = 0L;
 constexpr char SWIGLU_ACT_TYPE[] = "swiglu";
 constexpr size_t SINGLE_TENSOR_SIZE = 1UL;
 constexpr size_t FIRST_TENSOR_INDEX = 0UL;
+constexpr size_t GROUP_LIST_DIM_NUM = 1UL;
 constexpr size_t MATRIX_DIM_NUM = 2UL;
 constexpr size_t BATCHED_MATRIX_DIM_NUM = 3UL;
 
@@ -77,6 +79,10 @@ aclnnStatus CheckParams(const aclTensor* x, const aclTensor* xScale, const aclTe
                                                        "both must be FLOAT8_E8M0"));
     GMMAWN_CHECK(groupList->GetDataType() == DataType::DT_INT64, ACLNN_ERR_PARAM_INVALID,
                  OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(API_NAME, "groupList", "unsupported", "must be INT64"));
+    const size_t groupListDimNum = groupList->GetViewShape().GetDimNum();
+    GMMAWN_CHECK(groupListDimNum == GROUP_LIST_DIM_NUM, ACLNN_ERR_PARAM_INVALID,
+                 OP_LOGE_FOR_INVALID_SHAPEDIM(API_NAME, "groupList", std::to_string(groupListDimNum),
+                                              std::to_string(GROUP_LIST_DIM_NUM)));
     GMMAWN_CHECK(IsNzTensor((*weight)[FIRST_TENSOR_INDEX]), ACLNN_ERR_PARAM_INVALID,
                  OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(API_NAME, "weight", "unsupported", "must be FRACTAL_NZ"));
     const auto& xShape = x->GetViewShape();
