@@ -286,6 +286,7 @@ def build_ub_buffer_plan(storage, qk_depth, index_depth, local_pa_cmp, batch_cap
     offset += 2 * heads * _HEAD_DIM * _F32_BYTES
     if not storage.contiguous_dense:
         offset += (storage.gather_rows + storage.gather_nz_pitch) * _HEAD_DIM * _F16_BYTES
+        offset += storage.gather_rows * 8  # gather_gm2ub int64 offset table
         if local_pa_cmp:
             offset += (_BASE_TILE_SIZE + _KV_ROWS_PER_HALF) * 4 + _BASE_TILE_SIZE * 8
         else:
@@ -351,6 +352,8 @@ class HighPerfSmlaStorage:
             for _ in range(_HEAD_DIM // self.result_cols)]
         if not contiguous_dense:
             self.kv_in_ub = cbd.Buffer(cbd.MemLoc.UB, dtype, cbd.make_layout((self.gather_rows * _HEAD_DIM,)))
+            self.gather_offsets = cbd.Buffer(
+                cbd.MemLoc.UB, cbd.dtypes.int64, cbd.make_layout((self.gather_rows,)))
             self.kv_out_ub = cbd.Buffer(
                 cbd.MemLoc.UB, dtype, cbd.make_layout((self.gather_nz_pitch * _HEAD_DIM,)))
             if not local_pa_cmp:
@@ -502,71 +505,29 @@ class HighPerfSmlaVec0Indices:
     @cbd.jit
     def copy_in_kv_rows(
         self, kv_gm, kv_base_row, kv_indices, kv_row_start, valid_tile_kv_rows, is_full_gather_chunk):
-        pair_count = self.buffer_storage.gather_rows // 2
+        gather_rows = self.buffer_storage.gather_rows
+        count = gather_rows
         if cbd.const_expr(not is_full_gather_chunk):
             remaining = valid_tile_kv_rows - kv_row_start
-            pair_count = max(0, min((self.buffer_storage.gather_rows // 2), (remaining + 1) // 2))
-        # Empty fragments need no GM reads. Vec0 still publishes every L1 slot.
-        for i in range(pair_count):
-            # Each gather pair copies two adjacent destination KV rows.
-            kv_row = kv_row_start + i * 2
-            if cbd.const_expr(is_full_gather_chunk):
-                first_index = cbd.dtypes.int64(cbd.dtypes.uint32(kv_indices[kv_row]))
-                second_index = cbd.dtypes.int64(cbd.dtypes.uint32(kv_indices[kv_row + 1]))
+            count = max(0, min(gather_rows, remaining))
+        if count > 0:
+            row_bytes = _HEAD_DIM * _F16_BYTES
+            offsets = self.buffer_storage.gather_offsets
+            for lane in range(count):
+                kv_row = kv_row_start + lane
+                raw_index = kv_indices[kv_row]
+                index = cbd.dtypes.int64(cbd.dtypes.uint32(raw_index))
                 if cbd.const_expr(self.batch_mode == _BATCH_MODE_SINGLE):
-                    first_kv_row = first_index
-                    second_kv_row = second_index
+                    kv_row_addr = index
                 else:
-                    first_kv_row = kv_base_row + first_index
-                    second_kv_row = kv_base_row + second_index
-                lower_kv_row = scalar_select(first_kv_row < second_kv_row, first_kv_row, second_kv_row)
-                higher_kv_row = scalar_select(first_kv_row < second_kv_row, second_kv_row, first_kv_row)
-                src = kv_gm.view(cbd.dtypes.uint64(math.prod(kv_gm.shape)) // _HEAD_DIM, _HEAD_DIM)
-                dst = self.buffer_storage.kv_in_ub.view(self.buffer_storage.gather_rows, _HEAD_DIM)
-                cbd.mem_copy(
-                    cbd.tile_slice(dst, (2, _HEAD_DIM), (i, 0)),
-                    (
-                        cbd.tile_slice(src, (1, _HEAD_DIM), (lower_kv_row, 0)).view(1, _HEAD_DIM),
-                        cbd.tile_slice(src, (1, _HEAD_DIM), (higher_kv_row, 0)).view(1, _HEAD_DIM)),
-                    options=cbd.copy_options(l2_cache_ctl=1))
-            else:
-                first_kv_index = cbd.dtypes.int32(-1)
-                second_kv_index = cbd.dtypes.int32(-1)
-                if kv_row < valid_tile_kv_rows:
-                    first_kv_index = kv_indices[kv_row]
-                if kv_row + 1 < valid_tile_kv_rows:
-                    second_kv_index = kv_indices[kv_row + 1]
-                if first_kv_index >= 0 and second_kv_index >= 0:
-                    first_index = cbd.dtypes.int64(cbd.dtypes.uint32(first_kv_index))
-                    second_index = cbd.dtypes.int64(cbd.dtypes.uint32(second_kv_index))
-                    if cbd.const_expr(self.batch_mode == _BATCH_MODE_SINGLE):
-                        first_kv_row = first_index
-                        second_kv_row = second_index
-                    else:
-                        first_kv_row = kv_base_row + first_index
-                        second_kv_row = kv_base_row + second_index
-                    lower_kv_row = scalar_select(first_kv_row < second_kv_row, first_kv_row, second_kv_row)
-                    higher_kv_row = scalar_select(first_kv_row < second_kv_row, second_kv_row, first_kv_row)
-                    src = kv_gm.view(cbd.dtypes.uint64(math.prod(kv_gm.shape)) // _HEAD_DIM, _HEAD_DIM)
-                    dst = self.buffer_storage.kv_in_ub.view(self.buffer_storage.gather_rows, _HEAD_DIM)
-                    cbd.mem_copy(
-                        cbd.tile_slice(dst, (2, _HEAD_DIM), (i, 0)),
-                        (
-                            cbd.tile_slice(src, (1, _HEAD_DIM), (lower_kv_row, 0)).view(1, _HEAD_DIM),
-                            cbd.tile_slice(src, (1, _HEAD_DIM), (higher_kv_row, 0)).view(1, _HEAD_DIM)),
-                        options=cbd.copy_options(l2_cache_ctl=1))
-                elif first_kv_index >= 0 or second_kv_index >= 0:
-                    valid_kv_index = scalar_select(first_kv_index >= 0, first_kv_index, second_kv_index)
-                    if not cbd.const_expr(self.batch_mode == _BATCH_MODE_SINGLE):
-                        valid_kv_index = kv_base_row + valid_kv_index
-                    cbd.mem_copy(
-                        cbd.tile_slice(
-                            self.buffer_storage.kv_in_ub.view(self.buffer_storage.gather_rows, _HEAD_DIM),
-                            (1, _HEAD_DIM), (2 * i, 0)),
-                        cbd.tile_slice(
-                            kv_gm.view(cbd.dtypes.uint64(math.prod(kv_gm.shape)) // _HEAD_DIM, _HEAD_DIM),
-                            (1, _HEAD_DIM), (valid_kv_index, 0)),
-                        options=cbd.copy_options(l2_cache_ctl=1))
+                    kv_row_addr = kv_base_row + index
+                offsets[lane] = scalar_select(
+                    raw_index >= 0, kv_row_addr * row_bytes, cbd.dtypes.int64(0))
+            cbd.gather_gm2ub(
+                self.buffer_storage.kv_in_ub.view(cbd.dtypes.uint8),
+                kv_gm.view(cbd.dtypes.uint8),
+                offsets, offset_num=count, burst_len=row_bytes, dst_stride=row_bytes,
+                l2_cache_ctl=_KV_COPY_L2_CACHE_CONTROL)
 
     @cbd.jit
     def pa_scalar_element_offset(
@@ -2051,7 +2012,8 @@ class SparseN64Kernel:
             self.cube_loads_ori
             and kv_mode == _KV_MODE_LINEAR
             and batch_mode == _BATCH_MODE_TND
-            and dtype == cbd.dtypes.bfloat16)
+            and dtype == cbd.dtypes.bfloat16
+            and batch_consistency is False)
         # Keep the paged gather and split-D PV protocol. Only the task
         # partition is shared with linear CSA for a sufficiently deep queue.
         self.stripe_queries = self.fast_csa or self.local_pa_cmp
