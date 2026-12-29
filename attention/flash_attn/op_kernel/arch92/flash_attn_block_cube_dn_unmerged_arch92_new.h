@@ -10,18 +10,17 @@
 
 /*!
  * \file flash_attn_block_cube_dn_unmerged_arch92_new.h
- * \brief FANoQuantGqaBlockCubeDnUnmergedNew —— arch92 不合轴 DN 新模板（templateId=3, config 6-9）
+ * \brief FANoQuantGqaBlockCubeDnUnmergedNew —— arch92 不合轴 DN 新模板（templateId=3, config 7-9）
  *        的 Cube block（AIC 侧）。
  *
  * 设计口径：
  *   - task = 一个 Q block（mBaseSize=128 行，内部按 s1=0/1 拆成两个 64 行半区）x 一个 S2 base block，
- *     S2 base 四档统一为 256：这样每个 s1 的 MM1 结果正好 256 行 × 64 列 × 4B = 64KB，占满一个
- *     L0C 槽，整段 S2 base 才能用一条 fixpipe 拷出，而不是每段一条；
+ *     S2 base 在 D72/D128 为 256，D64 为 384，每个 s1 的 MM1 结果占用一个 L0C 槽；
  *   - 循环：MM1 为 for s1 -> for s2segment(2)（模板 D 只 64/128，单 d 段；把 Q/K L0B/L0A 装载
  *           和 fixpipe 都放在 s1 循环内本地完成）；
- *           MM2 为 for s1 -> for s2Seg(2)：V 在首个非空 s1 内按 s2Seg 装入 L0A 两槽并复用，
+ *           MM2 为 for s2Seg(2) -> for s1：V 按 s2Seg 装入 L0A 并跨 s1 复用，
  *           每个 s2Seg 的 P 按 (s1,s2Seg) 装入 P L0B 槽；配合 preloadN=2 给 P 就绪留时间；
- *   - s2 分两段只为 L0C/fixpipe 服务：同一 s1 的两段落在同一个 64KB 槽的 0 / +32KB，段末一条 fixpipe
+ *   - 同一 s1 的两个 s2 段落在同一个 score 槽的两个半区，段末一条 fixpipe
  *     即可覆盖该半区的两个列区；score 槽内两个半区按 s2 行连续摆放（后半列从 s2Base/2+GAP 起），
  *     因此向量侧每个 s1 只需一次 VF，不必按 s2 分块；
  *   - MM1：K -> Qᵀ，M=s2 段、N=本 s1 有效行数、K=d；K L1 每个 task 拷满 S2base*D 一次，
@@ -43,9 +42,9 @@
  * 每个 (task, s1) 严格一次 score/O/P 的 ready+free 交换，与 s1 半区是否为空无关，flag 计数与数据无关。
  *
  * L0C（紧凑布局，总容量 <= 256KB）：score 池、O 池按 bufferId 分配/轮转，不绑定 s1 编号：
- *   D64: score 2x96KB + O 2x16KB = 224KB；D72/D128: score 2x64KB + O 2x32KB = 192KB。
+ *   D64: score 2x96KB + O 4x16KB = 256KB；D72/D128: score 2x64KB + O 4x32KB = 256KB。
  *   MM1 的两个 s2 part 在 score 槽内按 part 偏移连续写；MM2 O 写各自 O 槽。
- *   score bufferId 用锁 12/13，O bufferId 用锁 14/15。
+ *   score bufferId 用锁 12/13，O bufferId 用锁 2..5。
  * L1（本 block 内用 L1BankLayout 定义双半区布局，与 Vec 侧 P 槽地址一致）：
  *   两个 256KB 半区，每半区按 KV | Q | P 排；槽号成对分到两个半区（KV 相邻 task 异半区、
  *   Q 按 s1 分半区、P 槽 0/1/2 与 3/4/5 分半区），让 MTE1 读与 MTE2/MTE3 写尽量异半区同拍。
@@ -70,38 +69,22 @@ using namespace fa_base_matmul;
 namespace FlashAttnKernel {
 using ArchInfo::CV_RATIO;
 
-// BMM1 的一个 S2 处理段 = 一次 MMAD（可多 d chunk）+ 一条 fixpipe 搬出。
-//   s2Start  -> A(K) 行起点（LoadData mStartPosition）
-//   mmadRows -> MMAD 的 m（同时是 A 装载行数）
-//   fixRows  -> fixpipe 的 mSize（单段时也作为源距的折算基数）
-//   scoreCol -> fixpipe 写 score 的物理列
-//   ndNum    -> 2 = 单 MMAD 按行分两段写出（dstNdStride 在 ndNum=1 时不生效，调用点统一传）
+// 两个 S1 半区和各 S2 段共用一份 MM1 参数，K 的尾段只拷贝有效行。
 struct DnBmm1Part {
-    uint32_t s2Start;
-    uint32_t mmadRows;
-    uint32_t fixRows;
-    uint32_t scoreCol;
-    uint16_t ndNum;
+    uint32_t mmadRows;  // 每次 Mmad 的计算行数
+    uint32_t fixRows;   // Fixpipe 每段行数，也是双段时 K 的切点
+    uint32_t kRowCount; // K 在 L1 中按 16 对齐的行距
 };
 
-// 把 actS2 切成 1~2 个 BMM1 段（所有 S2 分割/尾块形态判断的单一来源）：
-//   - actS2 > segRows：两段（满 tile / 近满 tile / 大尾块统一），切点 = 16*ceil(actS2/32)；
-//   - 其余：单 MMAD，S2 轴补到 2*split（32 对齐），一条 ndNum=2 fixpipe 写两段。
-// 段数只由"每段行上限 segRows"（L0C 单块 m<=128）决定；两段时第二段物理列固定 half+GAP。
-// 切点公式与 VF 的 part0 / vec 的 r0 一致（arch35/arch92 cube 各一份）。
-__aicore__ inline uint32_t BuildDnBmm1Parts(uint32_t actS2, uint32_t s2BaseSize, uint32_t segRows, uint32_t gapCols,
-                                            DnBmm1Part* parts)
+__aicore__ inline uint32_t BuildDnBmm1Parts(uint32_t actS2, uint32_t segRows, DnBmm1Part& partInfo)
 {
-    const uint32_t secondPhys = s2BaseSize / 2U + gapCols;
-    const uint32_t split = ((actS2 + 31U) >> 5) << 4; // 16 对齐，>= 16
-    if (actS2 > segRows) {                            // 两段
-        parts[0] = {0U, split, split, 0U, 1U};
-        parts[1] = {split, actS2 - split, actS2 - split, secondPhys, 1U};
-        return 2U;
-    }
-    // 单 MMAD：S2 轴补到 2*split（32 对齐），一条 ndNum=2 fixpipe 写两段
-    parts[0] = {0U, 2U * split, split, 0U, 2U};
-    return 1U;
+    const uint32_t split = ((actS2 + 31U) >> 5) << 4; // 与 Vec 的 r0 一致
+    const bool twoParts = actS2 > segRows;
+    // 单段用一次 Mmad 算完两半，计算行数补齐到 32，K 的行距仍按 16 对齐。
+    partInfo.mmadRows = twoParts ? split : 2U * split;
+    partInfo.fixRows = split;
+    partInfo.kRowCount = twoParts ? split : ((actS2 + 15U) & ~15U);
+    return twoParts ? 2U : 1U;
 }
 
 template <typename FA_T>
@@ -126,7 +109,12 @@ public:
     static_assert(s2BaseSize == 256U || s2BaseSize == 384U, "arch92 DN unmerged new template expects S2 base 256/384");
     static_assert(dBaseSize == 64U || dBaseSize == 128U,
                   "arch92 DN unmerged new template supports template D 64/128 (D72 uses 128)");
-    static_assert(dVBaseSize == dBaseSize, "arch92 DN unmerged new template requires DV == D");
+    static_assert(dVBaseSize == dBaseSize, "arch92 DN unmerged requires equal QK and V tile widths");
+
+    // MM2 使用 V 的真实维度。DV=72 时，模板宽度为 128，装载和写回按 80 对齐。
+    static constexpr uint32_t V_HEAD_DIM = static_cast<uint32_t>(FA_T::originalDV);
+    static constexpr uint32_t ALIGNED_V_HEAD_DIM = (V_HEAD_DIM + 15U) & ~15U;
+    static_assert(ALIGNED_V_HEAD_DIM <= dVBaseSize, "DN V head dimension exceeds the tile width");
 
     static constexpr FixpipeConfig FIXPIPE_ROW_MAJOR_UB = {CO2Layout::ROW_MAJOR, true};
 
@@ -420,16 +408,9 @@ public:
         return rows > S2_SEG_ROWS ? S2_SEG_ROWS : rows;
     }
 
-    // 与 Vec block 的 GetPL1BufId 同口径：P L1 槽号 = (loop*S1_SUBBLOCK_NUM+s1)%6。
-    static __aicore__ inline uint32_t GetPL1BufId(const RunInfo& runInfo, uint32_t s1)
-    {
-        return (runInfo.loop * S1_SUBBLOCK_NUM + s1) % L1_P_BUFCNT;
-    }
-
     __aicore__ inline void CopyQueryHalf(const LocalTensor<Q_T>& dstTensor, uint32_t dOffset, uint32_t dRealSize,
-                                         uint32_t s1, RunInfo& runInfo)
+                                         uint32_t s1, uint32_t s1Rows, RunInfo& runInfo)
     {
-        const uint32_t s1Rows = GetS1Rows(runInfo, s1);
         // 计算侧固定按 64 行处理，Q L1 也按 64 行布局；尾块只限制实际拷入的行数。
         FaL1Tensor<Q_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = HALF_M};
 
@@ -473,14 +454,14 @@ public:
     }
 
     __aicore__ inline void LoadQChunkToL0B(const LocalTensor<Q_T>& qL0BTensor, const LocalTensor<Q_T>& qL1Tensor,
-                                           uint32_t loadK)
+                                           uint32_t qkFracs)
     {
         LoadData2DParamsV2 loadDataParamsB;
         loadDataParamsB.mStartPosition = 0;
         loadDataParamsB.kStartPosition = 0;
         loadDataParamsB.ifTranspose = false;
         loadDataParamsB.mStep = HALF_M / 16U;
-        loadDataParamsB.kStep = loadK >> 4;
+        loadDataParamsB.kStep = qkFracs;
         loadDataParamsB.srcStride = loadDataParamsB.mStep;
         loadDataParamsB.dstStride = loadDataParamsB.mStep;
         LoadData(qL0BTensor, qL1Tensor, loadDataParamsB);
@@ -489,14 +470,14 @@ public:
     // MM1 的 A = K 的 s2 段：源是该段自己的 NZ 子块（mStart=0），kStart=0；
     // srcRowFracs 是该子块拷贝时的行距（rowCountRows/16），mStep 是本次要算的行块数。
     __aicore__ inline void LoadKeyChunkToL0A(const LocalTensor<KV_T>& l0ATensor, const LocalTensor<KV_T>& kL1Tensor,
-                                             uint32_t mmadRows, uint32_t srcRowFracs)
+                                             uint32_t mmadRows, uint32_t srcRowFracs, uint32_t qkFracs)
     {
         LoadData2DParamsV2 loadDataParamsA;
         loadDataParamsA.mStartPosition = 0;
         loadDataParamsA.ifTranspose = false;
         loadDataParamsA.mStep = (mmadRows + 15U) >> 4;
         loadDataParamsA.kStartPosition = 0U;
-        loadDataParamsA.kStep = GetBlockNum<KV_T>((uint32_t)constInfo_.dSize);
+        loadDataParamsA.kStep = qkFracs;
         loadDataParamsA.srcStride = srcRowFracs;
         loadDataParamsA.dstStride = loadDataParamsA.mStep;
         LoadData(l0ATensor, kL1Tensor, loadDataParamsA);
@@ -504,28 +485,28 @@ public:
 
     // 装 V 的 s2 段到 L0A：源 V L1 为 [s2][DV]，转置装载；srcStride 按实际 s2 行数，dstStride 按 DV
     __aicore__ inline void LoadVSegToL0A(const LocalTensor<KV_T>& l0ATensor, const LocalTensor<KV_T>& vL1Tensor,
-                                         uint32_t s2Rows)
+                                         uint32_t s2Fracs)
     {
         LoadData2DParamsV2 loadV;
         loadV.mStartPosition = 0;
         loadV.kStartPosition = 0;
         loadV.ifTranspose = true;
-        loadV.mStep = (s2Rows + 15U) >> 4;
-        loadV.kStep = (constInfo_.dSizeV + 15U) >> 4;
-        loadV.srcStride = (s2Rows + 15U) >> 4;
-        loadV.dstStride = (static_cast<uint32_t>(constInfo_.dSizeV) + 15U) >> 4;
+        loadV.mStep = s2Fracs;
+        loadV.kStep = ALIGNED_V_HEAD_DIM >> 4;
+        loadV.srcStride = loadV.mStep;
+        loadV.dstStride = loadV.kStep;
         LoadData(l0ATensor, vL1Tensor, loadV);
     }
 
     // 装 P 的 s2 段到 L0B：源 P L1 为 [mFrac][kFrac]，转置装载；段起点按 s2Seg*S2_SEG_ROWS
     __aicore__ inline void LoadPSliceToL0B(const LocalTensor<Q_T>& l0BTensor, const LocalTensor<Q_T>& pL1Tensor,
-                                           uint32_t s2Seg, uint32_t s2Rows)
+                                           uint32_t s2Seg, uint32_t s2Fracs)
     {
         LoadData2DParamsV2 loadP;
         loadP.mStartPosition = (s2Seg * S2_SEG_ROWS) >> 4;
         loadP.kStartPosition = 0;
         loadP.ifTranspose = true;
-        loadP.mStep = (s2Rows + 15U) >> 4;
+        loadP.mStep = s2Fracs;
         loadP.kStep = HALF_M / 16U;
         loadP.srcStride = s2BaseSize / 16U; // P L1 行距恒为 s2Base（与尾块无关），V 仍按 actS2
         loadP.dstStride = HALF_M / 16U;
@@ -534,10 +515,9 @@ public:
 
     __aicore__ inline void FixpipeMm1Score(const LocalTensor<MM_T>& dstTensor, const LocalTensor<MM_T>& l0C,
                                            uint32_t segRows, uint32_t srcRows, uint16_t ndNum, uint16_t srcNdStride,
-                                           uint32_t dstNdStride, uint32_t s1Rows)
+                                           uint32_t dstNdStride)
     {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-        (void)s1Rows;
         fixpipeParams.nSize = HALF_M; // 固定算满 64 行，尾块只影响 Vec 输出
         fixpipeParams.mSize = segRows;
         fixpipeParams.srcStride = (srcRows + 15U) >> 4 << 4;
@@ -550,13 +530,11 @@ public:
         Fixpipe<MM_T, MM_T, FIXPIPE_ROW_MAJOR_UB>(dstTensor, l0C, fixpipeParams);
     }
 
-    __aicore__ inline void FixpipeMm2OBlock(const LocalTensor<MM_T>& dstTensor, const LocalTensor<MM_T>& l0C,
-                                            uint32_t s1Rows)
+    __aicore__ inline void FixpipeMm2OBlock(const LocalTensor<MM_T>& dstTensor, const LocalTensor<MM_T>& l0C)
     {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-        (void)s1Rows;
-        fixpipeParams.nSize = HALF_M; // 固定算满 64 行，尾块只影响 Vec 输出
-        fixpipeParams.mSize = ((uint32_t)constInfo_.dSizeV + 15U) >> 4 << 4; // M = align16(DV)，D72 为 80
+        fixpipeParams.nSize = HALF_M;             // 固定算满 64 行，尾块只影响 Vec 输出
+        fixpipeParams.mSize = ALIGNED_V_HEAD_DIM; // M = align16(DV)，D72 为 80
         fixpipeParams.srcStride = fixpipeParams.mSize;
         fixpipeParams.dstStride = N_ONE_S1; // DN 累加布局 [d][64]，行距 64
         fixpipeParams.dualDstCtl = 0;
@@ -573,82 +551,68 @@ public:
     //   同 Q block 的后续 task 直接复用（仅在首个 S2 loop 装载）；L0B P 区 2 槽由 MM2 轮转。
     __aicore__ inline void IterateBmm1(RunInfo& runInfo)
     {
+        // MM1 拷贝和计算使用 Q/K 的真实维度，Q、K 装载共用同一个 K 轴块数。
+        const uint32_t qkHeadDim = static_cast<uint32_t>(constInfo_.dSize);
+        const uint32_t qkFracs = GetBlockNum<Q_T>(qkHeadDim);
         const uint32_t actS2 = (uint32_t)runInfo.actSingleLoopS2Size;
-        DnBmm1Part parts[2];
-        // 段数由 BuildDnBmm1Parts 决定：actS2 不超过一个 S2 段时是单段（一次 Mmad 算完两半），否则两段
-        const uint32_t partCount = BuildDnBmm1Parts(actS2, s2BaseSize, S2_SEG_ROWS, DN_SCORE_GAP_COLS, parts);
-
-        uint32_t s1Rows[S1_SUBBLOCK_NUM];
-        for (uint32_t s1 = 0U; s1 < S1_SUBBLOCK_NUM; ++s1) {
-            s1Rows[s1] = GetS1Rows(runInfo, s1);
-        }
-        // 空半区（s1=0 无行）时 s1=1 仍需自己装 K
-        const uint32_t loadKFirstS1 = (s1Rows[0] != 0U) ? 0U : 1U;
-
-        const uint32_t chunkD = (uint32_t)constInfo_.dSize;
-        const uint32_t loadK = (chunkD + 15U) >> 4 << 4;
+        DnBmm1Part partInfo;
+        const uint32_t partCount = BuildDnBmm1Parts(actS2, S2_SEG_ROWS, partInfo);
+        const bool twoParts = partCount == S2_SEGMENTS;
+        const uint16_t srcNdStride = static_cast<uint16_t>(twoParts ? L0C_MM1_SEG_STRIDE_C0 : partInfo.fixRows);
+        const uint32_t srcRowFracs = partInfo.kRowCount >> 4;
+        const uint32_t kvBase = L1KvOffset(kvL1BufId_);
 
         for (uint32_t s1 = 0U; s1 < S1_SUBBLOCK_NUM; ++s1) {
-            if (likely(s1Rows[s1] != 0U)) {
+            const uint32_t s1Rows = GetS1Rows(runInfo, s1);
+            if (likely(s1Rows != 0U)) {
                 const uint32_t qL0BSlot = s1;
                 LocalTensor<Q_T> qL0BTensor = l0BBuffers_[qL0BSlot * L0B_Q_BUF_BYTES].template ReinterpretCast<Q_T>();
                 if (runInfo.isFirstS2Loop) {
                     const uint32_t qL1BufId = s1;
                     LocalTensor<Q_T> qL1Tensor = l1Buffers_[L1QOffset(qL1BufId)].template ReinterpretCast<Q_T>();
                     Mutex::Lock<PIPE_MTE2>(Q_L1_BUFFER_ID0 + qL1BufId);
-                    CopyQueryHalf(qL1Tensor, 0, constInfo_.dSize, s1, runInfo);
+                    CopyQueryHalf(qL1Tensor, 0, qkHeadDim, s1, s1Rows, runInfo);
                     Mutex::Unlock<PIPE_MTE2>(Q_L1_BUFFER_ID0 + qL1BufId);
 
                     // Q 槽跨同 Q block 的多个 task 常驻：等上一个 Q block 用完再装入，并锁到本 Q block 结束
                     Mutex::Lock<PIPE_MTE1>(L0B_Q_BUFFER_ID0 + qL0BSlot);
                     Mutex::Lock<PIPE_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
-                    LoadQChunkToL0B(qL0BTensor, qL1Tensor, loadK);
+                    LoadQChunkToL0B(qL0BTensor, qL1Tensor, qkFracs);
                     Mutex::Unlock<PIPE_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
                     Mutex::Unlock<PIPE_MTE1>(L0B_Q_BUFFER_ID0 + qL0BSlot);
 
                     Mutex::Lock<PIPE_M>(L0B_Q_BUFFER_ID0 + qL0BSlot);
                 }
-                const bool loadKHere = (s1 == loadKFirstS1);
+                const bool loadKHere = (s1 == 0U);
                 Mutex::Lock<PIPE_M>(L0C_SCORE_BUFFER_ID0 + l0cScoreBufId_);
 
                 for (uint32_t part = 0U; part < partCount; ++part) {
-                    const DnBmm1Part& partInfo = parts[part];
-                    // 两段时都按 split 行算：fixpipe 一条指令的两个 ND 块用同一个 mSize（= split 行），
-                    // 第二段也得写满 split 行；多算的行只落在 VF 会补 minValue 的列上。单段时一次
-                    // Mmad 算完两半（2*split 行，结果在块内连续）。
-                    const uint32_t mmadRows = (partCount == S2_SEGMENTS) ? parts[0].mmadRows : partInfo.mmadRows;
                     LocalTensor<KV_T> l0ATensor = l0ABuffers_[part * L0A_BUF_BYTES].template ReinterpretCast<KV_T>();
                     const uint32_t l0cOff = l0cScoreBufId_ * L0C_SCORE_BYTES + part * L0C_MM1_SEG_BYTES;
                     LocalTensor<MM_T> l0CSubTensor = l0CBuffers_[l0cOff].template ReinterpretCast<MM_T>();
-                    // K：同一 part 的两个 s1 共用，只在第一个非空 s1 装。
-                    // 本段的 MTE2 拷贝放在 s2 段（part）循环内：part1 的拷贝与 part0 的 Mmad 重叠，
-                    // MTE1 等本段就绪即可装载。两段时按切点 split 分（满块 128，尾块 80/96/112，
-                    // 子块行距 = split）；单段时只搬一块（行距 = align16(actS2)，保持原来多读行行为）。
+                    // 有效行从 s1=0 开始，K 只在首半区装载。尾段按实际行数拷入，按 split 行计算。
                     if (loadKHere) {
-                        const bool kTwoParts = (partCount == S2_SEGMENTS);
-                        const uint32_t split = kTwoParts ? parts[0].mmadRows : 0U;
-                        const uint32_t copyStart = (kTwoParts && part == 1U) ? split : 0U;
-                        const uint32_t copyRows = kTwoParts ? ((part == 0U) ? split : (actS2 - split)) : actS2;
-                        const uint32_t rowCount = kTwoParts ? split : ((actS2 + 15U) >> 4 << 4);
+                        const uint32_t split = partInfo.fixRows;
+                        const uint32_t copyStart = part * split;
+                        const uint32_t copyRows = (twoParts && part == 0U) ? split : actS2 - copyStart;
                         const uint32_t kvSegId = KvSegSyncId(kvL1BufId_, part);
-                        LocalTensor<KV_T> kL1Seg = l1Buffers_[L1KvOffset(kvL1BufId_) + part * L1_KV_SEG_BYTES]
-                                                       .template ReinterpretCast<KV_T>();
+                        LocalTensor<KV_T> kL1Seg =
+                            l1Buffers_[kvBase + part * L1_KV_SEG_BYTES].template ReinterpretCast<KV_T>();
                         Mutex::Lock<PIPE_MTE2>(kvSegId);
-                        CopyKeySeg(kL1Seg, copyStart, copyRows, rowCount, 0U, constInfo_.dSize, runInfo);
+                        CopyKeySeg(kL1Seg, copyStart, copyRows, partInfo.kRowCount, 0U, qkHeadDim, runInfo);
                         Mutex::Unlock<PIPE_MTE2>(kvSegId);
 
-                        const uint32_t srcRowFracs = rowCount >> 4;
                         Mutex::Lock<PIPE_MTE1>(kvSegId);
                         Mutex::Lock<PIPE_MTE1>(L0A_BUFFER_ID0 + part);
-                        LoadKeyChunkToL0A(l0ATensor, kL1Seg, mmadRows, srcRowFracs);
+                        LoadKeyChunkToL0A(l0ATensor, kL1Seg, partInfo.mmadRows, srcRowFracs, qkFracs);
                         Mutex::Unlock<PIPE_MTE1>(L0A_BUFFER_ID0 + part);
                         Mutex::Unlock<PIPE_MTE1>(kvSegId);
                     }
 
                     MmadParams mmadParams;
-                    mmadParams.m = mmadRows;
+                    mmadParams.m = partInfo.mmadRows;
                     mmadParams.n = HALF_M;
-                    mmadParams.k = chunkD;
+                    mmadParams.k = qkHeadDim;
                     mmadParams.cmatrixInitVal = true;
                     mmadParams.cmatrixSource = false;
                     mmadParams.unitFlag = UNITFLAG_DISABLE;
@@ -665,17 +629,14 @@ public:
             }
 
             CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_0 + s1);
-            if (likely(s1Rows[s1] != 0U)) {
+            if (likely(s1Rows != 0U)) {
                 LocalTensor<MM_T> scoreUb =
                     ubMm1ResBuffers_[s1 * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<MM_T>();
                 LocalTensor<MM_T> l0cScore =
                     l0CBuffers_[l0cScoreBufId_ * L0C_SCORE_BYTES].template ReinterpretCast<MM_T>();
                 Mutex::Lock<PIPE_FIX>(L0C_SCORE_BUFFER_ID0 + l0cScoreBufId_);
-                const uint16_t srcNdStride = (partCount == S2_SEGMENTS) ? static_cast<uint16_t>(L0C_MM1_SEG_STRIDE_C0) :
-                                                                          static_cast<uint16_t>(parts[0].fixRows);
-                FixpipeMm1Score(scoreUb, l0cScore, parts[0].fixRows, parts[0].mmadRows,
-                                static_cast<uint16_t>(S2_SEGMENTS), srcNdStride, UB_MM1_SCORE_ND_DST_STRIDE,
-                                s1Rows[s1]);
+                FixpipeMm1Score(scoreUb, l0cScore, partInfo.fixRows, partInfo.mmadRows,
+                                static_cast<uint16_t>(S2_SEGMENTS), srcNdStride, UB_MM1_SCORE_ND_DST_STRIDE);
                 Mutex::Unlock<PIPE_FIX>(L0C_SCORE_BUFFER_ID0 + l0cScoreBufId_);
                 l0cScoreBufId_ = (l0cScoreBufId_ + 1U) % L0C_SCORE_BUFCNT;
             }
@@ -695,49 +656,45 @@ public:
         const uint32_t actS2 = (uint32_t)runInfo.actSingleLoopS2Size;
 
         uint32_t s1Rows[S1_SUBBLOCK_NUM];
+        uint32_t l0cOSlot[S1_SUBBLOCK_NUM];
         for (uint32_t s1 = 0U; s1 < S1_SUBBLOCK_NUM; ++s1) {
             s1Rows[s1] = GetS1Rows(runInfo, s1);
+            l0cOSlot[s1] = (l0cOBufId_ + s1) % L0C_O_BUFCNT;
         }
-        const uint32_t lastS2Seg = (GetS2SegmentRows(actS2, S2_SEGMENTS - 1U) != 0U) ? (S2_SEGMENTS - 1U) : 0U;
-
-        // 本 task 各 s1 的 L0C O 槽由当前 l0cOBufId_ 顺序推导，实际切换放到各自 fixpipe 解锁后。
-        uint32_t l0cOSlot[S1_SUBBLOCK_NUM] = {0U, 0U};
-        uint32_t oSlotCount = 0U;
-        for (uint32_t s1 = 0U; s1 < S1_SUBBLOCK_NUM; ++s1) {
-            if (likely(s1Rows[s1] != 0U)) {
-                l0cOSlot[s1] = (l0cOBufId_ + oSlotCount) % L0C_O_BUFCNT;
-                ++oSlotCount;
-            }
-        }
+        const uint32_t lastS2Seg = actS2 > S2_SEG_ROWS ? 1U : 0U;
+        const uint32_t kvBase = L1KvOffset(kvL1BufId_);
+        // P 按半区成对轮转，首槽仅可能为 0/2/4。有效半区连续，O 槽从当前首槽按 s1 顺排。
+        const uint32_t pBase = (runInfo.loop * S1_SUBBLOCK_NUM) % L1_P_BUFCNT;
 
         for (uint32_t s2Seg = 0U; s2Seg < S2_SEGMENTS; ++s2Seg) {
             const uint32_t s2Rows = GetS2SegmentRows(actS2, s2Seg);
             if (s2Rows == 0U) {
                 continue;
             }
-            const uint32_t rowCount = (s2Rows + 15U) >> 4 << 4;
+            const uint32_t s2Fracs = (s2Rows + 15U) >> 4;
+            const uint32_t rowCount = s2Fracs << 4;
             const uint32_t kvSegId = KvSegSyncId(kvL1BufId_, s2Seg);
-            const uint32_t vL1SegOffset = L1KvOffset(kvL1BufId_) + s2Seg * L1_KV_SEG_BYTES;
+            const uint32_t vL1SegOffset = kvBase + s2Seg * L1_KV_SEG_BYTES;
             LocalTensor<KV_T> vL1Seg = l1Buffers_[vL1SegOffset].template ReinterpretCast<KV_T>();
             LocalTensor<KV_T> l0ATensor = l0ABuffers_[s2Seg * L0A_BUF_BYTES].template ReinterpretCast<KV_T>();
 
             // V：本段一次 L1 拷贝 + L0A 装载，M 锁覆盖本段两个 s1 的 Mmad
             Mutex::Lock<PIPE_MTE2>(kvSegId);
-            CopyValueSeg(vL1Seg, s2Seg * S2_SEG_ROWS, s2Rows, rowCount, 0U, constInfo_.dSizeV, runInfo);
+            CopyValueSeg(vL1Seg, s2Seg * S2_SEG_ROWS, s2Rows, rowCount, 0U, V_HEAD_DIM, runInfo);
             Mutex::Unlock<PIPE_MTE2>(kvSegId);
             Mutex::Lock<PIPE_MTE1>(kvSegId);
             Mutex::Lock<PIPE_MTE1>(L0A_BUFFER_ID0 + s2Seg);
-            LoadVSegToL0A(l0ATensor, vL1Seg, s2Rows);
+            LoadVSegToL0A(l0ATensor, vL1Seg, s2Fracs);
             Mutex::Unlock<PIPE_MTE1>(L0A_BUFFER_ID0 + s2Seg);
             Mutex::Unlock<PIPE_MTE1>(kvSegId);
             Mutex::Lock<PIPE_M>(L0A_BUFFER_ID0 + s2Seg);
 
             for (uint32_t s1 = 0U; s1 < S1_SUBBLOCK_NUM; ++s1) {
+                const uint32_t pL1BufId = pBase + s1;
                 if (unlikely(s1Rows[s1] == 0U)) {
                     if (s2Seg == 0U) {
                         // 空半区：P/O token 每 (task, s1) 交换一次，与 Vec 侧计数对齐；
                         // actS2 > 0 保证 s2Seg=0 一定执行
-                        const uint32_t pL1BufId = GetPL1BufId(runInfo, s1);
                         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(CROSSCORE_L1P_0 + pL1BufId);
                         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(CROSSCORE_L1P_0 + pL1BufId);
                         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM2_RES_0 + s1);
@@ -745,7 +702,6 @@ public:
                     }
                     continue;
                 }
-                const uint32_t pL1BufId = GetPL1BufId(runInfo, s1);
                 LocalTensor<Q_T> pL1Tensor = l1Buffers_[L1POffset(pL1BufId)].template ReinterpretCast<Q_T>();
                 LocalTensor<Q_T> l0BTensor =
                     l0BBuffers_[L0B_P_BASE_OFFSET + l0bPBufId_ * L0B_P_BUF_BYTES].template ReinterpretCast<Q_T>();
@@ -756,7 +712,7 @@ public:
                     Mutex::Lock<PIPE_M>(L0C_O_BUFFER_ID0 + l0cOSlot[s1]);
                 }
                 Mutex::Lock<PIPE_MTE1>(L0B_P_BUFFER_ID0 + l0bPBufId_);
-                LoadPSliceToL0B(l0BTensor, pL1Tensor, s2Seg, s2Rows);
+                LoadPSliceToL0B(l0BTensor, pL1Tensor, s2Seg, s2Fracs);
                 Mutex::Unlock<PIPE_MTE1>(L0B_P_BUFFER_ID0 + l0bPBufId_);
                 if (s2Seg == lastS2Seg) {
                     // 最后一个非空 s2Seg 的 P 已读入 L0B，立即归还 P L1 槽
@@ -765,7 +721,7 @@ public:
 
                 LocalTensor<MM_T> l0CSubTensor = l0CBuffers_[L0COOffset(l0cOSlot[s1])].template ReinterpretCast<MM_T>();
                 MmadParams mmadParams;
-                mmadParams.m = static_cast<uint32_t>(constInfo_.dSizeV); // DV（D72 的真实 72）
+                mmadParams.m = V_HEAD_DIM;
                 mmadParams.n = HALF_M;
                 mmadParams.k = s2Rows;
                 mmadParams.cmatrixInitVal = (s2Seg == 0U); // L0C 跨 s2 段累加
@@ -792,7 +748,7 @@ public:
             LocalTensor<MM_T> mm2ResUb = ubMm2ResBuffers_[s1 * UB_MM2_RES_BUF_BYTES].template ReinterpretCast<MM_T>();
             CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM2_RES_0 + s1);
             Mutex::Lock<PIPE_FIX>(L0C_O_BUFFER_ID0 + l0cOSlot[s1]);
-            FixpipeMm2OBlock(mm2ResUb, l0CSubTensor, s1Rows[s1]);
+            FixpipeMm2OBlock(mm2ResUb, l0CSubTensor);
             Mutex::Unlock<PIPE_FIX>(L0C_O_BUFFER_ID0 + l0cOSlot[s1]);
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM2_RES_0 + s1);
             l0cOBufId_ = (l0cOBufId_ + 1U) % L0C_O_BUFCNT;
