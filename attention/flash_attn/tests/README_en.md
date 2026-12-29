@@ -16,7 +16,7 @@ This directory contains three independently usable test tools:
 python3 run.py <functional|random|perf> [arguments...]
 ```
 
-Each tool can also be launched directly; options, inputs/outputs, and boundaries are documented in its README.
+Each tool can also be launched directly; options, inputs/outputs, and boundaries are documented in its README. Relative paths (such as `--cases`, `--out-dir`, and `--config`) are resolved against the caller's current working directory.
 
 ## Metadata for simulation
 

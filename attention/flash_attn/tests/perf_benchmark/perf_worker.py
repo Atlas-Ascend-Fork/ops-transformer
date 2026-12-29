@@ -34,12 +34,7 @@ from cli_common import (  # noqa: E402
 
 
 def _select(cases, case_id, testset, skip_cases):
-    patterns = []
-    if skip_cases:
-        if str(skip_cases).endswith(".txt"):
-            patterns = loader.load_skip_file(skip_cases)
-        else:
-            patterns = [x.strip() for x in str(skip_cases).split(",") if x.strip()]
+    patterns = loader.load_skip_patterns(skip_cases)
     case_ids = [x.strip() for x in str(case_id or "").split(",") if x.strip()]
     testsets = [x.strip() for x in str(testset or "").split(",") if x.strip()]
     return loader.select(cases, case_ids=case_ids, testsets=testsets, skip=patterns)
@@ -98,14 +93,18 @@ def main(argv=None) -> int:
     if not args.out_dir:
         parser.error("--out-dir is required")
 
-    out = Path(args.out_dir)
+    out = Path(args.out_dir).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
-    cases = _select(
-        loader.load_from_json(args.cases),
-        args.case_id,
-        args.testset,
-        args.skip_cases,
-    )
+    try:
+        cases = _select(
+            loader.load_from_json(args.cases),
+            args.case_id,
+            args.testset,
+            args.skip_cases,
+        )
+    except loader.CaseSelectionError as exc:
+        print(f"[perf-worker] {exc}", file=sys.stderr)
+        return 2
     if not cases:
         print("[perf-worker] no cases matched", file=sys.stderr)
         return 1

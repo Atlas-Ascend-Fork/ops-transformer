@@ -143,7 +143,7 @@ def test_run_perf_generates_cases_from_config(tmp_path: Path, monkeypatch):
     assert rc == 0
     assert (out / "cases" / "bench_cases.json").exists()
     assert (out / "cases" / "bench_manifest.json").exists()
-    assert f"--cases={out / 'cases' / 'bench_cases.json'}" in calls[0]
+    assert f"--cases={out.resolve() / 'cases' / 'bench_cases.json'}" in calls[0]
 
 
 def test_run_perf_plots_after_backfill(tmp_path: Path, monkeypatch):
@@ -163,7 +163,7 @@ def test_run_perf_plots_after_backfill(tmp_path: Path, monkeypatch):
     )
 
     assert rc == 0
-    assert plotted == [out]
+    assert plotted == [out.resolve()]
 
 
 def test_run_perf_cases_mode_skips_generation_and_plot(tmp_path: Path, monkeypatch):
@@ -196,7 +196,7 @@ def test_run_perf_cases_mode_skips_generation_and_plot(tmp_path: Path, monkeypat
     assert rc == 0
     assert not (out / "cases").exists()
     assert plotted == []
-    assert f"--cases={cases}" in calls[0]
+    assert f"--cases={cases.resolve()}" in calls[0]
 
 
 def test_run_perf_cases_accepts_multiple_paths(tmp_path: Path, monkeypatch):
@@ -225,8 +225,147 @@ def test_run_perf_cases_accepts_multiple_paths(tmp_path: Path, monkeypatch):
     )
 
     assert rc == 0
-    assert f"--cases={first}" in calls[0]
-    assert f"--cases={second}" in calls[0]
+    assert f"--cases={first.resolve()}" in calls[0]
+    assert f"--cases={second.resolve()}" in calls[0]
+
+
+def test_run_perf_resolves_relative_paths_from_caller_cwd(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cases.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "skip.txt").write_text("abc\n", encoding="utf-8")
+    calls = []
+
+    def fake_call(cmd, cwd=None, env=None):
+        calls.append(cmd)
+        (tmp_path / "run" / "results.csv").write_text("", encoding="utf-8")
+        (tmp_path / "run" / "perf_manifest.json").write_text("{}", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(run_perf.subprocess, "call", fake_call)
+    monkeypatch.setattr(run_perf, "backfill", lambda *args, **kwargs: None)
+    rc = run_perf.main(
+        [
+            "--cases",
+            "cases.json",
+            "--out-dir",
+            "run",
+            "--skip-cases",
+            "skip.txt",
+            "--perf-runs",
+            "1",
+        ]
+    )
+
+    assert rc == 0
+    cmd = calls[0]
+    assert f"--cases={(tmp_path / 'cases.json').resolve()}" in cmd
+    assert f"--out-dir={(tmp_path / 'run').resolve()}" in cmd
+    assert f"--skip-cases={(tmp_path / 'skip.txt').resolve()}" in cmd
+    assert f"--output={(tmp_path / 'run' / 'profiling').resolve()}" in cmd
+
+
+def test_run_perf_resolves_relative_config_from_caller_cwd(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bench.yaml").write_text(
+        Path(DEFAULT_CONFIG).read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    calls = []
+
+    def fake_call(cmd, cwd=None, env=None):
+        calls.append(cmd)
+        return 0
+
+    monkeypatch.setattr(run_perf.subprocess, "call", fake_call)
+    rc = run_perf.main(
+        ["--config", "bench.yaml", "--out-dir", "run", "--perf-runs", "1"]
+    )
+
+    assert rc == 0
+    out = (tmp_path / "run").resolve()
+    assert (out / "cases" / "bench_cases.json").exists()
+    assert f"--cases={out / 'cases' / 'bench_cases.json'}" in calls[0]
+    assert f"--out-dir={out}" in calls[0]
+
+
+def test_run_perf_keeps_comma_skip_cases_patterns(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cases.json").write_text("[]", encoding="utf-8")
+    calls = []
+
+    def fake_call(cmd, cwd=None, env=None):
+        calls.append(cmd)
+        return 0
+
+    monkeypatch.setattr(run_perf.subprocess, "call", fake_call)
+    rc = run_perf.main(
+        [
+            "--cases",
+            "cases.json",
+            "--out-dir",
+            "run",
+            "--skip-cases",
+            "a,b.txt",
+            "--perf-runs",
+            "1",
+        ]
+    )
+
+    assert rc == 0
+    assert "--skip-cases=a,b.txt" in calls[0]
+
+
+def test_run_perf_rejects_invalid_skip_source(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cases.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "skip.json").write_text("x", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        run_perf.main(
+            [
+                "--cases",
+                "cases.json",
+                "--out-dir",
+                "run",
+                "--skip-cases",
+                "skip.json",
+                "--perf-runs",
+                "1",
+            ]
+        )
+    assert "must be .txt" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        run_perf.main(
+            [
+                "--cases",
+                "cases.json",
+                "--out-dir",
+                "run",
+                "--skip-cases",
+                "missing.txt",
+                "--perf-runs",
+                "1",
+            ]
+        )
+    assert "skip file not found" in capsys.readouterr().err
+
+
+def test_run_perf_expands_user_paths(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cases.json").write_text("[]", encoding="utf-8")
+    calls = []
+
+    def fake_call(cmd, cwd=None, env=None):
+        calls.append(cmd)
+        return 0
+
+    monkeypatch.setattr(run_perf.subprocess, "call", fake_call)
+    rc = run_perf.main(
+        ["--cases", "~/cases.json", "--out-dir", "~/run", "--perf-runs", "1"]
+    )
+
+    assert rc == 0
+    assert f"--cases={(tmp_path / 'cases.json').resolve()}" in calls[0]
+    assert f"--out-dir={(tmp_path / 'run').resolve()}" in calls[0]
 
 
 def test_run_perf_requires_case_source(tmp_path: Path):

@@ -55,7 +55,7 @@ def main(argv=None) -> int:
     if not args.max_cases and not args.max_seconds:
         parser.error("at least one of --max-cases / --max-seconds must be > 0")
 
-    out = Path(args.out_dir or default_out_dir("random"))
+    out = Path(args.out_dir or default_out_dir("random")).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
 
     rng = random.Random(args.seed)

@@ -86,3 +86,67 @@ def test_verify_uses_shared_golden_and_compare_fields(tmp_path: Path, monkeypatc
 
     verify = json.loads((out / "verify.json").read_text(encoding="utf-8"))
     assert verify[row["case_id"]]["reason"] == "compare mismatch"
+
+
+def test_worker_relative_skip_and_invalid_source(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cases.json").write_text(
+        '{"cases":[{"op":"flash_attn","params":{"B":1,"N1":4,"D":64}}]}',
+        encoding="utf-8",
+    )
+    (tmp_path / "skip.txt").write_text("nomatch\n", encoding="utf-8")
+    _FakeRunner.instances = []
+    monkeypatch.setattr(perf_worker, "Runner", _FakeRunner)
+    rc = perf_worker.main(
+        [
+            "--cases",
+            "cases.json",
+            "--out-dir",
+            "run",
+            "--skip-cases",
+            "skip.txt",
+            "--perf-runs",
+            "1",
+        ]
+    )
+    assert rc == 0
+    assert (tmp_path / "run" / "results.csv").exists()
+
+    (tmp_path / "skip.json").write_text("x", encoding="utf-8")
+    rc = perf_worker.main(
+        [
+            "--cases",
+            "cases.json",
+            "--out-dir",
+            "run2",
+            "--skip-cases",
+            "skip.json",
+            "--perf-runs",
+            "1",
+        ]
+    )
+    assert rc == 2
+    assert "must be .txt" in capsys.readouterr().err
+
+
+def test_worker_expands_user_out_dir(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cases = tmp_path / "cases.json"
+    cases.write_text(
+        '{"cases":[{"op":"flash_attn","params":{"B":1,"N1":4,"D":64}}]}',
+        encoding="utf-8",
+    )
+    _FakeRunner.instances = []
+    monkeypatch.setattr(perf_worker, "Runner", _FakeRunner)
+    rc = perf_worker.main(
+        [
+            "--cases",
+            str(cases),
+            "--out-dir",
+            "~/run",
+            "--perf-runs",
+            "1",
+        ]
+    )
+    assert rc == 0
+    assert (tmp_path / "run" / "results.csv").exists()

@@ -77,7 +77,7 @@ python3 perf_benchmark/run_perf.py --cases=path/to/cases.json --perf-runs=5 --ou
 | `--compare-mode` | `two_way` | `two_way` or `three_way`; only with `--verify` |
 | `--case-id` | no filter | comma-separated patterns; substring and wildcard matching |
 | `--testset` | no filter | comma-separated tags |
-| `--skip-cases` | no skip | `.txt` file or comma-separated patterns |
+| `--skip-cases` | no skip | existing `.txt` file or comma-separated patterns; invalid paths raise an error |
 | `--mem-guard-gb` | `32` | float >= 0; 0 disables only the host guard, the HBM x 0.9 guard remains active |
 | `--graph` | off | boolean; requires torchair |
 | `--device-id` | `0` | integer >= 0 |

@@ -58,7 +58,7 @@ python3 -m pytest -q --cases=cases/ --case-id=decode_BSND
 
 - `--case-id`: comma-separated; without wildcards it matches a case_id substring, with wildcards it matches the full name, short name, or readable prefix;
 - `--testset`: comma-separated tags;
-- `--skip-cases`: a `.txt` file or comma-separated patterns; lines starting with `#` are comments.
+- `--skip-cases`: an existing `.txt` file or comma-separated patterns; lines starting with `#` are comments. Invalid paths raise an error.
 
 ### 4.2 Common options
 
@@ -67,7 +67,7 @@ python3 -m pytest -q --cases=cases/ --case-id=decode_BSND
 | `--cases` | none, required | JSON file or directory; repeatable |
 | `--case-id` | no filter | comma-separated patterns; substring and wildcard matching |
 | `--testset` | no filter | comma-separated tags |
-| `--skip-cases` | no skip | `.txt` file or comma-separated patterns |
+| `--skip-cases` | no skip | existing `.txt` file or comma-separated patterns |
 | `--stages` | `all` | `all` or a comma-separated combination of `gen`/`golden`/`run`/`compare`; see 4.3 |
 | `--golden` | `device=npu,compute_dtype=fp32,p_dtype=out_dtype` | comma-separated `key=value`; fields and defaults are listed in 4.4 |
 | `--compare-mode` | `two_way` | `two_way` or `three_way` |

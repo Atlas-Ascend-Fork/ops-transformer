@@ -58,7 +58,7 @@ python3 -m pytest -q --cases=cases/ --case-id=decode_BSND
 
 - `--case-id`：逗号分隔；无通配符按case_id子串匹配，有通配符时匹配全名、短名或可读前缀；
 - `--testset`：逗号分隔，匹配case的`tags`；
-- `--skip-cases`：`.txt`文件或逗号分隔模式，`#`开头为注释。
+- `--skip-cases`：存在的`.txt`文件或逗号分隔模式，`#`开头为注释；路径不合法时直接报错。
 
 ### 4.2 常用参数
 
@@ -67,7 +67,7 @@ python3 -m pytest -q --cases=cases/ --case-id=decode_BSND
 | `--cases` | 无，必填 | JSON文件或目录，可重复 |
 | `--case-id` | 不过滤 | 逗号分隔的模式；支持子串和通配符 |
 | `--testset` | 不过滤 | 逗号分隔的tag |
-| `--skip-cases` | 不跳过 | `.txt`文件或逗号分隔的模式 |
+| `--skip-cases` | 不跳过 | 存在的`.txt`文件或逗号分隔的模式 |
 | `--stages` | `all` | `all`或`gen`/`golden`/`run`/`compare`的逗号组合；见4.3 |
 | `--golden` | `device=npu,compute_dtype=fp32,p_dtype=out_dtype` | 逗号分隔的`key=value`；字段和默认值见4.4 |
 | `--compare-mode` | `two_way` | `two_way`或`three_way` |

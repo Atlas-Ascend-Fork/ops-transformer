@@ -77,7 +77,7 @@ python3 perf_benchmark/run_perf.py --cases=path/to/cases.json --perf-runs=5 --ou
 | `--compare-mode` | `two_way` | `two_way`或`three_way`；仅`--verify`生效 |
 | `--case-id` | 不过滤 | 逗号分隔的模式；支持子串和通配符 |
 | `--testset` | 不过滤 | 逗号分隔的tag |
-| `--skip-cases` | 不跳过 | `.txt`文件或逗号分隔的模式 |
+| `--skip-cases` | 不跳过 | 存在的`.txt`文件或逗号分隔的模式；路径不合法时报错 |
 | `--mem-guard-gb` | `32` | 浮点≥0；0只关闭host守卫，HBM×0.9守卫仍生效 |
 | `--graph` | 关闭 | 布尔开关；需要torchair |
 | `--device-id` | `0` | 整数≥0 |

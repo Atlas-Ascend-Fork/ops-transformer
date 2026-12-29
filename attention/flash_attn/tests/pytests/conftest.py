@@ -52,7 +52,9 @@ def pytest_addoption(parser):
         "--case-id", default=None, help="用例名过滤：逗号分隔，支持前缀/glob"
     )
     group.addoption("--testset", default=None, help="按 tag/来源过滤：逗号分隔")
-    group.addoption("--skip-cases", default=None, help="跳过文件路径")
+    group.addoption(
+        "--skip-cases", default=None, help="跳过 .txt 文件路径或逗号分隔模式"
+    )
     group.addoption(
         "--stages", default="all", help="阶段：gen,golden,run,compare 或 all"
     )
@@ -91,9 +93,10 @@ def _collect_cases(config):
         raise pytest.UsageError("no cases loaded from --cases")
 
     skip_opt = config.getoption("--skip-cases")
-    patterns = _split(skip_opt)
-    if skip_opt and str(skip_opt).endswith(".txt"):
-        patterns = loader.load_skip_file(skip_opt)
+    try:
+        patterns = loader.load_skip_patterns(skip_opt)
+    except loader.CaseSelectionError as exc:
+        raise pytest.UsageError(str(exc)) from exc
     selected = loader.select(
         cases,
         case_ids=_split(config.getoption("--case-id")),
@@ -127,13 +130,16 @@ def pytest_collection_modifyitems(config, items):
 @pytest.fixture(scope="session")
 def runner_config(request) -> RunnerConfig:
     opts = request.config
+    out_dir = opts.getoption("--out-dir")
+    if out_dir:
+        out_dir = str(Path(out_dir).expanduser().resolve())
     return RunnerConfig(
         stages=parse_stages(opts.getoption("--stages")),
         golden_spec=parse_spec(opts.getoption("--golden")),
         compare_mode=opts.getoption("--compare-mode"),
         graph_mode=opts.getoption("--graph"),
         device_id=opts.getoption("--device-id"),
-        out_dir=opts.getoption("--out-dir"),
+        out_dir=out_dir,
         save_data=opts.getoption("--save-data"),
         mem_guard_gb=opts.getoption("--mem-guard-gb"),
     )

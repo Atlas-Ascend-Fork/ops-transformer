@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -235,6 +237,170 @@ def test_loader_selection_and_skip():
     assert picked == [c]
     picked = loader.select([a, b, c], skip=["kv512"])
     assert picked == [b, c]
+
+
+def test_skip_is_file_requires_single_txt_path():
+    assert loader.skip_is_file("skip.txt")
+    assert loader.skip_is_file("~/skip.txt")
+    assert loader.skip_is_file("/tmp/skip.txt")
+    assert loader.skip_is_file("skip.json")
+    assert not loader.skip_is_file("a,b.txt")
+    assert not loader.skip_is_file("a,b")
+    assert not loader.skip_is_file("*.txt")
+    assert not loader.skip_is_file(None)
+    assert loader.load_skip_patterns("a,b.txt") == ["a", "b.txt"]
+
+
+def test_load_skip_file_rejects_invalid_sources(tmp_path):
+    with pytest.raises(loader.CaseSelectionError, match="skip file not found"):
+        loader.load_skip_patterns("missing.txt")
+    with pytest.raises(loader.CaseSelectionError, match="skip file not found"):
+        loader.load_skip_patterns(str(tmp_path / "missing.json"))
+    (tmp_path / "skip.json").write_text("x", encoding="utf-8")
+    with pytest.raises(loader.CaseSelectionError, match="must be .txt"):
+        loader.load_skip_patterns(str(tmp_path / "skip.json"))
+    with pytest.raises(loader.CaseSelectionError, match="directory"):
+        loader.load_skip_patterns(str(tmp_path))
+
+
+def test_skip_and_case_sources_expand_user(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "skip.txt").write_text("# comment\nfoo bar\n\nbaz\n", encoding="utf-8")
+    assert loader.load_skip_file("~/skip.txt") == ["foo", "baz"]
+    (tmp_path / "cases.json").write_text(
+        json.dumps([{"op": "flash_attn", "params": BASE, "tags": []}]),
+        encoding="utf-8",
+    )
+    assert len(loader.load_from_json(["~/cases.json"])) == 1
+
+
+@pytest.mark.parametrize(
+    "mode, target_suffix",
+    [
+        ("functional", "pytests/test_flash_attn.py"),
+        ("perf", "perf_benchmark/run_perf.py"),
+        ("random", "random_fuzz/run_random_fuzz.py"),
+    ],
+)
+def test_run_dispatch_preserves_caller_cwd(mode, target_suffix, monkeypatch):
+    import importlib
+
+    run = importlib.import_module("run")
+    calls = []
+
+    def fake_call(cmd, cwd=None):
+        calls.append((cmd, cwd))
+        return 0
+
+    monkeypatch.setattr(run.subprocess, "call", fake_call)
+    assert run.main([mode, "--flag=1"]) == 0
+    cmd, cwd = calls[0]
+    assert cwd in (None, os.getcwd())
+    assert any(str(part).endswith(target_suffix) for part in cmd)
+    assert cmd[-1] == "--flag=1"
+
+
+def _load_pytests_conftest():
+    import importlib.util
+
+    path = HARNESS_ROOT / "pytests" / "conftest.py"
+    spec = importlib.util.spec_from_file_location("fa_pytests_conftest", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _OptionConfig:
+    def __init__(self, options):
+        self._options = options
+
+    def getoption(self, name):
+        return self._options.get(name)
+
+
+def test_pytests_conftest_relative_skip_and_invalid_path(tmp_path, monkeypatch):
+    conftest = _load_pytests_conftest()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cases.json").write_text(
+        json.dumps([{"op": "flash_attn", "params": BASE, "tags": []}]),
+        encoding="utf-8",
+    )
+    (tmp_path / "skip.txt").write_text("nomatch\n", encoding="utf-8")
+    config = _OptionConfig(
+        {
+            "--cases": ["cases.json"],
+            "--skip-cases": "skip.txt",
+            "--case-id": None,
+            "--testset": None,
+        }
+    )
+    assert len(conftest._collect_cases(config)) == 1
+    (tmp_path / "skip.json").write_text("x", encoding="utf-8")
+    config = _OptionConfig(
+        {
+            "--cases": ["cases.json"],
+            "--skip-cases": "skip.json",
+            "--case-id": None,
+            "--testset": None,
+        }
+    )
+    with pytest.raises(pytest.UsageError, match="must be .txt"):
+        conftest._collect_cases(config)
+
+
+def test_pytests_runner_config_expands_user_out_dir(tmp_path, monkeypatch):
+    conftest = _load_pytests_conftest()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    opts = _OptionConfig(
+        {
+            "--stages": "all",
+            "--golden": "device=npu,compute_dtype=fp32,p_dtype=out_dtype",
+            "--compare-mode": "two_way",
+            "--graph": False,
+            "--device-id": 0,
+            "--out-dir": "~/run",
+            "--save-data": False,
+            "--mem-guard-gb": None,
+        }
+    )
+    cfg = conftest.runner_config.__wrapped__(SimpleNamespace(config=opts))
+    assert cfg.out_dir == str((tmp_path / "run").resolve())
+
+
+def test_random_fuzz_expands_user_out_dir(tmp_path, monkeypatch):
+    from collections import Counter
+
+    from random_fuzz import run_random_fuzz
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    class _FakeRunner:
+        def __init__(self, config, package):
+            self.config = config
+            self.records = []
+
+        def run(self, case):
+            return SimpleNamespace(
+                skipped=False, passed=True, error="", reason="", metrics=None
+            )
+
+    monkeypatch.setattr(run_random_fuzz, "Runner", _FakeRunner)
+    monkeypatch.setattr(
+        run_random_fuzz,
+        "generate_many",
+        lambda *a, **k: (
+            [
+                SimpleNamespace(
+                    id="flash_attn/x__abc", op="flash_attn", tags=[], params={}
+                )
+            ],
+            Counter(),
+            1,
+        ),
+    )
+    rc = run_random_fuzz.main(["--max-cases", "1", "--out-dir", "~/run"])
+    assert rc == 0
+    assert (tmp_path / "run" / "results.csv").exists()
 
 
 def test_case_signature_changes_with_params():

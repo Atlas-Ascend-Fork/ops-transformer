@@ -43,10 +43,35 @@ def _match(case: Case, patterns: Sequence[str]) -> bool:
     return False
 
 
+def skip_is_file(value: Optional[str]) -> bool:
+    """判断 --skip-cases 是否为文件路径（而非逗号分隔的模式列表）。
+
+    含逗号或通配符视为模式；以 .txt 结尾、带路径前缀、已存在路径或带扩展名的
+    单 token 视为路径，由 load_skip_file 校验，不合法时明确报错。
+    """
+    text = str(value or "").strip()
+    if not text or "," in text or any(ch in text for ch in "*?["):
+        return False
+    if text.endswith(".txt") or text.startswith(("/", "./", "../", "~")):
+        return True
+    path = Path(text).expanduser()
+    return path.exists() or bool(path.suffix)
+
+
+def load_skip_patterns(value: Optional[str]) -> List[str]:
+    """解析 --skip-cases：逗号分隔模式，或单个 .txt 跳过表文件路径。"""
+    if not value:
+        return []
+    text = str(value).strip()
+    if skip_is_file(text):
+        return load_skip_file(text)
+    return [item.strip() for item in text.split(",") if item.strip()]
+
+
 def load_from_json(sources: Iterable[str]) -> List[Case]:
     cases: List[Case] = []
     for src in sources:
-        path = Path(src)
+        path = Path(src).expanduser()
         if path.is_dir():
             for file in sorted(path.glob("*.json")):
                 cases.extend(load_cases_file(file))
@@ -87,9 +112,17 @@ def select(
 def load_skip_file(path: Optional[str]) -> List[str]:
     if not path:
         return []
-    target = Path(path)
+    target = Path(path).expanduser()
     if not target.exists():
         raise CaseSelectionError(f"skip file not found: {path}")
+    if target.is_dir():
+        raise CaseSelectionError(
+            f"skip file must be a .txt file, got directory: {path}"
+        )
+    if not target.is_file():
+        raise CaseSelectionError(f"skip file is not a regular file: {path}")
+    if target.suffix.lower() != ".txt":
+        raise CaseSelectionError(f"skip file must be .txt: {path}")
     patterns: List[str] = []
     for line in target.read_text(encoding="utf-8").splitlines():
         text = line.strip()

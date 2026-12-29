@@ -16,7 +16,7 @@
 python3 run.py <functional|random|perf> [参数...]
 ```
 
-各工具也可直接启动；参数、输入输出和边界见对应README。
+各工具也可直接启动；参数、输入输出和边界见对应README。相对路径参数（如`--cases`、`--out-dir`、`--config`）按调用者当前工作目录解析。
 
 ## 仿真环境中的 metadata
 

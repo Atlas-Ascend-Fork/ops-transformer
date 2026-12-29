@@ -28,6 +28,7 @@ if str(TESTS_ROOT) not in sys.path:
 
 from perf_benchmark.backfill import backfill  # noqa: E402
 from perf_benchmark.gen_bench_cases import write_cases  # noqa: E402
+from harness import loader  # noqa: E402
 from cli_common import (  # noqa: E402
     add_case_filter_args,
     add_common_args,
@@ -53,6 +54,8 @@ def _worker_args(args) -> list:
     for key in ("case_id", "testset", "skip_cases"):
         value = getattr(args, key, None)
         if value:
+            if key == "skip_cases" and loader.skip_is_file(value):
+                value = str(Path(value).expanduser().resolve())
             cmd.append(f"--{key.replace('_', '-')}={value}")
     return cmd
 
@@ -95,7 +98,14 @@ def main(argv=None) -> int:
     add_case_filter_args(parser)
     args = parser.parse_args(argv)
 
-    out = Path(args.out_dir or default_out_dir("perf"))
+    if args.config is not None:
+        args.config = args.config.expanduser().resolve()
+    if args.skip_cases:
+        try:
+            loader.load_skip_patterns(args.skip_cases)
+        except loader.CaseSelectionError as exc:
+            parser.error(str(exc))
+    out = Path(args.out_dir or default_out_dir("perf")).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     prof_dir = out / "profiling"
     prof_dir.mkdir(parents=True, exist_ok=True)
@@ -110,7 +120,7 @@ def main(argv=None) -> int:
         args.cases = [str(cases_dir / "bench_cases.json")]
         print(f"[perf] generated {len(cases)} cases from {args.config} -> {cases_dir}")
     else:
-        args.cases = [str(Path(path)) for path in args.cases]
+        args.cases = [str(Path(path).expanduser().resolve()) for path in args.cases]
         print(f"[perf] cases: {', '.join(args.cases)}")
 
     worker = _worker_args(args)

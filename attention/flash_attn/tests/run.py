@@ -45,13 +45,16 @@ def main(argv=None) -> int:
         return 2
 
     if mode == "functional":
-        cmd = [sys.executable, "-m", "pytest", "pytests/test_flash_attn.py", *args]
+        target = TESTS_ROOT / "pytests" / "test_flash_attn.py"
+        cmd = [sys.executable, "-m", "pytest", str(target), *args]
     elif mode == "perf":
-        cmd = [sys.executable, "-m", "perf_benchmark.run_perf", *args]
+        target = TESTS_ROOT / "perf_benchmark" / "run_perf.py"
+        cmd = [sys.executable, str(target), *args]
     else:
-        cmd = [sys.executable, "-m", "random_fuzz.run_random_fuzz", *args]
+        target = TESTS_ROOT / "random_fuzz" / "run_random_fuzz.py"
+        cmd = [sys.executable, str(target), *args]
 
-    return subprocess.call(cmd, cwd=str(TESTS_ROOT))
+    return subprocess.call(cmd)
 
 
 if __name__ == "__main__":
