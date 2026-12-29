@@ -293,4 +293,19 @@
     </td>
   </tr>
 </tbody>
+<tbody>
+  <tr>
+    <td class="tg-9wq8">PyTorch API</td>
+    <td class="tg-0pky">
+    <a href="./docs/torchapi_sparse_flash_attention.md">sparse_flash_attention
+    </a>
+    </td>
+    <td class="tg-lboi">
+    通过
+    <a href="./docs/torchapi_sparse_flash_attention.md">cann_ops_transformer.sparse_flash_attention
+    </a>
+    接口方式调用算子
+    </td>
+  </tr>
+</tbody>
 </table>

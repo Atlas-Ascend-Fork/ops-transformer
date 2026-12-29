@@ -115,14 +115,14 @@ The released `kv_quant_sparse_flash_attention` is a new operator designed for Sp
           <td>key_dequant_scale</td>
           <td>Optional input</td>
           <td>Reserved parameter. In TQ4 mode, the token scale has been stored together with the KV cache slots, so this input is not required. The default value is None.</td>
-          <td>-</td>
+          <td>FLOAT32</td>
           <td>-</td>
       </tr>
       <tr>
           <td>value_dequant_scale</td>
           <td>Optional input</td>
           <td>Reserved parameter. In TQ4 mode, the token scale has been stored together with the KV cache slots, so this input is not required. The default value is None.</td>
-          <td>-</td>
+          <td>FLOAT32</td>
           <td>-</td>
       </tr>
       <tr>

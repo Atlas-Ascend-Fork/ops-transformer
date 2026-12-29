@@ -99,14 +99,14 @@
           <td>key_dequant_scale</td>
           <td>可选输入</td>
           <td>预留参数。默认值为None。</td>
-          <td>-</td>
+          <td>FLOAT32</td>
           <td>-</td>
       </tr>
       <tr>
           <td>value_dequant_scale</td>
           <td>可选输入</td>
           <td>预留参数。默认值为None。</td>
-          <td>-</td>
+          <td>FLOAT32</td>
           <td>-</td>
       </tr>
       <tr>

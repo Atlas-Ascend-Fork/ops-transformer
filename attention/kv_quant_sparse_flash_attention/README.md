@@ -113,14 +113,14 @@ TQ4 当前面向 Ascend 910B 的 MLA-absorb 场景，query 支持 FLOAT16/BFLOAT
           <td>key_dequant_scale</td>
           <td>可选输入</td>
           <td>预留参数。TQ4模式的 token scale 已随 KV cache 槽位存放，不需要提供该输入。默认值为None。</td>
-          <td>-</td>
+          <td>FLOAT32</td>
           <td>-</td>
       </tr>
       <tr>
           <td>value_dequant_scale</td>
           <td>可选输入</td>
           <td>预留参数。TQ4模式的 token scale 已随 KV cache 槽位存放，不需要提供该输入。默认值为None。</td>
-          <td>-</td>
+          <td>FLOAT32</td>
           <td>-</td>
       </tr>
       <tr>

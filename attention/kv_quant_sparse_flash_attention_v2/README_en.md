@@ -101,14 +101,14 @@ The released `kv_quant_sparse_flash_attention_v2` is a new operator designed for
           <td>key_dequant_scale</td>
           <td>Optional input</td>
           <td>Reserved parameter. The default value is None.</td>
-          <td>-</td>
+          <td>FLOAT32</td>
           <td>-</td>
       </tr>
       <tr>
           <td>value_dequant_scale</td>
           <td>Optional input</td>
           <td>Reserved parameter. The default value is None.</td>
-          <td>-</td>
+          <td>FLOAT32</td>
           <td>-</td>
       </tr>
       <tr>

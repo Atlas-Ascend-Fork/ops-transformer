@@ -294,4 +294,19 @@ English | [简体中文](./README.md)
     </td>
   </tr>
 </tbody>
+<tbody>
+  <tr>
+    <td class="tg-9wq8">PyTorch API</td>
+    <td class="tg-0pky">
+    <a href="./docs/torchapi_sparse_flash_attention_en.md">sparse_flash_attention
+    </a>
+    </td>
+    <td class="tg-lboi">
+    Calls the operator through the
+    <a href="./docs/torchapi_sparse_flash_attention_en.md">cann_ops_transformer.sparse_flash_attention
+    </a>
+    API
+    </td>
+  </tr>
+</tbody>
 </table>
