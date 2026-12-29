@@ -231,7 +231,7 @@ aclnnStatus MakeContiguous(const aclTensor*& tensor, aclOpExecutor* executor)
 static aclnnStatus ParseLayout(const char* layout, KdaFwdLayout& parsed)
 {
     OP_CHECK(layout != nullptr,
-             OP_LOGE_WITH_INVALID_ATTR(API_NAME, "layout", "nullptr", "uppercase BSND, BNSD, TND or NTD"),
+             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "layout", "nullptr", "uppercase BSND, BNSD, TND or NTD"),
              return ACLNN_ERR_PARAM_INVALID);
     if (std::strcmp(layout, "BSND") == 0) {
         parsed = KdaFwdLayout::BSND;
@@ -242,7 +242,7 @@ static aclnnStatus ParseLayout(const char* layout, KdaFwdLayout& parsed)
     } else if (std::strcmp(layout, "NTD") == 0) {
         parsed = KdaFwdLayout::NTD;
     } else {
-        OP_LOGE_WITH_INVALID_ATTR(API_NAME, "layout", layout, "uppercase BSND, BNSD, TND or NTD");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "layout", layout, "uppercase BSND, BNSD, TND or NTD");
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;
@@ -386,7 +386,7 @@ aclnnStatus CheckDtypes(const ChunkKdaFwdParams& params)
 {
     const DataType dataType = params.q->GetDataType();
     OP_CHECK(dataType == DataType::DT_FLOAT16 || dataType == DataType::DT_BF16,
-             OP_LOGE_WITH_INVALID_INPUT_DTYPE(API_NAME, "q", FormatDtype(dataType), "FLOAT16, BFLOAT16"),
+             OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(API_NAME, "q", FormatDtype(dataType), "FLOAT16, BFLOAT16"),
              return ACLNN_ERR_PARAM_INVALID);
     if (CheckTensorDtype(params.k, "k", dataType) != ACLNN_SUCCESS ||
         CheckTensorDtype(params.v, "v", dataType) != ACLNN_SUCCESS) {
@@ -394,11 +394,11 @@ aclnnStatus CheckDtypes(const ChunkKdaFwdParams& params)
     }
     const DataType gateType = params.g->GetDataType();
     OP_CHECK(gateType == DataType::DT_FLOAT || gateType == DataType::DT_BF16,
-             OP_LOGE_WITH_INVALID_INPUT_DTYPE(API_NAME, "g", FormatDtype(gateType), "FLOAT, BFLOAT16"),
+             OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(API_NAME, "g", FormatDtype(gateType), "FLOAT, BFLOAT16"),
              return ACLNN_ERR_PARAM_INVALID);
     const DataType betaType = params.beta->GetDataType();
     OP_CHECK(betaType == DataType::DT_FLOAT || betaType == DataType::DT_BF16,
-             OP_LOGE_WITH_INVALID_INPUT_DTYPE(API_NAME, "beta", FormatDtype(betaType), "FLOAT, BFLOAT16"),
+             OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(API_NAME, "beta", FormatDtype(betaType), "FLOAT, BFLOAT16"),
              return ACLNN_ERR_PARAM_INVALID);
     if (params.aLogOptional != nullptr &&
         CheckTensorDtype(params.aLogOptional, "aLogOptional", DataType::DT_FLOAT) != ACLNN_SUCCESS) {
@@ -507,9 +507,10 @@ aclnnStatus CheckParams(const ChunkKdaFwdParams& params, KdaFwdLayout& layout, K
              return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(params.aqkOut != nullptr, OP_LOGE_WITH_INVALID_INPUT(API_NAME, "aqkOut"), return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(params.akkOut != nullptr, OP_LOGE_WITH_INVALID_INPUT(API_NAME, "akkOut"), return ACLNN_ERR_PARAM_NULLPTR);
-    OP_CHECK(params.chunkSize == 64 || params.chunkSize == 128,
-             OP_LOGE_WITH_INVALID_ATTR(API_NAME, "chunkSize", std::to_string(params.chunkSize), "64 or 128"),
-             return ACLNN_ERR_PARAM_INVALID);
+    OP_CHECK(
+        params.chunkSize == 64 || params.chunkSize == 128,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "chunkSize", std::to_string(params.chunkSize), "64 or 128"),
+        return ACLNN_ERR_PARAM_INVALID);
     if (ParseLayout(params.layout, layout) != ACLNN_SUCCESS) {
         return ACLNN_ERR_PARAM_INVALID;
     }

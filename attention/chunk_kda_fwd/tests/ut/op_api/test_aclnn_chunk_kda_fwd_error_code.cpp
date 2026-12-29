@@ -313,7 +313,7 @@ TEST_F(ChunkKdaFwdErrorCodeTest, invalid_layout_reports_param_error)
 {
     EXPECT_EQ(RunWorkspaceCase("INVALID", kChunkSize), ACLNN_ERR_PARAM_INVALID);
     const auto errors = DrainErrorItems();
-    EXPECT_TRUE(HasErrorCode(errors, "EZ0002"));
+    EXPECT_TRUE(HasErrorCode(errors, "EZ0026"));
     EXPECT_FALSE(HasInnerErrorCode(errors));
 }
 
@@ -321,7 +321,7 @@ TEST_F(ChunkKdaFwdErrorCodeTest, invalid_chunk_size_reports_param_error)
 {
     EXPECT_EQ(RunWorkspaceCase("BSND", 32), ACLNN_ERR_PARAM_INVALID);
     const auto errors = DrainErrorItems();
-    EXPECT_TRUE(HasErrorCode(errors, "EZ0002"));
+    EXPECT_TRUE(HasErrorCode(errors, "EZ0026"));
     EXPECT_FALSE(HasInnerErrorCode(errors));
 }
 

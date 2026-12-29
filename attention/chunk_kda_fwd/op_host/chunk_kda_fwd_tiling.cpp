@@ -263,7 +263,7 @@ bool ResolveShape(gert::TilingContext* context, const char* layout, ShapeInfo& i
     }
     const bool rank3 = std::strcmp(layout, "TND") == 0 || std::strcmp(layout, "NTD") == 0;
     if (!rank3 && std::strcmp(layout, "BSND") != 0 && std::strcmp(layout, "BNSD") != 0) {
-        OP_LOGE_WITH_INVALID_ATTR(opName, "layout", layout, "one of BSND, BNSD, TND, NTD");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "layout", layout, "one of BSND, BNSD, TND, NTD");
         return false;
     }
     const auto& qs = q->GetStorageShape();
@@ -386,6 +386,11 @@ bool ResolveSequences(gert::TilingContext* context, const ShapeInfo& shape, uint
     chunks = static_cast<uint32_t>(count);
     return ValidateChunkIndices(opName, indices, cu, seqNum, chunkSize, count);
 }
+
+void ReportInvalidChunkSize(const char* opName, int64_t chunkSize)
+{
+    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "chunk_size", std::to_string(chunkSize), "64 or 128");
+}
 } // namespace
 
 ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
@@ -433,7 +438,7 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
         return ge::GRAPH_FAILED;
     }
     if (*chunk != CHUNK_SIZE_64 && *chunk != CHUNK_SIZE_128) {
-        OP_LOGE_WITH_INVALID_ATTR(opName, "chunk_size", std::to_string(*chunk), "64 or 128");
+        ReportInvalidChunkSize(opName, *chunk);
         return ge::GRAPH_FAILED;
     }
     ShapeInfo shape;
@@ -451,8 +456,8 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
         return ge::GRAPH_FAILED;
     }
     if (qDesc->GetDataType() != ge::DT_FLOAT16 && qDesc->GetDataType() != ge::DT_BF16) {
-        OP_LOGE_WITH_INVALID_INPUT_DTYPE(opName, "q", Ops::Base::ToString(qDesc->GetDataType()),
-                                         "DT_FLOAT16 or DT_BF16");
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "q", Ops::Base::ToString(qDesc->GetDataType()),
+                                              "DT_FLOAT16 or DT_BF16");
         return ge::GRAPH_FAILED;
     }
     bool varlen = false;
@@ -577,7 +582,7 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
     tiling.set_storeH(HasOutput(context, OUTPUT_H_IDX));
     const uint64_t tilingKey = GET_TPL_TILING_KEY(static_cast<uint64_t>(*chunk));
     if (tilingKey == INVALID_TILING_KEY) {
-        OP_LOGE_WITH_INVALID_ATTR(opName, "chunk_size", std::to_string(*chunk), "64 or 128");
+        ReportInvalidChunkSize(opName, *chunk);
         return ge::GRAPH_FAILED;
     }
     context->SetBlockDim(groups);
