@@ -24,6 +24,18 @@ using namespace op;
 namespace l0op {
 OP_TYPE_REGISTER(MoeInitRoutingV4);
 
+static inline DataType GetScalePlaceholderDtype(int64_t quantMode, const aclTensor* x)
+{
+    if (quantMode == -1) {
+        const DataType xDtype = x->GetDataType();
+        if (xDtype == DataType::DT_FLOAT8_E5M2 || xDtype == DataType::DT_FLOAT8_E4M3FN ||
+            xDtype == DataType::DT_FLOAT4_E2M1) {
+            return DataType::DT_FLOAT8_E8M0;
+        }
+    }
+    return DataType::DT_FLOAT;
+}
+
 std::tuple<aclTensor*, aclTensor*, aclTensor*, aclTensor*, aclTensor*> MoeInitRoutingV4(
     const aclTensor* x, const aclTensor* expertIdx, const aclTensor* scale, const aclTensor* offset,
     const aclTensor* activeNum, const aclTensor* topkWeight, int64_t expertCapacity, int64_t expertNum,
@@ -42,7 +54,9 @@ std::tuple<aclTensor*, aclTensor*, aclTensor*, aclTensor*, aclTensor*> MoeInitRo
     auto expertTokensCountOrCumsumOut = executor->AllocTensor(
         expertTokensCountOrCumsum->GetViewShape(), expertTokensCountOrCumsum->GetDataType(), Format::FORMAT_ND);
     auto expandedScaleOut =
-        executor->AllocTensor(expandedScale->GetViewShape(), expandedScale->GetDataType(), Format::FORMAT_ND);
+        (expandedScale == nullptr) ?
+            executor->AllocTensor(op::Shape({0}), GetScalePlaceholderDtype(quantMode, x), Format::FORMAT_ND) :
+            executor->AllocTensor(expandedScale->GetViewShape(), expandedScale->GetDataType(), Format::FORMAT_ND);
     if (expandedXOut == nullptr || expandedRowIdxOut == nullptr || expertTokensCountOrCumsumOut == nullptr ||
         expandedScaleOut == nullptr) {
         OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "alloc expandedXOut or expandedRowIdxOut or "

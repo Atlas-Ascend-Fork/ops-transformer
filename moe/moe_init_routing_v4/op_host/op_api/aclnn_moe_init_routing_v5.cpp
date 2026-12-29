@@ -99,16 +99,29 @@ static const std::initializer_list<DataType> DTYPE_SUPPORT_LIST_EXPANDED_SCALE_O
                                                                                               DataType::DT_FLOAT8_E8M0};
 static const std::initializer_list<DataType> DTYPE_SUPPORT_LIST_EXPANDED_TOPK_WEIGHT_OUT = {DataType::DT_FLOAT};
 
+// expandedScaleOut产出场景：静态量化/HIF8直转/HIF8 PERTENSOR量化不输出expandedScaleOut，
+// 非量化场景仅当传入scaleOptional时输出，上述不产出场景允许传nullptr
+static inline bool IsScaleOutputProduced(int64_t quantMode, const aclTensor* scaleOptional)
+{
+    return !(quantMode == QUANT_MODE_STATIC || quantMode == QUANT_MODE_HIF8_CAST ||
+             quantMode == QUANT_MODE_HIF8_PERTENSOR || (quantMode == QUANT_MODE_UNQUANT && scaleOptional == nullptr));
+}
+
 static inline bool CheckNotNull(const aclTensor* x, const aclTensor* expertIdx, const aclTensor* expandedXOut,
                                 const aclTensor* expandedRowIdxOut, const aclTensor* expertTokensCountOrCumsumOut,
-                                const aclTensor* expandedScaleOut)
+                                const aclTensor* expandedScaleOut, int64_t quantMode, const aclTensor* scaleOptional)
 {
     OP_CHECK_NULL(x, return false);
     OP_CHECK_NULL(expertIdx, return false);
     OP_CHECK_NULL(expandedXOut, return false);
     OP_CHECK_NULL(expandedRowIdxOut, return false);
     OP_CHECK_NULL(expertTokensCountOrCumsumOut, return false);
-    OP_CHECK_NULL(expandedScaleOut, return false);
+    if (IsScaleOutputProduced(quantMode, scaleOptional) && expandedScaleOut == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            OP_NAME_STR, "expanded_scale",
+            ("must not be nullptr when scale is produced under quant_mode " + std::to_string(quantMode)));
+        return false;
+    }
 
     return true;
 }
@@ -309,14 +322,22 @@ static inline bool CheckExpandedXDtype(const aclTensor* expandedXOut, int64_t qu
     return true;
 }
 
-// quantMode与expanded_scale的dtype联合约束校验
+// quantMode与expanded_scale的dtype联合约束校验；空Tensor占位时dtype同样须与算子原型注册的组合一致
 static inline bool CheckExpandedScaleDtype(const aclTensor* expandedScaleOut, int64_t quantMode, DataType xDtype)
 {
     const DataType expectedExpandedScaleDtype = GetExpectedExpandedScaleDtype(quantMode, xDtype);
     if (expandedScaleOut->GetDataType() != expectedExpandedScaleDtype) {
-        OP_LOGE_FOR_INVALID_DTYPE(OP_NAME_STR, "expanded_scale",
-                                  op::ToString(expandedScaleOut->GetDataType()).GetString(),
-                                  op::ToString(expectedExpandedScaleDtype).GetString());
+        if (expandedScaleOut->GetViewShape().GetShapeSize() == 0) {
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                OP_NAME_STR, "expanded_scale", op::ToString(expandedScaleOut->GetDataType()).GetString(),
+                (std::string("an empty expanded_scale must use dtype ") +
+                 op::ToString(expectedExpandedScaleDtype).GetString() + " under quant_mode " +
+                 std::to_string(quantMode) + ", or pass nullptr when scale is not produced"));
+        } else {
+            OP_LOGE_FOR_INVALID_DTYPE(OP_NAME_STR, "expanded_scale",
+                                      op::ToString(expandedScaleOut->GetDataType()).GetString(),
+                                      op::ToString(expectedExpandedScaleDtype).GetString());
+        }
         return false;
     }
     return true;
@@ -342,8 +363,7 @@ static inline bool CheckQuantDtypeConstraint(const aclTensor* x, const aclTensor
         !CheckExpandedXDtype(expandedXOut, quantMode, xDtype)) {
         return false;
     }
-    if (expandedScaleOut != nullptr && expandedScaleOut->GetViewShape().GetShapeSize() != 0 &&
-        !CheckExpandedScaleDtype(expandedScaleOut, quantMode, xDtype)) {
+    if (expandedScaleOut != nullptr && !CheckExpandedScaleDtype(expandedScaleOut, quantMode, xDtype)) {
         return false;
     }
     return true;
@@ -540,8 +560,10 @@ static inline bool LaunchL0AndCopyOutputs(
             l0op::ViewCopy(expertTokensCountOrCumsumOut_, expertTokensCountOrCumsumOut, uniqueExecutor.get());
         CHECK_RET(viewCopyExpertTokensCountOrCumsumOutResult != nullptr, false);
     }
-    auto viewCopyExpandedScaleOutResult = l0op::ViewCopy(expandedScaleOut_, expandedScaleOut, uniqueExecutor.get());
-    CHECK_RET(viewCopyExpandedScaleOutResult != nullptr, false);
+    if (expandedScaleOut != nullptr && expandedScaleOut->GetViewShape().GetShapeSize() != 0) {
+        auto viewCopyExpandedScaleOutResult = l0op::ViewCopy(expandedScaleOut_, expandedScaleOut, uniqueExecutor.get());
+        CHECK_RET(viewCopyExpandedScaleOutResult != nullptr, false);
+    }
     if (expandedTopkWeightOut != nullptr && expandedTopkWeightOut_ != nullptr) {
         auto viewCopyExpandedTopkWeightOutResult =
             l0op::ViewCopy(expandedTopkWeightOut_, expandedTopkWeightOut, uniqueExecutor.get());
@@ -563,9 +585,9 @@ static aclnnStatus GetWorkspaceSizeImpl(const aclTensor* x, const aclTensor* exp
 {
     CHECK_RET(CheckScaleAlgValid(scaleAlg, quantMode), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckTopkWeightPairValid(topkWeightOptional, expandedTopkWeightOut), ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(
-        CheckNotNull(x, expertIdx, expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut),
-        ACLNN_ERR_PARAM_NULLPTR);
+    CHECK_RET(CheckNotNull(x, expertIdx, expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut,
+                           expandedScaleOut, quantMode, scaleOptional),
+              ACLNN_ERR_PARAM_NULLPTR);
     CHECK_RET_CODE(CheckHif4Params(x, expandedXOut, quantMode), "HIF4 param check failed.");
 
     auto uniqueExecutor = CREATE_EXECUTOR();

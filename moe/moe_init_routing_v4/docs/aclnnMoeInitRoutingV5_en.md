@@ -459,7 +459,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
       <td>expandedScaleOut (aclTensor)</td>
       <td>Output</td>
       <td>Outputs the intermediate value of scaleOptional in different quantization processes.</td>
-      <td> Required parameter. Passing nullptr is not supported. The output shape requirements for each scenario are as follows.
+      <td> The output shape requirements for each scenario are as follows.
         <ul style="list-style-type: circle;">
         <li>In non-quantization scenarios, when scaleOptional is input, the shape is [NUM_ROWS*K]. The first availableIdxNum elements are valid data, and the output type is FLOAT32. When the input x data type is FLOAT4_E2M1, FLOAT8_E4M3FN, or FLOAT8_E5M2, if scaleOptional is input, the shape of expandedScaleOut is [NUM_ROWS*K, CeilDiv(H, 64), 2], and the output type is FLOAT8_E8M0. In the Drop/Pad scenario, the output is a 1D tensor with the shape [expertNum * expertCapacity] and the output type FLOAT32.</li>
         <li>In dynamic quantization scenarios, the output is a 1D tensor with the shape [NUM_ROWS*K]. When scaleOptional is input, the first availableIdxNum elements are valid data.</li>
@@ -620,6 +620,8 @@ aclnnStatus aclnnMoeInitRoutingV5(
 
 - Special constraints for DropPad mode (when dropPadMode=1):
   - quantMode supports only -1 (non-quantization).
+  - The data type of x supports only FLOAT16, BFLOAT16, FLOAT32, INT8, and HIFLOAT8.
+  - expertTokensNumType supports only 1 (count mode).
   - rowIdxType supports only 0 (gather index).
   - activeExpertRangeOptional must be [0, expertNum].
 

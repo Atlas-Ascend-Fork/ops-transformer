@@ -340,14 +340,22 @@ static inline bool CheckExpandedXDtypeRegbase(const aclTensor* expandedXOut, int
     return true;
 }
 
-// Regbase场景下quantMode与expanded_scale的dtype联合约束校验
+// Regbase场景下quantMode与expanded_scale的dtype联合约束校验；空Tensor占位时dtype同样须与算子原型注册的组合一致
 static inline bool CheckExpandedScaleDtypeRegbase(const aclTensor* expandedScaleOut, int64_t quantMode, DataType xDtype)
 {
     const DataType expectedExpandedScaleDtype = GetExpectedExpandedScaleDtypeRegbase(quantMode, xDtype);
     if (expandedScaleOut->GetDataType() != expectedExpandedScaleDtype) {
-        OP_LOGE_FOR_INVALID_DTYPE(OP_NAME_STR, "expanded_scale",
-                                  op::ToString(expandedScaleOut->GetDataType()).GetString(),
-                                  op::ToString(expectedExpandedScaleDtype).GetString());
+        if (expandedScaleOut->GetViewShape().GetShapeSize() == 0) {
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                OP_NAME_STR, "expanded_scale", op::ToString(expandedScaleOut->GetDataType()).GetString(),
+                (std::string("an empty expanded_scale must use dtype ") +
+                 op::ToString(expectedExpandedScaleDtype).GetString() + " under quant_mode " +
+                 std::to_string(quantMode) + ", or pass nullptr when scale is not produced"));
+        } else {
+            OP_LOGE_FOR_INVALID_DTYPE(OP_NAME_STR, "expanded_scale",
+                                      op::ToString(expandedScaleOut->GetDataType()).GetString(),
+                                      op::ToString(expectedExpandedScaleDtype).GetString());
+        }
         return false;
     }
     return true;
@@ -374,8 +382,7 @@ static inline bool CheckQuantDtypeConstraintRegbase(const aclTensor* x, const ac
         !CheckExpandedXDtypeRegbase(expandedXOut, quantMode, xDtype)) {
         return false;
     }
-    if (expandedScaleOut != nullptr && expandedScaleOut->GetViewShape().GetShapeSize() != 0 &&
-        !CheckExpandedScaleDtypeRegbase(expandedScaleOut, quantMode, xDtype)) {
+    if (expandedScaleOut != nullptr && !CheckExpandedScaleDtypeRegbase(expandedScaleOut, quantMode, xDtype)) {
         return false;
     }
     return true;
@@ -436,7 +443,7 @@ static inline bool LaunchL0AndCopyOutputs(UniqueExecutor& uniqueExecutor, const 
             l0op::ViewCopy(expertTokensCountOrCumsumOut_, expertTokensCountOrCumsumOut, uniqueExecutor.get());
         CHECK_RET(viewCopyExpertTokensCountOrCumsumOutResult != nullptr, false);
     }
-    if (expandedScaleOut != nullptr) {
+    if (expandedScaleOut != nullptr && expandedScaleOut->GetViewShape().GetShapeSize() != 0) {
         auto viewCopyExpandedScaleOutResult = l0op::ViewCopy(expandedScaleOut_, expandedScaleOut, uniqueExecutor.get());
         CHECK_RET(viewCopyExpandedScaleOutResult != nullptr, false);
     }

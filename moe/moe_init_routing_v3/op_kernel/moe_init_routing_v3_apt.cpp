@@ -219,6 +219,8 @@ extern "C" __global__ __aicore__ void moe_init_routing_v3(GM_ADDR x, GM_ADDR exp
         // 有输入 scale 时 expandedScale 为 [expertNum*expertCapacity] 全零（与正常路径
         // ZeroOutAllOutput 语义一致）。空 tensor 场景 tiling 仅启动 1 核，由 block 0 统一清零。
         if (t->dropPadMode == DROP_PAD_MODE) {
+            // InitGlobalMemory 依赖当前 TPipe（PopStackBuffer/FetchEventID），调用前必须先构造
+            TPipe pipe;
             const int64_t outputRows = t->expertNum * t->expertCapacity;
             if (outputRows > 0 && t->cols > 0) {
                 // 统一按字节清零：全零字节是所有输出 dtype（fp16/bf16/fp32/int8/fp8/hif8 等）的 +0，
@@ -240,6 +242,7 @@ extern "C" __global__ __aicore__ void moe_init_routing_v3(GM_ADDR x, GM_ADDR exp
                 scaleZeroGm.SetGlobalBuffer((__gm__ float*)expandedScale, outputRows);
                 InitGlobalMemory(scaleZeroGm, outputRows, static_cast<float>(0));
             }
+            pipe.Destroy();
         }
         if (t->expertTokensNumFlag) {
             GlobalTensor<int64_t> expertTokensCountGm;
@@ -534,9 +537,12 @@ extern "C" __global__ __aicore__ void moe_init_routing_v3(GM_ADDR x, GM_ADDR exp
                 const int64_t scaleElements =
                     (t->dropPadMode == DROP_PAD_MODE) ? t->expertNum * t->expertCapacity : t->n * t->k;
                 if (scaleElements > 0) {
+                    // InitGlobalMemory 依赖当前 TPipe（PopStackBuffer/FetchEventID），调用前必须先构造
+                    TPipe pipe;
                     GlobalTensor<float> expandedScaleGm;
                     expandedScaleGm.SetGlobalBuffer((__gm__ float*)expandedScale, scaleElements);
                     InitGlobalMemory(expandedScaleGm, scaleElements, 0.0f);
+                    pipe.Destroy();
                 }
             }
         }

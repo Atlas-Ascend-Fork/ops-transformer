@@ -448,7 +448,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>Outputs intermediate values of scaleOptional in different quantization processes.</td>
       <td> The output shape is the product of all dimensions of the expandedXOut shape except the last dimension.
         <ul style="list-style-type: circle;">
-        <li>In the non-quantization scenario, when scaleOptional is input, the shape is [NUM_ROWS*K], the first availableIdxNum elements are valid data, and the output is of the FLOAT32 type. If the data type of input x is FLOAT4_E2M1, FLOAT8_E4M3FN, or FLOAT8_E5M2 and scaleOptional is input, the shape of expandedScaleOut is [NUM_ROWS*K, CeilDiv(H, 64), 2] and the output is of the FLOAT8_E8M0 type. In the Drop/Pad scenario, the output is a 1D Tensor with the shape of [expertNum * expertCapacity], and the output is of the FLOAT32 type.</li>
+        <li>In the non-quantization scenario, when scaleOptional is input, the shape is [NUM_ROWS*K], the first availableIdxNum elements are valid data, and the output is of the FLOAT32 type. When the data type of input x is FLOAT4_E2M1, FLOAT8_E4M3FN, or FLOAT8_E5M2, the output is of the FLOAT8_E8M0 type; if scaleOptional is input, the shape of expandedScaleOut is [NUM_ROWS*K, CeilDiv(H, 64), 2]. In the Drop/Pad scenario, the output is a 1D Tensor with the shape of [expertNum * expertCapacity], and the output is of the FLOAT32 type.</li>
         <li>In the dynamic quantization scenario, when scaleOptional is input, the first availableIdxNum elements are valid data.</li>
         <li>Not output in the static quantization scenario.</li>
         <li>In the MXFP8 quantization scenario (quantMode is 2 or 3), the output is of the FLOAT8_E8M0 type, with the shape of [NUM_ROWS*K, M], where M=CeilAlign(CeilDiv(H,32),2). Among the NUM_ROWS*K rows, the first availableIdxNum rows are valid data.</li>
@@ -512,7 +512,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>The calculation input and calculation output are null pointers.</td>
     </tr>
     <tr>
-      <td>ACLNN_ERR_PARAM_NULLPTR</td>
+      <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
       <td>The data types of the input and output are not within the supported range.</td>
     </tr>

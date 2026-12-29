@@ -224,3 +224,71 @@ TEST(AclnnMoeInitRoutingV5, quant_dtype_joint_constraint_mxfp4_valid)
     aclnnStatus ret = RunV5JointConstraintCase({ACL_FLOAT4_E2M1, ACL_INT32, ACL_INT64, ACL_FLOAT8_E8M0}, 9);
     EXPECT_EQ(ret, ACLNN_SUCCESS);
 }
+
+namespace {
+// 构造V5调用（DAV_3510平台）并返回GWS结果：quantMode=0时传入静态量化所需的scale/offset；
+// isScaleOutNull为true时expandedScaleOut传nullptr，否则传入dtype为scaleOutDtype的[0]空Tensor
+aclnnStatus RunV5ScaleOutCase(aclDataType xDtype, int64_t quantMode, bool isScaleOutNull, aclDataType scaleOutDtype)
+{
+    const bool isStaticQuant = quantMode == 0;
+    const aclDataType expandedXDtype = isStaticQuant ? ACL_INT8 : (quantMode == 9 ? ACL_FLOAT4_E2M1 : xDtype);
+    auto x = TensorDesc({5, 8}, xDtype, ACL_FORMAT_ND);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto scale = TensorDesc({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto offset = TensorDesc({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto expandedXOut = TensorDesc({20, 8}, expandedXDtype, ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({20}, ACL_INT32, ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    auto expandedScaleOutDesc = TensorDesc({0}, scaleOutDtype, ACL_FORMAT_ND);
+    const aclTensor* scaleIn = isStaticQuant ? scale.ToAclTypeRawPtr() : nullptr;
+    const aclTensor* offsetIn = isStaticQuant ? offset.ToAclTypeRawPtr() : nullptr;
+    const aclTensor* expandedScaleOut = isScaleOutNull ? nullptr : expandedScaleOutDesc.ToAclTypeRawPtr();
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+    int64_t expertCapacity = -1;
+    int64_t expertNum = 8;
+    int64_t dropPadMode = 0;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = true;
+    int64_t rowIdxType = 0;
+    int64_t scaleAlg = 0;
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV5,
+                  INPUT(x, expertIdx, scaleIn, offsetIn, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType, scaleAlg),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    return ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+}
+} // namespace
+
+// 不产出scale的场景（非量化且不传scale）允许expandedScaleOut为nullptr；
+// 传空Tensor时dtype须与算子原型一致：x为FP8/FP4时为FLOAT8_E8M0，其余为FLOAT32
+TEST(AclnnMoeInitRoutingV5, unquant_no_scale_expanded_scale_nullptr_or_empty_dtype)
+{
+    const op::ScopedPlatformNpuArch platformGuard(NpuArch::DAV_3510);
+    for (auto xDtype : {ACL_FLOAT4_E2M1, ACL_FLOAT8_E4M3FN, ACL_FLOAT8_E5M2}) {
+        EXPECT_EQ(RunV5ScaleOutCase(xDtype, -1, true, ACL_FLOAT), ACLNN_SUCCESS);
+        EXPECT_EQ(RunV5ScaleOutCase(xDtype, -1, false, ACL_FLOAT8_E8M0), ACLNN_SUCCESS);
+        EXPECT_EQ(RunV5ScaleOutCase(xDtype, -1, false, ACL_FLOAT), ACLNN_ERR_PARAM_INVALID);
+    }
+    EXPECT_EQ(RunV5ScaleOutCase(ACL_FLOAT16, -1, true, ACL_FLOAT), ACLNN_SUCCESS);
+    EXPECT_EQ(RunV5ScaleOutCase(ACL_FLOAT16, -1, false, ACL_FLOAT), ACLNN_SUCCESS);
+    EXPECT_EQ(RunV5ScaleOutCase(ACL_FLOAT16, -1, false, ACL_FLOAT8_E8M0), ACLNN_ERR_PARAM_INVALID);
+}
+
+// 静态量化（quantMode=0）不产出scale：expandedScaleOut允许nullptr或FLOAT32空Tensor
+TEST(AclnnMoeInitRoutingV5, static_quant_expanded_scale_nullptr_or_float_empty_valid)
+{
+    const op::ScopedPlatformNpuArch platformGuard(NpuArch::DAV_3510);
+    EXPECT_EQ(RunV5ScaleOutCase(ACL_FLOAT16, 0, true, ACL_FLOAT), ACLNN_SUCCESS);
+    EXPECT_EQ(RunV5ScaleOutCase(ACL_FLOAT16, 0, false, ACL_FLOAT), ACLNN_SUCCESS);
+}
+
+// scale有产出的场景（quantMode=9 MXFP4）expandedScaleOut不可传nullptr
+TEST(AclnnMoeInitRoutingV5, expanded_scale_nullptr_rejected_when_scale_produced)
+{
+    const op::ScopedPlatformNpuArch platformGuard(NpuArch::DAV_3510);
+    EXPECT_EQ(RunV5ScaleOutCase(ACL_FLOAT16, 9, true, ACL_FLOAT8_E8M0), ACLNN_ERR_PARAM_NULLPTR);
+}

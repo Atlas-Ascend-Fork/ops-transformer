@@ -235,6 +235,8 @@ extern "C" __global__ __aicore__ void moe_init_routing_v4(GM_ADDR x, GM_ADDR exp
         // 时的 expandedTopkWeight 均为 [expertNum*expertCapacity] 全零（与正常路径 ZeroOutAllOutput
         // 语义一致）。空 tensor 场景 tiling 仅启动 1 核，由 block 0 统一清零。
         if (t->dropPadMode == DROP_PAD_MODE) {
+            // InitGlobalMemory 依赖当前 TPipe（PopStackBuffer/FetchEventID），调用前必须先构造
+            TPipe pipe;
             const int64_t outputRows = t->expertNum * t->expertCapacity;
             if (outputRows > 0 && t->cols > 0) {
                 // 统一按字节清零：全零字节是所有输出 dtype（fp16/bf16/fp32/int8/fp8/hif8 等）的 +0，
@@ -247,7 +249,9 @@ extern "C" __global__ __aicore__ void moe_init_routing_v4(GM_ADDR x, GM_ADDR exp
                 zeroGm.SetGlobalBuffer((__gm__ uint8_t*)expandedX, xBytes);
                 InitGlobalMemory(zeroGm, xBytes, static_cast<uint8_t>(0));
             }
-            if (outputRows > 0 && (t->quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_UNQUANT ||
+            // 非量化场景仅当传入scale时产出expandedScale（与正常路径isInputScale门控语义一致）；
+            // 静态量化/HIF8直转/HIF8 PERTENSOR量化不产出expandedScale，空tensor场景同样不清零
+            if (outputRows > 0 && ((t->quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_UNQUANT && t->isInputScale == 1) ||
                                    t->quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_DYNAMIC ||
                                    t->quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_INT4_DYNAMIC)) {
                 GlobalTensor<float> scaleZeroGm;
@@ -259,6 +263,7 @@ extern "C" __global__ __aicore__ void moe_init_routing_v4(GM_ADDR x, GM_ADDR exp
                 topkWeightZeroGm.SetGlobalBuffer((__gm__ float*)expandedTopkWeight, outputRows);
                 InitGlobalMemory(topkWeightZeroGm, outputRows, static_cast<float>(0));
             }
+            pipe.Destroy();
         }
         if (t->expertTokensNumFlag) {
             GlobalTensor<int64_t> expertTokensCountGm;
@@ -556,17 +561,22 @@ extern "C" __global__ __aicore__ void moe_init_routing_v4(GM_ADDR x, GM_ADDR exp
                                             IsSameType<DTYPE_X, fp8_e5m2_t>::value ||
                                             IsSameType<DTYPE_X, fp4x2_e2m1_t>::value;
             const int64_t quantMode = t->quantMode;
-            const bool needScaleInit = !isMXFPXNoQuant && (quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_UNQUANT ||
-                                                           quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_DYNAMIC ||
-                                                           quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_HIF8_PERTOKEN ||
-                                                           quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_INT4_DYNAMIC);
+            // 非量化场景仅当传入scale时产出expandedScale（与正常路径isInputScale门控语义一致）
+            const bool needScaleInit =
+                !isMXFPXNoQuant && (((quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_UNQUANT) && (t->isInputScale == 1)) ||
+                                    quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_DYNAMIC ||
+                                    quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_HIF8_PERTOKEN ||
+                                    quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_INT4_DYNAMIC);
             if (needScaleInit) {
                 const int64_t scaleElements =
                     (t->dropPadMode == DROP_PAD_MODE) ? t->expertNum * t->expertCapacity : t->n * t->k;
                 if (scaleElements > 0) {
+                    // InitGlobalMemory 依赖当前 TPipe（PopStackBuffer/FetchEventID），调用前必须先构造
+                    TPipe pipe;
                     GlobalTensor<float> expandedScaleGm;
                     expandedScaleGm.SetGlobalBuffer((__gm__ float*)expandedScale, scaleElements);
                     InitGlobalMemory(expandedScaleGm, scaleElements, 0.0f);
+                    pipe.Destroy();
                 }
             }
         }
