@@ -37,7 +37,9 @@
 
 #include "engram_fetch_grad_unique.h"
 #include "sort/sort_lib.h"
+#if defined(ENABLE_ENGRAM_FETCH_GRAD_KERNEL)
 #include "all_to_all_v_udma_put.h"
+#endif
 #include "adv_api/reduce/sum.h"
 
 namespace Mc2Kernel {
@@ -81,7 +83,7 @@ private:
     __aicore__ inline void LoadTilingData(const EngramFetchGradTilingData* tilingData);
     __aicore__ inline void CalcWorkSpaceOffset(const EngramFetchGradTilingData* tilingData);
     __aicore__ inline void InitBuffers();
-    __aicore__ inline void InitTempBuffer(uint32_t statusBufSize);
+    __aicore__ inline uint32_t CalcTempBufferBytes(uint32_t statusBufSize);
     __aicore__ inline void CalcFullRowBufferBytes();
     __aicore__ inline void AssertScatterBufferCapacity();
     __aicore__ inline void SetAllToAllvConfig();
@@ -159,7 +161,6 @@ private:
     int32_t outputDtype_{0};
     uint64_t winSize_{0};
     uint64_t ubSize_{0};
-    uint32_t tileBytes_{0};
     uint32_t gradSubBatch_{Mc2Kernel::GRAD_SUB_BATCH};
     uint32_t uniqueEntryBytes_{0};
 
@@ -214,11 +215,13 @@ private:
     int32_t eventMte3ToMte2_[2] = {0, 0};
     Mc2Kernel::AllToAllvPut allToAllv_; // 变长全交换模块(pipelinesPerRank/窗口布局/credit 协议内聚)
     TBuf<> hcommBuf_;
+    EngramGradSharedJetty sharedJetty_;
+    bool useSharedJetty_{false};
     TBuf<> statusBuf_;
     TBuf<> tempBuf_;
     TBuf<> indicesBuf_;
-    TBuf<> offBuf_;
     uint32_t indicesBufElements_{0};
+    uint32_t unsortBatch_{0};
     TBuf<> castFp32Buf_;
     TBuf<> accumBuf_;
     uint32_t statusBufBytes_{0U};
@@ -272,13 +275,13 @@ struct EngramSortSoftBarrier {
 __aicore__ inline void EngramFetchGradArch35::WriteNbiChecked(uint64_t handle, GM_ADDR dst, GM_ADDR src, uint64_t len)
 {
     int32_t ret = hcomm_.WriteNbi(handle, dst, src, len);
-    ascendc_assert(ret == 0, "WriteNbi failed, ret=%d, rankId=%u, aivId=%u", ret, rankId_, aivId_);
+    ENGRAM_COMM_CHECK(ret == 0, "WriteNbi failed, ret=%d, rankId=%u, aivId=%u\n", ret, rankId_, aivId_);
 }
 
 __aicore__ inline void EngramFetchGradArch35::DrainChecked(uint64_t handle)
 {
     int32_t ret = hcomm_.Drain(handle);
-    ascendc_assert(ret == 0, "Drain failed, ret=%d, rankId=%u, aivId=%u", ret, rankId_, aivId_);
+    ENGRAM_COMM_CHECK(ret == 0, "Drain failed, ret=%d, rankId=%u, aivId=%u\n", ret, rankId_, aivId_);
 }
 
 __aicore__ inline uint64_t EngramFetchGradArch35::GetCommHandle(uint32_t dstRank, uint32_t pipelineIdx)
@@ -323,19 +326,6 @@ __aicore__ inline void EngramFetchGradArch35::ClearStatusFlags(GM_ADDR statusWin
 __aicore__ inline static uint32_t AlignRowStride(uint32_t hiddenBytes)
 {
     return (hiddenBytes + Mc2Kernel::UB_ALIGN - 1U) / Mc2Kernel::UB_ALIGN * Mc2Kernel::UB_ALIGN;
-}
-
-__aicore__ inline static uint32_t UnsortTokensPerBuf(int64_t hiddenBytes, uint32_t tileBytes, uint32_t indicesElems)
-{
-    uint32_t tokensPerBuf = 1U;
-    if (hiddenBytes > 0) {
-        uint32_t byTile = static_cast<uint32_t>(static_cast<uint64_t>(tileBytes) / static_cast<uint64_t>(hiddenBytes));
-        tokensPerBuf = (byTile > 1U) ? byTile : 1U;
-    }
-    if (tokensPerBuf > indicesElems) {
-        tokensPerBuf = indicesElems;
-    }
-    return (tokensPerBuf > 0U) ? tokensPerBuf : 1U;
 }
 
 __aicore__ inline static uint32_t MaxGradRowsPerPing(uint32_t hiddenBytes, uint32_t gradSubBatch)
@@ -475,7 +465,7 @@ __aicore__ inline void EngramFetchGradArch35::CalcWorkSpaceOffset(const EngramFe
 }
 
 // temp临时存储区，反复用于独立不同阶段
-__aicore__ inline void EngramFetchGradArch35::InitTempBuffer(uint32_t statusBufSize)
+__aicore__ inline uint32_t EngramFetchGradArch35::CalcTempBufferBytes(uint32_t statusBufSize)
 {
     uint32_t tempBufSize = statusBufSize;
     uint32_t entryBatchBytes = ENTRY_BATCH_CAP * sizeof(int32_t);
@@ -489,13 +479,11 @@ __aicore__ inline void EngramFetchGradArch35::InitTempBuffer(uint32_t statusBufS
     if (tempBufSize < coreArrayBytes) {
         tempBufSize = coreArrayBytes;
     }
-    // displs 批量构造区：sdisplUb+rdisplUb 两段各 numRanks_*UB_ALIGN 字节（tempBuf_ 容量必须覆盖）
     uint32_t displsBatchBytes = 2U * numRanks_ * UB_ALIGN;
     if (tempBufSize < displsBatchBytes) {
         tempBufSize = displsBatchBytes;
     }
-    tpipe_->InitBuffer(tempBuf_, tempBufSize);
-    tempBufBytes_ = tempBufSize;
+    return tempBufSize;
 }
 
 // 全行模式的 cast/accum/entry 尾部字节覆盖推导(chunk 模式已在 LoadTilingData 算好)
@@ -530,49 +518,37 @@ __aicore__ inline void EngramFetchGradArch35::CalcFullRowBufferBytes()
 // scatter 阶段峰值容量断言(防 UB 溢出)
 __aicore__ inline void EngramFetchGradArch35::AssertScatterBufferCapacity()
 {
-    uint32_t scatterPeak = Mc2Kernel::GRAD_BUF_BYTES + uniqueEntryBytes_ + castBufBytes_ + accumBufBytes_;
-    uint32_t uniqueBufSize = (scatterPeak > Mc2Kernel::COMM_BUF_BYTES) ? scatterPeak : Mc2Kernel::COMM_BUF_BYTES;
-    uint64_t permanentUsed = Mc2Kernel::HCOMM_INIT_SIZE + statusBufBytes_ + tempBufBytes_ + indicesBufBytes_;
-    ascendc_assert(static_cast<uint64_t>(uniqueBufSize) <= ubSize_ - permanentUsed,
-                   "scatter stage buffers overflow: need=%u, permanent=%llu, ubSize=%llu", uniqueBufSize, permanentUsed,
-                   ubSize_);
+    // 交换缓冲在Reset后已释放，此处只校验RunScatterStage重新分配的缓冲。
+    const uint32_t castBytes = castBufBytes_ > 0U ? castBufBytes_ : Mc2Kernel::UB_ALIGN;
+    const uint64_t scatterPeak = static_cast<uint64_t>(statusBufBytes_) + tempBufBytes_ + indicesBufBytes_ +
+                                 uniqueEntryBytes_ + Mc2Kernel::GRAD_BUF_BYTES + castBytes + accumBufBytes_;
+    ascendc_assert(scatterPeak <= ubSize_, "scatter stage buffers overflow: need=%llu, ubSize=%llu",
+                   static_cast<unsigned long long>(scatterPeak), static_cast<unsigned long long>(ubSize_));
 }
 
 __aicore__ inline void EngramFetchGradArch35::InitBuffers()
 {
-    // hcomm 通信库工作区
+    const auto plan = PlanGradExchangeUb(numRanks_, totalBlocks_, hiddenBytes_, useSharedJetty_);
+    statusBufBytes_ = plan.statusBytes;
+    tempBufBytes_ = CalcTempBufferBytes(statusBufBytes_);
+    indicesBufBytes_ = plan.indicesBytes;
+    indicesBufElements_ = indicesBufBytes_ / sizeof(int32_t);
+    unsortBatch_ = plan.unsortBatch;
+    if (plan.requiredBytes > ubSize_) {
+        AscendC::printf("Engram grad exchange UB overflow: need=%llu, ubSize=%llu\n",
+                        static_cast<unsigned long long>(plan.requiredBytes), static_cast<unsigned long long>(ubSize_));
+        AscendC::Trap();
+        return;
+    }
     tpipe_->InitBuffer(hcommBuf_, HCOMM_INIT_SIZE);
     LocalTensor<uint8_t> hcommTensor = hcommBuf_.Get<uint8_t>();
     int32_t hcommRet = hcomm_.Init(hcommTensor, HCOMM_INIT_SIZE);
-    ascendc_assert(hcommRet == AscendC::HCOMM_SUCCESS, "hcomm Init failed, ret=%d", hcommRet);
+    ENGRAM_COMM_CHECK(hcommRet == AscendC::HCOMM_SUCCESS, "Engram grad Hcomm Init failed: ret=%d, rank=%u, aiv=%u\n",
+                      hcommRet, rankId_, aivId_);
 
-    // 跨 rank barrier 状态标志区(每 rank 32B 槽)
-    uint32_t statusBufSize = Ceil(numRanks_ * STATE_OFFSET, UB_ALIGN) * UB_ALIGN;
-    statusBufBytes_ = statusBufSize;
-    tpipe_->InitBuffer(statusBuf_, statusBufSize);
-
-    InitTempBuffer(statusBufSize);
-
-    // unsort perm 索引 + 判重 entry 加载 + counts 暂存
-    uint32_t indicesBufSize = Mc2Kernel::IDX_BUF_BYTES;
-    if (indicesBufSize < statusBufSize) {
-        indicesBufSize = statusBufSize;
-    }
-    // countsBuf 暂存区：recvCounts 占 numRanks_*4B，sendCounts 暂存位于偏移 numRanks_*UB_ALIGN、
-    // 长度 numRanks_*UB_ALIGN，尾部合计 2*numRanks_*UB_ALIGN 字节
-    uint32_t stagingBytes = 2U * numRanks_ * UB_ALIGN;
-    if (indicesBufSize < stagingBytes) {
-        indicesBufSize = stagingBytes;
-    }
-    tpipe_->InitBuffer(indicesBuf_, indicesBufSize);
-    indicesBufBytes_ = indicesBufSize;
-    indicesBufElements_ = indicesBufSize / sizeof(int32_t);
-
-    // unsort 批量行偏移(int64)
-    uint32_t unsortBatch = UnsortTokensPerBuf(hiddenBytes_, tileBytes_, indicesBufElements_);
-    uint32_t offBufBytes =
-        (unsortBatch * sizeof(int64_t) + Mc2Kernel::UB_ALIGN - 1U) / Mc2Kernel::UB_ALIGN * Mc2Kernel::UB_ALIGN;
-    tpipe_->InitBuffer(offBuf_, offBufBytes);
+    tpipe_->InitBuffer(statusBuf_, statusBufBytes_);
+    tpipe_->InitBuffer(tempBuf_, plan.tempBytes);
+    tpipe_->InitBuffer(indicesBuf_, indicesBufBytes_);
 
     CalcFullRowBufferBytes();
 
@@ -608,8 +584,8 @@ __aicore__ inline void EngramFetchGradArch35::SetAllToAllvConfig()
     config.sdisplsGM = sdisplsGM_;
     config.rdisplsGM = rdisplsGM_;
     config.creditScratchGM = counterScratchGM_;
-    allToAllv_.Init(config, ctxPtr_->hcommHandle, ctxPtr_->commBuffer, hcomm_, statusBuf_.Get<int32_t>(),
-                    entryBuf_.Get<uint8_t>(), gradBuf_.Get<uint8_t>(), tpipe_);
+    allToAllv_.Init(config, ctxPtr_, hcomm_, statusBuf_.Get<int32_t>(), entryBuf_.Get<uint8_t>(),
+                    gradBuf_.Get<uint8_t>(), tpipe_, useSharedJetty_ ? &sharedJetty_ : nullptr);
 }
 
 __aicore__ inline void EngramFetchGradArch35::Init(GM_ADDR commContext, GM_ADDR gradFetched, GM_ADDR perm,
@@ -635,14 +611,16 @@ __aicore__ inline void EngramFetchGradArch35::Init(GM_ADDR commContext, GM_ADDR 
     workspaceGM_ = workspaceGM;
     aivId_ = GetBlockIdx();
     totalBlocks_ = GetBlockNum();
-    tileBytes_ = TILE_BYTES; // 一次datacopy上限64k
 
     ctxPtr_ = (__gm__ EngramCommContext*)commContext;
     rankId_ = ctxPtr_->rankId;
     numRanks_ = ctxPtr_->rankSize;
     // 必须一致性校验，否则 workspace 的 displs 区按 Host rankSize 规划而 Kernel 按 numRanks_ 写入会越界
     CheckEngramRanks(rankId_, numRanks_, tilingData->rankSize, Mc2Kernel::MAX_QP_SIZE);
-    channelsPerRank_ = (ctxPtr_->channelsPerRank == 0U) ? 1U : ctxPtr_->channelsPerRank;
+    const uint32_t channels = ctxPtr_->channelsPerRank;
+    useSharedJetty_ = (channels & ENGRAM_TRAIN_SHARED_JETTY_FLAG) != 0U;
+    const uint32_t channelCount = channels & ~ENGRAM_TRAIN_SHARED_JETTY_FLAG;
+    channelsPerRank_ = channelCount == 0U ? 1U : channelCount;
 
     // 加载tilingdata及相关参数设置
     LoadTilingData(tilingData);
@@ -699,7 +677,7 @@ __aicore__ inline uint32_t EngramFetchGradArch35::LoadGradChunk(int64_t pos, int
     srcGm.SetGlobalBuffer((__gm__ uint8_t*)gradFetchedGM_);
     DataCopyPadExtParams<uint8_t> gPad{false, 0, 0, 0};
     uint32_t hb32 = static_cast<uint32_t>(hiddenBytes_);
-    LocalTensor<int64_t> offUb = offBuf_.Get<int64_t>();
+    LocalTensor<int64_t> offUb = tempBuf_.Get<int64_t>();
     AscendC::Cast<int64_t, int32_t>(offUb, idxUb, AscendC::RoundMode::CAST_NONE, static_cast<int32_t>(n));
     AscendC::Muls<int64_t>(offUb, offUb, static_cast<int64_t>(hiddenBytes_), static_cast<int32_t>(n));
     EngramFetchGradSyncFunc<HardEvent::V_S>();
@@ -806,7 +784,7 @@ __aicore__ inline void EngramFetchGradArch35::UnsortGradUnaligned(GlobalTensor<i
 // 对齐且不超 tile 路径: LoadGradChunk 预取下一批与 StoreGradChunk 落当前批乒乓并行
 __aicore__ inline void EngramFetchGradArch35::UnsortGradAligned(int64_t start, int64_t end)
 {
-    uint32_t tokensPerBuf = UnsortTokensPerBuf(hiddenBytes_, tileBytes_, indicesBufElements_);
+    const uint32_t tokensPerBuf = unsortBatch_;
 
     LocalTensor<uint8_t> buf0 = entryBuf_.Get<uint8_t>();
     LocalTensor<uint8_t> buf1 = gradBuf_.Get<uint8_t>();
@@ -863,8 +841,7 @@ __aicore__ inline void EngramFetchGradArch35::UnsortGrad()
     GlobalTensor<int32_t> permGM;
     permGM.SetGlobalBuffer((__gm__ int32_t*)permGM_);
 
-    if ((static_cast<uint64_t>(hiddenBytes_) % Mc2Kernel::UB_ALIGN != 0U) ||
-        (static_cast<uint64_t>(hiddenBytes_) > tileBytes_)) {
+    if (unsortBatch_ == 0U) {
         UnsortGradUnaligned(permGM, start, end);
         return;
     }
@@ -906,7 +883,8 @@ __aicore__ inline void EngramFetchGradArch35::InitFlagsAndDispls(uint32_t numRec
     // 标量前缀和算 displs: 每 rank 的发送/接收起始行号, 按 32B 槽距填成 int64 表
     int64_t sAccum = 0;
     int64_t rAccum = 0;
-    LocalTensor<int64_t> sdisplUb = tempBuf_.Get<int64_t>();
+    static_assert(2U * MAX_QP_SIZE * UB_ALIGN <= GRAD_BUF_BYTES, "Gradient buffer must fit both displ tables");
+    LocalTensor<int64_t> sdisplUb = gradBuf_.Get<int64_t>();
     LocalTensor<int64_t> rdisplUb = sdisplUb[numRanks_ * (UB_ALIGN / sizeof(int64_t))];
     for (uint32_t r = 0; r < numRanks_; r++) {
         int32_t sCount = countsBuf.GetValue(sendUbIdx * SENDCOUNT_STRIDE_RATIO + r * SENDCOUNT_STRIDE_RATIO);
@@ -956,11 +934,19 @@ __aicore__ inline void EngramFetchGradArch35::CrossRankBarrierIssue()
         // 为 stride 循环覆盖全部目的 rank，否则只有部分 rank 能收到本 rank 的 barrier flag
         for (uint32_t dstRank = aivId_; dstRank < numRanks_; dstRank += numSendCores_) {
             if (dstRank != rankId_) {
-                uint64_t handle = GetCommHandle(dstRank, 0U);
                 GM_ADDR remoteFlagAddr = GetRemoteWinAddr(dstRank, 0U) + rankId_ * STATE_OFFSET; // 标志区固定窗口偏移0
-                WriteNbiChecked(handle, remoteFlagAddr, flagScratchGM_, STATE_OFFSET);
+                if (useSharedJetty_) {
+                    sharedJetty_.InitIfNeeded(*tpipe_, hcomm_, ctxPtr_, aivId_);
+                    const int32_t ret = sharedJetty_.Write(dstRank, remoteFlagAddr, flagScratchGM_, STATE_OFFSET);
+                    ENGRAM_COMM_CHECK(ret == 0,
+                                      "Engram grad shared barrier write failed: ret=%d, rank=%u, dstRank=%u, aiv=%u\n",
+                                      ret, rankId_, dstRank, aivId_);
+                } else {
+                    WriteNbiChecked(GetCommHandle(dstRank, 0U), remoteFlagAddr, flagScratchGM_, STATE_OFFSET);
+                }
             }
         }
+        sharedJetty_.Submit();
     }
     if (aivId_ == 0) {
         GM_ADDR localWinBase = (GM_ADDR)ctxPtr_->commBuffer[rankId_];
@@ -977,7 +963,9 @@ __aicore__ inline void EngramFetchGradArch35::CrossRankBarrierIssue()
 
 __aicore__ inline void EngramFetchGradArch35::CrossRankBarrierWait()
 {
-    if (isSender_) {
+    if (useSharedJetty_) {
+        sharedJetty_.Drain();
+    } else if (isSender_) {
         // 与 CrossRankBarrierIssue 对称：drain 掉本核发出的全部 flag 写
         for (uint32_t dstRank = aivId_; dstRank < numRanks_; dstRank += numSendCores_) {
             if (dstRank != rankId_) {

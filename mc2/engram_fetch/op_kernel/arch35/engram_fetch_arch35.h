@@ -133,6 +133,10 @@ private:
     AscendC::Hcomm<AscendC::COMM_PROTOCOL_UBC_CTP> hcomm_;
     using HcommBatchHandle = AscendC::BatchHandle<AscendC::ChannelHandle>;
     HcommBatchHandle activeBatchHandle_{};
+    AscendC::BatchHandle<AscendC::MultiChannelHandle> sharedBatch_{};
+    bool sharedInfer_{false};
+    uint32_t peerIndex_{0};
+    uint32_t sharedPending_{0};
     uint32_t preparedReadCount_{0};
 
     GM_ADDR localTableGM_{nullptr};
@@ -183,9 +187,14 @@ __aicore__ inline void EngramFetchArch35::InitContext(GM_ADDR commContext)
             AscendC::Trap();
         }
     }
-    channelsPerRank_ = ctxPtr_->channelsPerRank;
-    if (channelsPerRank_ == 0U) {
-        channelsPerRank_ = 1U;
+    const uint32_t channels = ctxPtr_->channelsPerRank;
+    sharedInfer_ = numRanks_ > 1U && (channels & ENGRAM_INFER_SHARED_JETTY_FLAG) != 0U;
+    if (sharedInfer_) {
+        const uint32_t poolSize = channels & ~ENGRAM_INFER_SHARED_JETTY_FLAG;
+        ENGRAM_COMM_CHECK(poolSize <= ENGRAM_RAIL_SHARED_JETTY_MAX && aivId_ < poolSize,
+                          "Engram inference Jetty pool mismatch: core=%u, size=%u\n", aivId_, poolSize);
+    } else {
+        channelsPerRank_ = channels == 0U ? 1U : channels;
     }
 }
 
@@ -247,13 +256,20 @@ __aicore__ inline void EngramFetchArch35::InitHcommResources()
     tpipe_->InitBuffer(hcommBuf_, HCOMM_INIT_SIZE);
     AscendC::LocalTensor<uint8_t> hcommTensor = hcommBuf_.Get<uint8_t>();
     int32_t hcommRet = hcomm_.Init(hcommTensor, HCOMM_INIT_SIZE);
-    ascendc_assert(hcommRet == AscendC::HCOMM_SUCCESS, "hcomm Init failed, ret=%d", hcommRet);
+    ENGRAM_COMM_CHECK(hcommRet == AscendC::HCOMM_SUCCESS,
+                      "Engram inference Hcomm Init failed: ret=%d, rank=%u, aiv=%u\n", hcommRet, rankId_, aivId_);
 
     tpipe_->InitBuffer(relayQue_, RELAY_BUFFER_NUM_INFER, tileBytes_);
     tpipe_->InitBuffer(hcommBatchBuf_, ENGRAM_BATCH_BUFFER_BYTES);
     AscendC::LocalTensor<uint8_t> hcommBatchTensor = hcommBatchBuf_.Get<uint8_t>();
     AscendC::Duplicate<uint8_t>(hcommBatchTensor, 0U, ENGRAM_BATCH_BUFFER_BYTES);
     SyncFunc<AscendC::HardEvent::V_S>();
+    if (sharedInfer_) {
+        const uint64_t handle = ctxPtr_->multiChannelHandles[aivId_];
+        ENGRAM_COMM_CHECK(handle != 0U, "Missing Engram inference Jetty for AIV %u\n", aivId_);
+        sharedBatch_ = hcomm_.MakeBatchHandle(static_cast<AscendC::MultiChannelHandle>(handle), hcommBatchTensor,
+                                              ENGRAM_BATCH_BUFFER_BYTES);
+    }
 }
 
 // 固定UB缓冲区与在途计数槽；返回这些缓冲区占用的UB字节数，供剩余UB预算使用
@@ -270,6 +286,10 @@ __aicore__ inline uint64_t EngramFetchArch35::InitFixedUbBuffers()
     tpipe_->InitBuffer(rankOffsetsBuf_, offsetsBufSize);
     uint32_t commBufferBufSize = AscendC::Ceil(numRanks_ * sizeof(uint64_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(commBufferBuf_, commBufferBufSize);
+    if (sharedInfer_) {
+        return HCOMM_INIT_SIZE + relayBytes + ENGRAM_BATCH_BUFFER_BYTES + countsBufSize + offsetsBufSize +
+               commBufferBufSize;
+    }
     uint32_t hcommHandleBufSize = AscendC::Ceil(numRanks_ * channelsPerRank_ * sizeof(uint64_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(hcommHandleBuf_, hcommHandleBufSize);
 
@@ -328,6 +348,9 @@ __aicore__ inline void EngramFetchArch35::CopyContextToUb()
     AscendC::DataCopyPadExtParams<uint64_t> padComm{false, 0, 0, 0};
     AscendC::DataCopyPad(commBufferLocal, commBufferGm, cpComm, padComm);
 
+    if (sharedInfer_) {
+        return;
+    }
     AscendC::LocalTensor<uint64_t> hcommHandleLocal = hcommHandleBuf_.Get<uint64_t>();
     AscendC::GlobalTensor<uint64_t> hcommHandleGm;
     hcommHandleGm.SetGlobalBuffer((__gm__ uint64_t*)&ctxPtr_->hcommHandle[0]);
@@ -368,7 +391,9 @@ __aicore__ inline void EngramFetchArch35::ScatterByRank(uint32_t batchLen)
 
     uint32_t runningOffset = 0;
     if (totalBlocks_ >= numRanks_) {
-        auto coreAssign = GetCoreAssignment(totalBlocks_, aivId_, numRanks_, rankId_, channelsPerRank_);
+        const auto coreAssign = sharedInfer_ ?
+                                    GetSharedInferCoreAssignment(totalBlocks_, aivId_, numRanks_, rankId_) :
+                                    GetCoreAssignment(totalBlocks_, aivId_, numRanks_, rankId_, channelsPerRank_);
         GatherRankTokens(coreAssign.assignedRank, batchLen, compareCntMax, runningOffset,
                          rankCountsBuf_.Get<uint32_t>(), rankOffsetsBuf_.Get<uint32_t>(),
                          tokenIdxInRankBuf_.Get<uint32_t>(), rankIDsBuf_.Get<int32_t>(), positionsBuf_.Get<int32_t>(),
@@ -386,6 +411,9 @@ template <bool HasSf>
 __aicore__ inline void EngramFetchArch35::Process()
 {
     if ASCEND_IS_AIV {
+        if (sharedInfer_ && aivId_ == 0U) {
+            PublishDirectFetchBlockCount(ctxPtr_, totalBlocks_);
+        }
         if (numEntriesPerRank_ == 0 || numTokens_ == 0) {
             return;
         }
@@ -625,18 +653,30 @@ __aicore__ inline void EngramFetchArch35::PrepareRead(uint64_t commHandle, GM_AD
     if (preparedReadCount_ == ENGRAM_BATCH_CAPACITY) {
         FlushPreparedReads();
     }
+    if (sharedInfer_) {
+        auto& ref = hcomm_.GetHandleRef(sharedBatch_, peerIndex_, remoteBase);
+        const int32_t ret = hcomm_.ReadNbi<config>(ref, dst, src, static_cast<uint32_t>(len));
+        ENGRAM_COMM_CHECK(ret == 0, "Engram shared ReadNbi failed: ret=%d, rank=%u, aiv=%u, peerIndex=%u\n", ret,
+                          rankId_, aivId_, peerIndex_);
+        ++preparedReadCount_;
+        return;
+    }
     if (preparedReadCount_ == 0U) {
         AscendC::LocalTensor<uint8_t> hcommBatchTensor = hcommBatchBuf_.Get<uint8_t>();
         activeBatchHandle_ =
             hcomm_.MakeBatchHandle(commHandle, hcommBatchTensor, ENGRAM_BATCH_BUFFER_BYTES, remoteBase);
     }
-    (void)hcomm_.ReadNbi<config>(activeBatchHandle_, dst, src, static_cast<uint32_t>(len));
+    const int32_t ret = hcomm_.ReadNbi<config>(activeBatchHandle_, dst, src, static_cast<uint32_t>(len));
+    ENGRAM_COMM_CHECK(ret == 0, "Engram ReadNbi failed: ret=%d, rank=%u, aiv=%u, prepared=%u\n", ret, rankId_, aivId_,
+                      preparedReadCount_);
     ++preparedReadCount_;
 }
 
 __aicore__ inline void EngramFetchArch35::FlushPreparedReads()
 {
-    (void)hcomm_.BatchCommit(activeBatchHandle_);
+    const int32_t ret = sharedInfer_ ? hcomm_.BatchCommit(sharedBatch_) : hcomm_.BatchCommit(activeBatchHandle_);
+    ENGRAM_COMM_CHECK(ret == 0, "Engram read BatchCommit failed: ret=%d, rank=%u, aiv=%u, shared=%d, prepared=%u\n",
+                      ret, rankId_, aivId_, static_cast<int32_t>(sharedInfer_), preparedReadCount_);
     preparedReadCount_ = 0U;
 }
 
@@ -644,7 +684,6 @@ __aicore__ inline void EngramFetchArch35::RemoteFetchRank(uint32_t ownerRank, ui
                                                           uint32_t channelIdxInRank, uint32_t channelCount)
 {
     AscendC::LocalTensor<uint64_t> commBufferLocal = commBufferBuf_.Get<uint64_t>();
-    AscendC::LocalTensor<uint64_t> hcommHandleLocal = hcommHandleBuf_.Get<uint64_t>();
     AscendC::LocalTensor<uint32_t> rankCounts = rankCountsBuf_.Get<uint32_t>();
     AscendC::LocalTensor<uint32_t> rankOffsets = rankOffsetsBuf_.Get<uint32_t>();
 
@@ -657,17 +696,21 @@ __aicore__ inline void EngramFetchArch35::RemoteFetchRank(uint32_t ownerRank, ui
     if (rankTokenCount == 0) {
         return;
     }
-    uint64_t channelHandle = hcommHandleLocal(ownerRank * channelsPerRank_ + channelIdxInRank);
-    uint32_t rankReadIdx = (totalBlocks_ >= numRanks_) ? 0U : (ownerRank / totalBlocks_);
     GM_ADDR remoteBase = (GM_ADDR)commBufferLocal(ownerRank);
-    AscendC::LocalTensor<uint32_t> rankReadCnt = rankReadCntBuf_.Get<uint32_t>();
-    // 在途计数放标量寄存器：循环内免UB读改写，函数出口统一写回
-    uint32_t readCnt = rankReadCnt.GetValue(rankReadIdx);
-
-    RemoteReadRankTokens(rankStart, rankTokenCount, channelIdxInRank, channelCount, indicesBatchStart, idxStart,
-                         hiddenBytes, channelHandle, remoteBase, readCnt);
-
-    rankReadCnt.SetValue(rankReadIdx, readCnt);
+    if (sharedInfer_) {
+        peerIndex_ = ownerRank < rankId_ ? ownerRank : ownerRank - 1U;
+        RemoteReadRankTokens(rankStart, rankTokenCount, channelIdxInRank, channelCount, indicesBatchStart, idxStart,
+                             hiddenBytes, 0U, remoteBase, sharedPending_);
+    } else {
+        auto hcommHandleLocal = hcommHandleBuf_.Get<uint64_t>();
+        uint64_t channelHandle = hcommHandleLocal(ownerRank * channelsPerRank_ + channelIdxInRank);
+        uint32_t rankReadIdx = (totalBlocks_ >= numRanks_) ? 0U : (ownerRank / totalBlocks_);
+        auto rankReadCnt = rankReadCntBuf_.Get<uint32_t>();
+        uint32_t readCnt = rankReadCnt.GetValue(rankReadIdx);
+        RemoteReadRankTokens(rankStart, rankTokenCount, channelIdxInRank, channelCount, indicesBatchStart, idxStart,
+                             hiddenBytes, channelHandle, remoteBase, readCnt);
+        rankReadCnt.SetValue(rankReadIdx, readCnt);
+    }
     if (preparedReadCount_ > 0U) {
         FlushPreparedReads();
     }
@@ -707,7 +750,11 @@ __aicore__ inline void EngramFetchArch35::RemoteReadRankTokens(uint32_t rankStar
                 // isLast 的 token 索引非法：本批 cqe=0 乱序读既无 fence 屏障又无 CQE 完成标记，
                 // 补一条 fence=1+cqe=1 兜底 WQE（读 remoteBase 安全地址、写 workspace scratch），
                 // 不触碰非法 token 的输出槽，避免把表首行数据写进本应保持原值的槽位。
-                PrepareRead<URMA_CQE_CFG>(channelHandle, remoteBase, workspaceGM_, remoteBase, hiddenBytes);
+                if (sharedInfer_) {
+                    IssueRemoteRow(channelHandle, remoteBase, workspaceGM_, remoteBase, hiddenBytes, true, readCnt);
+                } else {
+                    PrepareRead<URMA_CQE_CFG>(channelHandle, remoteBase, workspaceGM_, remoteBase, hiddenBytes);
+                }
             }
             if (isLast) {
                 break;
@@ -732,8 +779,10 @@ __aicore__ inline void EngramFetchArch35::IssueRemoteRow(uint64_t channelHandle,
     ++readCnt;
     if (needDrain) {
         FlushPreparedReads();
-        int32_t drainRet = hcomm_.Drain(static_cast<AscendC::ChannelHandle>(channelHandle));
-        ascendc_assert(drainRet == 0, "mid-stream Drain failed, ret=%d\n", drainRet);
+        int32_t drainRet = sharedInfer_ ? hcomm_.Drain(sharedBatch_) :
+                                          hcomm_.Drain(static_cast<AscendC::ChannelHandle>(channelHandle));
+        ENGRAM_COMM_CHECK(drainRet == 0, "Engram read Drain failed: ret=%d, rank=%u, aiv=%u, shared=%d, pending=%u\n",
+                          drainRet, rankId_, aivId_, static_cast<int32_t>(sharedInfer_), readCnt);
         readCnt = 0;
     }
 }
@@ -741,7 +790,9 @@ __aicore__ inline void EngramFetchArch35::IssueRemoteRow(uint64_t channelHandle,
 __aicore__ inline void EngramFetchArch35::FetchByRank(uint32_t indicesBatchStart)
 {
     if (totalBlocks_ >= numRanks_) {
-        auto coreAssign = GetCoreAssignment(totalBlocks_, aivId_, numRanks_, rankId_, channelsPerRank_);
+        const auto coreAssign = sharedInfer_ ?
+                                    GetSharedInferCoreAssignment(totalBlocks_, aivId_, numRanks_, rankId_) :
+                                    GetCoreAssignment(totalBlocks_, aivId_, numRanks_, rankId_, channelsPerRank_);
         if (coreAssign.assignedRank != rankId_) {
             RemoteFetchRank(coreAssign.assignedRank, indicesBatchStart, coreAssign.idxInRankGroup,
                             coreAssign.rankGroupSize);

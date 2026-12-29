@@ -46,6 +46,7 @@
 // HCCL common utilities
 #include "hccl_common.h"
 #include "moe_shared_jetty_adapter.h"
+#include "moe/moe_engram_window.h"
 
 // ACLNN common utilities
 #include "aclnn_common.h"
@@ -95,6 +96,9 @@ constexpr uint64_t VMM_RESERVE_MEM_FLAG = 1U;
 constexpr uint32_t RAIL_IMPORT_RETRY_TIMES = 5U;
 constexpr uint32_t RAIL_IMPORT_RETRY_STEP_US = 1000000U;
 constexpr uint32_t ENGRAM_RAIL_SHARED_JETTY_MAX = 512U;
+constexpr uint32_t ENGRAM_FETCH_BLOCK_COUNT_SLOT = 1U;
+constexpr uint32_t ENGRAM_INFER_SHARED_JETTY_FLAG = 1U << 30U;
+constexpr uint32_t ENGRAM_TRAIN_SHARED_JETTY_FLAG = 1U << 31U;
 
 constexpr char kEngramRailSharedQueueTag[] = "engram_embd_rail_sq_v1";
 constexpr char kEngramRailInferSharedJettyQueueTag[] = "engram_embd_rail_infer_shared_jetty_";
@@ -419,11 +423,14 @@ struct EngramCtxResBase {
 struct EngramContextResources : EngramCtxResBase {
     HcclComm hcclComm = nullptr;
     at::Tensor contextTensor;
+    at::Tensor fetchBlockCount;
 };
 
 // 进程级 Engram 通信 buffer 共享池：注册内存与 channel 均无反注册接口，生命周期与 tag 绑定
 // 保留至进程级——Destroy 仅解除引用，同 group 重建直接复用（容量/地址须与首建一致）。
 struct EngramSharedBufferEntry : EngramCtxResBase {
+    bool directSharedJetty = false;
+    bool withGrad = false;
     bool external = false;         // buffer 是否来自调用方零拷贝存储
     int64_t registeredBytes = 0;   // 实际已注册的字节数
     bool sfExternal = false;       // SF 表是否来自调用方零拷贝存储
@@ -1284,6 +1291,11 @@ public:
           commStream_(commStream)
     {}
 
+    static bool UseDirectSharedJetty(const std::string& netLayer)
+    {
+        return netLayer != "auto" && ParseNetLayerId(netLayer) == 1;
+    }
+
     static EngramContextResources BuildLocal(int64_t numCpuBytes, void* externalHostPtr, int64_t externalBytes)
     {
         TORCH_CHECK(externalHostPtr == nullptr || externalBytes > 0,
@@ -1769,9 +1781,11 @@ public:
 
     EngramContextResources Build(const std::string& groupName, int64_t numCpuBytes, bool withGrad,
                                  void* externalHostPtr = nullptr, int64_t externalBytes = 0, void* sfHostPtr = nullptr,
-                                 int64_t sfBytes = 0, const std::string& netLayer = "auto")
+                                 int64_t sfBytes = 0, const std::string& netLayer = "auto",
+                                 bool directSharedJetty = false)
     {
         withGrad_ = withGrad;
+        directSharedJetty_ = directSharedJetty;
         netLayer_ = netLayer;
         groupName_ = groupName;
         EngramContextResources resources;
@@ -1796,6 +1810,9 @@ public:
                     "' exists but its buffer is missing from the shared pool; an earlier build on this "
                     "group may have failed midway, please use a new comm group");
         entry = iter->second;
+        TORCH_CHECK(
+            entry.directSharedJetty == directSharedJetty_ && (!directSharedJetty_ || entry.withGrad == withGrad_),
+            "Engram communication group already uses a different Engram transport: ", groupName);
         if (entry.hostBufPtr == nullptr) {
             // 场景1：ctx 已存在但存储尚未注册(先前仅 barrier 初始化)：补注册一次并回填共享池
             return CreateEngramContext(resources, contextTag, numCpuBytes, externalHostPtr, externalBytes, sfHostPtr,
@@ -1825,7 +1842,7 @@ public:
                     "' was built with netLayer '", entry.netLayer,
                     "'; rebuild with a different netlayer is not supported, please use a new comm group");
         resources.CopyBase(entry);
-        resources.contextTensor = CreateCommContextTensor(resources.context);
+        InitEngramContextTensor(resources);
         return resources;
     }
 
@@ -1999,6 +2016,7 @@ private:
     EngramRailStorage railStorage_;
     std::string groupName_;
     bool withGrad_ = false;
+    bool directSharedJetty_ = false;
     std::string netLayer_ = "auto";
 
     // 功能：将本次建链结果登记进共享池
@@ -2010,6 +2028,8 @@ private:
             EngramSharedBufferEntry& entry = gEngramSharedBuffers[contextTag];
             entry.CopyBase(resources);
             entry.netLayer = netLayer_;
+            entry.directSharedJetty = directSharedJetty_;
+            entry.withGrad = withGrad_;
             entry.external = (externalHostPtr != nullptr);
             entry.registeredBytes =
                 resources.hostBufPtr != nullptr ? ((externalHostPtr != nullptr) ? externalBytes : numCpuBytes) : 0;
@@ -2032,6 +2052,21 @@ private:
                HCCL_SUCCESS;
     }
 
+    static void InitEngramContextTensor(EngramContextResources& resources)
+    {
+        const auto& context = resources.context;
+        if ((context.channelsPerRank & ENGRAM_INFER_SHARED_JETTY_FLAG) == 0U) {
+            resources.contextTensor = CreateCommContextTensor(context);
+            return;
+        }
+        resources.fetchBlockCount =
+            at::zeros({1}, at::TensorOptions().dtype(at::kInt).device(c10::DeviceType::PrivateUse1));
+        auto directContext = context;
+        directContext.hcommHandle[ENGRAM_FETCH_BLOCK_COUNT_SLOT] =
+            reinterpret_cast<uint64_t>(resources.fetchBlockCount.data_ptr<int32_t>());
+        resources.contextTensor = CreateCommContextTensor(directContext);
+    }
+
     // 功能：首次建链——创建 ctx、注册存储并登记共享池（未创建过分支）
     EngramContextResources CreateEngramContext(EngramContextResources& resources, const std::string& contextTag,
                                                int64_t numCpuBytes, void* externalHostPtr, int64_t externalBytes,
@@ -2046,7 +2081,7 @@ private:
             RollbackExternalHostRegistration(resources, externalHostPtr, sfHostPtr);
             throw;
         }
-        resources.contextTensor = CreateCommContextTensor(resources.context);
+        InitEngramContextTensor(resources);
         // 首次创建: 注册内存入共享池(与 tag 绑定的不可销毁资源同生命周期)，Destroy 不释放。
         // 入池成功前不解除 guard 所有权，入池抛异常时由 guard 析构兜底释放自建 buffer，防资源失联。
         RegisterBufferPoolEntry(contextTag, resources, externalHostPtr, externalBytes, sfHostPtr, sfBytes, numCpuBytes);
@@ -2553,6 +2588,13 @@ private:
             }
         }
 
+        QueryEngramTables(commHandle, resources, targetTag, {});
+    }
+
+    static void QueryEngramTables(const HcclComm& commHandle, EngramContextResources& resources,
+                                  const std::string& targetTag, const std::vector<ChannelHandle>& poolChannels)
+    {
+        const uint32_t rankId = resources.context.rankId;
         resources.context.virtualAddrList[rankId] = reinterpret_cast<uint64_t>(resources.deviceBufPtr);
 
         for (uint32_t i = 0; i < resources.context.rankSize; ++i) {
@@ -2561,8 +2603,10 @@ private:
             uint32_t memNum = 0;
             CommMem* remoteMems = nullptr;
             char** memTags = nullptr;
-            auto hcclRet = HcclChannelGetRemoteMemsFunc(commHandle, resources.context.hcommHandle[i * channelsPerRank],
-                                                        &memNum, &remoteMems, &memTags);
+            const ChannelHandle channel = poolChannels.empty() ?
+                                              resources.context.hcommHandle[i * resources.context.channelsPerRank] :
+                                              poolChannels[i < rankId ? i : i - 1U];
+            auto hcclRet = HcclChannelGetRemoteMemsFunc(commHandle, channel, &memNum, &remoteMems, &memTags);
             TORCH_CHECK(hcclRet == HCCL_SUCCESS, "HcclChannelGetRemoteMems(peer=", i, ") failed, ret=", hcclRet);
             bool hasTargetMem = false;
             for (uint32_t j = 0; j < memNum; j++) {
@@ -2571,6 +2615,7 @@ private:
                 }
                 if (memTags[j] != nullptr && targetTag == memTags[j]) {
                     uint64_t targetMemAddr = reinterpret_cast<uint64_t>(remoteMems[j].addr);
+                    TORCH_CHECK(targetMemAddr != 0U, "Null Engram storage for peer ", i);
                     resources.context.virtualAddrList[i] = targetMemAddr;
                     ASCEND_LOGI("Get Target Mem(%s) Success, Mem id is %d, Addr is %lu", targetTag.c_str(), j,
                                 targetMemAddr);
@@ -2579,6 +2624,12 @@ private:
             }
             TORCH_CHECK(hasTargetMem, "Target Mem : ", targetTag, " is not found.");
         }
+    }
+
+    static uint32_t TrainingGroupsPerRank(uint32_t aivCount, uint32_t rankSize)
+    {
+        const uint32_t sendCores = Mc2Kernel::EngramWindow::FetchSendCores(aivCount);
+        return Mc2Kernel::EngramWindow::FetchGroups(sendCores, rankSize);
     }
 
     void QueryHcclBufferResource(const HcclComm& commHandle, EngramContextResources& resources)
@@ -2594,18 +2645,7 @@ private:
             }
         }
 
-        uint32_t channelsPerPeer = 1U;
-        if (!hasUbGPeer) {
-            uint32_t numSendCores = GetAivCoreNum() / 2U;
-            if (numSendCores == 0U) {
-                numSendCores = 1U;
-            }
-            uint32_t groupSize = numSendCores / rankSize;
-            if (groupSize == 0U) {
-                groupSize = 1U;
-            }
-            channelsPerPeer = groupSize;
-        }
+        const uint32_t channelsPerPeer = hasUbGPeer ? 1U : TrainingGroupsPerRank(GetAivCoreNum(), rankSize);
         resources.context.channelsPerRank = channelsPerPeer;
         TORCH_CHECK(channelsPerPeer <= HCCL_MAX_RANK_SIZE / rankSize,
                     "HCCL channel handles exceed capacity, rank size ", rankSize, ", channels per rank ",
@@ -2621,6 +2661,13 @@ private:
             }
         }
 
+        QueryTrainingWindows(commHandle, resources, {});
+    }
+
+    static void QueryTrainingWindows(const HcclComm& commHandle, EngramContextResources& resources,
+                                     const std::vector<ChannelHandle>& poolChannels)
+    {
+        const uint32_t rankId = resources.context.rankId;
         void* localBuffer = nullptr;
         uint64_t localBufferSize = 0;
         auto hcclRet = HcclGetHcclBufferFunc(commHandle, &localBuffer, &localBufferSize);
@@ -2640,12 +2687,44 @@ private:
             }
             void* remoteBuffer = nullptr;
             uint64_t remoteBufSize = 0;
-            hcclRet = HcclChannelGetHcclBufferFunc(commHandle, resources.context.hcommHandle[i * channelsPerPeer],
-                                                   &remoteBuffer, &remoteBufSize);
+            const ChannelHandle channel = poolChannels.empty() ?
+                                              resources.context.hcommHandle[i * resources.context.channelsPerRank] :
+                                              poolChannels[i < rankId ? i : i - 1U];
+            hcclRet = HcclChannelGetHcclBufferFunc(commHandle, channel, &remoteBuffer, &remoteBufSize);
             TORCH_CHECK(hcclRet == HCCL_SUCCESS, "HcclChannelGetHcclBuffer(peer=", i, ") failed, ret=", hcclRet);
             TORCH_CHECK(remoteBuffer != nullptr, "HCCL remote buffer is null for peer=", i);
+            TORCH_CHECK(poolChannels.empty() || remoteBufSize == localBufferSize,
+                        "Engram shared Jetty training window size mismatch for peer ", i, ": local=", localBufferSize,
+                        ", remote=", remoteBufSize);
             resources.context.virtualAddrList[i] = reinterpret_cast<uint64_t>(remoteBuffer);
         }
+    }
+
+    void SetupDirectSharedJetty(EngramContextResources& resources, const std::string& contextTag,
+                                const std::string& memBufferTag)
+    {
+        const uint32_t aivCount = GetAivCoreNum();
+        const uint32_t rankSize = resources.context.rankSize;
+        TORCH_CHECK(aivCount > 0U && aivCount <= ENGRAM_RAIL_SHARED_JETTY_MAX,
+                    "Invalid Engram shared Jetty AIV count: ", aivCount);
+        CheckContextTag(contextTag + "_shared_jetty_" + std::to_string(aivCount - 1U));
+        const int32_t requestedLayer = netLayer_ == "auto" ? -1 : ParseNetLayerId(netLayer_);
+        const uint32_t trainingGroups = withGrad_ ? TrainingGroupsPerRank(aivCount, rankSize) : 0U;
+        const auto channels =
+            BuildEngramSharedJettyPool(resources.hcclComm, resources.memHandle, contextTag, requestedLayer, aivCount,
+                                       trainingGroups, resources.context.multiChannelHandles);
+        TORCH_CHECK(channels.size() == rankSize - 1U, "Invalid Engram pool channel count: actual=", channels.size(),
+                    ", expected=", rankSize - 1U, ", rank=", resources.context.rankId, ", rankSize=", rankSize,
+                    ", requestedLayer=", requestedLayer, ". Check peer coverage and shared Jetty channels.");
+        if (withGrad_) {
+            QueryTrainingWindows(resources.hcclComm, resources, channels);
+            resources.context.channelsPerRank = ENGRAM_TRAIN_SHARED_JETTY_FLAG | trainingGroups;
+        } else {
+            QueryEngramTables(resources.hcclComm, resources, memBufferTag, channels);
+            resources.context.channelsPerRank = ENGRAM_INFER_SHARED_JETTY_FLAG | aivCount;
+        }
+        ASCEND_LOGI("Engram direct %s shared Jetty: %u AIVs, %u peers, netlayer=%d, protocol=UBC_CTP",
+                    withGrad_ ? "training" : "inference", aivCount, rankSize - 1U, requestedLayer);
     }
 
     void CreateContext(EngramContextResources& resources, const std::string& contextTag, int64_t numCpuBytes,
@@ -2665,6 +2744,20 @@ private:
                           sfGuard);
     }
 
+    static std::vector<uint32_t> QueryEngramLayers(const EngramContextResources& resources,
+                                                   const std::string& requestedLayer)
+    {
+        uint32_t* layerList = nullptr;
+        uint32_t layerNum = 0;
+        const auto ret = HcclRankGraphGetLayersFunc(resources.hcclComm, &layerList, &layerNum);
+        TORCH_CHECK(ret == HCCL_SUCCESS && layerList != nullptr && layerNum > 0U,
+                    "Engram HcclRankGraphGetLayers failed: ret=", ret, ", layerNum=", layerNum,
+                    ", nullList=", layerList == nullptr, ", rank=", resources.context.rankId,
+                    ", rankSize=", resources.context.rankSize, ", requestedLayer=", requestedLayer,
+                    ". Check the HCCL rank graph and netlayer.");
+        return std::vector<uint32_t>(layerList, layerList + layerNum);
+    }
+
     // 注册存储并构建 channel/远端地址信息，最后把完整 context 拷贝到设备端引擎 ctx。
     // 复用路径(ctx 已存在但共享池尚无注册内存)重建时也会走到这里。
     void SetupEngramBuffer(EngramContextResources& resources, const std::string& contextTag, int64_t numCpuBytes,
@@ -2677,13 +2770,15 @@ private:
 
         std::string memBufferTag = contextTag + "_buffer";
 
-        uint32_t* netLayerList = nullptr;
-        uint32_t netLayerNum = 0;
-        GetNetLayers(resources.hcclComm, netLayerList, netLayerNum);
-        DumpRankPairLinks(resources.hcclComm, resources.context.rankId, resources.context.rankSize, netLayerList,
-                          netLayerNum);
-        ResolveRankLinks(resources.hcclComm, resources.context.rankId, resources.context.rankSize, netLayerList,
-                         netLayerNum);
+        const bool useSharedJetty = directSharedJetty_ && resources.context.rankSize > 1U;
+        if (!useSharedJetty) {
+            const auto layers = QueryEngramLayers(resources, netLayer_);
+            const auto netLayerNum = static_cast<uint32_t>(layers.size());
+            DumpRankPairLinks(resources.hcclComm, resources.context.rankId, resources.context.rankSize, layers.data(),
+                              netLayerNum);
+            ResolveRankLinks(resources.hcclComm, resources.context.rankId, resources.context.rankSize, layers.data(),
+                             netLayerNum);
+        }
 
         if (hybridMode_ == NETWORK_HYBRID) {
             TORCH_CHECK(externalHostPtr == nullptr,
@@ -2700,6 +2795,8 @@ private:
 
         if (hybridMode_ == NETWORK_HYBRID) {
             GetRailCommResource(resources.hcclComm, resources, memBufferTag);
+        } else if (useSharedJetty) {
+            SetupDirectSharedJetty(resources, contextTag, memBufferTag);
         } else if (withGrad_) {
             QueryHcclBufferResource(resources.hcclComm, resources);
         } else {
@@ -3498,7 +3595,8 @@ private:
     int64_t commBufferSize_ = 0; // HCCL 默认 buffer 大小（从 HcclGetHcclBufferFunc 查询，训练 a2a 收发缓冲）
     HcclComm engramHcclComm_ = nullptr;
     EngramCommContext engramCommContext_;
-    at::Tensor engramContextTensor_;    // Cached Engram context tensor
+    at::Tensor engramContextTensor_; // Cached Engram context tensor
+    at::Tensor engramFetchBlockCount_;
     at::Tensor localStorageAddrTensor_; // int64 scalar tensor, stores deviceBufPtr_ address
     at::Tensor localSfTableTensor_;     // FP8 device tensor view of HCCL-registered sf table
     void* sfDeviceBufPtr_ = nullptr;
@@ -3629,8 +3727,9 @@ void ElasticBuffer::EnsureEngramContext(void* externalHostPtr, int64_t externalB
             WarmupAclnnBarrierCtx(*groupName_);
             try {
                 EngramContextBuilder builder;
+                const bool directSharedJetty = EngramContextBuilder::UseDirectSharedJetty(netLayer_);
                 resources = builder.Build(*groupName_, withGrad_ ? 0 : engramNumCpuBytes_, withGrad_, externalHostPtr,
-                                          externalBytes, sfHostPtr, sfBytes, netLayer_);
+                                          externalBytes, sfHostPtr, sfBytes, netLayer_, directSharedJetty);
             } catch (const std::exception& e) {
                 const std::string errMsg = e.what();
                 if (errMsg.find("No UBC/UBG link found") == std::string::npos) {
@@ -3658,6 +3757,7 @@ void ElasticBuffer::EnsureEngramContext(void* externalHostPtr, int64_t externalB
     engramDeviceBufPtr_ = resources.deviceBufPtr;
     engramCommContext_ = resources.context;
     engramContextTensor_ = resources.contextTensor;
+    engramFetchBlockCount_ = resources.fetchBlockCount;
     commBufferSize_ = resources.commBufferSize;
     engramStorageExternal_ = (externalHostPtr != nullptr);
     engramExternalRegisteredByUs_ = resources.externalRegistered;
@@ -4089,6 +4189,7 @@ void ElasticBuffer::Destroy()
     engramContextInitialized_ = false;
     moeContextInitialized_ = false;
     engramContextTensor_ = at::Tensor();
+    engramFetchBlockCount_ = at::Tensor();
     localStorageAddrTensor_ = at::Tensor();
     localSfTableTensor_ = at::Tensor();
     moeContextTensor_ = at::Tensor();

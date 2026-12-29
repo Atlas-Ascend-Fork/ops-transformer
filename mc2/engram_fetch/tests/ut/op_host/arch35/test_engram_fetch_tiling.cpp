@@ -1769,6 +1769,23 @@ TEST(EngramFetchBounds, TrainingRequiresSeparateSendAndReceiveCores)
     ExecuteTestCase(twoAivContext, ge::GRAPH_SUCCESS, baseline->expectTilingKey, baseline->expectTilingData, {});
 }
 
+TEST(EngramFetchBounds, CheckTrainingUbBudget)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases), [](const auto& test) {
+        return test.caseName == "train_success_legacy_ctx_attr_unsensed_world256";
+    });
+    ASSERT_NE(baseline, std::end(g_testCases));
+    auto sufficient = BuildTilingContextPara(*baseline);
+    sufficient.socInfoString_ =
+        R"({"hardware_info":{"CORE_NUM":64,"cube_core_cnt":32,"vector_core_cnt":64,"UB_SIZE":262144}})";
+    ExecuteTestCase(sufficient, ge::GRAPH_SUCCESS, baseline->expectTilingKey, baseline->expectTilingData, {});
+
+    auto insufficient = BuildTilingContextPara(*baseline);
+    insufficient.socInfoString_ =
+        R"({"hardware_info":{"CORE_NUM":64,"cube_core_cnt":32,"vector_core_cnt":64,"UB_SIZE":196608}})";
+    ExecuteTestCase(insufficient, ge::GRAPH_FAILED, 0UL, "", {});
+}
+
 TEST(EngramFetchBounds, RejectInvalidTrainingBounds)
 {
     const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),

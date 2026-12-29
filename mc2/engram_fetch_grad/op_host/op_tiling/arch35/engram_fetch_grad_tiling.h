@@ -300,8 +300,6 @@ private:
                                     uint32_t minAivNum);
     ge::graphStatus CalcHiddenBytesLayout(const gert::TilingContext* context, const char* nodeName,
                                           EngramFetchGradTilingData& tilingData, int64_t& bytesPerElem);
-    void CalcUbPermanentLayout(uint32_t rankSize, const EngramFetchGradTilingData& tilingData, uint32_t& statusBytes,
-                               uint32_t& tempBytes, uint32_t& indicesBytes, uint64_t& permanentUb);
     UniquePoolLayout CalcUniquePoolLayout(const EngramFetchGradTilingData& tilingData, uint64_t permanentUb);
     void ReportPlatformTilingFailure(const char* nodeName, const std::string& reason);
     ge::graphStatus SolveChunkElems(const char* nodeName, int64_t bytesPerElem, int64_t hiddenDim,

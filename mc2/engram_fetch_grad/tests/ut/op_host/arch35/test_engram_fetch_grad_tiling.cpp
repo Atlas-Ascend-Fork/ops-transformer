@@ -855,7 +855,7 @@ static EngramFetchGradTestParam g_testCases[] = {
     // ── chunk 模式 · chunkElems 自适应 ──
     // 触发条件（满足其一）：整行预算 GRAD_BUF+entry+cast+accum 超出 UB 池；或 hiddenBytes > GRAD_BUF_BYTES
     // 整行装不下。本组 hidden=32736 bf16（hiddenBytes=65472 ≤ 64KB），走的是预算超池这条入口。
-    // 池 = 平台ubSize − SIMT dCache 64KB − permanentUb(rail=17248/legacy=8768)。
+    // 池 = 平台ubSize − SIMT dCache 64KB − permanentUb(rail=17248/legacy=41472)。
     // 成功：300000−65536−17248=217216 ≥ 126976(2048 档) → 2048 原样（循环不触发）
     {"success_chunk_rail_default_2048",
      {12292},
@@ -1000,9 +1000,9 @@ static EngramFetchGradTestParam g_testCases[] = {
      {},
      170272},
 
-    // 成功：老模板（非 rail）194304−65536−8768=120000 ∈ [106496,126976) → 恰落 1024 档
+    // 成功：老模板（非 rail）256个rank，227008−65536−41472=120000 ∈ [106496,126976) → 恰落 1024 档
     {"success_chunk_legacy_adapt_1024",
-     {6146},
+     {4100},
      ge::DT_INT32,
      ge::FORMAT_ND,
      {8, 32736},
@@ -1010,15 +1010,15 @@ static EngramFetchGradTestParam g_testCases[] = {
      ge::FORMAT_ND,
      {8},
      ge::DT_INT32,
-     {16},
-     {2},
+     {256 * 8},
+     {256},
      {16},
      {16, 32736},
      ge::DT_BF16,
      {16},
      {1},
      4,
-     4194304,
+     209715200,
      "3510",
      ge::GRAPH_SUCCESS,
      0UL,
@@ -1026,7 +1026,7 @@ static EngramFetchGradTestParam g_testCases[] = {
      {},
      0,
      {},
-     194304,
+     227008,
      1024},
 };
 
@@ -1120,6 +1120,24 @@ TEST_P(EngramFetchGradArch35TilingTest, GeneralCases)
     EngramFetchGradTilingData tilingData = {};
     std::memcpy(&tilingData, info.tilingData.get(), sizeof(tilingData));
     EXPECT_EQ(tilingData.chunkElems, param.expectChunkElems);
+}
+
+TEST(EngramFetchGradBounds, CheckExchangeUbBudget)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                        [](const auto& test) { return test.caseName == "success_bf16_basic"; });
+    ASSERT_NE(baseline, std::end(g_testCases));
+    // 两个rank，每行512个BF16，64个AIV。交换阶段需138816字节，另预留64KiB缓存。
+    auto exact = BuildTilingContextPara(*baseline);
+    exact.socInfoString_ =
+        R"({"hardware_info":{"CORE_NUM":64,"cube_core_cnt":32,"vector_core_cnt":64,"UB_SIZE":204352}})";
+    ExecuteTestCase(exact, ge::GRAPH_SUCCESS, baseline->expectTilingKey, baseline->expectTilingData,
+                    baseline->expectWorkspaces);
+
+    auto insufficient = BuildTilingContextPara(*baseline);
+    insufficient.socInfoString_ =
+        R"({"hardware_info":{"CORE_NUM":64,"cube_core_cnt":32,"vector_core_cnt":64,"UB_SIZE":204351}})";
+    ExecuteTestCase(insufficient, ge::GRAPH_FAILED, 0UL, "", {});
 }
 
 TEST(EngramFetchGradBounds, RejectInvalidTrainingBounds)

@@ -9,7 +9,10 @@
  */
 
 #pragma once
+#include <cassert>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -24,9 +27,32 @@ inline void Trap()
 {
     throw DeviceTrap{};
 }
+inline std::string g_engramError;
 template <class... Args>
-inline void printf(const char*, Args...)
-{}
+inline void printf(const char* format, Args... args)
+{
+    if constexpr (sizeof...(Args) == 0) {
+        g_engramError += format;
+    } else {
+        char message[512]{};
+        std::snprintf(message, sizeof(message), format, args...);
+        g_engramError += message;
+    }
+}
+
+template <typename Callable>
+void ExpectEngramFailure(Callable run, const char* expected)
+{
+    g_engramError.clear();
+    try {
+        run();
+    } catch (const DeviceTrap&) {
+        assert(g_engramError.find(expected) != std::string::npos);
+        assert(g_engramError.find('\n') == g_engramError.size() - 1U);
+        return;
+    }
+    assert(false && "expected Engram kernel failure");
+}
 
 using Range = std::pair<uint64_t, uint64_t>;
 inline std::vector<Range> g_engramRanges;

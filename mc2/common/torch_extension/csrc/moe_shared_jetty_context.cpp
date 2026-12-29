@@ -878,7 +878,7 @@ private:
         }
     }
 
-    void SelectSharedLayer()
+    void SelectSharedLayer(int32_t requestedLayer = -1, bool forEngram = false)
     {
         uint32_t* layers = nullptr;
         uint32_t layerNum = 0;
@@ -906,7 +906,7 @@ private:
         // Use rank 0's ordered layer IDs as the common schedule. A layer absent on rank 0 cannot serve all ranks.
         const auto counts = AllGatherMetadata(std::vector<uint64_t>{localLayers.size()});
         const uint64_t rootCount = counts[GLOBAL_LANE_ROOT_RANK];
-        if (rootCount == 0) {
+        if (rootCount == 0 && !forEngram) {
             // All ranks agree that no root layer can provide a shared UBC endpoint.
             CheckSupportedProtocols(localLayers);
         }
@@ -920,11 +920,14 @@ private:
         const auto rootBegin = gatheredLayers.begin() + GLOBAL_LANE_ROOT_RANK * rootLayers.size();
         rootLayers.assign(rootBegin, rootBegin + rootLayers.size());
         for (const uint32_t layer : rootLayers) {
-            const bool present = std::binary_search(localLayers.begin(), localLayers.end(), layer);
+            const bool present = std::binary_search(localLayers.begin(), localLayers.end(), layer) &&
+                                 (requestedLayer < 0 || layer == static_cast<uint32_t>(requestedLayer));
             if (SelectSharedLinks(layer, CommProtocol::COMM_PROTOCOL_UBC_CTP, present)) {
                 return;
             }
         }
+        TORCH_CHECK(!forEngram, "Engram shared Jetty requires reciprocal UBC_CTP Clos links to all peers, ",
+                    "requested netlayer=", requestedLayer, ". UB_RTP cannot be used for multi-channel batches.");
         // UBC selection failed collectively. Only now diagnose unsupported UBG alternatives.
         CheckSupportedProtocols(localLayers);
         TORCH_CHECK(false, "comm_alg='clos_only' requires a usable Clos topology covering all ranks, "
@@ -999,7 +1002,7 @@ private:
         }
     }
 
-    std::vector<uint32_t> BuildJettyGroupSchedule() const
+    std::vector<uint32_t> ComputeJettyGroupCounts() const
     {
         const uint32_t groupNum = static_cast<uint32_t>(sharedLinkGroups_.size());
         TORCH_CHECK(groupNum > 0 && groupNum <= context_.sharedJettyNum, "Invalid shared Jetty lane count: ", groupNum);
@@ -1047,16 +1050,88 @@ private:
             ++counts[empty];
         }
 
-        // Dispatch and Combine both use all shared Jettys and the same weighted lane allocation.
-        std::vector<uint32_t> schedule;
-        schedule.reserve(context_.sharedJettyNum);
         for (uint32_t group = 0; group < groupNum; ++group) {
-            schedule.insert(schedule.end(), counts[group], group);
             ASCEND_LOGI("Assigned %u shared Jettys to global lane %u with bandwidth coefficient %u", counts[group],
                         group, sharedLinkGroups_[group].bwCoeff);
         }
+        return counts;
+    }
+
+    std::vector<uint32_t> BuildJettyGroupSchedule() const
+    {
+        // Dispatch and Combine both use all shared Jettys and the same weighted lane allocation.
+        const auto counts = ComputeJettyGroupCounts();
+        std::vector<uint32_t> schedule;
+        schedule.reserve(context_.sharedJettyNum);
+        for (uint32_t group = 0; group < counts.size(); ++group) {
+            schedule.insert(schedule.end(), counts[group], group);
+        }
         TORCH_CHECK(schedule.size() == context_.sharedJettyNum,
                     "Invalid shared Jetty schedule size: ", schedule.size());
+        return schedule;
+    }
+
+    void BalanceTrainingLanes(uint32_t trainingGroups, std::vector<uint32_t>& schedule) const
+    {
+        if (trainingGroups <= 1U || sharedLinkGroups_.size() <= 1U) {
+            return;
+        }
+        TORCH_CHECK(rankSize_ > 0U && trainingGroups <= schedule.size() / rankSize_,
+                    "Invalid Engram sender layout: groups=", trainingGroups, ", ranks=", rankSize_,
+                    ", pool=", schedule.size());
+
+        auto repeatedPairs = [this](const std::vector<uint32_t>& lanes, uint32_t start, uint32_t shift) {
+            uint32_t pairs = 0U;
+            for (uint32_t peer = 0; peer < rankSize_; ++peer) {
+                const auto lane = lanes[start + (peer + shift) % rankSize_];
+                for (uint32_t prev = peer; prev < start; prev += rankSize_) {
+                    pairs += lanes[prev] == lane;
+                }
+            }
+            return pairs;
+        };
+
+        auto candidate = schedule;
+        uint32_t originalPairs = 0U;
+        uint32_t candidatePairs = 0U;
+        for (uint32_t group = 1; group < trainingGroups; ++group) {
+            const uint32_t start = group * rankSize_;
+            uint32_t bestShift = 0U;
+            uint32_t bestCost = std::numeric_limits<uint32_t>::max();
+            for (uint32_t shift = 0; shift < rankSize_ && bestCost != 0U; ++shift) {
+                const uint32_t cost = repeatedPairs(candidate, start, shift);
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    bestShift = shift;
+                }
+            }
+            originalPairs += repeatedPairs(schedule, start, 0U);
+            candidatePairs += bestCost;
+            if (candidatePairs > originalPairs) {
+                return;
+            }
+            auto row = candidate.begin() + start;
+            std::rotate(row, row + bestShift, row + rankSize_);
+        }
+        schedule.swap(candidate);
+        ASCEND_LOGI("Engram training shared Jetty: %u sender groups, same-lane pairs %u -> %u", trainingGroups,
+                    originalPairs, candidatePairs);
+    }
+
+    std::vector<uint32_t> BuildEngramJettyGroupSchedule(uint32_t trainingGroups) const
+    {
+        const auto quota = ComputeJettyGroupCounts();
+        std::vector<uint32_t> assigned(quota.size(), 0U);
+        std::vector<uint32_t> schedule(context_.sharedJettyNum, 0U);
+        for (auto& group : schedule) {
+            for (uint32_t i = 1U; i < quota.size(); ++i) {
+                if (assigned[i] * quota[group] < assigned[group] * quota[i]) {
+                    group = i;
+                }
+            }
+            ++assigned[group];
+        }
+        BalanceTrainingLanes(trainingGroups, schedule);
         return schedule;
     }
 
@@ -1122,6 +1197,56 @@ public:
         }
     }
 
+    std::vector<ChannelHandle> BuildEngramPool(HcclComm comm, HcclMemHandle memHandle, const std::string& contextTag,
+                                               int32_t requestedLayer, uint32_t poolSize, uint32_t trainingGroups,
+                                               uint64_t* handles)
+    {
+        InitHcclSharedJettyFunctions();
+        comm_ = comm;
+        CheckHccl(HcclGetRankIdFunc(comm_, &context_.epRankId), "HcclGetRankId");
+        CheckHccl(HcclGetRankSizeFunc(comm_, &rankSize_), "HcclGetRankSize");
+        struct PoolConfig {
+            uint32_t size;
+            uint32_t trainingGroups;
+        };
+        const auto configs = AllGatherMetadata(std::vector<PoolConfig>{{poolSize, trainingGroups}});
+        for (size_t peerRank = 0; peerRank < configs.size(); ++peerRank) {
+            const auto& config = configs[peerRank];
+            TORCH_CHECK(
+                config.size == poolSize && config.trainingGroups == trainingGroups,
+                "Engram shared Jetty pool size or training group count differs across ranks: rank=", context_.epRankId,
+                ", peerRank=", peerRank, ", localSize=", poolSize, ", peerSize=", config.size,
+                ", localTrainingGroups=", trainingGroups, ", peerTrainingGroups=", config.trainingGroups,
+                ", requestedLayer=", requestedLayer, ". Check AIV counts and training modes on all ranks.");
+        }
+        context_.sharedJettyNum = poolSize;
+        SelectSharedLayer(requestedLayer, true);
+
+        const auto jettyGroups = BuildEngramJettyGroupSchedule(trainingGroups);
+        for (auto& group : sharedLinkGroups_) {
+            for (auto& desc : group.channelDescs) {
+                desc.memHandles = &memHandle;
+                desc.memHandleNum = 1U;
+            }
+        }
+        std::vector<ChannelHandle> channels;
+        for (uint32_t core = 0; core < poolSize; ++core) {
+            const std::string queueTag = contextTag + "_shared_jetty_" + std::to_string(core);
+            const auto& descs = sharedLinkGroups_[jettyGroups[core]].channelDescs;
+            if (core == 0U) {
+                channels = AcquireSharedChannels(queueTag, descs);
+                TORCH_CHECK(
+                    std::all_of(channels.begin(), channels.end(), [](ChannelHandle handle) { return handle != 0U; }),
+                    "Engram shared Jetty returned a null peer channel");
+            }
+            CheckHccl(CreateMoeMultiChannelHandle(comm_, queueTag.c_str(), descs.data(),
+                                                  static_cast<uint32_t>(descs.size()), &handles[core]),
+                      "MakeMultiChannelHandle(Engram)");
+            TORCH_CHECK(handles[core] != 0, "Null Engram shared Jetty handle for AIV ", core);
+        }
+        return channels;
+    }
+
     std::vector<ChannelHandle> CreateClosCombineQueues(HcclComm comm, const std::string& tag, HcclMemHandle* memHandle,
                                                        uint32_t count, uint64_t* queueHandles)
     {
@@ -1181,6 +1306,14 @@ public:
         return at_npu::native::from_blob(ctx, {elements}, options);
     }
 };
+
+std::vector<ChannelHandle> BuildEngramSharedJettyPool(HcclComm comm, HcclMemHandle memHandle,
+                                                      const std::string& contextTag, int32_t requestedLayer,
+                                                      uint32_t poolSize, uint32_t trainingGroups, uint64_t* handles)
+{
+    MoeSharedJettyContextBuilder builder;
+    return builder.BuildEngramPool(comm, memHandle, contextTag, requestedLayer, poolSize, trainingGroups, handles);
+}
 
 at::Tensor BuildMoeSharedJettyContext(const std::string& groupName, uint64_t requiredBufferSize)
 {

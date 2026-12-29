@@ -679,14 +679,20 @@ class ElasticBuffer:
                 links within the specified netlayer only (every peer must be
                 reachable in that layer, otherwise the build fails). A
                 specified netlayer that does not exist fails the build
-                directly.
+                directly. For multi-rank Engram with allow_hybrid_mode=0,
+                explicitly selecting layer "1" enables one shared Jetty per
+                AIV for training and sliced inference. Layer 1 must provide
+                reciprocal UBC_CTP Clos links to all peers. If coverage is
+                incomplete, setup fails without falling back to UB_RTP.
+                Auto selection and other layers use per-peer channels.
             comm_alg: MoE communication port mode. ``"auto"`` (default) uses
                 both FullMesh and Clos ports available in the topology;
                 ``"clos_only"`` uses Clos ports only and disables FullMesh
                 ports. All supported EP sizes use the shared-Jetty template
                 with 64 Jettys for both dispatch and combine.
                 Empty strings are not supported. Clos-only mode requires
-                direct topology and rejects UBG (UB_RTP) links.
+                direct topology and rejects UBG (UB_RTP) links for MoE.
+                This option does not select the Engram transport.
             allow_hybrid_mode: engram 同轨道通信开关（int，对标 DeepEP）：
                 0 = 关闭（默认），1 = 分轨——超节点内直连、跨超节点同号卡轨道两跳，
                 拓扑自动探测。训练 world>1024 必须开启。

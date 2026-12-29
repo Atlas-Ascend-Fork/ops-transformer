@@ -36,9 +36,65 @@ def definition(source, marker):
     return source[start:end]
 
 
+def host_context_checks(source):
+    constants = (
+        "HCCL_MAX_RANK_SIZE",
+        "ENGRAM_RAIL_SHARED_JETTY_MAX",
+        "ENGRAM_FETCH_BLOCK_COUNT_SLOT",
+        "ENGRAM_INFER_SHARED_JETTY_FLAG",
+        "ENGRAM_TRAIN_SHARED_JETTY_FLAG",
+    )
+    checks = ["namespace HostLayout {"]
+    for name in constants:
+        checks.append(
+            next(
+                line
+                for line in source.splitlines()
+                if line.startswith(f"constexpr uint32_t {name} =")
+            )
+        )
+    checks.extend(
+        [
+            definition(source, "struct EngramCommContext {"),
+            "}",
+            "using HostCtx = HostLayout::EngramCommContext;",
+            "using KernelCtx = Mc2Kernel::EngramCommContext;",
+            "static_assert(std::is_standard_layout_v<HostCtx> && std::is_standard_layout_v<KernelCtx>);",
+            "static_assert(sizeof(HostCtx) == sizeof(KernelCtx));",
+            "static_assert(alignof(HostCtx) == alignof(KernelCtx));",
+        ]
+    )
+    for name in constants[1:]:
+        checks.append(f"static_assert(HostLayout::{name} == Mc2Kernel::{name});")
+    for name in (
+        "rankId",
+        "rankSize",
+        "virtualAddrList",
+        "hcommHandle",
+        "channelsPerRank",
+        "ranksPerMachine",
+        "ranksPerSupernode",
+        "rankSlotStride",
+        "multiChannelHandles",
+        "sharedJettyGroupCount",
+        "rankEndpointGroup",
+        "rankChannelIndex",
+    ):
+        kernel_name = "commBuffer" if name == "virtualAddrList" else name
+        checks.append(
+            f"static_assert(offsetof(HostCtx, {name}) == offsetof(KernelCtx, {kernel_name}));"
+        )
+        checks.append(
+            f"static_assert(std::is_same_v<decltype(HostCtx::{name}), decltype(KernelCtx::{kernel_name})>);"
+        )
+    return "\n".join(checks)
+
+
 PRELUDE = r"""
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <type_traits>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdint>
@@ -52,6 +108,12 @@ PRELUDE = r"""
 #include <thread>
 #include <utility>
 #include <vector>
+#include "moe_engram_comm_context.h"
+#include "moe_engram_window.h"
+using namespace Mc2Kernel;
+using HcclComm = int;
+using HcclMemHandle = uint64_t;
+using ChannelHandle = uint64_t;
 using HcclResult = int;
 using EndpointAttrBwCoeff = uint32_t;
 using EndpointAttrDieId = uint32_t;
@@ -114,10 +176,13 @@ struct HcclChannelDesc {
     uint32_t remoteRank;
     EndpointDesc localEndpoint;
     EndpointDesc remoteEndpoint;
+    HcclMemHandle* memHandles = nullptr;
+    uint32_t memHandleNum = 0;
 };
 HcclResult HcclChannelDescInit(HcclChannelDesc*, uint32_t) { return 0; }
 thread_local uint32_t g_myRank;
 std::string g_scenario;
+bool IsEngramPool() { return g_scenario.find("engram_pool_") == 0; }
 uint32_t g_failingRank = 1;
 uint32_t ParseTestUint(const char* argument, const char* name, uint32_t minimum, uint32_t maximum) {
     const std::string text(argument);
@@ -203,9 +268,10 @@ HcclResult HcclRankGraphGetLinksFunc(int, uint32_t layer, uint32_t src, uint32_t
     thread_local std::vector<CommLink> values;
     values.clear();
     const bool missing = src == 1 && dst == 0 &&
-        ((g_scenario == "missing_link" && layer == 0) || g_scenario == "all_missing");
+        ((g_scenario == "missing_link" && layer == 0) || g_scenario == "all_missing" ||
+         (g_scenario == "engram_partial_ctp" && layer == 1));
     // The UBG fallback scenario must have no usable UBC path.
-    if (!missing && g_scenario != "ubg") {
+    if (!missing && g_scenario != "ubg" && g_scenario != "engram_rtp") {
         auto remote = MakeEndpoint(layer, dst);
         if (g_scenario == "reciprocal_mismatch" && layer == 0 && src == 1 && dst == 2) {
             remote.commAddr.raws[CLOS_TAG_BYTE] = 1;
@@ -222,8 +288,23 @@ HcclResult HcclRankGraphGetLinksFunc(int, uint32_t layer, uint32_t src, uint32_t
             }
         }
     }
-    if ((g_scenario == "ubg" || g_scenario == "ubg_with_clos") && layer == 1 && src == 1 && dst == 0) {
+    if (((g_scenario == "ubg" || g_scenario == "ubg_with_clos") && layer == 1 && src == 1 && dst == 0) ||
+        ((g_scenario == "engram_rtp" || g_scenario == "engram_mixed" ||
+          g_scenario == "engram_partial_ctp") && layer == 1)) {
         values.push_back({MakeEndpoint(layer, src), MakeEndpoint(layer, dst), {CommProtocol::COMM_PROTOCOL_UB_RTP}});
+    }
+    if (IsEngramPool()) {
+        if (layer == 0) {
+            values.clear();
+            if (src < 2 && dst < 2) {
+                values.push_back({MakeEndpoint(0, src), MakeEndpoint(0, dst), {CommProtocol::COMM_PROTOCOL_UB_RTP}});
+            }
+        } else {
+            auto second = values.front();
+            second.srcEndpointDesc.commAddr.raws[CLOS_TAG_BYTE] = 1;
+            second.dstEndpointDesc.commAddr.raws[CLOS_TAG_BYTE] = 1;
+            values.push_back(second);
+        }
     }
     *links = values.data();
     *count = values.size();
@@ -333,6 +414,10 @@ HcclResult HcclRankGraphGetEndpointInfoFunc(int, uint32_t rank, const EndpointDe
                                             EndpointAttr attr, uint32_t, void* value) {
     TORCH_CHECK(rank == g_myRank && endpoint->commAddr.raws[1] == rank, "queried remote attributes");
     *static_cast<uint32_t*>(value) = attr == ENDPOINT_ATTR_BW_COEFF ? 1 : 0;
+    if (IsEngramPool()) {
+        const auto die = endpoint->commAddr.raws[CLOS_TAG_BYTE];
+        *static_cast<uint32_t*>(value) = attr == ENDPOINT_ATTR_BW_COEFF ? (die ? 6 : 2) : die;
+    }
     return 0;
 }
 class Collective {
@@ -372,6 +457,57 @@ public:
     }
 };
 Collective g_collective;
+constexpr uint64_t WINDOW_BYTES = 1ULL << 27;
+constexpr uint32_t POOL_SIZE = 32;
+uint8_t g_tables[MAX_TEST_RANKS]{};
+struct EngramContextResources {
+    HcclComm hcclComm = 1;
+    HcclMemHandle memHandle = 42;
+    void* deviceBufPtr = &g_tables[g_myRank];
+    int64_t commBufferSize = 0;
+    HostCtx context{};
+    EngramContextResources() {
+        context.rankId = g_myRank;
+        context.rankSize = g_worldSize;
+    }
+};
+void InitHcclSharedJettyFunctions() {}
+int HcclGetRankIdFunc(int, uint32_t* rank) { *rank = g_myRank; return 0; }
+int HcclGetRankSizeFunc(int, uint32_t* size) { *size = g_worldSize; return 0; }
+uint32_t GetAivCoreNum() {
+    return g_scenario == "engram_pool_size_mismatch" && g_myRank == 0 ? POOL_SIZE / 2 : POOL_SIZE;
+}
+uint64_t BarrierWindowTailReserve(uint32_t) { return 4096; }
+int HcclGetHcclBufferFunc(int, void** base, uint64_t* size) {
+    *base = reinterpret_cast<void*>(1000U + g_myRank);
+    *size = WINDOW_BYTES;
+    return 0;
+}
+int HcclChannelGetHcclBufferFunc(int, ChannelHandle channel, void** base, uint64_t* size) {
+    TORCH_CHECK(channel >= 100 && channel < 100 + g_worldSize, "legacy channel used");
+    *base = reinterpret_cast<void*>(900U + channel);
+    *size = WINDOW_BYTES - (g_scenario == "engram_pool_mismatch" ? 4096 : 0);
+    return 0;
+}
+struct CommMem {
+    void* addr;
+};
+HcclResult HcclChannelGetRemoteMemsFunc(HcclComm, ChannelHandle channel, uint32_t* count,
+                                       CommMem** mems, char*** tags) {
+    TORCH_CHECK(channel >= 100U && channel < 100U + g_worldSize, "invalid inference channel");
+    const auto peer = channel - 100U;
+    TORCH_CHECK(peer != g_myRank, "queried local table as a peer");
+    thread_local char otherTag[] = "other_buffer";
+    thread_local char tableTag[] = "test_buffer";
+    thread_local char* memTags[] = {otherTag, tableTag};
+    thread_local CommMem remoteMems[2];
+    remoteMems[0].addr = &g_tables[g_myRank];
+    remoteMems[1].addr = &g_tables[peer];
+    *count = 2;
+    *mems = remoteMems;
+    *tags = memTags;
+    return HCCL_SUCCESS;
+}
 class Harness {
 public:
 """
@@ -387,9 +523,123 @@ MEMBERS = r"""
     template<class T> std::vector<T> AllGatherMetadata(const std::vector<T>& data) {
         return g_collective.Gather(data);
     }
+    bool withGrad_ = g_scenario != "engram_pool_infer";
+    std::string netLayer_ = "1";
+    uint32_t acquired = 0;
+    std::vector<uint32_t> dies;
+    void CheckContextTag(const std::string&) {}
+    std::vector<ChannelHandle> AcquireSharedChannels(const std::string&, const std::vector<HcclChannelDesc>& descs) {
+        ++acquired;
+        std::vector<ChannelHandle> channels;
+        for (const auto& desc : descs) channels.push_back(100U + desc.remoteRank);
+        if (g_scenario == "engram_pool_missing_channel") channels.pop_back();
+        return channels;
+    }
+    int CreateMoeMultiChannelHandle(int, const char*, const HcclChannelDesc* descs, uint32_t count, uint64_t* out) {
+        TORCH_CHECK(count == g_worldSize - 1, "missing peer");
+        const auto die = descs[0].localEndpoint.commAddr.raws[CLOS_TAG_BYTE];
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& d = descs[i];
+            TORCH_CHECK(d.channelProtocol == CommProtocol::COMM_PROTOCOL_UBC_CTP, "unexpected Jetty protocol");
+            TORCH_CHECK(d.memHandleNum == 1 && d.memHandles && *d.memHandles == 42, "missing registration");
+            TORCH_CHECK(d.remoteRank == (i < g_myRank ? i : i + 1) &&
+                        d.localEndpoint.commAddr.raws[CLOS_TAG_BYTE] == die, "incorrect peer order or lane");
+        }
+        dies.push_back(die);
+        *out = dies.size();
+        return 0;
+    }
+    std::vector<ChannelHandle> BuildEngramSharedJettyPool(int comm, HcclMemHandle mem, const std::string& tag,
+                                                         int32_t layer, uint32_t size, uint32_t groups,
+                                                         uint64_t* handles) {
+        return BuildEngramPool(comm, mem, tag, layer, size, groups, handles);
+    }
 """
 
 EPILOGUE = r"""
+    void CheckTrainingLaneSchedule() {
+        context_.sharedJettyNum = 64U;
+        const auto groups = TrainingGroupsPerRank(context_.sharedJettyNum, rankSize_);
+        TORCH_CHECK(groups == 4U, "expected four sender groups");
+        TORCH_CHECK(TrainingGroupsPerRank(8U, 8U) == 1U && TrainingGroupsPerRank(16U, 8U) == 1U &&
+                    TrainingGroupsPerRank(47U, 8U) == 2U && TrainingGroupsPerRank(48U, 8U) == 3U,
+                    "unexpected sender group boundary");
+        for (const auto& expected : std::vector<std::vector<uint32_t>>{{4}, {2, 2}, {1, 3}, {1, 1, 1, 1}}) {
+            sharedLinkGroups_.resize(expected.size());
+            for (size_t i = 0; i < expected.size(); ++i) {
+                sharedLinkGroups_[i].bwCoeff = expected[i];
+            }
+            const auto original = BuildEngramJettyGroupSchedule(0);
+            const auto training = BuildEngramJettyGroupSchedule(groups);
+            TORCH_CHECK(BuildEngramJettyGroupSchedule(1) == original, "single sender group changed");
+            TORCH_CHECK(std::equal(training.begin() + groups * rankSize_, training.end(),
+                                   original.begin() + groups * rankSize_), "receiver lanes changed");
+            for (uint32_t group = 0; group < groups; ++group) {
+                const auto start = group * rankSize_;
+                TORCH_CHECK(std::is_permutation(training.begin() + start, training.begin() + start + rankSize_,
+                                                original.begin() + start), "sender group quota changed");
+            }
+            for (uint32_t peer = 0; peer < rankSize_; ++peer) {
+                std::vector<uint32_t> counts(expected.size());
+                for (uint32_t group = 0; group < groups; ++group) {
+                    ++counts.at(training.at(group * rankSize_ + peer));
+                }
+                TORCH_CHECK(counts == expected, "incorrect lane distribution for peer ", peer);
+            }
+        }
+
+        rankSize_ = 7U;
+        context_.sharedJettyNum = 128U;
+        sharedLinkGroups_.resize(3);
+        sharedLinkGroups_[0].bwCoeff = 2;
+        sharedLinkGroups_[1].bwCoeff = 3;
+        sharedLinkGroups_[2].bwCoeff = 5;
+        const auto unevenGroups = TrainingGroupsPerRank(context_.sharedJettyNum, rankSize_);
+        TORCH_CHECK(BuildEngramJettyGroupSchedule(unevenGroups) == BuildEngramJettyGroupSchedule(0),
+                    "expected original schedule for a worse sender prefix");
+    }
+
+    void CheckEngramPool() {
+        if (g_scenario == "engram_pool_mode_mismatch" && g_myRank == 0) {
+            withGrad_ = false;
+        }
+        EngramContextResources resources;
+        SetupDirectSharedJetty(resources, "test", "test_buffer");
+        TORCH_CHECK(acquired == 1 && dies.size() == POOL_SIZE, "unexpected channel acquisition count");
+        TORCH_CHECK(std::count(dies.begin(), dies.end(), 0) == 8 &&
+                    std::count(dies.begin(), dies.begin() + 16, 0) == 4 && dies[0] != dies[1],
+                    "expected interleaved 2:6 allocation across sender cores");
+        const auto moe = BuildJettyGroupSchedule();
+        TORCH_CHECK(moe[0] == 0 && moe[7] == 0 && moe[8] == 1 && moe[31] == 1, "MoE schedule changed");
+        const auto& ctx = resources.context;
+        if (!withGrad_) {
+            TORCH_CHECK(ctx.channelsPerRank == (ENGRAM_INFER_SHARED_JETTY_FLAG | POOL_SIZE), "wrong inference pool");
+            for (uint32_t peer = 0; peer < g_worldSize; ++peer) {
+                TORCH_CHECK(ctx.virtualAddrList[peer] == reinterpret_cast<uint64_t>(&g_tables[peer]),
+                            "incorrect inference table for rank ", peer);
+            }
+            for (uint32_t core = 0; core < POOL_SIZE; ++core) {
+                TORCH_CHECK(dies[core] == (core % 4U != 0U), "inference schedule changed");
+            }
+            return;
+        }
+        for (uint32_t peer = 0; peer < g_worldSize; ++peer) {
+            TORCH_CHECK(ctx.virtualAddrList[peer] == 1000U + peer, "incorrect training window");
+            uint32_t narrow = 0;
+            for (uint32_t core = peer; core < POOL_SIZE / 2; core += g_worldSize) {
+                narrow += dies[core] == 0U;
+            }
+            TORCH_CHECK(narrow == 1U, "training sender lanes not rotated for peer ", peer);
+        }
+        const uint32_t groups = EngramWindow::FetchGroups(EngramWindow::FetchSendCores(POOL_SIZE), g_worldSize);
+        TORCH_CHECK(ctx.channelsPerRank == (ENGRAM_TRAIN_SHARED_JETTY_FLAG | groups), "wrong training group count");
+        const auto lanes = ctx.channelsPerRank & ~ENGRAM_TRAIN_SHARED_JETTY_FLAG;
+        const auto fetch = EngramWindow::FetchLayout(resources.commBufferSize, g_worldSize, lanes, 512);
+        const auto pipelines = EngramWindow::GradPipelines(16, g_worldSize, lanes);
+        const auto grad = EngramWindow::GradLayout(resources.commBufferSize, g_worldSize, pipelines,
+                                                   EngramWindow::ReservedBytes(g_worldSize), 8, 512);
+        TORCH_CHECK(fetch.header.sendCountOffset == 1536 && grad.dataOffset == 1024, "window layout mismatch");
+    }
     static void CheckAddressPair(const EndpointDesc& original, const EndpointDesc& different) {
         TORCH_CHECK(MatchesInstanceEndpoint(original, original), "identical address rejected");
         auto instance = original;
@@ -462,6 +712,40 @@ int main(int argc, char** argv) {
         std::cerr << "Invalid test arguments: " << error.what() << '\n';
         return 2;
     }
+    if (g_scenario == "engram_layer_diagnostics") {
+        g_myRank = g_failingRank;
+        EngramContextResources resources;
+        TORCH_CHECK(Harness::QueryEngramLayers(resources, "auto").size() == 2, "expected two layers");
+        const auto check = [&](const char* scenario, const char* expected) {
+            g_scenario = scenario;
+            try {
+                Harness::QueryEngramLayers(resources, "auto");
+            } catch (const std::runtime_error& error) {
+                const std::string message = error.what();
+                TORCH_CHECK(message.find(expected) != std::string::npos &&
+                            message.find("rank=1, rankSize=4, requestedLayer=auto") != std::string::npos, message);
+                return;
+            }
+            TORCH_CHECK(false, "missing layer error for ", scenario);
+        };
+        check("layers_failure", "HcclRankGraphGetLayers failed: ret=7, layerNum=0");
+        check("layers_null_failure", "ret=0, layerNum=2, nullList=1");
+        check("empty_peer", "ret=0, layerNum=0");
+        return 0;
+    }
+    if (g_scenario == "engram_admission") {
+        TORCH_CHECK(Harness::UseDirectSharedJetty("1"), "wrong layer 1 transport");
+        TORCH_CHECK(Harness::UseDirectSharedJetty("01"), "inconsistent layer parsing");
+        for (const auto* layer : {"auto", "0", "2", "10"}) {
+            TORCH_CHECK(!Harness::UseDirectSharedJetty(layer), "unexpected shared layer ", layer);
+        }
+        return 0;
+    }
+    if (g_scenario == "engram_schedule") {
+        Harness host;
+        host.CheckTrainingLaneSchedule();
+        return 0;
+    }
     if (g_scenario == "endpoint_matching") {
         Harness::CheckEndpointMatching();
         std::cout << "PASS " << g_scenario << '\n';
@@ -475,9 +759,27 @@ int main(int argc, char** argv) {
             g_myRank = rank;
             try {
                 Harness host;
-                host.SelectSharedLayer();
+                if (IsEngramPool()) {
+                    host.CheckEngramPool();
+                    selected[rank] = host.sharedLinkGroups_[0].channelDescs[0].localEndpoint.commAddr.raws[0];
+                    return;
+                }
+                if (g_scenario == "engram_rtp" || g_scenario == "engram_explicit_layer" ||
+                    g_scenario == "engram_partial_ctp" || g_scenario == "engram_mixed") {
+                    host.SelectSharedLayer(1, true);
+                } else if (g_scenario == "engram_layer_absent") {
+                    host.SelectSharedLayer(2, true);
+                } else {
+                    host.SelectSharedLayer();
+                }
                 TORCH_CHECK(host.sharedLinkGroups_.size() == 1, "unexpected lane count");
                 selected[rank] = host.sharedLinkGroups_[0].channelDescs[0].localEndpoint.commAddr.raws[0];
+                if (g_scenario == "engram_mixed") {
+                    for (const auto& desc : host.sharedLinkGroups_[0].channelDescs) {
+                        TORCH_CHECK(desc.channelProtocol == CommProtocol::COMM_PROTOCOL_UBC_CTP,
+                                    "Engram selected a non-CTP channel");
+                    }
+                }
                 if (IsCustom()) {
                     for (const auto& desc : host.sharedLinkGroups_[0].channelDescs) {
                         TORCH_CHECK(desc.localEndpoint.commAddr.raws[CLOS_TAG_BYTE] == 1 &&
@@ -493,6 +795,8 @@ int main(int argc, char** argv) {
         thread.join();
     }
     const bool rejected = g_scenario == "all_missing" || g_scenario == "ubg" ||
+                          g_scenario == "engram_layer_absent" || g_scenario == "engram_rtp" ||
+                          g_scenario == "engram_partial_ctp" ||
                           g_scenario == "empty_root" || g_scenario == "empty_peer" || g_scenario == "mesh_only" ||
                           g_scenario == "custom_mesh_only" || g_scenario == "custom_missing_clos" ||
                           g_scenario == "custom_missing_link" || g_scenario == "custom_empty_instances" ||
@@ -502,6 +806,31 @@ int main(int argc, char** argv) {
                             g_scenario == "custom_partial_layer" || g_scenario == "custom_partial_instance_then_full";
     const int expected = firstLayer ? 0 : 1;
     for (uint32_t rank = 0; rank < g_worldSize; ++rank) {
+        if (g_scenario == "engram_pool_mode_mismatch" || g_scenario == "engram_pool_size_mismatch") {
+            const bool sizeMismatch = g_scenario == "engram_pool_size_mismatch";
+            const uint32_t peer = rank == 0 ? 1 : 0;
+            const auto size = [&](uint32_t id) { return sizeMismatch && id == 0 ? POOL_SIZE / 2 : POOL_SIZE; };
+            const auto groups = [&](uint32_t id) {
+                return !sizeMismatch && id == 0 ? 0U : Harness::TrainingGroupsPerRank(size(id), g_worldSize);
+            };
+            std::ostringstream detail;
+            detail << "rank=" << rank << ", peerRank=" << peer << ", localSize=" << size(rank)
+                   << ", peerSize=" << size(peer) << ", localTrainingGroups=" << groups(rank)
+                   << ", peerTrainingGroups=" << groups(peer) << ", requestedLayer=1";
+            TORCH_CHECK(selected[rank] == -1 && errors[rank].find(detail.str()) != std::string::npos, errors[rank]);
+            continue;
+        }
+        if (g_scenario == "engram_pool_missing_channel") {
+            std::ostringstream detail;
+            detail << "Invalid Engram pool channel count: actual=" << g_worldSize - 2 << ", expected=" << g_worldSize - 1
+                   << ", rank=" << rank << ", rankSize=" << g_worldSize << ", requestedLayer=1";
+            TORCH_CHECK(selected[rank] == -1 && errors[rank].find(detail.str()) != std::string::npos, errors[rank]);
+            continue;
+        }
+        if (g_scenario == "engram_pool_mismatch") {
+            TORCH_CHECK(errors[rank].find("window size mismatch") != std::string::npos, "missing window size check");
+            continue;
+        }
         if (rejected) {
             TORCH_CHECK(selected[rank] == -1 && !errors[rank].empty(), "ranks did not reject together");
             TORCH_CHECK(errors[rank] == errors[0], "different errors across ranks");
@@ -527,6 +856,10 @@ int main(int argc, char** argv) {
                     TORCH_CHECK(errors[rank].find("peer=" + std::to_string(peer)) != std::string::npos, errors[rank]);
                 }
                 std::cerr << errors[rank] << '\n';
+            }
+            if (g_scenario == "engram_rtp" || g_scenario == "engram_partial_ctp") {
+                TORCH_CHECK(errors[rank].find("UBC_CTP Clos") != std::string::npos &&
+                            errors[rank].find("netlayer=1") != std::string::npos, errors[rank]);
             }
             if (g_scenario == "ubg") {
                 TORCH_CHECK(errors[rank].find("does not support UBG") != std::string::npos, errors[rank]);
@@ -580,11 +913,27 @@ class MoeSharedJettyLayerSelectionTest(unittest.TestCase):
             "bool SelectSharedLinks(",
             "void CheckSupportedProtocols(",
             "void SelectSharedLayer(",
+            "std::vector<uint32_t> ComputeJettyGroupCounts(",
+            "std::vector<uint32_t> BuildJettyGroupSchedule(",
+            "void BalanceTrainingLanes(",
+            "std::vector<uint32_t> BuildEngramJettyGroupSchedule(",
+            "std::vector<ChannelHandle> BuildEngramPool(",
         ):
             method = definition(source, marker)
             if marker.startswith("bool TryGet"):
                 method = "template<typename T>\n" + method
             methods.append(method)
+        buffer = SOURCE.with_name("elastic_buffer.cpp").read_text(encoding="utf-8")
+        for marker in (
+            "static int32_t ParseNetLayerId(",
+            "static bool UseDirectSharedJetty(",
+            "static uint32_t TrainingGroupsPerRank(",
+            "static std::vector<uint32_t> QueryEngramLayers(",
+            "static void QueryEngramTables(",
+            "static void QueryTrainingWindows(",
+            "void SetupDirectSharedJetty(",
+        ):
+            methods.append(definition(buffer, marker))
         compiler = shutil.which("g++") or shutil.which("clang++")
         if compiler is None:
             raise unittest.SkipTest(
@@ -595,8 +944,9 @@ class MoeSharedJettyLayerSelectionTest(unittest.TestCase):
         path = Path(cls.directory.name) / "selection.cpp"
         path.write_text(
             PRELUDE.replace(
-                "class Harness {", query_failure_text_max + "\nclass Harness {"
-            )
+                "using namespace Mc2Kernel;",
+                host_context_checks(buffer) + "\nusing namespace Mc2Kernel;",
+            ).replace("class Harness {", query_failure_text_max + "\nclass Harness {")
             + "\n".join(structs)
             + MEMBERS
             + "\n".join(methods)
@@ -605,7 +955,16 @@ class MoeSharedJettyLayerSelectionTest(unittest.TestCase):
         )
         cls.executable = Path(cls.directory.name) / "selection.exe"
         result = subprocess.run(
-            [compiler, "-std=c++17", "-pthread", str(path), "-o", str(cls.executable)],
+            [
+                compiler,
+                "-std=c++17",
+                "-pthread",
+                "-I",
+                str(SOURCE.parents[2] / "moe" / "op_kernel"),
+                str(path),
+                "-o",
+                str(cls.executable),
+            ],
             capture_output=True,
             text=True,
         )
@@ -736,6 +1095,40 @@ class MoeSharedJettyLayerSelectionTest(unittest.TestCase):
             "ubg",
         ):
             self._check_scenario(scenario)
+
+    def test_engram_direct_admission(self):
+        self._check_scenario("engram_admission")
+
+    def test_engram_training_layer_selection(self):
+        for scenario in (
+            "engram_rtp",
+            "engram_partial_ctp",
+            "engram_mixed",
+            "engram_explicit_layer",
+            "engram_layer_absent",
+        ):
+            self._check_scenario(scenario)
+
+    def test_engram_shared_pool(self):
+        self._check_scenario("engram_pool_train")
+        self._check_scenario("engram_pool_mismatch")
+
+    def test_engram_pool_diagnostics(self):
+        self._check_scenario("engram_layer_diagnostics")
+        for scenario in (
+            "engram_pool_mode_mismatch",
+            "engram_pool_size_mismatch",
+            "engram_pool_missing_channel",
+        ):
+            for world_size in (2, 4, 8):
+                self._check_scenario(scenario, world_size=world_size)
+
+    def test_engram_inference_tables(self):
+        for world_size in (2, 4, 8):
+            self._check_scenario("engram_pool_infer", world_size=world_size)
+
+    def test_engram_training_lane_schedule(self):
+        self._check_scenario("engram_schedule", world_size=8)
 
     def test_clos_topology_filter(self):
         for world_size in (2, 4, 8):

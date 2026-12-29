@@ -80,7 +80,9 @@ __aicore__ inline void EngramFetchWaitArch35::Init(GM_ADDR commContext, GM_ADDR 
 
     tpipe_->InitBuffer(hcommBuf_, Mc2Kernel::HCOMM_INIT_SIZE);
     AscendC::LocalTensor<uint8_t> hcommTensor = hcommBuf_.Get<uint8_t>();
-    hcomm_.Init(hcommTensor, Mc2Kernel::HCOMM_INIT_SIZE);
+    const int32_t ret = hcomm_.Init(hcommTensor, Mc2Kernel::HCOMM_INIT_SIZE);
+    ENGRAM_COMM_CHECK(ret == AscendC::HCOMM_SUCCESS, "Engram wait Hcomm Init failed: ret=%d, rank=%u, aiv=%u\n", ret,
+                      rankId_, aivId_);
     tpipe_->InitBuffer(hcommBatchBuf_, Mc2Kernel::ENGRAM_BATCH_BUFFER_BYTES);
 }
 
@@ -88,6 +90,41 @@ __aicore__ inline void EngramFetchWaitArch35::Process()
 {
     if ASCEND_IS_AIV {
         uint32_t totalBlocks = AscendC::GetBlockNum();
+        if ((channelsPerRank_ & ENGRAM_INFER_SHARED_JETTY_FLAG) != 0U) {
+            const uint32_t poolSize = channelsPerRank_ & ~ENGRAM_INFER_SHARED_JETTY_FLAG;
+            ENGRAM_COMM_CHECK(poolSize > 0U && poolSize <= ENGRAM_RAIL_SHARED_JETTY_MAX,
+                              "Invalid Engram inference Jetty pool size: %u\n", poolSize);
+            auto* blockCount = GetDirectFetchBlockCountPtr(ctxPtr_);
+            const uint32_t fetchBlocks =
+                blockCount == nullptr ? 0U : static_cast<uint32_t>(AscendC::ReadGmBypassDCache(blockCount));
+            uint32_t end = poolSize;
+            uint32_t localOnly = poolSize;
+            if (fetchBlocks > 0U && fetchBlocks <= poolSize) {
+                end = fetchBlocks;
+                if (fetchBlocks >= numRanks_) {
+                    const auto first = GetSharedInferCoreAssignment(fetchBlocks, 0U, numRanks_, rankId_);
+                    end = (numRanks_ - 1U) * first.rankGroupSize;
+                } else if (rankId_ + fetchBlocks >= numRanks_) {
+                    localOnly = rankId_;
+                }
+            }
+            auto scratch = hcommBatchBuf_.Get<uint8_t>();
+            for (uint32_t core = aivId_; core < end; core += totalBlocks) {
+                if (core == localOnly) {
+                    continue;
+                }
+                const uint64_t handle = ctxPtr_->multiChannelHandles[core];
+                ENGRAM_COMM_CHECK(handle != 0U, "Missing Engram inference Jetty for AIV %u\n", core);
+                auto batch = hcomm_.MakeBatchHandle(static_cast<AscendC::MultiChannelHandle>(handle), scratch,
+                                                    ENGRAM_BATCH_BUFFER_BYTES);
+                // 用首个逻辑通道的默认注册内存补齐Drain所需的内部句柄，仅更新本地batch，不发起远端请求。
+                (void)hcomm_.GetHandleRef(batch, 0U, nullptr);
+                const int32_t ret = hcomm_.Drain(batch);
+                ENGRAM_COMM_CHECK(ret == 0, "Engram wait Drain failed: ret=%d, rank=%u, aiv=%u, jetty=%u\n", ret,
+                                  rankId_, aivId_, core);
+            }
+            return;
+        }
         // rail 共享 jetty：每个 AIV 核在自己的 jetty 队列上发读，这里按本核的 MultiChannelHandle 取底层
         // ChannelHandle 做 Drain（poll_cq 到 cqHead，只覆盖带 cqe 的 WQE，fetch 末尾那条读带 cqe）
         if (ctxPtr_->sharedJettyGroupCount > 0U) {
@@ -105,7 +142,8 @@ __aicore__ inline void EngramFetchWaitArch35::Process()
                     continue;
                 }
                 int32_t ret = hcomm_.Drain(static_cast<AscendC::ChannelHandle>(channelRef.channelHandle));
-                ascendc_assert(ret == 0, "Urma drain failed, ret=%d, group=%u\n", ret, group);
+                ENGRAM_COMM_CHECK(ret == 0, "Engram wait Drain failed: ret=%d, rank=%u, aiv=%u, group=%u\n", ret,
+                                  rankId_, aivId_, group);
             }
             return;
         }
@@ -116,7 +154,9 @@ __aicore__ inline void EngramFetchWaitArch35::Process()
                 if (ctxPtr_->hcommHandle[globalChannelIdx] != 0U) {
                     int32_t ret =
                         hcomm_.Drain(static_cast<AscendC::ChannelHandle>(ctxPtr_->hcommHandle[globalChannelIdx]));
-                    ascendc_assert(ret == 0, "Urma drain failed, ret=%d, globalChannelIdx=%u\n", ret, globalChannelIdx);
+                    ENGRAM_COMM_CHECK(ret == 0,
+                                      "Engram wait Drain failed: ret=%d, rank=%u, aiv=%u, globalChannelIdx=%u\n", ret,
+                                      rankId_, aivId_, globalChannelIdx);
                 }
             }
         } else {
@@ -127,8 +167,9 @@ __aicore__ inline void EngramFetchWaitArch35::Process()
                     if (ctxPtr_->hcommHandle[globalChannelIdx] != 0U) {
                         int32_t ret =
                             hcomm_.Drain(static_cast<AscendC::ChannelHandle>(ctxPtr_->hcommHandle[globalChannelIdx]));
-                        ascendc_assert(ret == 0, "Urma drain failed, ret=%d, globalChannelIdx=%u\n", ret,
-                                       globalChannelIdx);
+                        ENGRAM_COMM_CHECK(ret == 0,
+                                          "Engram wait Drain failed: ret=%d, rank=%u, aiv=%u, globalChannelIdx=%u\n",
+                                          ret, rankId_, aivId_, globalChannelIdx);
                     }
                 }
             }

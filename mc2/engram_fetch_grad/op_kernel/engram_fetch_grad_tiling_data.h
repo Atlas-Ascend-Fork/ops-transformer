@@ -18,13 +18,14 @@
 
 #include <cstdint>
 #include "../../common/moe/op_kernel/moe_engram_rail_route.h"
+#include "../../common/moe/op_kernel/moe_engram_window.h"
 
 namespace Mc2Kernel {
 
-constexpr uint32_t UB_ALIGN = 32U;                   // UB 32B 对齐
-constexpr uint32_t TILE_BYTES = 64U * 1024U;         // grad 单 tile 整缓冲容量
-constexpr uint32_t GRAD_PING_BYTES = 32U * 1024U;    // grad ping/pong 半缓冲容量
-constexpr uint32_t COMM_BUF_BYTES = 2U * TILE_BYTES; // entryBuf + gradBuf
+constexpr uint32_t UB_ALIGN = 32U;                                    // UB 32B 对齐
+constexpr uint32_t TILE_BYTES = 64U * 1024U;                          // grad 单 tile 整缓冲容量
+constexpr uint32_t GRAD_PING_BYTES = 32U * 1024U;                     // grad ping/pong 半缓冲容量
+constexpr uint32_t COMM_BUF_BYTES = ENTRY_BUF_BYTES + GRAD_BUF_BYTES; // entryBuf + gradBuf
 constexpr uint32_t HCOMM_INIT_SIZE = 512U;
 constexpr uint32_t STATE_OFFSET = 32U;         // 通信窗口状态槽步长
 constexpr uint32_t ENTRY_BUF_INT32_SLOTS = 5U; // entryBuf 头部被 int32 槽位占用的批数
@@ -34,6 +35,48 @@ constexpr uint32_t FLUSH_CAST_HEAD_BYTES =
     static_cast<uint32_t>(ENTRY_BUF_INT32_SLOTS * ENTRY_BATCH_CAP * sizeof(int32_t));
 constexpr uint32_t HIDDEN_CHUNK_ELEMS = 2048U;
 constexpr uint32_t A2A_COPY_HALF_BYTES = 32U * 1024U;
+
+struct GradExchangeUbLayout {
+    uint32_t statusBytes;
+    uint32_t indicesBytes;
+    uint32_t unsortBatch;
+    uint32_t tempBytes;
+    uint64_t requiredBytes;
+};
+
+#ifdef __aicore__
+#define ENGRAM_GRAD_UB_INLINE __aicore__ inline
+#else
+#define ENGRAM_GRAD_UB_INLINE inline
+#endif
+
+ENGRAM_GRAD_UB_INLINE GradExchangeUbLayout PlanGradExchangeUb(uint32_t ranks, uint32_t blocks, int64_t hiddenBytes,
+                                                              bool shared)
+{
+    GradExchangeUbLayout plan{};
+    plan.statusBytes = (ranks * STATE_OFFSET + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
+    // 收发计数各占一段，每个rank按UB_ALIGN对齐。
+    constexpr uint32_t countSegments = 2U;
+    const uint32_t stagingBytes = countSegments * ranks * UB_ALIGN;
+    plan.indicesBytes = IDX_BUF_BYTES > plan.statusBytes ? IDX_BUF_BYTES : plan.statusBytes;
+    if (plan.indicesBytes < stagingBytes) {
+        plan.indicesBytes = stagingBytes;
+    }
+    if (hiddenBytes > 0 && hiddenBytes <= TILE_BYTES && hiddenBytes % UB_ALIGN == 0) {
+        const uint32_t byTile = TILE_BYTES / static_cast<uint32_t>(hiddenBytes);
+        const uint32_t byIndices = plan.indicesBytes / sizeof(int32_t);
+        plan.unsortBatch = byTile < byIndices ? byTile : byIndices;
+    }
+    // 重排偏移与软同步页复用同一临时缓冲。
+    const uint32_t offsets = (plan.unsortBatch * sizeof(int64_t) + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
+    const uint32_t barrier = blocks * STATE_OFFSET;
+    plan.tempBytes = barrier > offsets ? barrier : offsets;
+    plan.requiredBytes = static_cast<uint64_t>(HCOMM_INIT_SIZE) + plan.statusBytes + plan.tempBytes +
+                         plan.indicesBytes + COMM_BUF_BYTES + (shared ? EngramWindow::TRAIN_JETTY_BYTES : 0U);
+    return plan;
+}
+
+#undef ENGRAM_GRAD_UB_INLINE
 } // namespace Mc2Kernel
 
 struct EngramFetchGradTilingData {

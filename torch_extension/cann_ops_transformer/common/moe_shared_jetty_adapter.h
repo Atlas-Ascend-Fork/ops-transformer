@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "hccl/hccl_res.h"
+#include "hccl/hcomm_res_defs.h"
 
 namespace at {
 class Tensor;
@@ -27,6 +28,10 @@ constexpr const char* MOE_COMM_ALG_DEFAULT = MOE_COMM_ALG_AUTO;
 constexpr char MOE_COMM_ALG_CLOS_ONLY[] = "clos_only";
 
 at::Tensor BuildMoeSharedJettyContext(const std::string& groupName, uint64_t requiredBufferSize);
+
+std::vector<ChannelHandle> BuildEngramSharedJettyPool(HcclComm comm, HcclMemHandle memHandle,
+                                                      const std::string& contextTag, int32_t requestedLayer,
+                                                      uint32_t poolSize, uint32_t trainingGroups, uint64_t* handles);
 
 std::vector<ChannelHandle> CreateMoeClosCombineQueues(HcclComm comm, const std::string& tag, HcclMemHandle* memHandle,
                                                       uint32_t count, uint64_t* queueHandles);

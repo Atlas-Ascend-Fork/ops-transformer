@@ -17,6 +17,14 @@
 #include "kernel_operator.h"
 #endif
 
+#define ENGRAM_COMM_CHECK(condition, ...) \
+    do { \
+        if (!(condition)) { \
+            AscendC::printf(__VA_ARGS__); \
+            AscendC::Trap(); \
+        } \
+    } while (false)
+
 namespace Mc2Kernel {
 
 __aicore__ inline void CheckEngramSfRows(int64_t numSfPacks, int64_t sfTableRows, uint32_t numRanks,

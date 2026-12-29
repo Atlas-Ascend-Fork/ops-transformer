@@ -145,6 +145,9 @@ class ElasticBuffer:
 - **netlayer** (`str`)：可选参数，HCCL网络分层（netlayer）选择，仅作用于Engram建链。取值：`"auto"`（默认）自netlayer 0起逐层探测尝试建链；非负整数字符串（如 `"1"`）表示netlayer编号，仅在该分层内建链，失败则报错返回。建议按“d2d与h2d同Die”的原则选择分层建链：使对端访问本卡host映射内存的d2d链路，与本卡NPU访问该内存的h2d路径位于同一die，避免跨Die转发，获得更优通信带宽与时延。
 - **comm_alg** (`str`)：可选参数，指定Dispatch/Combine使用的通信端口策略。仅支持 `"auto"` 和 `"clos_only"`，默认值为 `"auto"`。`"auto"` 表示组网中的FullMesh端口和Clos端口都会使用；`"clos_only"` 表示只使用Clos端口、不使用FullMesh端口。在clos_only下，不支持UBG（UB_RTP）协议链路。
 - **allow_hybrid_mode** (`int`)：可选参数，分轨（rail-aligned）建链开关。默认 `0` 表示Engram使用默认建链与通信路径；设为 `1` 表示分轨通信：超节点内各rank fullmesh直连，跨超节点仅同卡号（轨道）建链（见[约束说明](#约束说明)）。支持slice模式（`group != None`）的推理与训练；推理分轨要求显式传入2MB对齐且大于0的 `num_cpu_bytes`。同一通信域的所有rank必须使用相同取值。
+- **普通Engram的共享Jetty准入**由`netlayer`决定。多rank、`allow_hybrid_mode=0`时，显式指定`netlayer="1"`启用共享Jetty，`comm_alg`不参与判断。`netlayer="auto"`即使探测到第1层也沿用原有通道，显式选择其他层同样沿用原有通道。单rank、本地词表和分轨路径保持原有规则。
+- 普通Engram共享Jetty要求第1层有覆盖全部对端的双向UBC_CTP Clos链路，覆盖不全时建链失败，不回退到UB_RTP。若有多个可用的Die，按各链路在所有rank上的最小带宽系数分配Jetty，并在AIV间交错使用这些链路。所有rank须使用相同配置，切换分层或训练模式时请更换通信组。
+- 普通训练正反向和普通sliced推理都由每个生产者AIV独占一条可访问多个对端的共享Jetty。训练各rank须使用相同大小的HCCL窗口。推理调用`wait = buffer.engram_fetch(indices)`后，执行`wait()`获取结果。
 
 **输出说明**：无返回值，构造ElasticBuffer实例。
 
@@ -575,8 +578,8 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
   - `group=None` 时须满足 `num_entries < 2^31`。
 
 - **Engram netlayer约束**：
-  - `netlayer` 仅作用于Engram建链选层（[engram_write](#engram_write) 触发的链路探测与channel创建）；Dispatch/Combine路径不使用该参数。
-  - `netlayer` 必须为 `"auto"` 或非负整数字符串；且必须存在于HCCL netlayer列表中，否则建链失败。
+  - `netlayer`控制Engram建链选层和普通路径的共享Jetty准入（[engram_write](#engram_write)触发的链路探测与channel创建）；Dispatch/Combine路径不使用该参数。
+  - `netlayer`必须为`"auto"`或非负整数字符串。显式指定的层号必须存在于HCCL网络层列表中，否则建链失败。
   - 选层规则：`"auto"` 自netlayer 0起逐层尝试与对端卡建链；数字串仅在该分层内建链，该层所有对端都必须可达，指定分层的分层编号不存在，或该分层内任一对端无可达链路时，建链失败。
 
 - **Engram分轨（rail）模式约束**：

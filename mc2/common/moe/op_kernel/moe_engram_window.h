@@ -50,6 +50,69 @@ ENGRAM_WINDOW_INLINE uint32_t FetchGroups(uint32_t sendCores, uint32_t ranks)
     return groups > 0U ? groups : 1U;
 }
 
+constexpr uint32_t FETCH_UB_ALIGN = 32U;
+constexpr uint32_t FETCH_COMPARE_ALIGN = 256U;
+constexpr uint32_t FETCH_HCOMM_BYTES = 512U;
+constexpr uint32_t TRAIN_JETTY_BYTES = 1024U;
+constexpr uint32_t FETCH_RELAY_BUFFERS = 2U;
+constexpr uint32_t FETCH_TILE_BYTES = 32U * 1024U;
+constexpr uint32_t FETCH_UB_RESERVE = 8U * 1024U;
+
+struct FetchUbLayout {
+    uint64_t countsBytes;
+    uint64_t statusBytes;
+    uint64_t tempBytes;
+    uint64_t partialCountsBytes;
+    uint64_t indexBytes;
+    uint64_t compareBytes;
+    uint64_t maskBytes;
+    uint64_t requiredBytes;
+    uint32_t batchSize;
+    uint32_t sendChunkRows;
+};
+
+ENGRAM_WINDOW_INLINE uint64_t AlignFetchUb(uint64_t bytes, uint32_t alignment = FETCH_UB_ALIGN)
+{
+    return (bytes + alignment - 1U) / alignment * alignment;
+}
+
+ENGRAM_WINDOW_INLINE FetchUbLayout PlanFetchUb(uint64_t ubSize, uint32_t ranks, uint32_t blocks, uint32_t tokens,
+                                               bool shared, uint32_t sendChunkLimit)
+{
+    constexpr uint32_t indexBuffers = 2U;
+    constexpr uint32_t compareBuffers = 4U;
+    constexpr uint32_t bitsPerByte = 8U;
+    constexpr uint32_t bytesPerIndex = (indexBuffers + compareBuffers) * sizeof(int32_t) + sizeof(uint8_t);
+    FetchUbLayout plan{};
+    plan.countsBytes = AlignFetchUb(static_cast<uint64_t>(ranks) * sizeof(uint32_t));
+    plan.statusBytes = AlignFetchUb(static_cast<uint64_t>(ranks) * COUNTER_BYTES);
+    plan.tempBytes = AlignFetchUb(static_cast<uint64_t>(ranks) * sizeof(int64_t));
+    plan.partialCountsBytes = AlignFetchUb(static_cast<uint64_t>(blocks) * ranks * sizeof(int32_t));
+    const uint64_t fixedBytes = plan.countsBytes + plan.statusBytes + plan.tempBytes + plan.partialCountsBytes +
+                                FETCH_UB_ALIGN + FETCH_HCOMM_BYTES + (shared ? TRAIN_JETTY_BYTES : 0U);
+    const uint64_t relayBytes = FETCH_RELAY_BUFFERS * FETCH_TILE_BYTES;
+    const uint64_t reserved = fixedBytes + relayBytes + FETCH_UB_RESERVE;
+    const uint64_t capacity = ubSize > reserved ? (ubSize - reserved) / bytesPerIndex : 0U;
+    plan.batchSize = capacity < tokens ? static_cast<uint32_t>(capacity) : tokens;
+    if (plan.batchSize == 0U) {
+        plan.batchSize = 1U;
+    }
+    const uint64_t batchBytes = static_cast<uint64_t>(plan.batchSize) * sizeof(int32_t);
+    // 远端请求数可能大于本地 token 数，发送分块与本地索引批次共用两块索引区。
+    plan.sendChunkRows = capacity < sendChunkLimit ? static_cast<uint32_t>(capacity) : sendChunkLimit;
+    if (plan.sendChunkRows == 0U) {
+        plan.sendChunkRows = 1U;
+    }
+    const uint32_t indexCount = plan.batchSize > plan.sendChunkRows ? plan.batchSize : plan.sendChunkRows;
+    plan.indexBytes = AlignFetchUb(static_cast<uint64_t>(indexCount) * sizeof(int32_t));
+    plan.compareBytes = AlignFetchUb(batchBytes, FETCH_COMPARE_ALIGN);
+    const uint64_t compareCount = plan.compareBytes / sizeof(int32_t);
+    plan.maskBytes = AlignFetchUb((compareCount + bitsPerByte - 1U) / bitsPerByte);
+    plan.requiredBytes =
+        fixedBytes + relayBytes + indexBuffers * plan.indexBytes + compareBuffers * plan.compareBytes + plan.maskBytes;
+    return plan;
+}
+
 struct FetchHeader {
     uint64_t countFlagOffset;
     uint64_t indicesWriteOffset;

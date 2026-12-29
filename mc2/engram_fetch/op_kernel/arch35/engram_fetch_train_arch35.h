@@ -38,6 +38,10 @@
 
 #include "../../../engram_fetch_grad/op_kernel/arch35/sort/sort_lib.h"
 
+#if defined(ENABLE_ENGRAM_FETCH_KERNEL)
+#include "../../../common/moe/op_kernel/moe_engram_train_shared_jetty.h"
+#endif
+
 namespace Mc2Kernel {
 
 #if defined(ENABLE_ENGRAM_FETCH_KERNEL)
@@ -63,7 +67,7 @@ constexpr int WAIT_INDICES_READY_FLAG_TIME_CHECK = 5;
 constexpr int LOCAL_READ_TABLE_SEND_REMOTE_TIME_CHECK = 6;
 constexpr int RETIRE_CREDIT_COUNTER_TIME_CHECK = 7;
 constexpr AscendC::UrmaWqeEntry URMA_NO_CQE_FENCE_CFG = {
-    .odr = 6,
+    .odr = ENGRAM_TRAIN_URMA_ODR,
     .fence = 1,
     .se = 0,
     .cqe = 0,
@@ -104,7 +108,6 @@ private:
     __aicore__ inline void InitHcommAndPipe();
     __aicore__ inline void InitWorkspaceLayout(const EngramFetchTilingData* tilingData);
     __aicore__ inline void InitUbBuffers();
-    __aicore__ inline void InitIndexAndCompareUbBuffers();
     __aicore__ inline void InitFlagsAndCounters();
 
     __aicore__ inline void CountAndSortPhase();
@@ -166,7 +169,7 @@ private:
     __aicore__ inline void SendRemoteChunk(uint64_t handle, GM_ADDR remoteCounterAddr, GM_ADDR remoteSubIdxBase,
                                            uint32_t dstRank, uint32_t totalSent, uint32_t chunkLen, int64_t cur,
                                            LocalTensor<int32_t> indicesUb, GlobalTensor<int32_t> recvGM,
-                                           uint32_t slotIdx);
+                                           uint32_t slotIdx, bool isLast);
     __aicore__ inline GM_ADDR GetTableRowSrc(int32_t globalIdx, uint32_t numEntriesU32);
     __aicore__ inline GM_ADDR GetSfRowSrc(int32_t globalIdx, uint32_t numEntriesU32);
     template <bool HasSf>
@@ -302,6 +305,8 @@ private:
     int32_t mte2SCntEvt_{0};
     TBuf<> indicesBuf_;
     TBuf<> hcommBuf_;
+    EngramTrainSharedJetty sharedJetty_;
+    bool useSharedJetty_{false};
     TBuf<> rankCountsBuf_;
     TBuf<> tokenIdxInRankBuf_;
     TBuf<> rankIDsBuf_;
@@ -319,7 +324,6 @@ private:
     AscendC::Hcomm<COMM_PROTOCOL_UBC_CTP> hcomm_;
     bool creditReadInFlight_{false};
     uint32_t indicesBatchSize_{0};
-    uint32_t sendChunkCap_{0}; // 发送 chunk 行数上限，与 staging 窗口槽粒度同源
     uint32_t compareCntMax_{0};
     uint32_t tileBytes_{TILE_BYTES};
 };
@@ -338,6 +342,9 @@ __aicore__ inline GM_ADDR EngramFetchTrainArch35::GetRemoteWinAddr(uint32_t dstR
 
 __aicore__ inline uint64_t EngramFetchTrainArch35::GetCommHandle(uint32_t dstRank)
 {
+    if (useSharedJetty_) {
+        return 0U;
+    }
     uint32_t channelIdx = aivId_ / numRanks_;
     if (channelIdx >= groupSize_) {
         channelIdx = 0U;
@@ -357,7 +364,6 @@ __aicore__ inline void EngramFetchTrainArch35::Init(GM_ADDR commContext, GM_ADDR
                        recvLocalEntryOut, numRecvOut, workspaceGM, localStorageAddr, sfTableAddr, pipe, tilingData);
     InitWinLayout();
     InitCoreRoles();
-    InitHcommAndPipe();
     InitWorkspaceLayout(tilingData);
     InitUbBuffers();
 }
@@ -388,6 +394,11 @@ __aicore__ inline void EngramFetchTrainArch35::InitMembers(GM_ADDR commContext, 
         AscendC::Trap();
     }
 
+    if (totalBlocks_ > tilingData->aivNum) {
+        AscendC::printf("Engram train AIV count exceeds workspace capacity: blocks=%u, tiling=%u\n", totalBlocks_,
+                        tilingData->aivNum);
+        AscendC::Trap();
+    }
     InitCommContext(commContext, tilingData->rankSize);
     InitTilingScalars(tilingData);
 
@@ -405,7 +416,9 @@ __aicore__ inline void EngramFetchTrainArch35::InitCommContext(GM_ADDR commConte
     rankId_ = ctxPtr_->rankId;
     numRanks_ = ctxPtr_->rankSize;
     CheckEngramRanks(rankId_, numRanks_, expectedRanks, HCCL_MAX_RANK_SIZE);
-    channelsPerRank_ = ctxPtr_->channelsPerRank;
+    const uint32_t channels = ctxPtr_->channelsPerRank;
+    useSharedJetty_ = (channels & ENGRAM_TRAIN_SHARED_JETTY_FLAG) != 0U;
+    channelsPerRank_ = channels & ~ENGRAM_TRAIN_SHARED_JETTY_FLAG;
     if (channelsPerRank_ == 0) {
         channelsPerRank_ = 1;
     }
@@ -487,7 +500,12 @@ __aicore__ inline void EngramFetchTrainArch35::InitHcommAndPipe()
 {
     tpipe_->InitBuffer(hcommBuf_, HCOMM_INIT_SIZE);
     LocalTensor<uint8_t> hcommTensor = hcommBuf_.Get<uint8_t>();
-    hcomm_.Init(hcommTensor, HCOMM_INIT_SIZE);
+    const int32_t hcommRet = hcomm_.Init(hcommTensor, HCOMM_INIT_SIZE);
+    ENGRAM_COMM_CHECK(hcommRet == AscendC::HCOMM_SUCCESS, "Engram train Hcomm Init failed: ret=%d, rank=%u, aiv=%u\n",
+                      hcommRet, rankId_, aivId_);
+    if (useSharedJetty_) {
+        sharedJetty_.Init(*tpipe_, hcomm_, ctxPtr_, aivId_);
+    }
 
     tpipe_->InitBuffer(relayQue_, RELAY_BUFFER_NUM, tileBytes_);
     mte2SEvt_ = static_cast<int32_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
@@ -513,11 +531,6 @@ __aicore__ inline void EngramFetchTrainArch35::InitWorkspaceLayout(const EngramF
 
     stagingRingSlots_ = tilingData->stagingRingSlots;
     ascendc_assert(stagingRingSlots_ > 0U, "staging ring slots is 0, rankId=%u, aivId=%u", rankId_, aivId_);
-    uint32_t ringRows = stagingRingSlots_ * ENGRAM_SEND_CHUNK_ROWS;
-    if (maxTokensPerSlot_ > ringRows) {
-        maxTokensPerSlot_ = ringRows;
-        CheckEngramFetchSlots(maxIndicesPerSlot_, maxTokensPerSlot_);
-    }
     uint32_t destPerCore = 1U;
     if (numRanks_ > numSendCores_) {
         destPerCore = (numRanks_ + numSendCores_ - 1U) / numSendCores_;
@@ -545,60 +558,36 @@ __aicore__ inline void EngramFetchTrainArch35::InitWorkspaceLayout(const EngramF
 
 __aicore__ inline void EngramFetchTrainArch35::InitUbBuffers()
 {
-    uint32_t countsBufSize = Ceil(numRanks_ * sizeof(uint32_t), UB_ALIGN) * UB_ALIGN;
-    tpipe_->InitBuffer(rankCountsBuf_, countsBufSize);
-    uint32_t statusBufSize = Ceil(numRanks_ * STATE_OFFSET, UB_ALIGN) * UB_ALIGN;
-    tpipe_->InitBuffer(statusBuf_, statusBufSize);
-    uint32_t tempBufSize = Ceil(numRanks_ * sizeof(int64_t), UB_ALIGN) * UB_ALIGN;
-    tpipe_->InitBuffer(tempBuf_, tempBufSize);
-    uint32_t partialCountsSize = Ceil(totalBlocks_ * numRanks_ * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
-    tpipe_->InitBuffer(partialCountsBuf_, partialCountsSize);
-    tpipe_->InitBuffer(creditBuf_, UB_ALIGN);
-
-    uint32_t bytesPerIndice = sizeof(int32_t) + sizeof(uint32_t) + sizeof(int32_t) * 3U + 1U + sizeof(int32_t);
-    tileBytes_ = TILE_BYTES;
-    uint64_t fixedUb =
-        HCOMM_INIT_SIZE + countsBufSize + statusBufSize + tempBufSize + partialCountsSize + UB_ALIGN + UB_RESERVED_SIZE;
-    uint64_t relayUb = static_cast<uint64_t>(RELAY_BUFFER_NUM) * tileBytes_;
-    uint64_t availableUb = (ubSize_ > fixedUb + relayUb) ? (ubSize_ - fixedUb - relayUb) : 0U;
-
-    uint32_t maxBatchSize = static_cast<uint32_t>(availableUb / bytesPerIndice);
-    indicesBatchSize_ = (numTokens_ <= maxBatchSize) ? numTokens_ : maxBatchSize;
-    if (indicesBatchSize_ == 0U) {
-        indicesBatchSize_ = 1U;
+    const auto plan = EngramWindow::PlanFetchUb(ubSize_, numRanks_, totalBlocks_, numTokens_, useSharedJetty_,
+                                                ENGRAM_SEND_CHUNK_ROWS);
+    if (plan.requiredBytes > ubSize_) {
+        AscendC::printf("Engram train UB overflow: required=%llu, available=%llu, ranks=%u, blocks=%u, shared=%d\n",
+                        static_cast<unsigned long long>(plan.requiredBytes), static_cast<unsigned long long>(ubSize_),
+                        numRanks_, totalBlocks_, static_cast<int32_t>(useSharedJetty_));
+        AscendC::Trap();
+        return;
     }
-    sendChunkCap_ = (ENGRAM_SEND_CHUNK_ROWS <= maxBatchSize) ? ENGRAM_SEND_CHUNK_ROWS : maxBatchSize;
-    if (sendChunkCap_ == 0U) {
-        sendChunkCap_ = 1U;
-    }
-    sendChunkRows_ = (sendChunkCap_ >= ENGRAM_SEND_CHUNK_ROWS) ? ENGRAM_SEND_CHUNK_ROWS : sendChunkCap_;
-    uint32_t sendRingRows = stagingRingSlots_ * sendChunkRows_;
+    indicesBatchSize_ = plan.batchSize;
+    sendChunkRows_ = plan.sendChunkRows;
+    const uint64_t sendRingRows = static_cast<uint64_t>(stagingRingSlots_) * sendChunkRows_;
     if (maxTokensPerSlot_ > sendRingRows) {
-        maxTokensPerSlot_ = sendRingRows;
+        maxTokensPerSlot_ = static_cast<uint32_t>(sendRingRows);
         CheckEngramFetchSlots(maxIndicesPerSlot_, maxTokensPerSlot_);
     }
-
-    uint32_t idxBufCap = (indicesBatchSize_ >= sendChunkCap_) ? indicesBatchSize_ : sendChunkCap_;
-    uint32_t indicesBufSize = Ceil(idxBufCap * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
-    tpipe_->InitBuffer(indicesBuf_, indicesBufSize);
-    uint32_t tokenIdxInRankBufSize = Ceil(idxBufCap * sizeof(uint32_t), UB_ALIGN) * UB_ALIGN;
-    tpipe_->InitBuffer(tokenIdxInRankBuf_, tokenIdxInRankBufSize);
-
-    InitIndexAndCompareUbBuffers();
-}
-
-__aicore__ inline void EngramFetchTrainArch35::InitIndexAndCompareUbBuffers()
-{
-    uint32_t compareCntMax =
-        Ceil(indicesBatchSize_ * sizeof(int32_t), ALIGNED_LEN_256) * ALIGNED_LEN_256 / sizeof(int32_t);
-    compareCntMax_ = compareCntMax;
-    uint32_t int32BufSize = compareCntMax * sizeof(int32_t);
-    tpipe_->InitBuffer(rankIDsBuf_, int32BufSize);
-    tpipe_->InitBuffer(positionsBuf_, int32BufSize);
-    tpipe_->InitBuffer(divisorBuf_, int32BufSize);
-    tpipe_->InitBuffer(gatherTmpBuf_, int32BufSize);
-    uint32_t maskBufSize = Ceil(Ceil(compareCntMax, BITS_PER_BYTE), UB_ALIGN) * UB_ALIGN;
-    tpipe_->InitBuffer(maskBuf_, maskBufSize);
+    compareCntMax_ = static_cast<uint32_t>(plan.compareBytes / sizeof(int32_t));
+    InitHcommAndPipe();
+    tpipe_->InitBuffer(rankCountsBuf_, plan.countsBytes);
+    tpipe_->InitBuffer(statusBuf_, plan.statusBytes);
+    tpipe_->InitBuffer(tempBuf_, plan.tempBytes);
+    tpipe_->InitBuffer(partialCountsBuf_, plan.partialCountsBytes);
+    tpipe_->InitBuffer(creditBuf_, UB_ALIGN);
+    tpipe_->InitBuffer(indicesBuf_, plan.indexBytes);
+    tpipe_->InitBuffer(tokenIdxInRankBuf_, plan.indexBytes);
+    tpipe_->InitBuffer(rankIDsBuf_, plan.compareBytes);
+    tpipe_->InitBuffer(positionsBuf_, plan.compareBytes);
+    tpipe_->InitBuffer(divisorBuf_, plan.compareBytes);
+    tpipe_->InitBuffer(gatherTmpBuf_, plan.compareBytes);
+    tpipe_->InitBuffer(maskBuf_, plan.maskBytes);
 }
 
 __aicore__ inline void EngramFetchTrainArch35::InitFlagsAndCounters()
@@ -671,6 +660,7 @@ __aicore__ inline void EngramFetchTrainArch35::ClearStatusFlags(GM_ADDR statusWi
 __aicore__ inline void EngramFetchTrainArch35::SendCountPhase()
 {
     SendCountToPeers();
+    sharedJetty_.Drain();
     GatherRecvCounts();
     SyncAll<true>();
 }
@@ -708,10 +698,12 @@ __aicore__ inline void EngramFetchTrainArch35::SendCountToPeers()
             uint64_t handle = GetCommHandle(dstRank);
             GM_ADDR countSrcAddr = sendCountsOutGM_ + dstRank * UB_ALIGN;
 
-            int32_t ret = hcomm_.WriteWithNotifyNbi(handle, remoteSendCountAddr, countSrcAddr, sizeof(int32_t),
-                                                    remoteFlagAddr, 1);
-            ascendc_assert(ret == 0, "WriteWithNotifyNbi failed, ret=%d, tag=SendCount, rankId=%u, dstRank=%u", ret,
-                           rankId_, dstRank);
+            int32_t ret = useSharedJetty_ ? sharedJetty_.WriteNotify(dstRank, remoteSendCountAddr, countSrcAddr,
+                                                                     sizeof(int32_t), remoteFlagAddr, 1, true) :
+                                            hcomm_.WriteWithNotifyNbi(handle, remoteSendCountAddr, countSrcAddr,
+                                                                      sizeof(int32_t), remoteFlagAddr, 1);
+            ENGRAM_COMM_CHECK(ret == 0, "WriteWithNotifyNbi failed, ret=%d, tag=SendCount, rankId=%u, dstRank=%u\n",
+                              ret, rankId_, dstRank);
         }
     }
 }
@@ -811,8 +803,9 @@ __aicore__ inline void EngramFetchTrainArch35::PrefetchCreditCounter(uint32_t ds
     uint64_t rankStride = useGroupSize ? (STATE_OFFSET * groupSize_) : STATE_OFFSET;
     GM_ADDR remoteCounterAddr = GetRemoteWinAddr(dstRank, counterOffset) + rankId_ * rankStride + subIdx * STATE_OFFSET;
     uint64_t handle = GetCommHandle(dstRank);
-    int32_t ret = hcomm_.ReadNbi(handle, scratchAddr, remoteCounterAddr, sizeof(int32_t));
-    ascendc_assert(ret == 0, "CreditRead launch failed, ret=%d, rankId=%u, dstRank=%u", ret, rankId_, dstRank);
+    int32_t ret = useSharedJetty_ ? sharedJetty_.ReadCredit(dstRank, scratchAddr, remoteCounterAddr, sizeof(int32_t)) :
+                                    hcomm_.ReadNbi(handle, scratchAddr, remoteCounterAddr, sizeof(int32_t));
+    ENGRAM_COMM_CHECK(ret == 0, "CreditRead launch failed, ret=%d, rankId=%u, dstRank=%u\n", ret, rankId_, dstRank);
     creditReadInFlight_ = true;
 }
 
@@ -963,15 +956,20 @@ __aicore__ inline void EngramFetchTrainArch35::SendIndicesRemote(uint32_t dstRan
         GM_ADDR srcAddr = sortedIndicesGM_ + (sdispl + totalSent) * sizeof(int32_t);
 
         GM_ADDR remoteCounterAddr = GetRemoteWinAddr(dstRank, indicesWriteOffset_) + rankId_ * STATE_OFFSET;
-        int32_t ret = hcomm_.WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, URMA_NO_CQE_FENCE_CFG>(
-            handle, remoteSlotAddr, srcAddr, chunkLen * sizeof(int32_t), remoteCounterAddr,
-            static_cast<uint64_t>(localWriteCnt + 1));
-        ascendc_assert(ret == 0, "WriteWithNotifyNbi failed, ret=%d, tag=ExIdx_data, rankId=%u, dstRank=%u", ret,
-                       rankId_, dstRank);
+        const uint64_t notify = static_cast<uint64_t>(localWriteCnt + 1);
+        const uint64_t bytes = chunkLen * sizeof(int32_t);
+        int32_t ret = useSharedJetty_ ?
+                          sharedJetty_.WriteForwardData(dstRank, remoteSlotAddr, srcAddr, bytes, remoteCounterAddr,
+                                                        notify, chunkLen == remaining) :
+                          hcomm_.WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, URMA_NO_CQE_FENCE_CFG>(
+                              handle, remoteSlotAddr, srcAddr, bytes, remoteCounterAddr, notify);
+        ENGRAM_COMM_CHECK(ret == 0, "WriteWithNotifyNbi failed, ret=%d, tag=ExIdx_data, rankId=%u, dstRank=%u\n", ret,
+                          rankId_, dstRank);
 
         localWriteCnt++;
         totalSent += chunkLen;
     }
+    sharedJetty_.Submit();
     RetireCreditCounter();
 }
 
@@ -1678,7 +1676,6 @@ __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSendRemote(uint3
         GetRemoteWinAddr(dstRank, tokenWriteOffset_) + rankId_ * STATE_OFFSET * groupSize_ + subIdx * STATE_OFFSET;
     GM_ADDR remoteSubIdxBase =
         GetRemoteWinAddr(dstRank, tokenDataOffset_) + rankId_ * totalSlots_ * tokenSlotSize_ + subIdx * tokenSlotSize_;
-    uint64_t hiddenBytesU64 = static_cast<uint64_t>(hiddenBytes_);
     LocalTensor<int32_t> indicesUb = indicesBuf_.Get<int32_t>();
     GlobalTensor<int32_t> recvGM;
     recvGM.SetGlobalBuffer((__gm__ int32_t*)recvLocalEntryOutGM_);
@@ -1706,9 +1703,10 @@ __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSendRemote(uint3
         int64_t cur = static_cast<int64_t>(rdispl + myStart + totalSent);
         uint32_t slotIdx = dstIdx * stagingRingSlots_ + winPos / sendChunkRows_;
         SendRemoteChunk<HasSf>(handle, remoteCounterAddr, remoteSubIdxBase, dstRank, totalSent, chunkLen, cur,
-                               indicesUb, recvGM, slotIdx);
+                               indicesUb, recvGM, slotIdx, chunkLen == remaining);
         totalSent += chunkLen;
     }
+    sharedJetty_.Submit();
     RetireCreditCounter();
 }
 
@@ -1735,7 +1733,8 @@ __aicore__ inline void EngramFetchTrainArch35::SendRemoteChunk(uint64_t handle, 
                                                                GM_ADDR remoteSubIdxBase, uint32_t dstRank,
                                                                uint32_t totalSent, uint32_t chunkLen, int64_t cur,
                                                                LocalTensor<int32_t> indicesUb,
-                                                               GlobalTensor<int32_t> recvGM, uint32_t slotIdx)
+                                                               GlobalTensor<int32_t> recvGM, uint32_t slotIdx,
+                                                               bool isLast)
 {
     DataCopyExtParams idxParams{1U, chunkLen * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> idxPad{false, 0, 0, 0};
@@ -1747,11 +1746,13 @@ __aicore__ inline void EngramFetchTrainArch35::SendRemoteChunk(uint64_t handle, 
     GM_ADDR stagingSrc = stagingBase_ + static_cast<uint64_t>(slotIdx) * sendChunkRows_ * rowStride_;
     GM_ADDR rowDst = remoteSubIdxBase + static_cast<uint64_t>(totalSent % maxTokensPerSlot_) * rowStride_;
     uint64_t sendBytes = static_cast<uint64_t>(chunkLen) * rowStride_;
-    int32_t ret = hcomm_.WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, URMA_NO_CQE_FENCE_CFG>(
-        handle, rowDst, stagingSrc, sendBytes, remoteCounterAddr,
-        static_cast<uint64_t>(totalSent) + static_cast<uint64_t>(chunkLen));
-    ascendc_assert(ret == 0, "WriteWithNotifyNbi failed, ret=%d, tag=ExToken_data, rankId=%u, dstRank=%u", ret, rankId_,
-                   dstRank);
+    const uint64_t notify = static_cast<uint64_t>(totalSent) + chunkLen;
+    int32_t ret = useSharedJetty_ ? sharedJetty_.WriteForwardData<true>(dstRank, rowDst, stagingSrc, sendBytes,
+                                                                        remoteCounterAddr, notify, isLast) :
+                                    hcomm_.WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, URMA_NO_CQE_FENCE_CFG>(
+                                        handle, rowDst, stagingSrc, sendBytes, remoteCounterAddr, notify);
+    ENGRAM_COMM_CHECK(ret == 0, "WriteWithNotifyNbi failed, ret=%d, tag=ExToken_data, rankId=%u, dstRank=%u\n", ret,
+                      rankId_, dstRank);
 }
 
 template <bool HasSf>
@@ -1769,7 +1770,7 @@ __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSend()
     if (subIdx >= groupSize_) {
         return;
     }
-    uint32_t indicesBufCap = sendChunkCap_;
+    const uint32_t indicesBufCap = sendChunkRows_;
     uint32_t dstIdx = 0U;
     for (uint32_t dstRank = aivId_ % numRanks_; dstRank < numRanks_; dstRank += numSendCores_) {
         int32_t sendCount = recvCountsUb.GetValue(dstRank);
@@ -1828,7 +1829,6 @@ __aicore__ inline void EngramFetchTrainArch35::SortInputIndices()
         (__gm__ char*)sortWorkspaceGm_, p);
 
     tpipe_->Reset();
-    InitHcommAndPipe();
     InitUbBuffers();
 }
 
@@ -1998,12 +1998,18 @@ __aicore__ inline void EngramFetchTrainArch35::Process()
             return;
         }
 
+        // 前向在通信阶段开始前检查一次初始化状态。批量入队失败没有明确的可重试错误码，按原路径立即报错。
+        if (useSharedJetty_) {
+            sharedJetty_.CheckInitialized();
+        }
         InitFlagsAndCounters();
         CountAndSortPhase();
         SendCountPhase();
         ExchangeIndices();
+        sharedJetty_.Drain();
         SyncAll<true>();
         ExchangeTokenWithLocalRead<HasSf>();
+        sharedJetty_.Drain();
         if (aivId_ == 0) {
             WriteNumRecv();
         }

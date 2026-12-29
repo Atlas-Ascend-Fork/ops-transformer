@@ -139,35 +139,6 @@ ge::graphStatus EngramFetchGradTiling::CalcHiddenBytesLayout(const gert::TilingC
     return ge::GRAPH_SUCCESS;
 }
 
-void EngramFetchGradTiling::CalcUbPermanentLayout(uint32_t rankSize, const EngramFetchGradTilingData& tilingData,
-                                                  uint32_t& statusBytes, uint32_t& tempBytes, uint32_t& indicesBytes,
-                                                  uint64_t& permanentUb)
-{
-    statusBytes =
-        static_cast<uint32_t>(AlignTo(static_cast<int64_t>(rankSize) * Mc2Kernel::STATE_OFFSET, Mc2Kernel::UB_ALIGN));
-    tempBytes = statusBytes;
-    if (tempBytes < (Mc2Kernel::ENTRY_BATCH_CAP * sizeof(int32_t))) {
-        tempBytes = (Mc2Kernel::ENTRY_BATCH_CAP * sizeof(int32_t));
-    }
-    // displs 构造缓冲：sdispl、rdispl 两段，各 rankSize*32B
-    uint32_t displsBatchBytes = DUAL_SEG_NUM * rankSize * Mc2Kernel::STATE_OFFSET;
-    if (tempBytes < displsBatchBytes) {
-        tempBytes = displsBatchBytes;
-    }
-    uint32_t coreArrayBytes = static_cast<uint32_t>(
-        AlignTo(static_cast<int64_t>(tilingData.aivNum) * sizeof(int32_t) * DUAL_SEG_NUM, Mc2Kernel::UB_ALIGN));
-    if (tempBytes < coreArrayBytes) {
-        tempBytes = coreArrayBytes;
-    }
-    indicesBytes = (Mc2Kernel::IDX_BUF_BYTES > statusBytes) ? Mc2Kernel::IDX_BUF_BYTES : statusBytes;
-    // counts 暂存缓冲：recvCounts 与 sendCounts，各占 rankSize*32B
-    uint32_t stagingBytes = DUAL_SEG_NUM * rankSize * Mc2Kernel::STATE_OFFSET;
-    if (indicesBytes < stagingBytes) {
-        indicesBytes = stagingBytes;
-    }
-    permanentUb = Mc2Kernel::HCOMM_INIT_SIZE + statusBytes + tempBytes + indicesBytes;
-}
-
 EngramFetchGradTiling::UniquePoolLayout EngramFetchGradTiling::CalcUniquePoolLayout(
     const EngramFetchGradTilingData& tilingData, uint64_t permanentUb)
 {
@@ -384,11 +355,30 @@ ge::graphStatus EngramFetchGradTiling::SetTilingData(const gert::TilingContext* 
             return ge::GRAPH_FAILED);
     }
 
-    uint32_t statusBytes;
-    uint32_t tempBytes;
-    uint32_t indicesBytes;
-    uint64_t permanentUb;
-    CalcUbPermanentLayout(rankSize, tilingData, statusBytes, tempBytes, indicesBytes, permanentUb);
+    // Tiling读不到设备上下文的共享标志，按多rank共享和平台AIV上限校验交换阶段峰值。
+    const auto plan = Mc2Kernel::PlanGradExchangeUb(rankSize, tilingData.aivNum, tilingData.hiddenBytes, rankSize > 1U);
+    OP_TILING_CHECK(
+        plan.requiredBytes > tilingData.ubSize,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("EngramFetchGrad exchange UB insufficient: required=%llu, available=%llu, ranks=%u, "
+                               "aivNum=%u, rowBytes=%lld. Reduce rank count or AIV count.",
+                               static_cast<unsigned long long>(plan.requiredBytes),
+                               static_cast<unsigned long long>(tilingData.ubSize), rankSize, tilingData.aivNum,
+                               static_cast<long long>(tilingData.hiddenBytes))
+                    .data()})),
+        return ge::GRAPH_FAILED);
+
+    // Scatter 各阶段复用同一临时区，按状态、清零批次、收发偏移和核数组的最大需求预留。
+    constexpr uint32_t entryBatchBytes = Mc2Kernel::ENTRY_BATCH_CAP * sizeof(int32_t);
+    const uint32_t displsBatchBytes = DUAL_SEG_NUM * rankSize * Mc2Kernel::STATE_OFFSET;
+    const uint32_t coreArrayBytes = static_cast<uint32_t>(
+        AlignTo(static_cast<int64_t>(tilingData.aivNum) * sizeof(int32_t) * DUAL_SEG_NUM, Mc2Kernel::UB_ALIGN));
+    const uint32_t tempBytes = std::max({plan.statusBytes, entryBatchBytes, displsBatchBytes, coreArrayBytes});
+    const uint64_t permanentUb =
+        static_cast<uint64_t>(Mc2Kernel::HCOMM_INIT_SIZE) + plan.statusBytes + tempBytes + plan.indicesBytes;
     OP_TILING_CHECK(
         permanentUb >= static_cast<uint64_t>(tilingData.ubSize),
         REPORT_PREDEFINED_ERR_MSG(
@@ -471,8 +461,8 @@ ge::graphStatus EngramFetchGradTiling::SetTilingData(const gert::TilingContext* 
     OP_LOGD(nodeName, "gradSubBatch=%u chunkElems=%u (hiddenBytes=%lld, hiddenDim=%lld, maxByPong=%u)",
             tilingData.gradSubBatch, tilingData.chunkElems, tilingData.hiddenBytes, tilingData.hiddenDim,
             pool.maxByPong);
-    OP_LOGD(nodeName, "permanentUb=%llu (status=%u, temp=%u, indices=%u)", permanentUb, statusBytes, tempBytes,
-            indicesBytes);
+    OP_LOGD(nodeName, "permanentUb=%llu (status=%u, temp=%u, indices=%u)", permanentUb, plan.statusBytes, tempBytes,
+            plan.indicesBytes);
 
     OP_LOGD(nodeName,
             "SetTilingData: numTokens=%lld, hiddenDim=%lld, numEntriesPerRank=%d, hiddenBytes=%lld, "

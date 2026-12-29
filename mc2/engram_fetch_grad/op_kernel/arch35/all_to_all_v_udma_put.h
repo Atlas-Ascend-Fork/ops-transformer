@@ -20,6 +20,7 @@
 #include "adv_api/hccl/hccl.h"
 #include "../../../common/moe/op_kernel/moe_engram_checks.h"
 #include "../../../common/moe/op_kernel/moe_engram_window.h"
+#include "../../../common/moe/op_kernel/moe_engram_train_shared_jetty.h"
 
 namespace Mc2Kernel {
 
@@ -28,7 +29,7 @@ using namespace AscendC;
 struct AllToAllvConfig {
     uint32_t rankId{0};
     uint32_t rankSize{0};
-    uint32_t channelsPerRank{1};                 // 到每个 peer 预建的通信通道数
+    uint32_t channelsPerRank{1};
     uint64_t winSize{0};                         // 通信窗口总容量(字节)
     uint32_t numSlots{EngramWindow::GRAD_SLOTS}; // 每 rank 窗口槽数(发送窗口深度单位)
     uint64_t rowBytes{0};                        // 单行字节数
@@ -71,6 +72,8 @@ static constexpr AscendC::UrmaWqeEntry ALLTOALLV_URMA_FENCE_CFG = {
     .inlineEn = 0,
 };
 
+using EngramGradSharedJetty = EngramSharedJetty<ALLTOALLV_URMA_FENCE_CFG.odr>;
+
 template <AscendC::HardEvent event>
 __aicore__ inline void AllToAllvSyncFunc(AscendC::TPipe& pipe)
 {
@@ -83,20 +86,20 @@ class AllToAllvPut {
 public:
     __aicore__ inline AllToAllvPut() = default;
 
-    __aicore__ inline void Init(const AllToAllvConfig& config, __gm__ const uint64_t* channelHandles,
-                                __gm__ const uint64_t* winAddrs, AscendC::Hcomm<COMM_PROTOCOL_UBC_CTP>& comm,
-                                AscendC::LocalTensor<int32_t> statusUb, AscendC::LocalTensor<uint8_t> copyPing,
-                                AscendC::LocalTensor<uint8_t> copyPong, AscendC::TPipe* pipe)
+    __aicore__ inline void Init(const AllToAllvConfig& config, __gm__ const EngramCommContext* context,
+                                AscendC::Hcomm<COMM_PROTOCOL_UBC_CTP>& comm, AscendC::LocalTensor<int32_t> statusUb,
+                                AscendC::LocalTensor<uint8_t> copyPing, AscendC::LocalTensor<uint8_t> copyPong,
+                                AscendC::TPipe* pipe, EngramGradSharedJetty* sharedJetty)
     {
         config_ = config;
-        handles_ = channelHandles;
-        winAddrs_ = winAddrs;
+        context_ = context;
         comm_ = &comm;
         statusUb_ = statusUb; // credit/计数器读写 UB 视图
         copyPing_ = copyPing; // copyPing/copyPong 本地段拷贝的 UB 乒乓
         copyPong_ = copyPong;
         pipe_ = pipe;
-        localWinBase_ = (GM_ADDR)winAddrs_[config_.rankId];
+        sharedJetty_ = sharedJetty;
+        localWinBase_ = (GM_ADDR)context_->commBuffer[config_.rankId];
         pendingHandleCount_ = 0;
         creditReadInFlight_ = false;
 
@@ -544,9 +547,13 @@ public:
 
     __aicore__ inline void Drain()
     {
+        if (sharedJetty_ != nullptr) {
+            sharedJetty_->Drain();
+            return;
+        }
         for (uint32_t i = 0; i < pendingHandleCount_; i++) {
             int32_t ret = comm_->Drain(pendingHandles_[i]);
-            ascendc_assert(ret == 0, "Drain failed, ret=%d, rankId=%u, jobIdx=%u", ret, config_.rankId, jobIndex_);
+            ENGRAM_COMM_CHECK(ret == 0, "Drain failed, ret=%d, rankId=%u, jobIdx=%u\n", ret, config_.rankId, jobIndex_);
         }
         pendingHandleCount_ = 0;
     }
@@ -643,16 +650,19 @@ private:
 
     __aicore__ inline GM_ADDR GetRemoteWinAddr(uint32_t dstRank, uint64_t offset)
     {
-        return (GM_ADDR)winAddrs_[dstRank] + offset;
+        return (GM_ADDR)context_->commBuffer[dstRank] + offset;
     }
 
     __aicore__ inline uint64_t GetCommHandle(uint32_t dstRank, uint32_t pipelineIdx)
     {
+        if (sharedJetty_ != nullptr) {
+            return 0U;
+        }
         uint32_t channelIdx = pipelineIdx;
         if (channelIdx >= config_.channelsPerRank) {
             channelIdx = 0U;
         }
-        return handles_[dstRank * config_.channelsPerRank + channelIdx];
+        return context_->hcommHandle[dstRank * config_.channelsPerRank + channelIdx];
     }
 
     // 读本卡窗口的 write 计数区（对端写过来的槽数）
@@ -702,9 +712,11 @@ private:
             GetRemoteWinAddr(dstRank, tokenReadOffset_) +
             (static_cast<uint64_t>(config_.rankId) * pipelinesPerRank_ + pipelineIdx) * ALLTOALLV_COUNTER_SLOT_BYTES;
         uint64_t handle = GetCommHandle(dstRank, pipelineIdx);
-        int32_t ret = comm_->ReadNbi(handle, scratchAddr, remoteCounterAddr, sizeof(int32_t));
-        ascendc_assert(ret == 0, "CreditRead launch failed, ret=%d, rankId=%u, dstRank=%u", ret, config_.rankId,
-                       dstRank);
+        int32_t ret = sharedJetty_ != nullptr ?
+                          sharedJetty_->ReadCredit(dstRank, scratchAddr, remoteCounterAddr, sizeof(int32_t)) :
+                          comm_->ReadNbi(handle, scratchAddr, remoteCounterAddr, sizeof(int32_t));
+        ENGRAM_COMM_CHECK(ret == 0, "CreditRead launch failed, ret=%d, rankId=%u, dstRank=%u\n", ret, config_.rankId,
+                          dstRank);
         creditReadInFlight_ = true;
     }
 
@@ -771,20 +783,21 @@ private:
         GM_ADDR remoteCounterAddr =
             GetRemoteWinAddr(dstRank, tokenWriteOffset_) +
             (static_cast<uint64_t>(config_.rankId) * pipelinesPerRank_ + pipelineIdx) * ALLTOALLV_COUNTER_SLOT_BYTES;
-        int32_t ret = comm_->WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, ALLTOALLV_URMA_FENCE_CFG>(
-            handle, remoteSlotAddr, srcAddr, dataBytes, remoteCounterAddr, static_cast<uint64_t>(localWriteCnt + 1));
-        if (ret != 0) {
-            for (uint32_t i = 0; i < ALLTOALLV_RETRY_COUNT; i++) {
-                ret = comm_->WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, ALLTOALLV_URMA_FENCE_CFG>(
-                    handle, remoteSlotAddr, srcAddr, dataBytes, remoteCounterAddr,
-                    static_cast<uint64_t>(localWriteCnt + 1));
-                if (ret == 0) {
-                    break;
-                }
+        const uint64_t notify = static_cast<uint64_t>(localWriteCnt + 1);
+        int32_t ret = 0;
+        // 沿用反向AllToAllv的重试策略，仅重试未成功入队的槽写，提交或排空失败不重放。
+        for (uint32_t attempt = 0; attempt <= ALLTOALLV_RETRY_COUNT; ++attempt) {
+            ret = sharedJetty_ != nullptr ?
+                      sharedJetty_->WriteNotify(dstRank, remoteSlotAddr, srcAddr, dataBytes, remoteCounterAddr, notify,
+                                                chunkLen == remaining) :
+                      comm_->WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, ALLTOALLV_URMA_FENCE_CFG>(
+                          handle, remoteSlotAddr, srcAddr, dataBytes, remoteCounterAddr, notify);
+            if (ret == 0) {
+                break;
             }
-            ascendc_assert(ret == 0, "WriteWithNotifyNbi failed after %u retries, ret=%d, rankId=%u, dstRank=%u",
-                           ALLTOALLV_RETRY_COUNT, ret, config_.rankId, dstRank);
         }
+        ENGRAM_COMM_CHECK(ret == 0, "WriteWithNotifyNbi failed after %u retries, ret=%d, rankId=%u, dstRank=%u\n",
+                          ALLTOALLV_RETRY_COUNT, ret, config_.rankId, dstRank);
         return chunkLen;
     }
 
@@ -792,11 +805,7 @@ private:
     __aicore__ inline void PushPendingHandle(uint64_t handle)
     {
         if (pendingHandleCount_ >= ALLTOALLV_MAX_PENDING) {
-            for (uint32_t i = 0; i < pendingHandleCount_; i++) {
-                int32_t ret = comm_->Drain(pendingHandles_[i]);
-                ascendc_assert(ret == 0, "Drain failed, ret=%d, rankId=%u, jobIdx=%u", ret, config_.rankId, jobIndex_);
-            }
-            pendingHandleCount_ = 0;
+            Drain();
         }
         ascendc_assert(pendingHandleCount_ < ALLTOALLV_MAX_PENDING, "pendingHandles overflow: count=%u, max=%u",
                        pendingHandleCount_, ALLTOALLV_MAX_PENDING);
@@ -806,6 +815,9 @@ private:
 
     __aicore__ inline void SendUnitRemote(uint32_t dstRank, uint32_t pipelineIdx, int32_t sendCount, int64_t sdispl)
     {
+        if (sharedJetty_ != nullptr) {
+            sharedJetty_->InitIfNeeded(*pipe_, *comm_, context_, jobIndex_);
+        }
         uint64_t handle = GetCommHandle(dstRank, pipelineIdx);
         uint32_t totalSent = 0;
         uint32_t localWriteCnt = 0; // 本端已经发送的槽数
@@ -818,12 +830,16 @@ private:
             totalSent += chunkLen;
         }
         RetireCreditCounter(); // 最后一次credit可能预取成功导致没有执行complete，此处complete兜底
-        PushPendingHandle(handle);
+        if (sharedJetty_ != nullptr) {
+            sharedJetty_->Submit();
+        } else {
+            PushPendingHandle(handle);
+        }
     }
 
     AllToAllvConfig config_;
-    __gm__ const uint64_t* handles_{nullptr};
-    __gm__ const uint64_t* winAddrs_{nullptr};
+    EngramGradSharedJetty* sharedJetty_{nullptr};
+    __gm__ const EngramCommContext* context_{nullptr};
     AscendC::Hcomm<COMM_PROTOCOL_UBC_CTP>* comm_{nullptr};
     AscendC::LocalTensor<int32_t> statusUb_;
     AscendC::LocalTensor<uint8_t> copyPing_;

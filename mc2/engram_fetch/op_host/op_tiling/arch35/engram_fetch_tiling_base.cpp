@@ -264,6 +264,23 @@ ge::graphStatus EngramFetchTiling::SetTrainingTilingData(const gert::TilingConte
     const auto* recvCountsShape = context->GetOutputShape(OUT_RECV_COUNTS);
     OP_CHECK_NULL_WITH_CONTEXT(context, recvCountsShape);
     tilingData.rankSize = static_cast<uint32_t>(recvCountsShape->GetStorageShape().GetDim(0));
+    // Tiling无法读取设备通信上下文中的共享标志，多rank按共享路径预留批缓冲，Kernel按实际标志分配。
+    const auto plan = Mc2Kernel::EngramWindow::PlanFetchUb(tilingData.ubSize, tilingData.rankSize, tilingData.aivNum,
+                                                           static_cast<uint32_t>(tilingData.numTokens),
+                                                           tilingData.rankSize > 1U, ENGRAM_SEND_CHUNK_ROWS);
+    OP_TILING_CHECK(
+        plan.requiredBytes > tilingData.ubSize,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("EngramFetch training UB insufficient: required=%llu, available=%llu, ranks=%u, "
+                               "aivNum=%u. Reduce rank count or AIV count.",
+                               static_cast<unsigned long long>(plan.requiredBytes),
+                               static_cast<unsigned long long>(tilingData.ubSize), tilingData.rankSize,
+                               tilingData.aivNum)
+                    .data()})),
+        return ge::GRAPH_FAILED);
     auto recvLocalEntryOutShape = context->GetOutputShape(OUT_RECV_LOCAL_ENTRY);
     if (recvLocalEntryOutShape != nullptr) {
         tilingData.totalRecv = recvLocalEntryOutShape->GetStorageShape().GetDim(0);

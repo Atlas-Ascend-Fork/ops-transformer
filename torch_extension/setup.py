@@ -122,6 +122,17 @@ _op_category_inits = {}
 _op_py_files = []
 _op_cpp_files = [
     (
+        os.path.join("common", "moe", "moe_engram_window.h"),
+        os.path.join(
+            OPS_TRANSFORMER_ROOT,
+            "mc2",
+            "common",
+            "moe",
+            "op_kernel",
+            "moe_engram_window.h",
+        ),
+    ),
+    (
         os.path.join("common", "moe_ep_comm_alg_def.h"),
         os.path.join(
             OPS_TRANSFORMER_ROOT,

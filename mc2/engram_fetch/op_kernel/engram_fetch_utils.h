@@ -26,31 +26,30 @@
 #endif
 
 #include "../../common/moe/op_kernel/moe_engram_checks.h"
+#include "../../common/moe/op_kernel/moe_engram_comm_context.h"
 #include "../../common/moe/op_kernel/moe_engram_oom.h"
 #include "../../common/moe/op_kernel/moe_engram_window.h"
 
 namespace Mc2Kernel {
 constexpr uint32_t HCCL_MAX_RANK_SIZE = 1024U;
-constexpr uint32_t UB_ALIGN = 32U;
-constexpr uint32_t TILE_BYTES = 32U * 1024U;
+constexpr uint32_t UB_ALIGN = EngramWindow::FETCH_UB_ALIGN;
+constexpr uint32_t TILE_BYTES = EngramWindow::FETCH_TILE_BYTES;
 constexpr uint32_t TILE_BYTES_INFER_MAX = 24U * 1024U;
-constexpr uint32_t HCOMM_INIT_SIZE = 512U;
+constexpr uint32_t HCOMM_INIT_SIZE = EngramWindow::FETCH_HCOMM_BYTES;
 constexpr uint32_t ENGRAM_BATCH_CAPACITY = 16U;
-constexpr uint32_t ENGRAM_WQE_BYTES = 64U;
+constexpr uint32_t ENGRAM_WQE_BYTES = ENGRAM_READ_WQEBBS * ENGRAM_WQEBB_BYTES;
 constexpr uint32_t ENGRAM_BATCH_BUFFER_BYTES = ENGRAM_BATCH_CAPACITY * ENGRAM_WQE_BYTES;
 constexpr int32_t BITS_PER_BYTE = 8;
-constexpr uint32_t ALIGNED_LEN_256 = 256U;
-constexpr uint32_t RELAY_BUFFER_NUM = 2U;
+constexpr uint32_t ALIGNED_LEN_256 = EngramWindow::FETCH_COMPARE_ALIGN;
+constexpr uint32_t RELAY_BUFFER_NUM = EngramWindow::FETCH_RELAY_BUFFERS;
 constexpr uint32_t RELAY_BUFFER_NUM_INFER = 6U;
 using RelayQue = AscendC::TQueBind<AscendC::TPosition::VECIN, AscendC::TPosition::VECOUT, RELAY_BUFFER_NUM_INFER>;
 
 constexpr uint32_t STATE_OFFSET = 32U; // 状态、标志和计数槽的步长
 static_assert(STATE_OFFSET == EngramWindow::COUNTER_BYTES, "Fetch counter accesses must match the window layout");
 constexpr uint32_t NUM_SLOTS = EngramWindow::INDEX_SLOTS;
-constexpr uint32_t UB_RESERVED_SIZE = 8U * 1024U;
+constexpr uint32_t UB_RESERVED_SIZE = EngramWindow::FETCH_UB_RESERVE;
 constexpr uint32_t MAX_CHANNELS_PER_RANK = 3U;
-constexpr uint32_t ENGRAM_RAIL_SHARED_JETTY_MAX = 512U;
-constexpr uint32_t HCOMM_SQ_MAX_PENDING = 32767U;
 
 // URMA WQE 配方：中间读 UNORDERED（cqe=0），每个提交序列收尾读带 fence CQE
 // （SQ 内 WQE 有序执行，收尾 CQE 完成 = 整批完成）
@@ -71,28 +70,6 @@ constexpr AscendC::UrmaWqeEntry URMA_CQE_CFG = {
     .inlineEn = 0,
 };
 #endif
-
-// 老 ctx 布局（定长 16400B = 4100 int32）：rankId..rankSlotStride 及 [1024] 两表是老模板/老
-// builder 与推理 rail（PR #15511）的既定布局，勿扩 commBuffer/hcommHandle（会漂移全部存量偏移）。
-// ranksPerMachine/ranksPerSupernode/rankSlotStride 为推理 rail kernel 的拓扑三要素（老路径恒 0）；
-// 训练分轨建链不再经本结构落设备——平铺 rail ctx（EngramRailCtxHead + node 表，见
-// engram_fetch_grad_tiling_data.h）独立布局；ranksPerSupernode 同时是 host 侧感知事实源
-// （getter 读出透传 attr）。
-struct EngramCommContext {
-    uint32_t rankId;
-    uint32_t rankSize;
-    uint64_t commBuffer[HCCL_MAX_RANK_SIZE]; // 组内(local): 各rank device VA
-    uint64_t hcommHandle[HCCL_MAX_RANK_SIZE];
-    uint32_t channelsPerRank;
-    // rail布局：超外按machine粒度，超内按rank粒度依次排布
-    uint32_t ranksPerMachine;
-    uint32_t ranksPerSupernode; // 每超节点卡数（分轨感知事实源；老路径恒 0）
-    uint64_t rankSlotStride;
-    uint64_t multiChannelHandles[ENGRAM_RAIL_SHARED_JETTY_MAX];
-    uint32_t sharedJettyGroupCount;
-    uint32_t rankEndpointGroup[HCCL_MAX_RANK_SIZE];
-    uint32_t rankChannelIndex[HCCL_MAX_RANK_SIZE];
-};
 
 struct CoreAssignment {
     uint32_t assignedRank;   // 本核负责的卡
@@ -147,6 +124,39 @@ __aicore__ inline CoreAssignment GetCoreAssignment(uint32_t totalBlocks, uint32_
     }
     // 本地核：全部服务本卡，按(aivId-urmaCores)分片本地token
     return CoreAssignment{rankId, aivId - urmaCores, totalBlocks - urmaCores};
+}
+
+// 共享推理每核独占一条Jetty。Fetch和Wait按同一分核上限计算远端核范围，不从池大小推导每对端通道数。
+__aicore__ inline CoreAssignment GetSharedInferCoreAssignment(uint32_t blocks, uint32_t core, uint32_t ranks,
+                                                              uint32_t rank)
+{
+    constexpr uint32_t maxCoresPerPeer = MAX_CHANNELS_PER_RANK;
+    return GetCoreAssignment(blocks, core, ranks, rank, maxCoresPerPeer);
+}
+
+__aicore__ inline __gm__ int32_t* GetDirectFetchBlockCountPtr(__gm__ const EngramCommContext* ctx)
+{
+    if ((ctx->channelsPerRank & ENGRAM_INFER_SHARED_JETTY_FLAG) == 0U) {
+        return nullptr;
+    }
+    const uint64_t addr = ctx->hcommHandle[ENGRAM_FETCH_BLOCK_COUNT_SLOT];
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    RegisterEngramRange(addr, sizeof(int32_t));
+#endif
+    return reinterpret_cast<__gm__ int32_t*>(addr);
+}
+
+__aicore__ inline void PublishDirectFetchBlockCount(__gm__ const EngramCommContext* ctx, uint32_t blocks)
+{
+    auto* addr = GetDirectFetchBlockCountPtr(ctx);
+    if (addr == nullptr) {
+        return;
+    }
+    AscendC::GlobalTensor<int32_t> count;
+    count.SetGlobalBuffer(addr, 1);
+    count.SetValue(0, static_cast<int32_t>(blocks));
+    AscendC::DataCacheCleanAndInvalid<int32_t, AscendC::CacheLine::SINGLE_CACHE_LINE, AscendC::DcciDst::CACHELINE_OUT>(
+        count);
 }
 
 template <AscendC::HardEvent event>
