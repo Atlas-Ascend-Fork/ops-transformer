@@ -87,7 +87,7 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
 
 该接口无返回值（`None`）。计算结果直接Inplace写回输入张量`x`，`x`在计算后shape和数据类型保持不变，`partial_slice`指定范围以外的数据保持原值。
 
-> **自动微分说明**：当 `x.requires_grad` 为True时，对Loss执行 `.backward()` 即自动触发 `inplace_partial_rotary_mul_backward`，无需手动调用反向算子。`r1`（cos）、`r2`（sin）的梯度**不计算**，始终为None。反向算子 `inplace_partial_rotary_mul_backward` 支持空Tensor和切片长度为零的场景（执行no-op），自动微分可正常使用。
+> **自动微分说明**：<term>Ascend 960DT系列产品</term>和<term>Ascend 950PR&950DT系列产品</term>下，当 `x.requires_grad` 为True时，对Loss执行 `.backward()` 即自动触发 `inplace_partial_rotary_mul_backward`，无需手动调用反向算子。`r1`（cos）、`r2`（sin）的梯度**不计算**，始终为None。反向算子 `inplace_partial_rotary_mul_backward` 支持空Tensor和切片长度为零的场景（执行no-op），自动微分可正常使用。
 
 ## 约束说明
 
@@ -146,6 +146,8 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
 
 - 训练模式调用（自动微分）
 
+    本示例适用于<term>Ascend 950PR&950DT系列产品</term>，`r1`和`r2`均采用B11D排布。
+
     ```python
     import torch
     import torch_npu
@@ -157,8 +159,8 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
     slice_start, slice_end = 0, 64
 
     x = torch.randn(B, S, N, D, device="npu", dtype=torch.float16, requires_grad=True)
-    r1 = torch.randn(B, S, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
-    r2 = torch.randn(B, S, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
+    r1 = torch.randn(B, 1, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
+    r2 = torch.randn(B, 1, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
     y = x * 1.0
     y.retain_grad()
 

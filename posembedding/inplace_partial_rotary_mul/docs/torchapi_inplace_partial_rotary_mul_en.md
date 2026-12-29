@@ -89,7 +89,7 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
 
 This API has no return value (`None`). The computation result is written in place to the input tensor `x`. After the computation, the shape and data type of `x` remain unchanged. Data outside the range specified by `partial_slice` retains its original values.
 
-> **Automatic differentiation**: When `x.requires_grad` is True, calling `.backward()` on the loss automatically triggers `inplace_partial_rotary_mul_backward`, without manually calling the backward operator. The gradients of `r1` (cos) and `r2` (sin) are **not computed** and are always None. The backward operator `inplace_partial_rotary_mul_backward` supports empty tensors and a slice length of zero (executes no-op), so automatic differentiation works as expected.
+> **Automatic differentiation**: On <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>, when `x.requires_grad` is True, calling `.backward()` on the loss automatically triggers `inplace_partial_rotary_mul_backward`, without manually calling the backward operator. The gradients of `r1` (cos) and `r2` (sin) are **not computed** and are always None. The backward operator `inplace_partial_rotary_mul_backward` supports empty tensors and a slice length of zero (executes no-op), so automatic differentiation works as expected.
 
 ## Constraints
 
@@ -150,6 +150,8 @@ Defaults to a deterministic implementation.
 
 - Training mode call (automatic differentiation)
 
+    This example is for <term>Ascend 950PR&950DT products</term>. Both `r1` and `r2` use the B11D layout.
+
     ```python
     import torch
     import torch_npu
@@ -161,8 +163,8 @@ Defaults to a deterministic implementation.
     slice_start, slice_end = 0, 64
 
     x = torch.randn(B, S, N, D, device="npu", dtype=torch.float16, requires_grad=True)
-    r1 = torch.randn(B, S, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
-    r2 = torch.randn(B, S, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
+    r1 = torch.randn(B, 1, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
+    r2 = torch.randn(B, 1, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
     y = x * 1.0
     y.retain_grad()
 
