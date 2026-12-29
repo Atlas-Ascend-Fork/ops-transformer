@@ -13,6 +13,7 @@
  * \brief QuantFlashMla/QuantFlashMlaMetadata torch extension: 调用aclnn接口
  */
 
+#include <string_view>
 #include <torch/extension.h>
 #include "aclnn_common.h"
 
@@ -57,7 +58,7 @@ std::tuple<at::Tensor, at::Tensor> quant_flash_mla(
     double softmax_scale, int64_t mask_mode, int64_t max_seqlen_q, int64_t max_seqlen_kv, std::string layout_q,
     std::string layout_kv, std::string layout_out, bool return_softmax_lse)
 {
-    const c10::string_view device = "npu";
+    const std::string_view device = "npu";
     at::Device outputDevice = at::Device(std::string(device));
     int64_t tSize = 0;
     int64_t nSize = 0;

@@ -13,6 +13,7 @@
  * \brief
  */
 
+#include <string_view>
 #include <torch/extension.h>
 #include "aclnn_common.h"
 
@@ -35,7 +36,7 @@ static void CheckHiFloat8Dtype(const at::Tensor& tensor, const char* name)
 {
     const auto dtype = tensor.scalar_type();
     // Torch versions without a native HiFloat8 dtype use uint8 to carry its packed bytes.
-    const c10::string_view dtypeName = c10::toString(dtype);
+    const std::string_view dtypeName = c10::toString(dtype);
     TORCH_CHECK(dtype == at::kByte || dtypeName == "HiFloat8" || dtypeName == "hifloat8", name,
                 " must be hifloat8 or uint8 carrying hifloat8 data, but got ", dtype);
 }
@@ -48,7 +49,7 @@ at::Tensor QuantSparseFlashMlaMetadata(
     const c10::optional<at::Tensor>& cmpResidualKv, const c10::optional<at::Tensor>& oriTopkLength,
     const c10::optional<at::Tensor>& cmpTopkLength, int64_t batchSize, int64_t maxSeqlenQ, int64_t maxSeqlenOriKv,
     int64_t maxSeqlenCmpKv, int64_t oriTopk, int64_t cmpTopk, int64_t cmpRatio, int64_t oriMaskMode,
-    int64_t cmpMaskMode, int64_t oriWinLeft, int64_t oriWinRight, c10::string_view layoutQ, c10::string_view layoutKv,
+    int64_t cmpMaskMode, int64_t oriWinLeft, int64_t oriWinRight, std::string_view layoutQ, std::string_view layoutKv,
     bool hasOriKv, bool hasCmpKv, int64_t metadataSize)
 {
     at::Device outputDevice = at::Device(std::string("npu"));
@@ -166,7 +167,7 @@ std::tuple<at::Tensor, at::Tensor> QuantSparseFlashMla(
     const c10::optional<at::Tensor>& cmpResidualKv, const c10::optional<at::Tensor>& oriTopkLength,
     const c10::optional<at::Tensor>& cmpTopkLength, const c10::optional<at::Tensor>& sinks,
     const c10::optional<at::Tensor>& metadata, double softmaxScale, int64_t cmpRatio, int64_t oriMaskMode,
-    int64_t cmpMaskMode, int64_t oriWinLeft, int64_t oriWinRight, c10::string_view layoutQ, c10::string_view layoutKv,
+    int64_t cmpMaskMode, int64_t oriWinLeft, int64_t oriWinRight, std::string_view layoutQ, std::string_view layoutKv,
     int64_t topkValueMode, bool returnSoftmaxLse)
 {
     TORCH_CHECK(q.numel() > 0, "Tensor query is empty.")

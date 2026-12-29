@@ -271,6 +271,7 @@ attention:
     ut_cov_exclude:
       - attention/sparse_flash_mla/tests
       - attention/sparse_flash_mla/op_host/checkers/checker_context.h # 纯数据结构声明头，无函数体，无覆盖率数据
+      - attention/sparse_flash_mla/torch_extension/csrc/sparse_flash_mla.cpp # Torch JIT 编译，Host UT 不生成该文件的覆盖率数据
     test:
       examples: False
       ut: True
@@ -305,6 +306,7 @@ attention:
       - attention/quant_sparse_flash_mla/README.md
     ut_cov_exclude:
       - attention/quant_sparse_flash_mla/tests
+      - attention/quant_sparse_flash_mla/torch_extension/csrc/quant_sparse_flash_mla.cpp # Torch JIT 编译，Host UT 不生成该文件的覆盖率数据
     test:
       examples: False
       ut: True

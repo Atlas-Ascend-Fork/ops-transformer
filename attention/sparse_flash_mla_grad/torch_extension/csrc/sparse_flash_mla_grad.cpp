@@ -14,6 +14,7 @@
  */
 
 #include <cstring>
+#include <string_view>
 #include <torch/extension.h>
 #include "aclnn_common.h"
 
@@ -37,7 +38,7 @@ at::Tensor SparseFlashMlaGradMetadata(
     const c10::optional<at::Tensor>& oriTopkLength, const c10::optional<at::Tensor>& cmpTopkLength, int64_t batchSize,
     int64_t maxSeqlenQ, int64_t maxSeqlenOriKv, int64_t maxSeqlenCmpKv, int64_t oriTopk, int64_t cmpTopk,
     int64_t cmpRatio, int64_t oriMaskMode, int64_t cmpMaskMode, int64_t oriWinLeft, int64_t oriWinRight,
-    c10::string_view layoutQ, c10::string_view layoutKv, bool hasOriKv, bool hasCmpKv)
+    std::string_view layoutQ, std::string_view layoutKv, bool hasOriKv, bool hasCmpKv)
 {
     if (!IsAscend950()) {
         return at::Tensor();
@@ -99,8 +100,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tenso
     const c10::optional<at::Tensor>& cmpTopkLength, const c10::optional<at::Tensor>& sinks,
     const c10::optional<at::Tensor>& metadata, c10::optional<double> softmaxScale, c10::optional<int64_t> cmpRatio,
     c10::optional<int64_t> oriMaskMode, c10::optional<int64_t> cmpMaskMode, c10::optional<int64_t> oriWinLeft,
-    c10::optional<int64_t> oriWinRight, c10::optional<c10::string_view> layoutQ,
-    c10::optional<c10::string_view> layoutKv)
+    c10::optional<int64_t> oriWinRight, c10::optional<std::string_view> layoutQ,
+    c10::optional<std::string_view> layoutKv)
 {
     const at::Tensor& oriKvConst = oriKv.value_or(at::Tensor());
     const at::Tensor& cmpKvConst = cmpKv.value_or(at::Tensor());
@@ -121,10 +122,10 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tenso
         metadataConst = at::Tensor();
     }
 
-    c10::string_view layoutQStrView = layoutQ.value_or("BSND");
+    std::string_view layoutQStrView = layoutQ.value_or("BSND");
     char* layoutQPtr = const_cast<char*>(layoutQStrView.data());
 
-    c10::string_view layoutKvStrView = layoutKv.value_or("BSND");
+    std::string_view layoutKvStrView = layoutKv.value_or("BSND");
     char* layoutKvPtr = const_cast<char*>(layoutKvStrView.data());
 
     at::Tensor dq = at::empty_like(q);

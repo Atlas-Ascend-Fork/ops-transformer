@@ -12,6 +12,7 @@
  * \brief
  */
 
+#include <string_view>
 #include <torch/extension.h>
 #include "aclnn_common.h"
 
@@ -30,7 +31,7 @@ at::Tensor SparseFlashMlaMetadata(
     const c10::optional<at::Tensor>& oriTopkLength, const c10::optional<at::Tensor>& cmpTopkLength, int64_t batchSize,
     int64_t maxSeqlenQ, int64_t maxSeqlenOriKv, int64_t maxSeqlenCmpKv, int64_t oriTopk, int64_t cmpTopk,
     int64_t cmpRatio, int64_t oriMaskMode, int64_t cmpMaskMode, int64_t oriWinLeft, int64_t oriWinRight,
-    c10::string_view layoutQ, c10::string_view layoutKv, bool hasOriKv, bool hasCmpKv, int64_t metadataSize)
+    std::string_view layoutQ, std::string_view layoutKv, bool hasOriKv, bool hasCmpKv, int64_t metadataSize)
 {
     at::Device outputDevice = at::Device(std::string("npu"));
     if (cuSeqlensQ.has_value()) {
@@ -145,7 +146,7 @@ std::tuple<at::Tensor, at::Tensor> SparseFlashMla(
     const c10::optional<at::Tensor>& cmpResidualKv, const c10::optional<at::Tensor>& oriTopkLength,
     const c10::optional<at::Tensor>& cmpTopkLength, const c10::optional<at::Tensor>& sinks,
     const c10::optional<at::Tensor>& metadata, double softmaxScale, int64_t cmpRatio, int64_t oriMaskMode,
-    int64_t cmpMaskMode, int64_t oriWinLeft, int64_t oriWinRight, c10::string_view layoutQ, c10::string_view layoutKv,
+    int64_t cmpMaskMode, int64_t oriWinLeft, int64_t oriWinRight, std::string_view layoutQ, std::string_view layoutKv,
     int64_t topkValueMode, bool returnSoftmaxLse)
 {
     std::string layoutQStr = std::string(layoutQ);
