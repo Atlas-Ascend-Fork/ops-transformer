@@ -18,6 +18,7 @@
 #include <utility>
 #include <unordered_set>
 #include <string>
+#include "log/log.h"
 #include "opdev/format_utils.h"
 #include "opdev/op_log.h"
 #include "opdev/data_type_utils.h"
@@ -38,6 +39,7 @@ public:
 
 private:
     static constexpr int64_t NONE_VALUE = -1;
+    static constexpr const char* FLASH_ATTN_METADATA_OP_NAME = "aclnnFlashAttnMetadata";
 
     static inline bool IsTensorExist(const aclTensor* tensor);
     static inline bool IsPA(const char* layout);
@@ -73,11 +75,19 @@ inline aclnnStatus FlashAttnMetadataCheck::ParamsCheck(
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
 
     if (isGradEnabled) {
-        CHECK_COND(maxSeqlenQ >= 0, ACLNN_ERR_RUNTIME_ERROR,
-                   "maxSeqlenQ must be greater than or equal to 0 when isGradEnabled is true, but got %ld", maxSeqlenQ);
-        CHECK_COND(maxSeqlenKv >= 0, ACLNN_ERR_RUNTIME_ERROR,
-                   "maxSeqlenKv must be greater than or equal to 0 when isGradEnabled is true, but got %ld",
-                   maxSeqlenKv);
+        if (maxSeqlenQ < 0) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenQ", std::to_string(maxSeqlenQ),
+                                                  "maxSeqlenQ must be greater than or equal to 0 when isGradEnabled "
+                                                  "is true");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (maxSeqlenKv < 0) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenKv",
+                                                  std::to_string(maxSeqlenKv),
+                                                  "maxSeqlenKv must be greater than or equal to 0 when isGradEnabled "
+                                                  "is true");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     ret = CheckMask(maskMode, winLeft, winRight);
@@ -109,15 +119,35 @@ inline aclnnStatus FlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize, int6
 {
     int64_t MIN_BATCH = 0;
     int64_t MAX_BATCH = 65536;
-    CHECK_COND(((batchSize == NONE_VALUE) || (batchSize > MIN_BATCH && batchSize < MAX_BATCH)), ACLNN_ERR_RUNTIME_ERROR,
-               "batchSize must be %ld or between (%ld, %ld), but got %ld", NONE_VALUE, MIN_BATCH, MAX_BATCH, batchSize);
-    CHECK_COND((maxSeqlenQ == NONE_VALUE || maxSeqlenQ >= 0), ACLNN_ERR_RUNTIME_ERROR,
-               "maxSeqlenQ must be %ld or greater than or equal to 0, but got %ld", NONE_VALUE, maxSeqlenQ);
-    CHECK_COND((maxSeqlenKv == NONE_VALUE || maxSeqlenKv >= 0), ACLNN_ERR_RUNTIME_ERROR,
-               "maxSeqlenKv must be %ld or greater than or equal to 0, but got %ld", NONE_VALUE, maxSeqlenKv);
+    if (batchSize != NONE_VALUE && (batchSize <= MIN_BATCH || batchSize >= MAX_BATCH)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "batchSize", std::to_string(batchSize),
+                                              "batchSize must be " + std::to_string(NONE_VALUE) + " or between (" +
+                                                  std::to_string(MIN_BATCH) + ", " + std::to_string(MAX_BATCH) + ")");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (maxSeqlenQ != NONE_VALUE && maxSeqlenQ < 0) {
+        OP_LOGE_FOR_INVALID_VALUE(
+            FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenQ", std::to_string(maxSeqlenQ),
+            "maxSeqlenQ must be " + std::to_string(NONE_VALUE) + " or greater than or equal to 0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (maxSeqlenKv != NONE_VALUE && maxSeqlenKv < 0) {
+        OP_LOGE_FOR_INVALID_VALUE(
+            FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenKv", std::to_string(maxSeqlenKv),
+            "maxSeqlenKv must be " + std::to_string(NONE_VALUE) + " or greater than or equal to 0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
-    CHECK_COND(numHeadsQ > 0, ACLNN_ERR_RUNTIME_ERROR, "numHeadsQ must be greater than 0, but got %ld", numHeadsQ);
-    CHECK_COND(numHeadsKv > 0, ACLNN_ERR_RUNTIME_ERROR, "numHeadsKv must be greater than 0, but got %ld", numHeadsKv);
+    if (numHeadsQ <= 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "numHeadsQ", std::to_string(numHeadsQ),
+                                              "numHeadsQ must be greater than 0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (numHeadsKv <= 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "numHeadsKv", std::to_string(numHeadsKv),
+                                              "numHeadsKv must be greater than 0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     if (isGradEnabled) {
         // FAG：is_grad_enabled=true 服务 flash_attn_grad。D/Dv ∈ (0, 768]，
@@ -125,48 +155,72 @@ inline aclnnStatus FlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize, int6
         constexpr int64_t HEAD_DIM_MIN = 0;
         constexpr int64_t HEAD_DIM_MAX = 768;
         const int64_t effectiveHeadDimV = (headDimV == NONE_VALUE) ? headDim : headDimV;
-        CHECK_COND((headDim > HEAD_DIM_MIN && headDim <= HEAD_DIM_MAX), ACLNN_ERR_RUNTIME_ERROR,
-                   "headDim must be in (%ld, %ld] when isGradEnabled is true, but got %ld", HEAD_DIM_MIN, HEAD_DIM_MAX,
-                   headDim);
-        CHECK_COND((effectiveHeadDimV > HEAD_DIM_MIN && effectiveHeadDimV <= HEAD_DIM_MAX), ACLNN_ERR_RUNTIME_ERROR,
-                   "headDimV must be in (%ld, %ld] when isGradEnabled is true, but got %ld", HEAD_DIM_MIN, HEAD_DIM_MAX,
-                   headDimV);
+        if (headDim <= HEAD_DIM_MIN || headDim > HEAD_DIM_MAX) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "headDim", std::to_string(headDim),
+                                                  "headDim must be in (" + std::to_string(HEAD_DIM_MIN) + ", " +
+                                                      std::to_string(HEAD_DIM_MAX) + "] when isGradEnabled is true");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (effectiveHeadDimV <= HEAD_DIM_MIN || effectiveHeadDimV > HEAD_DIM_MAX) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "headDimV",
+                                                  std::to_string(effectiveHeadDimV),
+                                                  "headDimV must be in (" + std::to_string(HEAD_DIM_MIN) + ", " +
+                                                      std::to_string(HEAD_DIM_MAX) + "] when isGradEnabled is true");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
         const bool allowMismatch = (headDim == 192 && effectiveHeadDimV == 128);
-        CHECK_COND(headDim == effectiveHeadDimV || allowMismatch, ACLNN_ERR_RUNTIME_ERROR,
-                   "headDim must equal headDimV when isGradEnabled is true; only D=192,Dv=128 is allowed, "
-                   "but got headDim=%ld, headDimV=%ld",
-                   headDim, headDimV);
+        if (headDim != effectiveHeadDimV && !allowMismatch) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                FLASH_ATTN_METADATA_OP_NAME, "headDim and headDimV",
+                std::to_string(headDim) + ", " + std::to_string(headDimV),
+                "headDim must equal headDimV when isGradEnabled is true; only D=192,Dv=128 is allowed");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     } else {
         // headDimV 为 NONE_VALUE(-1) 时表示 V 的 head_dim 等于 headDim (QK 维)
         const int64_t effectiveHeadDimV = (headDimV == NONE_VALUE) ? headDim : headDimV;
         // 支持的 (head_dim, head_dim_v) 组合, 与 flash_attn 主算子 checker 保持一致
         static const std::vector<std::pair<int64_t, int64_t>> supportedDimCombos = {
             {64, 64}, {72, 72}, {128, 128}, {256, 256}, {192, 128}};
-        CHECK_COND(std::find(supportedDimCombos.begin(), supportedDimCombos.end(),
-                             std::make_pair(headDim, effectiveHeadDimV)) != supportedDimCombos.end(),
-                   ACLNN_ERR_RUNTIME_ERROR,
-                   "The (head_dim, head_dim_v) combination is not supported, supported: (64,64), (72,72), (128,128), "
-                   "(256,256), (192,128), but got (%ld, %ld)",
-                   headDim, headDimV);
+        if (std::find(supportedDimCombos.begin(), supportedDimCombos.end(),
+                      std::make_pair(headDim, effectiveHeadDimV)) == supportedDimCombos.end()) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                FLASH_ATTN_METADATA_OP_NAME, "headDim and headDimV",
+                std::to_string(headDim) + ", " + std::to_string(headDimV),
+                "The (head_dim, head_dim_v) combination is not supported, supported: (64,64), (72,72), (128,128), "
+                "(256,256), (192,128)");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     static const std::unordered_set<std::string> layoutQSet = {"BSND", "TND", "BNSD"};
-    CHECK_COND(layoutQSet.count(layoutQ) > 0, ACLNN_ERR_RUNTIME_ERROR,
-               "layoutQ only supports BSND, TND, BNSD, but got %s", layoutQ);
+    if (layoutQSet.count(layoutQ) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "layoutQ", layoutQ,
+                                              "layoutQ only supports BSND, TND, BNSD");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     static const std::unordered_set<std::string> layoutKvSet = {"BSND", "TND", "BNSD", "PA_BNBD", "PA_BBND", "PA_NZ"};
-    CHECK_COND(layoutKvSet.count(layoutKv) > 0, ACLNN_ERR_RUNTIME_ERROR,
-               "layoutKv only supports BSND, TND, BNSD, PA_BNBD, PA_BBND, PA_NZ, but got %s", layoutKv);
+    if (layoutKvSet.count(layoutKv) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "layoutKv", layoutKv,
+                                              "layoutKv only supports BSND, TND, BNSD, PA_BNBD, PA_BBND, PA_NZ");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     // PA_NZ 的 D 轴分形粒度为 16 元素, head_dim 非 16 倍数时主算子 kernel 内 d1 = headDim/16 截断会静默算错
-    CHECK_COND(!(strcmp(layoutKv, "PA_NZ") == 0 && headDim % 16 != 0), ACLNN_ERR_RUNTIME_ERROR,
-               "When layout_kv is PA_NZ, headDim must be 16-aligned (D axis fractal of NZ is 16 elements), but got %ld",
-               headDim);
+    if (strcmp(layoutKv, "PA_NZ") == 0 && headDim % 16 != 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            FLASH_ATTN_METADATA_OP_NAME, "headDim", std::to_string(headDim),
+            "When layout_kv is PA_NZ, headDim must be 16-aligned (D axis fractal of NZ is 16 elements)");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     static const std::unordered_set<std::string> layoutOutSet = {"BSND", "TND", "BNSD"};
-    CHECK_COND(layoutOutSet.count(layoutOut) > 0, ACLNN_ERR_RUNTIME_ERROR,
-               "layoutOut only supports BSND, TND, BNSD, but got %s", layoutOut);
-
+    if (layoutOutSet.count(layoutOut) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "layoutOut", layoutOut,
+                                              "layoutOut only supports BSND, TND, BNSD");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     return ACLNN_SUCCESS;
 }
 
@@ -177,21 +231,43 @@ inline aclnnStatus FlashAttnMetadataCheck::CheckMask(int64_t maskMode, int64_t w
     constexpr int64_t WINDOW_MASK = 4;
 
     static const std::unordered_set<int64_t> maskSet = {NO_MASK, CAUSAL_MASK, WINDOW_MASK};
-    CHECK_COND(maskSet.count(maskMode) > 0, ACLNN_ERR_RUNTIME_ERROR,
-               "maskMode only supports %ld, %ld, %ld, but got %ld", NO_MASK, CAUSAL_MASK, WINDOW_MASK, maskMode);
+    if (maskSet.count(maskMode) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "maskMode", std::to_string(maskMode),
+                                              "maskMode only supports 0, 3, 4");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     if (maskMode == NO_MASK || maskMode == CAUSAL_MASK) {
-        CHECK_COND(winLeft == NONE_VALUE, ACLNN_ERR_RUNTIME_ERROR,
-                   "When maskMode is %ld, winLeft must be %ld, but got %ld", maskMode, NONE_VALUE, winLeft);
-        CHECK_COND(winRight == NONE_VALUE, ACLNN_ERR_RUNTIME_ERROR,
-                   "When maskMode is %ld, winRight must be %ld, but got %ld", maskMode, NONE_VALUE, winRight);
+        if (winLeft != NONE_VALUE) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                FLASH_ATTN_METADATA_OP_NAME, "winLeft", std::to_string(winLeft),
+                "When maskMode is " + std::to_string(maskMode) + ", winLeft must be " + std::to_string(NONE_VALUE));
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+
+        if (winRight != NONE_VALUE) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                FLASH_ATTN_METADATA_OP_NAME, "winRight", std::to_string(winRight),
+                "When maskMode is " + std::to_string(maskMode) + ", winRight must be " + std::to_string(NONE_VALUE));
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+
     } else if (maskMode == WINDOW_MASK) {
-        CHECK_COND(winLeft >= NONE_VALUE, ACLNN_ERR_RUNTIME_ERROR,
-                   "When maskMode is %ld, winLeft must be %ld or greater than or equal to 0, but got %ld", maskMode,
-                   NONE_VALUE, winLeft);
-        CHECK_COND(winRight >= NONE_VALUE, ACLNN_ERR_RUNTIME_ERROR,
-                   "When maskMode is %ld, winRight must be %ld or greater than or equal to 0, but got %ld", maskMode,
-                   NONE_VALUE, winRight);
+        if (winLeft < NONE_VALUE) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "winLeft", std::to_string(winLeft),
+                                                  "When maskMode is " + std::to_string(maskMode) +
+                                                      ", winLeft must be " + std::to_string(NONE_VALUE) +
+                                                      " or greater than or equal to 0");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+
+        if (winRight < NONE_VALUE) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "winRight", std::to_string(winRight),
+                                                  "When maskMode is " + std::to_string(maskMode) +
+                                                      ", winRight must be " + std::to_string(NONE_VALUE) +
+                                                      " or greater than or equal to 0");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     return ACLNN_SUCCESS;
@@ -204,42 +280,81 @@ inline aclnnStatus FlashAttnMetadataCheck::CheckExistency(int64_t batchSize, int
                                                           const aclTensor* sequsedQOptional,
                                                           const aclTensor* sequsedKvOptional, const aclTensor* metadata)
 {
-    CHECK_COND(metadata != nullptr, ACLNN_ERR_RUNTIME_ERROR, "metadata should be provided, but got null");
-    CHECK_COND(metadata->GetDataType() == aclDataType::ACL_INT32, ACLNN_ERR_RUNTIME_ERROR,
-               "metadata dtype must be INT32, but got %d", static_cast<int32_t>(metadata->GetDataType()));
+    if (metadata == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "metadata",
+                                                 "metadata should be provided, but got null");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    if (metadata->GetDataType() != aclDataType::ACL_INT32) {
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "metadata",
+                                              op::ToString(metadata->GetDataType()).GetString(),
+                                              "metadata dtype must be INT32");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     if (strcmp(layoutQ, "TND") == 0) {
         // layoutQ为TND时，必须传入cuSeqlensQOptional
-        CHECK_COND(IsTensorExist(cuSeqlensQOptional), ACLNN_ERR_RUNTIME_ERROR,
-                   "When layoutQ is TND, cuSeqlensQOptional should be provided, but got null");
+        if (!IsTensorExist(cuSeqlensQOptional)) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "cuSeqlensQOptional",
+                                                     "When layoutQ is TND, cuSeqlensQOptional should be provided, "
+                                                     "but got null");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     } else {
         // layoutQ不为TND时，不可以传入cuSeqlensQOptional
-        CHECK_COND(!IsTensorExist(cuSeqlensQOptional), ACLNN_ERR_RUNTIME_ERROR,
-                   "When layoutQ is not TND, cuSeqlensQOptional should not be provided, but got non-null");
+        if (IsTensorExist(cuSeqlensQOptional)) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "cuSeqlensQOptional",
+                                                     "When layoutQ is not TND, cuSeqlensQOptional should not be "
+                                                     "provided, but got non-null");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
 
         // maxSeqlenQ和sequsedQOptional必须有一个
-        CHECK_COND(((maxSeqlenQ > 0) || IsTensorExist(sequsedQOptional)), ACLNN_ERR_RUNTIME_ERROR,
-                   "When layoutQ is not TND, at least one of maxSeqlenQ or sequsedQOptional must be provided");
+        if (maxSeqlenQ <= 0 && !IsTensorExist(sequsedQOptional)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenQ", std::to_string(maxSeqlenQ),
+                "When layoutQ is not TND, at least one of maxSeqlenQ or sequsedQOptional must be provided");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
 
         // batchSize和sequsedQOptional必须有一个
-        CHECK_COND(((batchSize > 0) || IsTensorExist(sequsedQOptional)), ACLNN_ERR_RUNTIME_ERROR,
-                   "When layoutQ is not TND, at least one of batchSize or sequsedQOptional must be provided");
+        if (batchSize <= 0 && !IsTensorExist(sequsedQOptional)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                FLASH_ATTN_METADATA_OP_NAME, "batchSize", std::to_string(batchSize),
+                "When layoutQ is not TND, at least one of batchSize or sequsedQOptional must be provided");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     if (strcmp(layoutKv, "TND") == 0) {
         // layoutQ为TND时，必须传入cuSeqlensKvOptional
-        CHECK_COND(IsTensorExist(cuSeqlensKvOptional), ACLNN_ERR_RUNTIME_ERROR,
-                   "When layoutKv is TND, cuSeqlensKvOptional should be provided, but got null");
+        if (!IsTensorExist(cuSeqlensKvOptional)) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "cuSeqlensKvOptional",
+                                                     "When layoutKv is TND, cuSeqlensKvOptional should be provided, "
+                                                     "but got null");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     } else if (IsPA(layoutKv)) {
-        CHECK_COND(IsTensorExist(sequsedKvOptional), ACLNN_ERR_RUNTIME_ERROR,
-                   "When layoutKv is PA, sequsedKvOptional must be provided");
+        if (!IsTensorExist(sequsedKvOptional)) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "sequsedKvOptional",
+                                                     "When layoutKv is PA, sequsedKvOptional must be provided");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     } else {
         // layoutKv不为TND时，不可以传入cuSeqlensKvOptional
-        CHECK_COND(!IsTensorExist(cuSeqlensKvOptional), ACLNN_ERR_RUNTIME_ERROR,
-                   "When layoutKv is not TND, cuSeqlensKvOptional should not be provided, but got non-null");
+        if (IsTensorExist(cuSeqlensKvOptional)) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "cuSeqlensKvOptional",
+                                                     "When layoutKv is not TND, cuSeqlensKvOptional should not be "
+                                                     "provided, but got non-null");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
         // maxSeqlenKv和sequsedKvOptional必须有一个
-        CHECK_COND(((maxSeqlenKv > 0) || IsTensorExist(sequsedKvOptional)), ACLNN_ERR_RUNTIME_ERROR,
-                   "When layoutKv is not TND, at least one of maxSeqlenKv or sequsedKvOptional must be provided");
+        if (maxSeqlenKv <= 0 && !IsTensorExist(sequsedKvOptional)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenKv", std::to_string(maxSeqlenKv),
+                "When layoutKv is not TND, at least one of maxSeqlenKv or sequsedKvOptional must be provided");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     return ACLNN_SUCCESS;
@@ -256,18 +371,25 @@ inline aclnnStatus FlashAttnMetadataCheck::CheckConsistency(int64_t batchSize, i
     }
 
     bool isCu = true;
-    CHECK_COND(CheckSeqLens(isCu, batchSize, cuSeqlensQOptional) == ACLNN_SUCCESS, ACLNN_ERR_RUNTIME_ERROR,
-               "cuSeqlensQOptional is not valid!");
-    CHECK_COND(CheckSeqLens(isCu, batchSize, cuSeqlensKvOptional) == ACLNN_SUCCESS, ACLNN_ERR_RUNTIME_ERROR,
-               "cuSeqlensKvOptional is not valid!");
-    CHECK_COND(CheckSeqLens(!isCu, batchSize, sequsedQOptional) == ACLNN_SUCCESS, ACLNN_ERR_RUNTIME_ERROR,
-               "sequsedQOptional is not valid!");
-    CHECK_COND(CheckSeqLens(!isCu, batchSize, sequsedKvOptional) == ACLNN_SUCCESS, ACLNN_ERR_RUNTIME_ERROR,
-               "sequsedKvOptional is not valid!");
+    if (CheckSeqLens(isCu, batchSize, cuSeqlensQOptional) != ACLNN_SUCCESS) {
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (CheckSeqLens(isCu, batchSize, cuSeqlensKvOptional) != ACLNN_SUCCESS) {
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (CheckSeqLens(!isCu, batchSize, sequsedQOptional) != ACLNN_SUCCESS) {
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (CheckSeqLens(!isCu, batchSize, sequsedKvOptional) != ACLNN_SUCCESS) {
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
-    CHECK_COND((numHeadsQ % numHeadsKv == 0), ACLNN_ERR_RUNTIME_ERROR,
-               "numHeadsQ must be divisible by numHeadsKv, but got numHeadsQ=%ld, numHeadsKv=%ld", numHeadsQ,
-               numHeadsKv);
+    if (numHeadsQ % numHeadsKv != 0) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "numHeadsQ and numHeadsKv",
+                                               std::to_string(numHeadsQ) + ", " + std::to_string(numHeadsKv),
+                                               "numHeadsQ must be divisible by numHeadsKv");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     return ACLNN_SUCCESS;
 }
@@ -278,18 +400,33 @@ inline aclnnStatus FlashAttnMetadataCheck::CheckSeqLens(bool isCu, int64_t batch
         return ACLNN_SUCCESS;
     }
 
-    CHECK_COND(seqLens->GetViewShape().GetDimNum() == 1, ACLNN_ERR_RUNTIME_ERROR,
-               "seqLens must be 1D tensor, but got %ld dims", seqLens->GetViewShape().GetDimNum());
+    if (seqLens->GetViewShape().GetDimNum() != 1) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM(FLASH_ATTN_METADATA_OP_NAME, "seqLens",
+                                     std::to_string(seqLens->GetViewShape().GetDimNum()), "1");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
-    CHECK_COND(seqLens->GetDataType() == aclDataType::ACL_INT32, ACLNN_ERR_RUNTIME_ERROR,
-               "seqLens dtype must be INT32, but got %d", static_cast<int32_t>(seqLens->GetDataType()));
+    if (seqLens->GetDataType() != aclDataType::ACL_INT32) {
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "seqLens",
+                                              op::ToString(seqLens->GetDataType()).GetString(),
+                                              "seqLens dtype must be INT32");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     if (isCu) {
-        CHECK_COND(seqLens->GetViewShape().GetDim(0) == batchSize + 1, ACLNN_ERR_RUNTIME_ERROR,
-                   "cuSeqLens shape must be (batchSize+1,), but got %ld", seqLens->GetViewShape().GetDim(0));
+        if (seqLens->GetViewShape().GetDim(0) != batchSize + 1) {
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "seqLens",
+                                                      std::to_string(seqLens->GetViewShape().GetDim(0)),
+                                                      "cuSeqLens shape must be (batchSize+1,)");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     } else {
-        CHECK_COND(seqLens->GetViewShape().GetDim(0) == batchSize, ACLNN_ERR_RUNTIME_ERROR,
-                   "seqLens shape must be (batchSize,), but got %ld", seqLens->GetViewShape().GetDim(0));
+        if (seqLens->GetViewShape().GetDim(0) != batchSize) {
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(FLASH_ATTN_METADATA_OP_NAME, "seqLens",
+                                                      std::to_string(seqLens->GetViewShape().GetDim(0)),
+                                                      "seqLens shape must be (batchSize,)");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     return ACLNN_SUCCESS;

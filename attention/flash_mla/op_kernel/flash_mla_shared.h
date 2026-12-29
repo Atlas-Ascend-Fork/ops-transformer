@@ -14,6 +14,8 @@
 #include <cstdint>
 
 namespace FlashMlaCommon {
+constexpr int64_t MLA_QUERY_HEADS_LOWER_BOUND = 1;
+constexpr int64_t MLA_QUERY_HEADS_UPPER_BOUND = 128;
 constexpr int64_t MLA_KV_HEADS = 1;
 constexpr int64_t MLA_HEAD_DIM_QK = 576;
 constexpr int64_t MLA_HEAD_DIM_QK_NOPE = 512;
