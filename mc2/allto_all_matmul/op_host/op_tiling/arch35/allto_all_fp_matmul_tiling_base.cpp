@@ -13,7 +13,7 @@
  * \brief
  */
 #include "allto_all_fp_matmul_tiling_base.h"
-#include "../../../../common/op_kernel/apace/tiling/matmul_tiling_swat.h"
+#include "../../../../common/matmul/apace/tiling/matmul_tiling_swat.h"
 
 #include <algorithm>
 #include <limits>

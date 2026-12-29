@@ -19,7 +19,7 @@
 #include "mc2_log.h"
 #include "register/op_impl_registry.h"
 #include "common/utils/mc2_op.h"
-#include "../../common/matmul/utils/matmul_moe_utils.h"
+#include "../../common/matmul/utils/matmul_expert_utils.h"
 using namespace ge;
 namespace ops {
 

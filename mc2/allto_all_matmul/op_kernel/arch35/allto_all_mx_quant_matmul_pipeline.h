@@ -17,7 +17,7 @@
 #define ALLTO_ALL_MX_QUANT_MATMUL_PIPELINE_H
 
 #include "../../../common/op_kernel/mc2_templates/scheduler/pipeline_builder.h"
-#include "../../../common/op_kernel/apace/utils/op_state_dump.h"
+#include "../../../common/matmul/apace/utils/op_state_dump.h"
 
 // 流水线模板
 namespace Mc2Kernel {

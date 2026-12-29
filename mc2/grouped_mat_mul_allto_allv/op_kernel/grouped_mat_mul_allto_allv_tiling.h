@@ -17,7 +17,7 @@
 #include "../../quant_grouped_mat_mul_allto_allv/op_kernel/quant_grouped_mat_mul_allto_allv_tiling.h"
 
 #include <cstddef>
-#include "../../common/op_kernel/apace/tiling/grouped_matmul_tiling/gmm_tiling_data.h"
+#include "../../common/matmul/apace/tiling/grouped_matmul_tiling/gmm_tiling_data.h"
 
 #pragma once
 

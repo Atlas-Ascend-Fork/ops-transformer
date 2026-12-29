@@ -31,6 +31,7 @@ if (BUILD_OPEN_PROJECT)  # custom
                     -cce-aicore-dcci-before-kernel-end=false
                     -DENABLE_CV_COMM_VIA_SSBUF=true
                     -I${CMAKE_CURRENT_SOURCE_DIR}/../../../../mc2/common/op_kernel
+                    -I${CMAKE_CURRENT_SOURCE_DIR}/../../../../mc2/common/matmul
         )
     endif()
 endif()

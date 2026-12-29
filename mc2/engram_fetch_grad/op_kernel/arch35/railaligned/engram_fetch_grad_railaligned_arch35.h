@@ -25,8 +25,8 @@
 
 #include "../../engram_fetch_grad_tiling_data.h"
 #include "../../engram_fetch_grad_utils.h"
-#include "../../../../common/moe/op_kernel/moe_engram_rail_route.h"
-#include "../../../../common/moe/op_kernel/moe_engram_rail_win.h"
+#include "../../../../common/moe/op_kernel/engram_rail_route.h"
+#include "../../../../common/moe/op_kernel/engram_rail_win.h"
 #include "../sort/sort_lib.h"
 #include "../engram_fetch_grad_unique.h"
 #include "adv_api/hccl/hccl.h"

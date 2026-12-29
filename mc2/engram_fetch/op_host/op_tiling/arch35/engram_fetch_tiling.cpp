@@ -18,7 +18,7 @@
 #include <cstdint>
 #include <algorithm>
 #include "mc2_log.h"
-#include "../../../../common/moe/op_kernel/moe_engram_window.h"
+#include "../../../../common/moe/op_kernel/engram_window.h"
 #include "graph/utils/type_utils.h"
 #include "register/op_def_registry.h"
 #include "engram_fetch_tiling.h"

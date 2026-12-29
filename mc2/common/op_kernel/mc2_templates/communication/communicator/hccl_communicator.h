@@ -18,7 +18,7 @@
 
 #include "../../../mc2_tiling_struct.h"
 #include "../primitives/hccl_primitives.h"
-#include "../../../apace/utils/op_state_dump.h"
+#include "../../../../matmul/apace/utils/op_state_dump.h"
 
 namespace MC2KernelTemplate {
 /**

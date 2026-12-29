@@ -16,7 +16,7 @@
 #define ALL_GATHER_MATMUL_BASE_H
 
 #include "lib/matmul_intf.h"
-#include "../../common/matmul/op_kernel/matmul_nd_to_nz.h"
+#include "../../common/matmul/op_kernel/nd_to_nz.h"
 #include "../../common/matmul/op_kernel/matmul_core_compute.h"
 #include "all_gather_matmul_op_tiling.h"
 

@@ -18,7 +18,7 @@
 #include <cstdint>
 #include "kernel_tiling/kernel_tiling.h"
 #include "../../allto_allv_quant_grouped_mat_mul/op_kernel/mc2_templates/common/a2av_common_tiling.h"
-#include "../../common/op_kernel/apace/tiling/grouped_matmul_tiling/gmm_tiling_data.h"
+#include "../../common/matmul/apace/tiling/grouped_matmul_tiling/gmm_tiling_data.h"
 
 constexpr uint32_t A2AVGMM_MAX_COUNT_NUM = 1024U;
 constexpr uint32_t A2AVGMM_MAX_LOCAL_EXPERT_NUM = 512U;

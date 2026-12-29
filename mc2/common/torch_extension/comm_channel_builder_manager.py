@@ -28,31 +28,21 @@ class CommChannelBuilderManagerOpBuilder(OpBuilder):
 
     def include_paths(self):
         paths = super().include_paths()
-        candidate_paths = [
-            os.path.join(
-                self._cann_path,
-                "opp/vendors/custom_transformer/op_impl/ai_core/tbe/custom_transformer_impl/ascendc/common",
-            ),
-            os.path.join(
-                self._cann_path,
-                "vendors/custom_transformer/op_impl/ai_core/tbe/custom_transformer_impl/ascendc/common",
-            ),
-            os.path.join(
-                self._cann_path,
-                "opp/built-in/op_impl/ai_core/tbe/impl/ops_transformer/ascendc/common",
-            ),
-            os.path.join(
-                self._cann_path,
-                "opp/vendors/custom_transformer/op_impl/ai_core/tbe/custom_transformer_impl/ascendc/common/op_kernel",
-            ),
-            os.path.join(
-                self._cann_path,
-                "opp/built-in/op_impl/ai_core/tbe/impl/ops_transformer/ascendc/common/op_kernel",
-            ),
+        common_roots = [
+            "opp/vendors/custom_transformer/op_impl/ai_core/tbe/custom_transformer_impl/ascendc/common",
+            "vendors/custom_transformer/op_impl/ai_core/tbe/custom_transformer_impl/ascendc/common",
+            "opp/built-in/op_impl/ai_core/tbe/impl/ops_transformer/ascendc/common",
         ]
-        for path in candidate_paths:
-            if os.path.isdir(path):
-                paths.append(path)
+        for root in common_roots:
+            common = os.path.join(self._cann_path, root)
+            # APACE headers are under matmul in new packages and op_kernel in older ones.
+            for path in (
+                common,
+                os.path.join(common, "matmul"),
+                os.path.join(common, "op_kernel"),
+            ):
+                if os.path.isdir(path):
+                    paths.append(path)
         return paths
 
 

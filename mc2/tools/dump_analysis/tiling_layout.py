@@ -85,7 +85,7 @@ MMV3_TAIL_SIZE = 36
 # 结构 = DataParams(32×u32=128) + TCubeTiling + L2cache(6×u32=24) + SlidingWindow(3×u32=12)
 QUANT_FIXED_SIZE = 164
 
-# DFX 统一头部 — mc2/common/op_kernel/apace/utils/op_state_dump_struct.h
+# DFX 统一头部 — mc2/common/op_kernel/mc2_op_state_dump_struct.h
 # 当前解析的是 MC2_DFX_ENABLE=1 的 Dump；关闭时 DfxDumpInfo 为空且不会生成这类 DFX Dump。
 WS_SEG_INFO_SIZE = 24  # u64 offset + u64 size + u8 type + u8[7] reserved
 WS_MAX_SEGMENTS = 8
@@ -102,8 +102,8 @@ RUNTIME_INFO_CORE_MAX = 128
 ALLTO_ALL_TILING_INFO_SIZE = 88
 
 # Apace (CCU/URMA 路径, 不含 TCubeTiling, 无 CANN 版本漂移)
-# — mc2/common/op_kernel/apace/tiling/tiling_data_struct_define.h (CommTilingData, 6×u64 含 slotNum)
-# — mc2/common/op_kernel/apace/tiling/matmul_tiling/quant_matmul_tiling_data.h (定长 u32 字段)
+# — mc2/common/matmul/apace/tiling/tiling_data_struct_define.h (CommTilingData, 6×u64 含 slotNum)
+# — mc2/common/matmul/apace/tiling/matmul_tiling/quant_matmul_tiling_data.h (定长 u32 字段)
 APACE_COMM_TILING_SIZE = 48
 APACE_QUANT_MATMUL_SIZE = 64
 

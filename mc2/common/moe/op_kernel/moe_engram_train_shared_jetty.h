@@ -11,9 +11,9 @@
 #ifndef ENGRAM_TRAIN_SHARED_JETTY_H
 #define ENGRAM_TRAIN_SHARED_JETTY_H
 
-#include "moe_engram_checks.h"
+#include "engram_checks.h"
 #include "moe_engram_comm_context.h"
-#include "moe_engram_window.h"
+#include "engram_window.h"
 #include "adv_api/hcomm/hcomm.h"
 
 namespace Mc2Kernel {

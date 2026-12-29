@@ -12,7 +12,7 @@
  * \file comm_channel_builder_manager.cpp
  * \brief Host 侧 HCCL 通信 context 构建工具，通过 CommChannelBuilderManager 对外暴露接口
  *
- * CommChannelBuilder 直接引用 mc2/common/op_kernel/apace 下的 comm_channel_builder.h 原版实现，
+ * CommChannelBuilder 直接引用 mc2/common/matmul/apace 下的 comm_channel_builder.h 原版实现，
  * CommChannelBuilderManager 负责适配 torch_extension：
  *
  * - 从 group name 获取 HcclComm handle，动态加载 HCCL 函数指针 (InitHcclEngineCtxFunctions)

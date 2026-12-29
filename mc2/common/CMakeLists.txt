@@ -22,7 +22,7 @@ if (BUILD_OPEN_PROJECT)
         matmul/utils/matmul_comm_algo_selector.cpp
         utils/mc2_log.cpp
         matmul/op_host/op_tiling/matmul_op_tiling_cfg.cpp
-        matmul/utils/matmul_moe_utils.cpp
+        matmul/utils/matmul_expert_utils.cpp
         op_host/op_tiling/mc2_tiling_utils.cpp
         moe/op_host/op_tiling/moe_ep_window_layout.cpp
         moe/op_host/op_tiling/moe_tiling_base.cpp

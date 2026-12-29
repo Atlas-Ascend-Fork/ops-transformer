@@ -19,10 +19,10 @@
 
 #include "engram_fetch_grad_tiling_data.h"
 
-#include "../../common/moe/op_kernel/moe_engram_checks.h"
+#include "../../common/moe/op_kernel/engram_checks.h"
 #include "../../common/moe/op_kernel/moe_engram_comm_context.h"
-#include "../../common/moe/op_kernel/moe_engram_oom.h"
-#include "../../common/moe/op_kernel/moe_engram_window.h"
+#include "../../common/moe/op_kernel/engram_oom.h"
+#include "../../common/moe/op_kernel/engram_window.h"
 
 namespace Mc2Kernel {
 // 共享布局常量已收敛至 engram_fetch_grad_tiling_data.h（单一权威定义），此处仅保留 Kernel 侧私有常量

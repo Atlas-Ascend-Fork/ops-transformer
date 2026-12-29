@@ -8,7 +8,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 """MXFP4 CLIP (quantMode=5, MX_QUANT_CLIP) CPU golden for MoeDistributeDispatchV2 / V3.
 
-纯 numpy 标杆，逐 bit 复刻 kernel 侧 (mc2/common/op_kernel/quantize_functions.h) 三步流水：
+纯 numpy 标杆，逐 bit 复刻 kernel 侧 (mc2/common/moe/op_kernel/quantize_functions.h) 三步流水：
 
     Quant::ComputeMaxExpClip  每 32 个元素求精确 max_abs（按输入 16-bit 格式存位模式，UB 预清零故尾部补 0）
     Quant::ComputeScaleClip   e8m0 scale + BF16 编码的 2^-e 反缩放系数

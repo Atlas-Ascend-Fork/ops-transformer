@@ -75,7 +75,8 @@ project(ccu_alltoall LANGUAGES CXX ASC)
 # ---- 仓库路径（CACHE PATH：支持非常规位置构建时 -D 覆盖）----
 set(OPS_TRANSFORMER_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." CACHE PATH "ops-transformer 仓库根")
 set(OP_KERNEL_ROOT "${OPS_TRANSFORMER_ROOT}/mc2/common/op_kernel")
-set(APACE_ROOT "${OP_KERNEL_ROOT}/apace")
+set(MATMUL_ROOT "${OPS_TRANSFORMER_ROOT}/mc2/common/matmul")
+set(APACE_ROOT "${MATMUL_ROOT}/apace")
 
 # ---- blaze / tensor_api（ops-tensor，pin 43d554d）----
 #   "blaze/gemm/..."        -> ops-tensor/include/
@@ -108,7 +109,8 @@ set(KERNEL_INCLUDES
     ${BLAZE_COMMON}                                                         # blaze/ + ops-tensor 根
     ${BLAZE_COMMON}/tensor_api/include                                      # tensor_api/...
     ${BLAZE_COMMON}/tensor_api
-    ${OP_KERNEL_ROOT}                                                       # apace/ 头文件（原位引用）
+    ${OP_KERNEL_ROOT}
+    ${MATMUL_ROOT}                                                       # apace/ 头文件（原位引用）
     ${APACE_ROOT}
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${ASCEND_DIR}/${SYSTEM_PREFIX}/asc/include                              # basic_api/ adv_api/ comm_api/

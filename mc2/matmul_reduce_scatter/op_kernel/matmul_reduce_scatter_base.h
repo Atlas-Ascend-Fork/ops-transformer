@@ -18,7 +18,7 @@
 #include "lib/matmul_intf.h"
 #include "reduce_scatter_nd_to_nz.h"
 
-#include "../../common/matmul/op_kernel/matmul_nd_to_nz.h"
+#include "../../common/matmul/op_kernel/nd_to_nz.h"
 #include "../../common/matmul/op_kernel/matmul_core_compute.h"
 
 namespace AscendC {

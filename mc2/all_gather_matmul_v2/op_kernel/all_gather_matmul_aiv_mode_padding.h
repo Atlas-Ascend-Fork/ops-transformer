@@ -18,7 +18,7 @@
 
 #pragma once
 
-#include "../../common/matmul/op_kernel/matmul_aiv_padding.h"
+#include "../../common/matmul/op_kernel/aiv_padding.h"
 #include "all_gather_matmul_aiv_mode_util.h"
 
 using namespace AscendC;

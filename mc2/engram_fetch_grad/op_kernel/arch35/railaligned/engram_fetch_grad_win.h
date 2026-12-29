@@ -10,7 +10,7 @@
 
 /*!
  * \file engram_fetch_grad_win.h
- * \brief 兼容转发头（旧路径）。分轨 WIN 区布局与收发行原语已迁至 mc2/common/moe/op_kernel/moe_engram_rail_win.h，
+ * \brief 兼容转发头（旧路径）。分轨 WIN 区布局与收发行原语已迁至 mc2/common/moe/op_kernel/engram_rail_win.h，
  *        train/grad kernel、host tiling 与 UT 共用一份定义。本头仅保证旧的 include 路径仍可编译，
  *        新代码请直接 include engram_rail_win.h。
  */
@@ -18,6 +18,6 @@
 #ifndef ENGRAM_FETCH_GRAD_WIN_H
 #define ENGRAM_FETCH_GRAD_WIN_H
 
-#include "../../../../common/moe/op_kernel/moe_engram_rail_win.h"
+#include "../../../../common/moe/op_kernel/engram_rail_win.h"
 
 #endif // ENGRAM_FETCH_GRAD_WIN_H

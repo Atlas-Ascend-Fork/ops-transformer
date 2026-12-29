@@ -28,7 +28,7 @@
 #include "op_host/op_tiling/mc2_formulaic_tiling.h"
 #include "../../../common/matmul/op_host/op_tiling/matmul_hccl_performance_arch35.h"
 #include "graph/utils/type_utils.h"
-#include "../../../common/matmul/utils/matmul_ops_utils.h"
+#include "../../../common/matmul/utils/matmul_alignment_utils.h"
 #include "register/op_def_registry.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "matmul_reduce_scatter_tiling_base_v2.h"

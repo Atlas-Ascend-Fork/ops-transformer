@@ -11,7 +11,7 @@
 #ifndef MEGA_MOE_ARCH35_EXCEPTION_DUMP_POLICY_H
 #define MEGA_MOE_ARCH35_EXCEPTION_DUMP_POLICY_H
 
-#include "../../../../common/op_kernel/mc2_exception_dump.h"
+#include "../../../../common/op_kernel/mc2_kernel_exception_dump.h"
 #include "mega_moe_arch_policy.h"
 #include "mega_moe_gm_layout.h"
 #include "../mega_moe_tiling.h"

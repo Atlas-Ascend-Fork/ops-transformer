@@ -20,7 +20,7 @@
 #include "../../../common/op_kernel/mc2_tiling_struct.h"
 #include "../../../3rd/mat_mul_v3/op_kernel/arch35/mat_mul_tiling_data.h"
 #include "../../../3rd/quant_batch_matmul_v3/op_kernel/arch35/qbmv3_arch35_tiling_data.h"
-#include "../../../common/op_kernel/apace/kernel/fusions/all_to_all_matmul/all_to_all_matmul_tiling_data.h"
+#include "../../../common/matmul/apace/kernel/fusions/all_to_all_matmul/all_to_all_matmul_tiling_data.h"
 
 struct AlltoAllMatmulTilingInfo {
     uint32_t rankDim;            // 卡数:kernel能通过hccl接口获取到就直接删除

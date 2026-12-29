@@ -19,7 +19,7 @@
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
 #include "op_host/tiling_base.h"
-#include "op_host/op_tiling/mc2_tiling_struct.h"
+#include "op_host/op_tiling/mc2_host_tiling_struct.h"
 #include "op_host/op_tiling/mc2_formulaic_tiling.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "../../op_kernel/all_gather_matmul_tiling.h"

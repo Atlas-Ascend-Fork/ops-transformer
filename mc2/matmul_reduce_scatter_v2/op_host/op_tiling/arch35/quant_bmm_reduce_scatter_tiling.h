@@ -22,8 +22,8 @@
 #include "quant_batch_matmul_v3/op_host/op_tiling/arch35/adaptive_sliding_window_tiling.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "op_kernel/mc2_tiling_struct.h"
-#include "op_kernel/apace/tiling/matmul_tiling/quant_matmul_tiling.h"
-#include "op_kernel/apace/kernel/fusions/matmul_reduce_scatter/quant_matmul_reduce_scatter_tiling_data.h"
+#include "matmul/apace/tiling/matmul_tiling/quant_matmul_tiling.h"
+#include "matmul/apace/kernel/fusions/matmul_reduce_scatter/quant_matmul_reduce_scatter_tiling_data.h"
 
 namespace optiling {
 

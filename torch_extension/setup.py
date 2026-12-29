@@ -129,7 +129,7 @@ _op_cpp_files = [
             "common",
             "moe",
             "op_kernel",
-            "moe_engram_window.h",
+            "engram_window.h",
         ),
     ),
     (
@@ -138,6 +138,7 @@ _op_cpp_files = [
             OPS_TRANSFORMER_ROOT,
             "mc2",
             "common",
+            "moe",
             "op_kernel",
             "moe_ep_comm_alg_def.h",
         ),

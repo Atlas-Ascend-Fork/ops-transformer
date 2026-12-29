@@ -41,12 +41,12 @@ main.cpp(-xasc) → all_to_all_matmul_ccu.asc (anchor, the only inclusion)
 Suffix rules: `.asc` = defines a kernel entry [included only once]; `.h` = pure logic.
 
 The matmul kernel / tiling / utils are still referenced **in place** from the apace repository (not copied). During the build they are resolved with the `apace/...` prefix through
-`-I <repo>/mc2/common/op_kernel`:
+`-I <repo>/mc2/common/matmul`:
 
 - `apace/kernel/matmul/quant_batch_matmul/all_to_all_qbmm_mx_kernel.h`
 - `apace/utils/op_state_dump.h`
 - `apace/kernel/fusions/all_to_all_matmul/all_to_all_matmul_tiling_data.h` (shared by hcomm/urma)
-- `apace/tiling/quant_matmul_tiling_swat.h`
+- `apace/tiling/matmul_tiling/quant_matmul_tiling.h`
 
 ## Mechanism Summary (quoted from the source file header)
 
@@ -72,7 +72,7 @@ The matmul kernel / tiling / utils are still referenced **in place** from the ap
 - Ascend 950 (dav-3510), CANN ≥ 9.2.0 (depends on the official asc-comm host launch header
   `ccu_host_launch.h`)
 - Depends on ops-tensor (blaze / tensor_api, pin 43d554d): prefer reusing
-  `mc2/common/op_kernel/apace/.wtdeps/ops-tensor` (use it if it exists); otherwise, automatically pull it through FetchContent to
+  `mc2/common/matmul/apace/.wtdeps/ops-tensor` (use it if it exists); otherwise, automatically pull it through FetchContent to
   `build/third_party/` (network required)
 - ⚠️ Overlay pitfall: if multiple cann-* directories under `~/Ascend` on the local machine overlay each other (`asc/include` mixed with an old-version
   tensor_api), explicitly run `export ASCEND_HOME_PATH=<cann-9.2.0 path>` before building/running, and do not rely on the latest symlink
@@ -208,4 +208,4 @@ dominates and there is no impact.
   the three CCU pieces of `kernel/fusions/all_to_all_quant_matmul` + `tests/st/all_to_all_quant_matmul/ccu`,
   merged into the five pieces of src/; the mechanism is unchanged, and only the include/comment paths are adjusted with the migration)
 - The matmul kernel / tiling / utils reference apace in place (see the list in the "Directory Structure" section), and the build depends on the repository layout
-- The ST of the hcomm / urma communication variants is still in `mc2/common/op_kernel/apace/tests/st/all_to_all_quant_matmul/`
+- The ST of the hcomm / urma communication variants is still in `mc2/common/matmul/apace/tests/st/all_to_all_quant_matmul/`

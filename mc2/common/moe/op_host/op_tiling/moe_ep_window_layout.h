@@ -16,7 +16,7 @@
 #include "graph/ge_error_codes.h"
 #include "../../op_kernel/moe_ep_exception_dump_defs.h"
 #include "../../op_kernel/moe_shared_jetty_context.h"
-#include "../../../op_kernel/moe_ep_comm_alg_def.h"
+#include "../../op_kernel/moe_ep_comm_alg_def.h"
 
 namespace Mc2Tiling {
 

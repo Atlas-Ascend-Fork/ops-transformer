@@ -109,7 +109,7 @@ PRELUDE = r"""
 #include <utility>
 #include <vector>
 #include "moe_engram_comm_context.h"
-#include "moe_engram_window.h"
+#include "engram_window.h"
 using namespace Mc2Kernel;
 using HcclComm = int;
 using HcclMemHandle = uint64_t;

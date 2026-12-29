@@ -35,6 +35,7 @@ if (BUILD_OPEN_PROJECT)  # custom
             OP_NAME AllGatherMatmulV2
             OPTIONS -mllvm -cce-aicore-dcci-before-kernel-end=false
                     -I${OPS_TRANSFORMER_DIR}/mc2/common/op_kernel
+                    -I${OPS_TRANSFORMER_DIR}/mc2/common/matmul
         )
     endif()
 else() # 回黄host

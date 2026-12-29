@@ -18,14 +18,14 @@
 
 #include "lib/hccl/hccl.h"
 #include "../common_def.h"
-#include "../../../common/matmul/op_kernel/matmul_def.h"
+#include "../../../common/matmul/op_kernel/matmul_comm_defs.h"
 #include "../../../3rd/quant_batch_matmul_v3/op_kernel/arch35/qbmm_mix_perblock.h"
 #include "../../../3rd/quant_batch_matmul_v3/op_kernel/arch35/qbmm_cube_on_the_fly.h"
-#include "../../../common/matmul/op_kernel/matmul_quant_batch_matmul.h"
-#include "../../../common/matmul/op_kernel/matmul_qbmm_mix_perblock_noncontiguous.h"
+#include "../../../common/matmul/op_kernel/quant_batch_matmul.h"
+#include "../../../common/matmul/op_kernel/qbmm_mix_perblock_noncontiguous.h"
 #include "../matmul_reduce_scatter_v2_c_tiling.h"
 #include "../../../common/matmul/op_kernel/matmul_reduce_sum_cast_fp32.h"
-#include "../../../common/op_kernel/apace/utils/op_state_dump.h"
+#include "../../../common/matmul/apace/utils/op_state_dump.h"
 
 #define TEMPLATE_CLASS_PARAMS \
     template <typename AType, typename BType, typename CType, typename ScaleType, class MMClass, bool IsPerBlock, \

@@ -9,9 +9,9 @@
  */
 
 #include <cassert>
-#include "moe_engram_oom.h"
-#include "moe_engram_checks.h"
-#include "moe_engram_window.h"
+#include "engram_oom.h"
+#include "engram_checks.h"
+#include "engram_window.h"
 
 using namespace Mc2Kernel;
 

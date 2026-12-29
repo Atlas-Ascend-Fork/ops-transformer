@@ -23,6 +23,7 @@ if (BUILD_OPEN_PROJECT)
 
     target_include_directories(op_host_aclnnInner PRIVATE
         ${CMAKE_SOURCE_DIR}/mc2/common/op_kernel
+        ${CMAKE_SOURCE_DIR}/mc2/common/matmul
         ${CMAKE_SOURCE_DIR}/mc2
     )
 
@@ -36,6 +37,7 @@ if (BUILD_OPEN_PROJECT)
                     -Werror
                     --op_relocatable_kernel_binary=true
                     -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel
+                    -I${CMAKE_SOURCE_DIR}/mc2/common/matmul
                     -I${CMAKE_SOURCE_DIR}/mc2)
     endif()
 endif()

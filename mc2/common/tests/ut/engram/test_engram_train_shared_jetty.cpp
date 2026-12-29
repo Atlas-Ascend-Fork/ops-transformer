@@ -13,7 +13,7 @@
 #include "engram_kernel_operator_stub.h"
 #include "engram_fetch_grad_tiling_data.h"
 #include "../../../../engram_fetch/op_kernel/engram_fetch_tiling_data.h"
-#include "moe_engram_window.h"
+#include "engram_window.h"
 
 #define ASCEND_IS_AIV (true)
 #define ascendc_assert(...) ((void)0)

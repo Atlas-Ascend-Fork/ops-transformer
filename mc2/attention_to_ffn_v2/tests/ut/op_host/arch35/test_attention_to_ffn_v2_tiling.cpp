@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
-#include "../../../../../common/moe/op_kernel/moe_attention_ffn_context.h"
+#include "../../../../../common/moe/op_kernel/attention_ffn_context.h"
 #include "../../../../op_kernel/attention_to_ffn_v2_tiling.h"
 #include "../../../../op_kernel/attention_to_ffn_v2_tiling_key.h"
 #include "mc2_tiling_case_executor.h"

@@ -36,9 +36,9 @@
 #include "include/tensor_api/tensor.h"
 #include "lib/hccl/hccl.h"
 #include "blaze/gemm/utils/common_utils.h"
-#include "../../../common/op_kernel/apace/kernel/matmul/batch_matmul/all_gather_bmm_kernel.h"
-#include "../../../common/op_kernel/apace/kernel/fusions/all_gather_quant_matmul/all_gather_mx_matmul_tiling_data.h"
-#include "../../../common/op_kernel/apace/tiling/matmul_tiling/quant_matmul_tiling_data.h"
+#include "../../../common/matmul/apace/kernel/matmul/batch_matmul/all_gather_bmm_kernel.h"
+#include "../../../common/matmul/apace/kernel/fusions/all_gather_quant_matmul/all_gather_mx_matmul_tiling_data.h"
+#include "../../../common/matmul/apace/tiling/matmul_tiling/quant_matmul_tiling_data.h"
 
 namespace Apace {
 

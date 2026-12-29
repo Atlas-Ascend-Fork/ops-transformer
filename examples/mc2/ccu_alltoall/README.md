@@ -39,12 +39,12 @@ main.cpp(-xasc) → all_to_all_matmul_ccu.asc（锚点，唯一引入）
 后缀规则：`.asc` = 定义 kernel 入口【单次引入】，`.h` = 纯逻辑。
 
 matmul kernel / tiling / utils 继续**原位引用** apace 仓（不拷贝），构建时经
-`-I <repo>/mc2/common/op_kernel` 以 `apace/...` 前缀解析：
+`-I <repo>/mc2/common/matmul` 以 `apace/...` 前缀解析：
 
 - `apace/kernel/matmul/quant_batch_matmul/all_to_all_qbmm_mx_kernel.h`
 - `apace/utils/op_state_dump.h`
 - `apace/kernel/fusions/all_to_all_matmul/all_to_all_matmul_tiling_data.h`（hcomm/urma 共享件）
-- `apace/tiling/quant_matmul_tiling_swat.h`
+- `apace/tiling/matmul_tiling/quant_matmul_tiling.h`
 
 ## 机制摘要（引自源文件头）
 
@@ -71,7 +71,7 @@ matmul kernel / tiling / utils 继续**原位引用** apace 仓（不拷贝）�
 - Ascend 950（dav-3510），CANN ≥ 9.2.0（依赖 asc-comm 正式版 host launch 头
   `ccu_host_launch.h`）
 - 依赖 ops-tensor（blaze / tensor_api，pin 43d554d）：优先复用
-  `mc2/common/op_kernel/apace/.wtdeps/ops-tensor`（存在即用），否则自动 FetchContent 拉取到
+  `mc2/common/matmul/apace/.wtdeps/ops-tensor`（存在即用），否则自动 FetchContent 拉取到
   `build/third_party/`（需网络）
 - ⚠️ overlay 坑：若本机 `~/Ascend` 下多个 cann-* 目录互相 overlay（`asc/include` 混入旧版
   tensor_api），构建/运行前显式 `export ASCEND_HOME_PATH=<cann-9.2.0 路径>`，勿依赖 latest 软链
@@ -207,4 +207,4 @@ msprof --application="./build/ccu_alltoall perf 8192 512 2048 3584 20" \
   `kernel/fusions/all_to_all_quant_matmul` CCU 三件 + `tests/st/all_to_all_quant_matmul/ccu`，
   合并为 src/ 五件；机制零改动，仅 include/注释路径随搬移调整）
 - matmul kernel / tiling / utils 原位引用 apace（见「目录结构」节清单），构建依赖仓库布局
-- hcomm / urma 通信变体的 ST 仍在 `mc2/common/op_kernel/apace/tests/st/all_to_all_quant_matmul/`
+- hcomm / urma 通信变体的 ST 仍在 `mc2/common/matmul/apace/tests/st/all_to_all_quant_matmul/`

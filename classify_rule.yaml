@@ -943,18 +943,20 @@ mc2_apace@ops-transformer:
     src:
         release:
             huawei_style:
-                - ops/ops-transformer/mc2/common/op_kernel/apace/basic/
-                - ops/ops-transformer/mc2/common/op_kernel/apace/block/
-                - ops/ops-transformer/mc2/common/op_kernel/apace/kernel/
-                - ops/ops-transformer/mc2/common/op_kernel/apace/tiling/
-                - ops/ops-transformer/mc2/common/op_kernel/apace/utils/
-                - ops/ops-transformer/mc2/common/op_kernel/apace/README.md
+                - ops/ops-transformer/mc2/common/matmul/apace/basic/
+                - ops/ops-transformer/mc2/common/matmul/apace/block/
+                - ops/ops-transformer/mc2/common/matmul/apace/core/
+                - ops/ops-transformer/mc2/common/matmul/apace/kernel/
+                - ops/ops-transformer/mc2/common/matmul/apace/tiling/
+                - ops/ops-transformer/mc2/common/matmul/apace/utils/
+                - ops/ops-transformer/mc2/common/op_kernel/mc2_op_state_dump_struct.h
+                - ops/ops-transformer/mc2/common/matmul/apace/README.md
             opensource_style: null
             kernel_style: null
         unrelease:
             test_code:
-                - ops/ops-transformer/mc2/common/op_kernel/apace/tests/
-                - ops/ops-transformer/mc2/common/op_kernel/apace/docs/
+                - ops/ops-transformer/mc2/common/matmul/apace/tests/
+                - ops/ops-transformer/mc2/common/matmul/apace/docs/
             non_delivery: null
             open_source: null
 

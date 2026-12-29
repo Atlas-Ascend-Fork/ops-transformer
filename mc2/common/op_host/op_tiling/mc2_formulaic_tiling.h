@@ -19,7 +19,7 @@
 #include "graph/ge_error_codes.h"
 #include "../../op_kernel/mc2_tiling_struct.h"
 #include "register/tilingdata_base.h"
-#include "mc2_tiling_struct.h"
+#include "mc2_host_tiling_struct.h"
 #include "tiling/tiling_api.h"
 
 namespace mc2tiling {

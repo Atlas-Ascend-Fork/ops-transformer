@@ -17,7 +17,7 @@
 #include "register/op_impl_registry.h"
 #include "mc2_hcom_topo_info.h"
 #include "common/utils/mc2_op.h"
-#include "../../common/matmul/utils/matmul_moe_utils.h"
+#include "../../common/matmul/utils/matmul_expert_utils.h"
 
 using namespace ge;
 using namespace Mc2Moe;

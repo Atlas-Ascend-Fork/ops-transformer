@@ -39,7 +39,7 @@
 #include "adv_api/reduce/reduce.h"
 #include "attention_to_ffn_v2_tiling.h"
 
-#include "../../common/moe/op_kernel/moe_attention_ffn_context.h"
+#include "../../common/moe/op_kernel/attention_ffn_context.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)

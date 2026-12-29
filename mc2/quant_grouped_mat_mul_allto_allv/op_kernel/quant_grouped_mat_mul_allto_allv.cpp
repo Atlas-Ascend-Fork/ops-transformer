@@ -25,8 +25,8 @@
 // AIC 核内经 Hccl 提交（Blaze 与 AIV 侧 KFC 通信引擎同 kernel 共存会致 AIV 通信
 // 任务参数校验失败）。该组合经 tiling key 的 ASCENDC_TPL_KERNEL_TYPE_SEL 声明
 // AIC_ONLY 任务类型；TT 量化实例恒编码 USING=0 走原通路（MIX_AIC_1_2）。
-#include "../../common/op_kernel/apace/kernel/fusions/quant_grouped_matmul_all_to_all_v/quant_grouped_matmul_all_to_all_v_hcomm_impl.h"
-#include "../../common/op_kernel/apace/kernel/fusions/quant_grouped_matmul_all_to_all_v/quant_grouped_matmul_all_to_all_v_scheduler.h"
+#include "../../common/matmul/apace/kernel/fusions/quant_grouped_matmul_all_to_all_v/quant_grouped_matmul_all_to_all_v_hcomm_impl.h"
+#include "../../common/matmul/apace/kernel/fusions/quant_grouped_matmul_all_to_all_v/quant_grouped_matmul_all_to_all_v_scheduler.h"
 
 using namespace AscendC;
 using namespace MC2KernelTemplate;

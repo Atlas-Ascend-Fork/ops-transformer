@@ -28,8 +28,8 @@
 #include "block_mmad_preload_fixpipe.h"
 #include "../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/gemm/tile/tla_gemm_tile_copy.hpp"
 #include "../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/gemm/tile/tla_gemm_tile_mmad.hpp"
-#include "../../common/matmul/op_kernel/matmul_aiv_sync.h"
-#include "../../common/matmul/op_kernel/matmul_aiv_kernel.h"
+#include "../../common/matmul/op_kernel/aiv_sync.h"
+#include "../../common/matmul/op_kernel/aiv_block_mapping.h"
 
 using namespace AscendC;
 

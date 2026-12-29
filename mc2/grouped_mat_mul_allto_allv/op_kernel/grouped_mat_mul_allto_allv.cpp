@@ -22,7 +22,7 @@
 
 #include "../../allto_allv_quant_grouped_mat_mul/op_kernel/mc2_templates/mc2_templates.h"
 
-#include "../../common/op_kernel/apace/kernel/fusions/grouped_matmul_all_to_all_v/grouped_matmul_all_to_all_v_hcomm_impl.h"
+#include "../../common/matmul/apace/kernel/fusions/grouped_matmul_all_to_all_v/grouped_matmul_all_to_all_v_hcomm_impl.h"
 
 using namespace AscendC;
 using namespace MC2KernelTemplate;

@@ -14,7 +14,7 @@
 #include <cstdint>
 #include <string>
 
-#include "../../op_kernel/moe_ep_comm_alg_def.h"
+#include "../op_kernel/moe_ep_comm_alg_def.h"
 
 namespace Mc2Aclnn {
 

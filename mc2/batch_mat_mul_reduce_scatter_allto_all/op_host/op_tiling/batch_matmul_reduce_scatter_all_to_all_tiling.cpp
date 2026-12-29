@@ -28,7 +28,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-#include "../../../common/matmul/op_host/op_tiling/matmul_tiling_var.h"
+#include "../../../common/matmul/op_host/op_tiling/matmul_tiling_constants.h"
 #include "mc2_hcom_topo_info.h"
 #include "mc2_log.h"
 #include "graph/utils/type_utils.h"
@@ -36,7 +36,7 @@
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "batch_matmul_reduce_scatter_all_to_all_formulaic_tiling.h"
 #include "common/utils/mc2_op.h"
-#include "../../../common/matmul/utils/matmul_moe_utils.h"
+#include "../../../common/matmul/utils/matmul_expert_utils.h"
 
 using namespace AscendC;
 using namespace ge;

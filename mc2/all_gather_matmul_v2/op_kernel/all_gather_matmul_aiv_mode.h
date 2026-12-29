@@ -22,7 +22,7 @@
 #endif
 #include "adv_api/hccl/hccl.h"
 #include "kernel_tiling/kernel_tiling.h"
-#include "../../common/matmul/op_kernel/matmul_moe_distribute_base_a2.h"
+#include "../../common/matmul/op_kernel/hccl_resources_a2.h"
 #include "all_gather_matmul_aiv_mode_tiling.h"
 #include "all_gather_matmul_aiv_mode_util.h"
 #include "all_gather_matmul_aiv_mode_padding.h"

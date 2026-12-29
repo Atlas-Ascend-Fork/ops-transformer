@@ -24,7 +24,7 @@
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
 #include "mc2_log.h"
-#include "op_host/op_tiling/mc2_tiling_struct.h"
+#include "op_host/op_tiling/mc2_host_tiling_struct.h"
 
 namespace Mc2MatmulHelper {
 class NewMc2MatmulTilingCfg : public optiling::Mc2MatMulTilingCfg {

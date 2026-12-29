@@ -18,9 +18,9 @@
 
 #pragma once
 #include "../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_numeric_size.hpp"
-#include "../../common/matmul/op_kernel/matmul_aiv_data_copy.h"
-#include "../../common/matmul/op_kernel/matmul_aiv_sync.h"
-#include "../../common/matmul/op_kernel/matmul_aiv_kernel.h"
+#include "../../common/matmul/op_kernel/aiv_data_copy.h"
+#include "../../common/matmul/op_kernel/aiv_sync.h"
+#include "../../common/matmul/op_kernel/aiv_block_mapping.h"
 
 using namespace AscendC;
 

@@ -16,7 +16,7 @@
 #ifndef ALLTO_ALL_MX_QUANT_MATMUL_ARCH35_H
 #define ALLTO_ALL_MX_QUANT_MATMUL_ARCH35_H
 
-#include "../../../common/op_kernel/apace/utils/op_state_dump.h"
+#include "../../../common/matmul/apace/utils/op_state_dump.h"
 
 namespace Mc2Kernel {
 template <typename T1, typename T2>

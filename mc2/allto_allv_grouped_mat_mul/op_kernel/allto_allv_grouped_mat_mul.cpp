@@ -27,7 +27,7 @@
 #include "allto_allv_grouped_mat_mul_catlass.h"
 #endif
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
-#include "../../common/op_kernel/apace/kernel/fusions/allto_allv_grouped_matmul/allto_allv_grouped_matmul_hcomm_impl.h"
+#include "../../common/matmul/apace/kernel/fusions/allto_allv_grouped_matmul/allto_allv_grouped_matmul_hcomm_impl.h"
 #define A2AV_GMM_APACE_AVAILABLE 1
 #else
 #define A2AV_GMM_APACE_AVAILABLE 0

@@ -19,7 +19,7 @@ STUB = r"""
 #include <cstddef>
 #include <cstdint>
 #include <vector>
-#include "moe_engram_checks.h"
+#include "engram_checks.h"
 #include "moe_engram_comm_context.h"
 using namespace Mc2Kernel;
 #define ASCEND_IS_AIV (true)

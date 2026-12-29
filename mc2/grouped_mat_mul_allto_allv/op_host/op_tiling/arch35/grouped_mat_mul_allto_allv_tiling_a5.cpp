@@ -17,7 +17,7 @@
 #include "op_host/tiling_templates_registry.h"
 #include "mc2_log.h"
 #include "mc2_common_log.h"
-#include "../../../../common/op_kernel/apace/tiling/grouped_matmul_tiling/gmm_no_quant_tiling.h"
+#include "../../../../common/matmul/apace/tiling/grouped_matmul_tiling/gmm_no_quant_tiling.h"
 #include <algorithm>
 #include <limits>
 #include <exception>

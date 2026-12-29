@@ -25,7 +25,7 @@ using namespace AscendC;
 #endif
 #include "adv_api/hccl/hccl.h"
 #include "kernel_tiling/kernel_tiling.h"
-#include "../../../common/matmul/op_kernel/matmul_moe_distribute_base_a2.h"
+#include "../../../common/matmul/op_kernel/hccl_resources_a2.h"
 #include "matmul_allto_all_util_arch22.h"
 
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_catlass.hpp"
