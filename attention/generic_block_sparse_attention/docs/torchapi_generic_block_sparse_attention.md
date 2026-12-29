@@ -192,7 +192,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 | num_heads_q | int | 必选 | Query head数；A4C4的num_heads_q/num_heads_kv范围为[1,16]。 | INT32 | - | - |
 | num_heads_kv | int | 必选 | Key/Value head数 | INT32 | - | - |
 | head_dim | int | 必选 | 每个注意力头的维度；A4C4使用逻辑D=192或256。 | INT32 | - | - |
-| block_shape | list[int] | 必选 | 稀疏块形状 `[block_x, block_y]`；A4C4使用[1,Y]，Y∈{4,8,16,32,64,128}。 | int64 | - | 长度为2 |
+| block_shape | list[int] | 必选 | 稀疏块形状`[block_x, block_y]`；MXFP4非Union使用[1,Y]，Union使用[X,Y]，Y∈{4,8,16,32,64,128}。 | int64 | - | 长度为2 |
 | cu_seqlens_q | Tensor | 条件必选 | TND必须传入Q存储长度前缀和；BSND/BNSD不使用，建议传入None；第一个元素为0 | int64 | ND | (B+1,) |
 | cu_seqlens_kv | Tensor | 条件必选 | TND KV必须传入KV存储长度前缀和；BSND/BNSD不使用，建议传入None；PA_BBND/PA_BNBD必须为None | int64 | ND | (B+1,) |
 | seqused_q | Tensor | 条件必选 | BSND/BNSD 必传。TND 下可选。表示每个 batch 的实际 Q 长度。 | INT32 | ND | (B,) |
@@ -221,9 +221,9 @@ cann_ops_transformer.generic_block_sparse_attention(
 | v | Tensor | 必选 | 公式中的 v。`D_kv` 和支持的数据类型与 k 相同。 | BFLOAT16/FLOAT16/float8_e4m3fn/INT8/float4_e2m1fn_x2/uint8 | ND | 与 k 相同 |
 | sparse_block_idx | Tensor | 必选 | 每个Q块选择的KV块索引 | INT32 | ND | (KV_N, totalQBlocks, maxKvBlockCount) |
 | sparse_block_count | Tensor | 必选 | 每个Q块实际保留的KV块数量 | INT32 | ND | (KV_N, totalQBlocks) |
-| block_shape | list[int] | 必选 | 稀疏块形状 `[block_x, block_y]`；A4C4使用[1,Y]，Y∈{4,8,16,32,64,128}。 | int64 | - | 长度为2 |
+| block_shape | list[int] | 必选 | 稀疏块形状`[block_x, block_y]`；MXFP4非Union使用[1,Y]，Union使用[X,Y]，Y∈{4,8,16,32,64,128}。 | int64 | - | 长度为2 |
 | metadata | Tensor | 必选 | 必须传入`generic_block_sparse_attention_metadata`生成的配套任务切分结果 | INT32 | ND | (1024,) |
-| attn_mask | Tensor | 可选 | mask_mode=0/1时须为None；mask_mode=3（Union）时须为INT32 exactMask | bool/INT32 | ND | Union: (KV_N, G, U×block_y) |
+| attn_mask | Tensor | 可选 | mask_mode=0/1时须为None；mask_mode=3（Union）时须为INT32 exactMask | bool/INT32 | ND | Union: (KV_N, totalQBlocks, maxKvBlockCount×block_y) |
 | q_dequant_scale | Tensor | INT8、A4C4必传 | quant_mode=0/5/8为None；INT8全量化（quant_mode=7）须传连续、有限且大于0的FLOAT32 Tensor；A4C4（模式4）必传E8M0或uint8编码。 | FLOAT32/float8_e8m0fnu/uint8 | ND | TND: [Q_T,Q_N]；BSND: [B,Q_S,Q_N]；BNSD: [B,Q_N,Q_S] <br>A4C4：[scale形状](#a4c4quantmode4)。 |
 | k_dequant_scale | Tensor | INT8和`quant_mode=8`必传；A4C4必传 | quant_mode=0/5为None；INT8全量化（quant_mode=7）须传有限且大于0的FLOAT32：PA_BBND/PA_BNBD仅物理页轴（首轴）可非连续且页内各轴连续，其他布局须连续存储；A4C4（模式4）必传E8M0或uint8编码。Tensor | FLOAT32/BFLOAT16/uint8 | ND | PA_BBND/PA_BNBD: [num_blocks,KV_N,128]；TND: [KV_N,KV_T]；BSND/BNSD: [B,KV_N,KV_S]<br>`quant_mode=8` 时，按 K/V 的逻辑形状将末轴 D 替换为 8。 <br>A4C4：[scale形状](#a4c4quantmode4)。 |
 | v_dequant_scale | Tensor | INT8和`quant_mode=8`必传；A4C4必传 | quant_mode=0/5为None；INT8全量化（quant_mode=7）须传有限且大于0的FLOAT32：PA布局仅KV head轴（首轴）可非连续且其余轴连续，非PA布局须连续存储；A4C4（模式4）必传E8M0或uint8编码。Tensor | FLOAT32/BFLOAT16/uint8 | ND | [KV_N,D]<br>`quant_mode=8` 时，按 K/V 的逻辑形状将末轴 D 替换为 8。 <br>A4C4：[scale形状](#a4c4quantmode4)。 |
@@ -276,7 +276,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 ### 产品差异约束
 
 <!-- npu="950" id20 -->
-- <term>Ascend 950PR&950DT系列产品</term>的A4C4（quant_mode=4）：D=192/256，block_shape=[1,Y]，Y∈{4,8,16,32,64,128}，GQA分组大小1～16，mask_mode=0/1、residual_block_mode=0/1、softmax_precision=0。Q/K/V使用FLOAT4_E2M1，scale为E8M0，输出FLOAT16/BFLOAT16，可选输出FLOAT32 LSE。详见[A4C4接口约束](#a4c4quantmode4)。
+- <term>Ascend 950PR&950DT系列产品</term>的MXFP4（quant_mode=4）：D=192/256，Y∈{4,8,16,32,64,128}，GQA分组大小1～16，softmax_precision=0。非Union（mask_mode=0/1）使用block_shape=[1,Y]、residual_block_mode=0/1，Union（mask_mode=3）使用block_shape=[X,Y]、residual_block_mode=0、is_consistent_topk=False。Q/K/V使用FLOAT4_E2M1，scale为E8M0，输出FLOAT16/BFLOAT16，可选输出FLOAT32 LSE。详见[MXFP4接口约束](#a4c4quantmode4)。
 <!-- end id20 -->
 <!-- npu="950" id21 -->
 - <term>Ascend 950PR&950DT系列产品</term>上，Metadata 与主算子均设 `quant_mode=QuantMode.Q_FP8_PER_TENSOR_KV_FP4_PER_TOKEN_PER_GROUP`（8）。先调用 `generic_block_sparse_attention_metadata`，再将返回张量显式传给主算子的 `metadata` 参数。逻辑 D=128，`block_shape=[1,128]`，GQA 分组大小 1～32，`mask_mode=0`（非因果）或 `1`（因果），`softmax_precision=0`，`residual_block_mode=0`。显式指定 `attention_out_dtype` 为 FLOAT16 或 BFLOAT16，可选 LSE。
@@ -288,7 +288,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16场景：`head_dim`支持1～256的任意值；`layout_q/layout_kv`支持`TND/PA_BBND`、`TND/PA_BNBD`、`TND/TND`、`BSND/BSND`、`BNSD/BNSD`、`BSND/PA_BBND`、`BNSD/PA_BBND`、`BSND/PA_BNBD`和`BNSD/PA_BNBD`，不支持其他组合；`mask_mode`支持0（非因果）、1（causal）和3（union）；非union时`block_shape=[1,Y]`（`1≤Y≤128`），union（`mask_mode=3`）时`block_shape=[unionSize,Y]`，`unionSize`从`block_shape[0]`读取且**支持2至16的偶数**；`residual_block_mode`支持0或1（union仅支持0）。
-- <term>Ascend 950PR&950DT系列产品</term> Union（`mask_mode=3`）仅支持 `quant_mode=0`（FLOAT16/BFLOAT16 非量化）和 `quant_mode=5`（FP8）。须传 INT32 exactMask，`block_shape=[X,Y]`（X 为 2 至 16 的偶数，`1≤Y≤128`），`residual_block_mode=0`；FP8 Union 另要求 `head_dim=128`，分页 KV 下要求 Y 整除页大小 128。
+- <term>Ascend 950PR&950DT系列产品</term>Union（`mask_mode=3`）仅支持`quant_mode=0`（FLOAT16/BFLOAT16非量化）、`quant_mode=4`（MXFP4）和`quant_mode=5`（FP8）。须通过`attn_mask`传入INT32 exactMask，`block_shape=[X,Y]`（X为2至16的偶数，X × groupSize ≤ 128，非量化和FP8支持`1≤Y≤128`），`residual_block_mode=0`；MXFP4 Union仅支持`head_dim=192/256`、`Y∈{4,8,16,32,64,128}`，FP8 Union另要求`head_dim=128`，分页KV下要求Y整除页大小128。
 - <term>Ascend 950PR&950DT系列产品</term> 常规 FP8（`quant_mode=5`）要求 `head_dim=128`、`mask_mode=1`、`residual_block_mode=0`、`block_shape=[1,Y]`（`1≤Y≤128`）。
 - <term>Ascend 950PR&950DT系列产品</term> 常规 FP8（`quant_mode=5`、`mask_mode=1`）高精模式（`softmax_precision=0`）仅支持 `head_dim=128` 和 `1≤group_size≤16`。Q/KV 支持 `TND/TND`、`BSND/BSND`、`BNSD/BNSD`，以及上述三种 Q 布局分别搭配 `PA_BBND` 或 `PA_BNBD`。`return_softmax_lse` 支持 0 或 1。低精模式（`softmax_precision=1`）仅支持 `TND/PA_BBND`，且关闭 LSE。
 <!-- end id7 -->
@@ -309,7 +309,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 - `quant_mode`：<term>Ascend 950PR&950DT系列产品</term>支持0（非量化）、4（A4C4）、5（FP8量化）或8（FP8 Q 和 FP4 K/V）；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>支持0（非量化）或7（INT8全量化）。
 <!-- end id11 -->
 <!-- npu="950,A3,910b" id12 -->
-- `softmax_precision`：<term>Ascend 950PR&950DT系列产品</term>非Union场景（mask_mode=0/1）下，非量化FLOAT16/BFLOAT16支持0或1，quant_mode=5的FP8量化场景支持0或1；Union场景（mask_mode=3）下，非量化与FP8量化均仅支持0；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非Union场景下FLOAT16支持0或1，BFLOAT16仅支持0，Union场景（`mask_mode=3`）下仅支持0。
+- `softmax_precision`：<term>Ascend 950PR&950DT系列产品</term>非Union场景（mask_mode=0/1）下，非量化FLOAT16/BFLOAT16支持0或1，quant_mode=5的FP8量化场景支持0或1；Union场景（mask_mode=3）下，非量化、MXFP4和FP8均仅支持0；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非Union场景下FLOAT16支持0或1，BFLOAT16仅支持0，Union场景（`mask_mode=3`）下仅支持0。
 - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化场景支持在上述布局组合及`residual_block_mode=0`或1时输出LSE。常规低精 FP8（quant_mode=5、softmax_precision=1）不支持输出LSE；常规高精 FP8（`quant_mode=5`、`softmax_precision=0`）和 FP8 Union（D=128）均支持输出 LSE。
 <!-- end id12 -->
 - 每组有效稀疏索引须非负、严格升序且不重复，位于前`sparse_block_count`个位置；任意升序即可，不要求等步长或物理页连续。
@@ -376,7 +376,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 |    KV_S    |  各batch的key/value逻辑序列长度；TND下一般由cu_seqlens_kv差分得到，Paged Attention下为block_table映射对应的逻辑KV长度  |
 |     D     |          输入q/k/v tensor隐藏层最小的单元尺寸headdim         |
 |  maxKvBlockCount  | sparse_block_idx最后一维，表示每个Q块最多选择的KV块数，须不小于sparseBlockCount中所有元素的最大值，容量上限见<a href="#产品差异约束">产品差异约束</a> |
-| totalQBlocks | 按blockShapeX分块后的Q块总数；$\sum_i\mathrm{ceil}(Q\_S_i / block\_x)$，为`sparse_block_idx`/`sparse_block_count`第二维 |
+| totalQBlocks | `sparse_block_idx`和`sparse_block_count`的第二维。非Union按Q存储长度分块。Union按batch顺序紧密排列各组，实际组数为各batch的`ceilDiv(有效Q长度, block_x)`之和，须大于0且不超过totalQBlocks。 |
 | totalKBlocks | 按blockShapeY分块后的KV块总数，即$\sum_i\mathrm{ceilDiv}(kvStorageLen_i, blockShapeY)$ |
 | num_blocks | Paged KV Cache物理页总数 |
 | block_size | Paged KV Cache单页token数 |
@@ -565,7 +565,7 @@ cann_ops_transformer.generic_block_sparse_attention(
     - block_shape=[1,Y]：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的Y支持1、2、4、8、16、32、64、128。
     <!-- end id15 -->
     <!-- npu="950" id16 -->
-    - <term>Ascend 950PR&950DT系列产品</term>非量化与常规 FP8：`X=1`，`1≤Y≤128`；Union：`[X,Y]`（`1≤Y≤128`）；union（mask_mode=3）时X为unionSize，支持2至16的偶数。
+    - <term>Ascend 950PR&950DT系列产品</term>非量化与常规FP8：`X=1`，`1≤Y≤128`；Union（mask_mode=3）使用`[X,Y]`，X为2至16的偶数，非量化和FP8支持`1≤Y≤128`，MXFP4支持`Y∈{4,8,16,32,64,128}`。
     <!-- end id16 -->
 
 - metadata校验：
@@ -687,7 +687,7 @@ mask_mode参数解释见「mask_mode 枚举」。
             <td>
                 <ul>
                     <li>mask_mode=0/1：须为None</li>
-                    <li>mask_mode=3：须传INT32 exactMask，shape [KV_N, G, U×block_y]；bit i 表示组内第 i 个 Q 对该列可见</li>
+                    <li>mask_mode=3：须传INT32 exactMask，shape [KV_N, totalQBlocks, maxKvBlockCount×block_y]；bit i表示组内第i个Q对该列可见</li>
                 </ul>
             </td>
             <td>无</td>
@@ -1072,8 +1072,8 @@ quant_mode参数解释见「quant_mode 枚举」。
 ## A4C4（MXFP4 CX，quant_mode=4）
 
 `QuantMode.FP4_E2M1_DYNAMIC_CX`（4）选择A4C4。Metadata和主算子均使用模式4及 `softmax_precision=0`。
-模式6仅用于MXFP8，模式3 OCP尚不支持。逻辑D为192或256，`block_shape=[1,Y]`，Y∈{4,8,16,32,64,128}，Q/KV head数之比在[1,16]。
-支持 `mask_mode=0/1`、`residual_block_mode=0/1`，以及可选FLOAT32 LSE；九种布局组合见[aclnn A4C4说明](./aclnnGenericBlockSparseAttention.md#a4c4quanttype4)。
+模式6仅用于MXFP8，模式3 OCP尚不支持。逻辑D为192或256，Y∈{4,8,16,32,64,128}，Q/KV head数之比在[1,16]。
+非Union使用`block_shape=[1,Y]`、`mask_mode=0/1`、`residual_block_mode=0/1`，Union使用`block_shape=[X,Y]`、`mask_mode=3`、`residual_block_mode=0`，均支持可选FLOAT32 LSE；九种布局组合见[aclnn MXFP4说明](./aclnnGenericBlockSparseAttention.md#a4c4quanttype4)。
 
 ### 输入与输出
 

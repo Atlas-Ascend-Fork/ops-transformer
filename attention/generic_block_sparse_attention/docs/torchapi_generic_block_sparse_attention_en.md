@@ -192,7 +192,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 | num_heads_q | int | Required | Number of Query heads. A4C4: num_heads_q/num_heads_kv is in [1,16]. | int32 | - | - |
 | num_heads_kv | int | Required | Number of Key/Value heads. | int32 | - | - |
 | head_dim | int | Required | Dimension of each attention head. A4C4 uses logical D=192 or 256. | int32 | - | - |
-| block_shape | list[int] | Required | Sparse block shape `[block_x, block_y]`. A4C4 uses [1,Y], Y in {4,8,16,32,64,128}. | int64 | - | Length of 2 |
+| block_shape | list[int] | Required | Sparse block shape `[block_x, block_y]`. MXFP4 uses [1,Y] for non-Union and [X,Y] for Union, Y in {4,8,16,32,64,128}. | int64 | - | Length of 2 |
 | cu_seqlens_q | Tensor | Conditional | Required for TND Q. Cumulative sequence lengths, used to process variable-length sequences. The first element must be 0. | int64 | ND | (B+1,) |
 | cu_seqlens_kv | Tensor | Conditional | Required for TND KV. Pass `None` for paged KV. Cumulative sequence lengths, used to process variable-length sequences. The first element must be 0. | int64 | ND | (B+1,) |
 | seqused_q | Tensor | Conditional | Required for BSND/BNSD. For TND Q, this is optional. Specifies the actual Q length of each batch. | int32 | ND | (B,) |
@@ -221,9 +221,9 @@ D in the table denotes the logical head dimension. A4C4 Torch tensors use a phys
 | v | Tensor | Required | Value in the formula, with the same `D_kv` and supported data types as k. | bfloat16/float16/float8_e4m3fn/int8/float4_e2m1fn_x2/uint8 | ND | Same as k |
 | sparse_block_idx | Tensor | Required | KV block index selected by each Q block | int32 | ND | (KV_N, totalQBlocks, topK) |
 | sparse_block_count | Tensor | Required | Number of KV blocks actually retained for each Q block | int32 | ND | (KV_N, totalQBlocks) |
-| block_shape | list[int] | Required | Sparse block shape `[block_x, block_y]` A4C4 uses [1,Y], Y in {4,8,16,32,64,128}. | int64 | - | length of 2 |
+| block_shape | list[int] | Required | Sparse block shape `[block_x, block_y]`. MXFP4 uses [1,Y] for non-Union and [X,Y] for Union, Y in {4,8,16,32,64,128}. | int64 | - | length of 2 |
 | metadata | Tensor | Required | Task split result from `generic_block_sparse_attention_metadata` with matching layout, inputs, and attributes. | int32 | ND | (1024,) |
-| attn_mask | Tensor | Optional | Must be None when mask_mode=0/1; must be INT32 exactMask when mask_mode=3 (Union) | bool/int32 | ND | Union: (KV_N, G, U×block_y) |
+| attn_mask | Tensor | Optional | Must be None when mask_mode=0/1; must be INT32 exactMask when mask_mode=3 (Union) | bool/int32 | ND | Union: (KV_N, totalQBlocks, topK×block_y) |
 | q_dequant_scale | Tensor | Required for INT8; conditional for other modes; required for A4C4 | query dequantization scale factor; INT8 (quant_mode=7) requires a contiguous, positive, finite float32 Tensor. A4C4 (mode 4) requires E8M0 or uint8 encoding. | float32/float8_e8m0/uint8 | ND | INT8: TND: [Q_T,Q_N]; BSND: [B,Q_S,Q_N]; BNSD: [B,Q_N,Q_S] <br>A4C4: [scale shapes](#a4c4quantmode4). |
 | k_dequant_scale | Tensor | Required for INT8 and `quant_mode=8`; required for A4C4 | key dequantization scale factor; INT8 (quant_mode=7) requires a positive, finite float32 Tensor: in PA_BBND/PA_BNBD only the physical-page axis (the first axis) may be strided with contiguous inner axes, other layouts require contiguous storage. A4C4 (mode 4) requires E8M0 or uint8 encoding. | float32/bfloat16/uint8 | ND | INT8: PA_BBND/PA_BNBD: [num_blocks,KV_N,128]; TND: [KV_N,KV_T]; BSND/BNSD: [B,KV_N,KV_S] <br>For `quant_mode=8`, use the logical K/V shape with D replaced by 8. <br>A4C4: [scale shapes](#a4c4quantmode4). |
 | v_dequant_scale | Tensor | Required for INT8 and `quant_mode=8`; required for A4C4 | value dequantization scale factor; INT8 (quant_mode=7) requires a positive, finite float32 Tensor: in PA layouts only the KV-head axis (the first axis) may be strided with the remaining axes contiguous, non-PA layouts require contiguous storage. A4C4 (mode 4) requires E8M0 or uint8 encoding. | float32/bfloat16/uint8 | ND | INT8: [KV_N,D] <br>For `quant_mode=8`, use the logical K/V shape with D replaced by 8. <br>A4C4: [scale shapes](#a4c4quantmode4). |
@@ -281,20 +281,26 @@ D in the table denotes the logical head dimension. A4C4 Torch tensors use a phys
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, `softmax_precision` supports 0 or 1 for FLOAT16 and only 0 for BFLOAT16 in non-Union scenarios. Union (`mask_mode=3`) supports only 0.
 <!-- end id9 -->
 <!-- npu="950" id10 -->
-- On <term>Ascend 950PR&950DT products</term>, non-quantized FLOAT16/BFLOAT16 and FP8 quantization (quant_mode=5) support `softmax_precision` 0 or 1 in non-Union scenarios (`mask_mode=0/1`); in Union scenarios (`mask_mode=3`), both non-quantization and FP8 quantization support only 0.
+- On <term>Ascend 950PR&950DT products</term>, non-quantized FLOAT16/BFLOAT16 and FP8 quantization (quant_mode=5) support `softmax_precision` 0 or 1 in non-Union scenarios (`mask_mode=0/1`); in Union scenarios (`mask_mode=3`), non-quantized, MXFP4, and FP8 inputs support only 0.
 <!-- end id10 -->
 
-- A4C4 (quant_mode=4) on <term>Ascend 950PR&950DT products</term>: D=192/256, block_shape=[1,Y] with Y in {4,8,16,32,64,128}, GQA group size 1–16, mask_mode=0/1, residual_block_mode=0/1, and softmax_precision=0. Q/K/V use FLOAT4_E2M1 with E8M0 scales; FP16/BF16 output and optional FP32 LSE are supported. [A4C4 API constraints](#a4c4quantmode4).
+<!-- npu="950" id11 -->
+- MXFP4 (quant_mode=4) on <term>Ascend 950PR&950DT products</term>: D=192/256, Y in {4,8,16,32,64,128}, GQA group size 1–16, and softmax_precision=0. Use block_shape=[1,Y] and residual_block_mode=0/1 for non-Union (mask_mode=0/1), and block_shape=[X,Y], residual_block_mode=0, and is_consistent_topk=False for Union (mask_mode=3). Q/K/V use FLOAT4_E2M1 with E8M0 scales; FP16/BF16 output and optional FP32 LSE are supported. [MXFP4 API constraints](#a4c4quantmode4).
+<!-- end id11 -->
 - On <term>Ascend 950PR&950DT products</term>, set `quant_mode=QuantMode.Q_FP8_PER_TENSOR_KV_FP4_PER_TOKEN_PER_GROUP` (8) in both Metadata and Attention. Call `generic_block_sparse_attention_metadata` first and explicitly pass its result as `metadata` to Attention. Use logical D=128, `block_shape=[1,128]`, GQA group size 1–32, `mask_mode=0` (non-causal) or `1` (causal), `softmax_precision=0`, and `residual_block_mode=0`. Set `attention_out_dtype` to float16 or bfloat16. LSE is optional.
   - `max_seqlen_q` and the actual Q sequence length of each batch item are at most 16. For BSND and BNSD, the Q tensor sequence axis is also limited to 16. `num_heads_kv` is at most five for PA_BBND, BSND, and TND KV layouts. This five-head limit does not apply to BNSD or PA_BNBD.
   - Q supports `TND`, `BSND`, and `BNSD`. Dense K/V must use the same layout as Q. Each Q layout can also use `PA_BBND` or `PA_BNBD` with 128-token pages. See the [layout matching relationship table](#layout-matching-relationship-table) for output shapes.
   - Pass Q as `torch.float8_e4m3fn`. The operator uses a fixed Q scale of `1.0`. Pass `None` for `q_dequant_scale`. Pass both K and V as `torch.float4_e2m1fn_x2` or both as `torch.uint8` containing packed FP4 bytes. In either representation, the last Torch dimension is logical `D/2` (64 bytes for D=128). Each byte holds the even-indexed FP4 E2M1 value in the low four bits and the odd-indexed value in the high four bits. For each token and KV head, K and V each use a BF16 scale per group of 16 elements along D. The last dimension of each scale tensor is logical `D/16`. Use contiguous ND tensors for dense scales. Pass `None` for `p_quant_scale`.
   - Paged K, V, K scale, and V scale can each use a different first-axis stride. Each page must be contiguous. For packed K/V, the Torch stride is measured in bytes and must be at least `block_size × KV_N × 64` and a multiple of `KV_N × 64`. For the scales, the stride is measured in BF16 elements and must be at least `block_size × KV_N × 8` and a multiple of `KV_N × 8`. See [ACLNN constraints](./aclnnGenericBlockSparseAttention_en.md).
 
+<!-- npu="950" id12 -->
 - Non-quantized FLOAT16/BFLOAT16 on <term>Ascend 950PR&950DT products</term>: `head_dim` supports any value from 1 to 256. `layout_q/layout_kv` supports `TND/PA_BBND`, `TND/PA_BNBD`, `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, `BSND/PA_BBND`, `BNSD/PA_BBND`, `BSND/PA_BNBD`, and `BNSD/PA_BNBD`; no other combinations are supported. `mask_mode` supports 0 (non-causal), 1 (causal), and 3 (union). For non-union, `block_shape=[1,Y]` (`1≤Y≤128`); for union (`mask_mode=3`), `block_shape=[unionSize,Y]`, where `unionSize` is read from `block_shape[0]` and is an even integer from 2 to 16. `residual_block_mode` supports 0 or 1 (union supports only 0).
+<!-- end id12 -->
 - Non-quant FLOAT16/BFLOAT16 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: `head_dim` supports 1 to 256; `layout_q/layout_kv` supports `TND/PA_BBND`, `TND/PA_BNBD`, `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, `BSND/PA_BBND`, `BNSD/PA_BBND`, `BSND/PA_BNBD`, and `BNSD/PA_BNBD`; `mask_mode` supports 0/1/3; non-union uses `block_shape=[1,Y]` (Y supports 1, 2, 4, 8, 16, 32, 64, 128) and union (mask_mode=3) uses `block_shape=[X,Y]`; `residual_block_mode` supports 0 or 1 (union supports only 0). TND KV requires `cu_seqlens_kv`, and dense Q/K/V are stored contiguously in the corresponding layout. In causal mode, the actual KV length of each batch must be no less than the actual Q length.
 - Union (`mask_mode=3`) on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports `quant_mode=0` (non-quantized FP16/BF16) and `quant_mode=7` (INT8 full quantization). Non-quantized Union requires `residual_block_mode=0` and `block_shape=[X,Y]`, where X is an even integer from 2 to 16 and Y is 1, 2, 4, 8, 16, 32, 64, or 128. For non-quantized Union, the product of the GQA group size and `block_shape[0]` must not exceed 128. Supports same-layout dense KV (TND, BSND, BNSD) and paged KV (PA_BBND, PA_BNBD) with 128-token pages. INT8 Union requires `residual_block_mode=0`, `is_consistent_topk=False`, and `block_shape=[X,Y]`, where X is an even integer from 2 to 16 and Y is 4, 8, 16, 32, 64, or 128. The GQA group size must not exceed 16, and its product with X must not exceed 128. Supported `head_dim` values are 128, 192, and 256. INT8 Union supports same-layout dense KV (TND, BSND, BNSD) and paged KV (PA_BBND, PA_BNBD) with 128-token pages. Pass an INT32 exactMask for Union.
-- Regular FP8 on Ascend 950PR&950DT: `head_dim=128`, `mask_mode=1`, `residual_block_mode=0`, `block_shape=[1,Y]` (`1≤Y≤128`). Union on Ascend 950 supports only `quant_mode=0` (non-quantized FP16/BF16) and `quant_mode=5` (FP8), requires INT32 exactMask, `block_shape=[X,Y]` (X is an even integer from 2 to 16, `1≤Y≤128`), and `residual_block_mode=0`. FP8 Union additionally requires `head_dim=128`. For paged KV, Y must divide the page size of 128.
+<!-- npu="950" id13 -->
+- Regular FP8 on <term>Ascend 950PR&950DT products</term>: `head_dim=128`, `mask_mode=1`, `residual_block_mode=0`, `block_shape=[1,Y]` (`1≤Y≤128`). Union (`mask_mode=3`) on <term>Ascend 950PR&950DT products</term> supports only `quant_mode=0` (non-quantized FP16/BF16), `quant_mode=4` (MXFP4), and `quant_mode=5` (FP8) and requires INT32 exactMask in `attn_mask`, `block_shape=[X,Y]` (X is even, 2 ≤ X ≤ 16, X × groupSize ≤ 128, `1≤Y≤128` for non-quantized and FP8 inputs), and `residual_block_mode=0`. MXFP4 Union requires `head_dim=192` or `head_dim=256` and `Y∈{4,8,16,32,64,128}`, while FP8 Union requires `head_dim=128`. For paged KV in FP8 Union, Y must divide the page size of 128.
+<!-- end id13 -->
 - On <term>Ascend 950PR&950DT products</term>, regular FP8 (`quant_mode=5`, `mask_mode=1`) with `softmax_precision=0` requires `head_dim=128` and `1≤group_size≤16`. Supported Q/KV layouts are `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, and each Q layout paired with `PA_BBND` or `PA_BNBD`. Set `return_softmax_lse` to 0 or 1. Low precision (`softmax_precision=1`) supports only `TND/PA_BBND` with LSE disabled.
 - Last-dimension capacity of sparse indexes: non-quantized and INT8 full quantization on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 1 to INT32_MAX; non-quantized FLOAT16/BFLOAT16 and regular FP8 (including FP8 Union) on <term>Ascend 950PR&950DT products</term> support 1 to INT32_MAX. The capacity must be no less than the maximum value of the valid sparse block count.
 - The INT8 path on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports `residual_block_mode=0/1`. In mode 1, the final block is not written to `sparse_block_idx` and is not counted in `sparse_block_count`. The metadata and computation APIs must use the same mode.
@@ -362,7 +368,7 @@ In the constraints, the definitions of common fields are as follows:
 | KV_S | Logical sequence length of the key/value in each batch; in TND layout, generally obtained by differencing cu_seqlens_kv; in Paged Attention, the logical KV length corresponding to the block_table mapping. |
 | D | headdim, the minimum unit size of the hidden layer in the input q/k/v tensor. |
 | topK | Last dimension of sparse_block_idx, indicating the maximum number of KV blocks selected for each Q block; must be no less than the maximum value of all elements in sparseBlockCount. For the capacity upper limit, see <a href="#product-specific-constraints">Product-Specific Constraints</a>. |
-| totalQBlocks | Total number of Q blocks after splitting by blockShapeX; $\sum_i\mathrm{ceil}(Q\_S_i / block\_x)$, the second dimension of `sparse_block_idx`/`sparse_block_count`. |
+| totalQBlocks | Second dimension of `sparse_block_idx` and `sparse_block_count`. Non-Union uses the stored Q length. Union packs `ceilDiv(effective Q length, block_x)` groups per batch item in batch order. The total group count must be positive and must not exceed totalQBlocks. |
 | totalKBlocks | Total number of KV blocks after splitting by blockShapeY, that is, $\sum_i\mathrm{ceilDiv}(kvStorageLen_i, blockShapeY)$. |
 | num_blocks | Total number of physical pages in the Paged KV Cache. |
 | block_size | Number of tokens on a single page of the Paged KV Cache. |
@@ -519,7 +525,7 @@ In the constraints, the definitions of common fields are as follows:
         </td>
         <td rowspan="3">            <ul>
                 <li>topK capacity upper limit: see <a href="#product-specific-constraints">Product-Specific Constraints</a>.</li>
-                <li>Non-union: block_shape=[1, Y]; union (mask_mode=3): block_shape=[unionSize, Y], where unionSize is an even integer from 2 to 16.</li>
+                <li>Non-Union: block_shape=[1, Y]; Union (mask_mode=3): block_shape=[unionSize, Y], where unionSize is an even number from 2 to 16 and unionSize × groupSize ≤ 128.</li>
                 <li>For the Y range, see the note after the table.</li>
             </ul>
         </td>
@@ -546,7 +552,7 @@ In the constraints, the definitions of common fields are as follows:
     - block_shape=[1,Y]: Y on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports 1, 2, 4, 8, 16, 32, 64, 128.
     <!-- end id15 -->
     <!-- npu="950" id16 -->
-    - On <term>Ascend 950PR&950DT products</term>, non-quantized and regular FP8: `X=1`, `1≤Y≤128`; Union: `[X,Y]` (X is an even integer from 2 to 16, `1≤Y≤128`); X is the Union group size.
+    - On <term>Ascend 950PR&950DT products</term>, non-quantized and regular FP8: `X=1`, `1≤Y≤128`. Union (mask_mode=3) uses `[X,Y]` with even X from 2 to 16. Non-quantized and FP8 inputs support `1≤Y≤128`. MXFP4 supports `Y∈{4,8,16,32,64,128}`.
     <!-- end id16 -->
 
 - metadata check:
@@ -662,7 +668,7 @@ For details about the mask_mode parameter, see "mask_mode Enumeration".
             <td>attn_mask</td>
             <td>                <ul>
                     <li>mask_mode=0/1: must be None</li>
-                    <li>mask_mode=3: must pass INT32 exactMask, shape [KV_N, G, U×block_y]; bit i marks whether the i-th Q in the group can see that column</li>
+                    <li>mask_mode=3: must pass INT32 exactMask, shape [KV_N, totalQBlocks, topK×block_y]; bit i marks whether the i-th Q in the group can see that column</li>
                 </ul>
             </td>
             <td>None</td>
@@ -1040,8 +1046,8 @@ For `quant_mode=6`, explicitly set `softmax_precision=0` in both Metadata and At
 
 `QuantMode.FP4_E2M1_DYNAMIC_CX` (4) selects A4C4. Use mode 4 and `softmax_precision=0` in Metadata and Attention.
 Mode 6 is exclusively MXFP8; OCP mode 3 remains unsupported.
-Logical D is 192 or 256, `block_shape=[1,Y]` with Y in {4,8,16,32,64,128}, and the Q/KV head ratio is in [1,16].
-Both `mask_mode=0/1` and `residual_block_mode=0/1` are supported, with optional FP32 LSE.
+Logical D is 192 or 256, Y is in {4,8,16,32,64,128}, and the Q/KV head ratio is in [1,16].
+Use `block_shape=[1,Y]`, `mask_mode=0/1` and `residual_block_mode=0/1` for non-Union, and `block_shape=[X,Y]`, `mask_mode=3` and `residual_block_mode=0` for Union, with optional FP32 LSE in both modes.
 See the [ACLNN A4C4 description](./aclnnGenericBlockSparseAttention_en.md#a4c4quanttype4) for the nine layout pairs.
 
 ### Inputs and Outputs
