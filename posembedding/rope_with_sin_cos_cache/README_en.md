@@ -337,7 +337,7 @@ English | [简体中文](./README.md)
 - aclnnRopeWithSinCosCache is deterministic by default.
 - When invoked through the aclnn APIs, mropeSection and cacheMode are subject to the following constraints:
   - The aclnnRopeWithSinCosCache API supports only mropeSection values of [16, 24, 24], [24, 20, 20], [8, 12, 12], and [16, 16, 16, 16], and cacheMode is fixed to 0. Atlas A5 products support only [16, 24, 24] and [24, 20, 20].
-  - The aclnnRopeWithSinCosCacheV2 API supports mropeSection values of [11, 11, 10], [16, 24, 24], [24, 20, 20], [8, 12, 12], and [16, 16, 16, 16], and cacheMode supports only 0 and 1. When mropeSection is [16, 16, 16, 16], cacheMode supports only 0. This API does not support Atlas A5 products.
+  - The aclnnRopeWithSinCosCacheV2 API supports mropeSection values of [11, 11, 10], [16, 24, 24], [24, 20, 20], [8, 12, 12], and [16, 16, 16, 16], and cacheMode supports only 0 and 1. When mropeSection is [16, 16, 16, 16], cacheMode supports only 0.
 
 ## Calling Description
 

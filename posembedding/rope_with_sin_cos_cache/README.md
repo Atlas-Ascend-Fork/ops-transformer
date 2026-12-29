@@ -335,7 +335,7 @@
 - aclnnRopeWithSinCosCache默认确定性实现。
 - 通过aclnn接口调用时，mropeSection和cacheMode存在以下约束：
   - aclnnRopeWithSinCosCache接口仅支持mropeSection取值为[16, 24, 24]、[24, 20, 20]、[8, 12, 12]和[16, 16, 16, 16]，cacheMode固定为0。Atlas A5系列产品仅支持[16, 24, 24]和[24, 20, 20]。
-  - aclnnRopeWithSinCosCacheV2接口支持mropeSection取值为[11, 11, 10]、[16, 24, 24]、[24, 20, 20]、[8, 12, 12]和[16, 16, 16, 16]，cacheMode仅支持0和1；mropeSection为[16, 16, 16, 16]时，cacheMode仅支持0。该接口不支持Atlas A5系列产品。
+  - aclnnRopeWithSinCosCacheV2接口支持mropeSection取值为[11, 11, 10]、[16, 24, 24]、[24, 20, 20]、[8, 12, 12]和[16, 16, 16, 16]，cacheMode仅支持0和1；mropeSection为[16, 16, 16, 16]时，cacheMode仅支持0。
 
 ## 调用说明
 

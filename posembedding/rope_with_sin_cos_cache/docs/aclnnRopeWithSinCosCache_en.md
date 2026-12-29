@@ -469,7 +469,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
 - headSize: must be a multiple of 32 when the data type is BFLOAT16 or FLOAT16, and a multiple of 16 when the data type is FLOAT32.
 - rotaryDim: always less than or equal to headSize; must be a multiple of 32 when the data type is BFLOAT16 or FLOAT16, and a multiple of 16 when the data type is FLOAT32; in mrope mode, the sum of all mropeSection elements must be half of the rotaryDim value.
 - The values of the input tensor positions must be less than maxSeqLen in dimension 0 of cosSinCache.
-- In mrope mode, mropeSection supports only [16, 24, 24], [24, 20, 20], [8, 12, 12], and [16, 16, 16, 16].
+- In mrope mode, mropeSection supports only [11, 11, 10], [16, 24, 24], [24, 20, 20], [8, 12, 12], and [16, 16, 16, 16].
 
 ## Example
 
