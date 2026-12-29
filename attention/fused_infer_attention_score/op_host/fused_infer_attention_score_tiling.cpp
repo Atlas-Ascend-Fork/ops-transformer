@@ -1192,7 +1192,15 @@ ge::graphStatus CheckFAIIsTND(gert::TilingContext* context, bool isPageAttention
     if (CheckFAISeqlenDataInTND(context, isPageAttention, actSeqLenDims, actSeqLenKVDims) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    int32_t sparseMode = static_cast<int32_t>(*(context->GetAttrs()->GetAttrPointer<int64_t>(ATTR_SPARSE_MODE_INDEX)));
+    const auto* attrs = context->GetAttrs();
+    OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    const auto* preTokenPtr = attrs->GetAttrPointer<int64_t>(ATTR_PRE_TOKEN_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, preTokenPtr);
+    const auto* nextTokenPtr = attrs->GetAttrPointer<int64_t>(ATTR_NEXT_TOKEN_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, nextTokenPtr);
+    const auto* sparseModePtr = attrs->GetAttrPointer<int64_t>(ATTR_SPARSE_MODE_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, sparseModePtr);
+    int32_t sparseMode = static_cast<int32_t>(*sparseModePtr);
     if (sparseMode == 4 && CheckSparseModeParams(context, actSeqLenDims) != ge::GRAPH_SUCCESS) { // 4: sparseMode
         return ge::GRAPH_FAILED;
     }
