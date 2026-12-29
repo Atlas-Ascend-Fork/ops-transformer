@@ -171,6 +171,7 @@ _BITS_PER_BYTE = 8
 _BYTE_MASK = 0xFF
 _COUNTER_BYTES = 16  # 一个 Counter 生成的随机字节数
 _U8_MAX = 255
+_U64_MASK = (1 << 64) - 1
 
 
 def _philox4x32_7_np(counter_lo, counter_hi, key0, key1):
@@ -223,58 +224,72 @@ def _dropout_inv_keep():
     return 1.0 / _keep_prob()
 
 
+def _dropout_keep_from_counters(counter, byte_in_counter):
+    """由 uint64 counter 与 counter 内字节下标生成 0/1 保留系数 (float32)。"""
+    import numpy as np
+
+    mask64 = np.uint64(_U64_MASK)
+    counter = np.asarray(counter, dtype=np.uint64) & mask64
+    byte_in_counter = np.broadcast_to(
+        np.asarray(byte_in_counter, dtype=np.uint64), counter.shape
+    )
+    counter_lo = counter & np.uint64(_U32_MASK)
+    counter_hi = (counter >> np.uint64(_U32_BITS)) & np.uint64(_U32_MASK)
+    seed = int(SEED) if SEED is not None else 0
+    o0, o1, o2, o3 = _philox4x32_7_np(
+        counter_lo, counter_hi, seed & _U32_MASK, (seed >> _U32_BITS) & _U32_MASK
+    )
+    which = byte_in_counter // np.uint64(_U32_BYTES)
+    word = np.where(
+        which == 0, o0, np.where(which == 1, o1, np.where(which == 2, o2, o3))
+    )
+    shift = (byte_in_counter % np.uint64(_U32_BYTES)) * np.uint64(_BITS_PER_BYTE)
+    rand_u8 = ((word >> shift) & np.uint64(_BYTE_MASK)).astype(np.int64)
+    keep = (rand_u8 <= _dropout_threshold()).astype(np.float32)
+    return torch.from_numpy(keep)
+
+
 def _build_dropout_keep_factor(
     sq_start, sq_end, sk_start, sk_end, actual_seq_q, actual_seq_kv, nq_total, nkv_total
 ):
-    """构造 [B, Nq, sq, sk] 的 0/1 保留系数 (float32); k=1 时返回 None。"""
+    """构造 [B, Nq, sq, sk] 的 0/1 保留系数 (float32); k=1 时返回 None。
+
+    逻辑随机空间的坐标直接映射到 uint64 counter。counter 加法采用与设备一致的
+    uint64 模运算，避免超大 offset 在 int64 字节位置上溢出。
+    """
     if not _dropout_enabled():
         return None
 
     import numpy as np
 
+    u64 = np.uint64
+    mask64 = u64(_U64_MASK)
     qlens = [int(x) for x in actual_seq_q]
     klens = [int(x) for x in actual_seq_kv]
     n_batch = len(qlens)
     n_head = int(nq_total)
     _ = nkv_total  # nq 已展开为 B*Nq + nq
+    offset = int(OFFSET) if OFFSET is not None else 0
+    aligned_counter = offset // _COUNTER_BYTES + (offset % _COUNTER_BYTES != 0)
 
-    s1 = torch.arange(int(sq_start), int(sq_end), dtype=torch.int64)
-    s2 = torch.arange(int(sk_start), int(sk_end), dtype=torch.int64)
-    qlen_t = torch.tensor(qlens, dtype=torch.int64).view(n_batch, 1, 1, 1)
-    stride_t = torch.tensor([_align16(k) for k in klens], dtype=torch.int64).view(
-        n_batch, 1, 1, 1
-    )
-    # TND/变长: prefix(b) = Nq * sum_{i<b}(qlen[i]*Align16(klen[i]))
+    qlen_t = np.asarray(qlens, dtype=u64).reshape(n_batch, 1, 1, 1)
+    klen_t = np.asarray(klens, dtype=u64).reshape(n_batch, 1, 1, 1)
+    stride_t = (klen_t + u64(_COUNTER_BYTES - 1)) // u64(_COUNTER_BYTES)
     per_batch = qlen_t.reshape(n_batch) * stride_t.reshape(n_batch)
-    prefix = n_head * torch.cumsum(per_batch, dim=0) - n_head * per_batch
-    prefix_t = prefix.view(n_batch, 1, 1, 1)
-    nq_t = torch.arange(n_head, dtype=torch.int64).view(1, n_head, 1, 1)
-    aligned_offset = _align16(OFFSET) if OFFSET is not None else 0
-
-    pos = (
-        aligned_offset
-        + prefix_t
-        + ((nq_t * qlen_t) + s1.view(1, 1, -1, 1)) * stride_t
-        + s2.view(1, 1, 1, -1)
+    prefix = u64(n_head) * (np.cumsum(per_batch, dtype=u64) - per_batch)
+    s1 = np.arange(int(sq_start), int(sq_end), dtype=u64).reshape(1, 1, -1, 1)
+    s2 = np.arange(int(sk_start), int(sk_end), dtype=u64).reshape(1, 1, 1, -1)
+    nq_t = np.arange(n_head, dtype=u64).reshape(1, n_head, 1, 1)
+    counter = (
+        u64(aligned_counter & _U64_MASK)
+        + prefix.reshape(n_batch, 1, 1, 1)
+        + ((nq_t * qlen_t) + s1) * stride_t
+        + s2 // u64(_COUNTER_BYTES)
+    ) & mask64
+    byte_in_counter = np.broadcast_to(
+        (s2 % u64(_COUNTER_BYTES)).reshape(1, 1, 1, -1), counter.shape
     )
-    counter = pos // _COUNTER_BYTES
-    byte_in_counter = (pos % _COUNTER_BYTES).numpy()
-
-    counter_lo = (counter & _U32_MASK).numpy().astype(np.uint64)
-    counter_hi = ((counter >> _U32_BITS) & _U32_MASK).numpy().astype(np.uint64)
-    seed = int(SEED) if SEED is not None else 0
-    o0, o1, o2, o3 = _philox4x32_7_np(
-        counter_lo, counter_hi, seed & _U32_MASK, (seed >> _U32_BITS) & _U32_MASK
-    )
-
-    which = byte_in_counter // _U32_BYTES
-    word = np.where(
-        which == 0, o0, np.where(which == 1, o1, np.where(which == 2, o2, o3))
-    )
-    shift = (_BITS_PER_BYTE * (byte_in_counter % _U32_BYTES)).astype(np.uint64)
-    rand_u8 = ((word >> shift) & np.uint64(_BYTE_MASK)).astype(np.int64)
-    keep = (rand_u8 <= _dropout_threshold()).astype(np.float32)
-    return torch.from_numpy(keep)
+    return _dropout_keep_from_counters(counter, byte_in_counter)
 
 
 def broadcast_kv(num_heads, num_kv_heads, kv_tensor):
