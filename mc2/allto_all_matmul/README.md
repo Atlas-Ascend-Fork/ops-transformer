@@ -100,7 +100,7 @@
 
       其中，K = H × rankSize。DequantHiF4使用每组64个元素对应的4字节Scale对组内元素反量化。右矩阵按转置布局存储时，op(B)为B的转置，否则为B。
 
-## 参数说明​
+## 参数说明
 
  <table style="undefined;table-layout: fixed; width: 1576px"><colgroup>
   <col style="width: 170px">
@@ -135,21 +135,21 @@
     <tr>
     <td>bias</td>
     <td>可选输入</td>
-    <td>可选输入，矩阵乘运算后累加的偏置，对应公式中的bias。</td>
+    <td>可选输入，矩阵乘运算后累加的偏置，对应公式中的bias。默认不传，不叠加偏置。HiF4量化时必须为空。</td>
     <td>FLOAT16、BFLOAT16、FLOAT32</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>x1_scale</td>
     <td>可选输入</td>
-    <td>左矩阵的量化系数，对应公式中的x1Scale。</td>
-    <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
+    <td>左矩阵的量化系数，对应公式中的x1Scale。非量化时不传。A4W4、MX量化和HiF4量化时必传。K-C动态量化时默认不传，仅在支持平滑量化且x1_quant_mode为7时可传入与x1同类型的平滑系数。</td>
+    <td>FLOAT32、FLOAT16、BFLOAT16、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>x2_scale</td>
     <td>可选输入</td>
-    <td>右矩阵的量化系数，对应公式中的x2Scale。</td>
+    <td>右矩阵的量化系数，对应公式中的x2Scale。非量化时不传，量化时必传。</td>
     <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
     <td>ND</td>
     </tr>
@@ -182,9 +182,9 @@
     <td>ND</td>
     </tr>
     <tr>
-    <td>alltoall_out</td>
+    <td>all2all_out</td>
     <td>可选输出</td>
-    <td>对应IR中的all2all_out。alltoall_out_flag为true时，保留AlltoAll和Permute后的结果，即公式中的permutedOut；为false时不保留该可选输出，主计算仍执行AlltoAll和Permute。</td>
+    <td>alltoall_out_flag为true时，保留AlltoAll和Permute后的结果，即公式中的permutedOut；为false时不保留该可选输出，主计算仍执行AlltoAll和Permute。</td>
     <td>与输入x1保持一致</td>
     <td>ND</td>
     </tr>
@@ -207,7 +207,7 @@
     <td>可选属性</td>
     <td>AlltoAll和Permute数据交换的方向，支持配置空或者[-2, -1]，传入空时默认按[-2, -1]处理，表示将输入由(BS, H)转为(BS/rankSize, H*rankSize)。</td>
     <td>aclIntArray*(元素类型INT64)</td>
-    <td>ND</td>
+    <td>-</td>
     </tr>
     <tr>
     <td>y_dtype</td>
@@ -238,13 +238,6 @@
     <td>-</td>
     </tr>
     <tr>
-    <td>comm_quant_dtype</td>
-    <td>可选属性</td>
-    <td>低比特通信的量化类型，预留参数，当前仅支持配置为-1，表示ACL_DT_UNDEFINED。</td>
-    <td>INT</td>
-    <td>-</td>
-    </tr>
-    <tr>
     <td>x1_quant_dtype</td>
     <td>可选属性</td>
     <td>量化Matmul左矩阵的量化类型，AlltoAll通信与Permute后的结果，按照该参数配置量化后作为Matmul计算的左矩阵输入，按照实际场景配置。</td>
@@ -252,17 +245,24 @@
     <td>-</td>
     </tr>
     <tr>
+    <td>comm_quant_dtype</td>
+    <td>可选属性</td>
+    <td>低比特通信的量化类型，预留参数，当前仅支持配置为-1，表示ACL_DT_UNDEFINED。</td>
+    <td>INT</td>
+    <td>-</td>
+    </tr>
+    <tr>
     <td>transpose_x1</td>
     <td>可选属性</td>
     <td>标识左矩阵是否转置过，暂不支持配置为True。</td>
-    <td>bool</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     <tr>
     <td>transpose_x2</td>
     <td>可选属性</td>
     <td>标识右矩阵是否转置过，配置为True时右矩阵Shape为(N，H*rankSize)。</td>
-    <td>bool</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     <tr>
@@ -282,8 +282,8 @@
     <tr>
     <td>alltoall_out_flag</td>
     <td>可选属性</td>
-    <td>用于标识是否需要保留AlltoAll和Permute后的结果，默认值为true，控制可选输出alltoall_out。</td>
-    <td>bool</td>
+    <td>用于标识是否需要保留AlltoAll和Permute后的结果，默认值为true，控制可选输出all2all_out。</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     </tbody></table>
@@ -359,5 +359,5 @@ x1QuantMode、x2QuantMode、commQuantMode的枚举值与[量化模式](../../doc
 
 | 调用方式   | 样例代码                                                                                      | 说明                                                                                           |
 | ---------------- |-------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------|
-| aclnn接口  | [test_aclnn_allto_all_matmul.cpp](./examples/test_aclnn_allto_all_matmul.cpp)             | 通过[aclnnAlltoAllMatMul](./docs/aclnnAlltoAllMatmul.md)接口方式调用非量化场景的AlltoAllMatMul算子。          |
-| aclnn接口  | [test_aclnn_allto_all_quant_matmul.cpp](./examples/test_aclnn_allto_all_quant_matmul.cpp) | 通过[aclnnAlltoAllQuantMatMul](./docs/aclnnAlltoAllQuantMatmul.md)接口方式调用量化场景的AlltoAllMatMul算子。 |
+| aclnn接口  | [test_aclnn_allto_all_matmul.cpp](./examples/test_aclnn_allto_all_matmul.cpp)             | 通过[aclnnAlltoAllMatmul](./docs/aclnnAlltoAllMatmul.md)接口方式调用非量化场景的AlltoAllMatmul算子。          |
+| aclnn接口  | [test_aclnn_allto_all_quant_matmul.cpp](./examples/test_aclnn_allto_all_quant_matmul.cpp) | 通过[aclnnAlltoAllQuantMatmul](./docs/aclnnAlltoAllQuantMatmul.md)接口方式调用量化场景的AlltoAllMatmul算子。 |

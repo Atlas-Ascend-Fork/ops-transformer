@@ -101,23 +101,21 @@ cann_ops_transformer.all_to_all_quant_matmul(
 | `x2_dtype`       | int          | 可选      | `x2`的dtype，默认值为`None`（使用tensor的dtype）；MXFP4场景传296（float4_e2m1）。                                                 | int                                            | -              | -                                 |
 | `x1_scale_dtype` | int          | 可选      | `x1_scale`的dtype，默认值为`None`（使用Tensor的dtype）；MX场景传293（float8_e8m0）。                                                           | int                                            | -              | -                                 |
 | `x2_scale_dtype` | int          | 可选      | `x2_scale`的dtype，默认值为`None`（使用tensor的dtype）；MX场景传293（float8_e8m0）。                                                           | int                                            | -              | -                                 |
-| `y_dtype`        | int          | 可选      | 输出`y`的数据类型，默认值为`15`（BF16，ACL dtype 枚举）。                                           | int                                            | -              | -                                 |
+| `y_dtype`        | int          | 可选      | 输出`y`的数据类型，默认值为`15`（BF16），也可设为`5`（FP16）。                                           | int                                            | -              | -                                 |
 | `comm_mode`      | str          | 可选      | 通信模式，默认值为`"aiv_urma"`，当前仅支持`"aiv_urma"`。             | str                                         | -              | -                                 |
 | `precision_mode` | int          | 可选      | 精度模式，默认值为0，0/1/2性能由低到高，精度由高到低。                                                                         | int                                            | -              | -                                 |
 
 ## 返回值说明
 
-| 参数名          | 参数类型 | 描述                                                         | 数据类型                        | 数据格式       | 维度(shape)          |
-| --------------- | -------- | ------------------------------------------------------------ | ------------------------------- | -------------- | -------------------- |
-| `y`           | Tensor   | 矩阵乘输出。                                                 | 由`y_dtype`指定（BF16或FP16） | ND             | `(BS/rankSize, N)` |
+| 参数名        | 参数类型 | 可选/必选 | 描述                                                   | 数据类型                      | 维度(shape)                            |
+| ------------- | -------- | --------- | ------------------------------------------------------ | ----------------------------- | -------------------------------------- |
+| `y`           | Tensor   | 必选      | 矩阵乘输出，数据格式为ND。                             | 由`y_dtype`指定（BF16或FP16） | `(BS/rankSize, N)`                     |
+| `all2all_out` | Tensor   | 必选      | 预留输出，数据格式为ND。当前版本固定返回该张量，但未写入有效数据，请忽略该返回值。 | 与`x1.dtype`相同              | `(BS/rankSize, x1.size(1) * rankSize)` |
 
 ## 约束说明
 
 - 适用场景：该接口支持训练、推理场景下使用。
 - 调用方式：该接口支持单算子模式调用，需要在多卡通信域下使用。
-<!-- npu="950,960" id8 -->
-- 仅支持Ascend 950系列、Ascend 960DT系列产品。
-<!-- end id8 -->
 - `world_size`需为2、4、8、16之一。
 - `BS`需能被`world_size`整除。
 - `H`需能被64整除。
@@ -125,14 +123,14 @@ cann_ops_transformer.all_to_all_quant_matmul(
 - `x1`仅支持行主序视图，不支持`.t()`等转置视图传入。
 - `x1`与`x2`需同为FP8或同为FP4。
 - 通信buffer大小约束：本算子使用HCCL内置通信buffer完成All-to-All通信，该buffer大小由环境变量`HCCL_BUFFSIZE`（单位MB，不配置时默认200MB，传入到框架层时会分配两倍，为400MB）控制。每个rank的commBuffer需容纳所有rank写入的数据，要求满足：`HCCL_BUFFSIZE * 2` >= `BS * (H * sizeof(x1_dtype) + ceil(H / 64) * 2) + 2MB`，其中`sizeof(x1_dtype)`在FP8场景为1字节、FP4场景为半字节（0.5字节），`ceil(H / 64) * 2`为x1_scale的通信量（每64个元素1字节scale、末维2字节）。若不满足，算子执行时会在Tiling阶段报错，此时可通过`export HCCL_BUFFSIZE=<建议值>`调大buffer后重试。
-- 接口的返回值为输出张量y和一个占位None，详见调用说明。
+- 接口返回输出张量`y`和预留张量`all2all_out`，详见[调用示例](#调用示例)。
 - 当前仅支持MX量化场景，`x1_quant_mode` 和 `x2_quant_mode` 都必须为 6。
 
 ## 确定性计算
 
 默认支持确定性计算。
 
-## 调用说明
+## 调用示例
 
 - 单算子模式调用示例（MX FP8 场景，2 卡），文件名为demo.py，示例细节如下：
 
@@ -170,7 +168,7 @@ cann_ops_transformer.all_to_all_quant_matmul(
       x2_scale = torch.randint(0, 256, (n, math.ceil(h * world_size / 64), 2), dtype=torch.uint8).npu()
 
       # 调用算子（x2 须传入 [N, H*world_size] 存储的 .t() 转置视图），
-      # 输出为 y 和一个预留的 None
+      # 第二个返回值为预留张量，当前无需使用
       y, _ = cann_ops_transformer.all_to_all_quant_matmul(
           x1,
           x2.t(),

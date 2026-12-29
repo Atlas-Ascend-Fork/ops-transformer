@@ -95,28 +95,28 @@ cann_ops_transformer.all_to_all_quant_matmul(
 | `bias`           | Tensor       | Optional      | Bias, added after the matrix multiplication. Default value is `None`.                                                                                       | `float32`                              | ND             | `(N,)`                          |
 | `x1_scale`       | Tensor       | Optional      | MX quantization scale of `x1`. Default value is `None`.                                                                                        | `float8_e8m0`                       | ND        | `(BS, ceil(H / 64), 2)`         |
 | `x2_scale`       | Tensor       | Optional      | MX quantization scale of `x2`. Default value is `None`.                                                                                        | `float8_e8m0`                       | ND        | `(N, ceil(H*rankSize / 64), 2)` |
-| `x1_quant_mode`  | int          | Optional      | Quantization mode of `x1`. Default value is 0; pass 6 for MX quantization.                                                                                         | int                                            | -              | -                                 |
-| `x2_quant_mode`  | int          | Optional      | Quantization mode of `x2`. Default value is 0; pass 6 for MX quantization.                                                                                         | int                                            | -              | -                                 |
+| `x1_quant_mode`  | int          | Optional      | Quantization mode of `x1`. The default is `6` (MX quantization).                                                                                                   | int                                            | -              | -                                 |
+| `x2_quant_mode`  | int          | Optional      | Quantization mode of `x2`. The default is `6` (MX quantization).                                                                                                   | int                                            | -              | -                                 |
 | `group_sizes`    | List[int]    | Optional      | MX quantization group size. Default value is `None`; pass `[1, 1, 32]` for MX use cases.                                                                    | int                                            | -              | -                                 |
 | `x1_dtype`       | int          | Optional      | dtype of `x1`. Default value is -1 (use the tensor dtype); pass 296 (float4_e2m1) for MXFP4 use cases.                                                 | int                                            | -              | -                                 |
 | `x2_dtype`       | int          | Optional      | dtype of `x2`. Default value is -1 (use the tensor dtype); pass 296 (float4_e2m1) for MXFP4 use cases.                                                 | int                                            | -              | -                                 |
 | `x1_scale_dtype` | int          | Optional      | dtype of `x1_scale`. Default value is -1; pass 293 (float8_e8m0) for MX use cases.                                                           | int                                            | -              | -                                 |
 | `x2_scale_dtype` | int          | Optional      | dtype of `x2_scale`. Default value is -1; pass 293 (float8_e8m0) for MX use cases.                                                           | int                                            | -              | -                                 |
-| `y_dtype`        | int          | Optional      | Data type of output `y`. Default value is fp32; explicitly passing values other than 15 (BF16) or 5 (FP16) is rejected by operator validation.                                           | int                                            | -              | -                                 |
+| `y_dtype`        | int          | Optional      | Data type of output `y`. The default is `15` (BF16). Set it to `5` for FP16.                                           | int                                            | -              | -                                 |
 | `comm_mode`      | str          | Optional      | Communication mode. Default value is `"aiv_urma"`; currently only `"aiv_urma"` is supported.             | string                                         | -              | -                                 |
 | `precision_mode` | int          | Optional      | Precision mode. Default value is 0. For 0/1/2, performance increases from low to high and precision decreases from high to low.                                                                         | int                                            | -              | -                                 |
 
 ## Return Values
 
-| Name       | Type | Description                                                  | Data Type                       | Data Format   | Dimension (Shape)    |
-| --------------- | -------- | ------------------------------------------------------------ | ------------------------------- | -------------- | -------------------- |
-| `y`           | Tensor   | Matmul output.                                                 | Specified by `y_dtype` (BF16 or FP16) | ND             | `(BS/rankSize, N)` |
+| Name          | Type   | Required/Optional | Description                                                           | Data Type                             | Dimension (Shape)                      |
+| ------------- | ------ | ----------------- | --------------------------------------------------------------------- | ------------------------------------- | -------------------------------------- |
+| `y`           | Tensor | Required          | Matmul output in ND format.                                           | Specified by `y_dtype` (BF16 or FP16) | `(BS/rankSize, N)`                     |
+| `all2all_out` | Tensor | Required          | Reserved output in ND format. The current version always returns this tensor but does not write valid data to it. Ignore this return value. | Same as `x1.dtype`                    | `(BS/rankSize, x1.size(1) * rankSize)` |
 
 ## Constraints
 
 - Applicable use cases: This API supports both training and inference.
 - Call mode: This API supports single-operator mode and must be used in a multi-device communicator.
-- Only Ascend 950PR&950DT and Ascend 960DT products are supported.
 - `world_size` must be 2, 4, 8, or 16.
 - `BS` must be divisible by `world_size`.
 - `H` must be divisible by 64.
@@ -124,13 +124,14 @@ cann_ops_transformer.all_to_all_quant_matmul(
 - `x1` supports only row-major views; transposed views such as `.t()` are not supported.
 - `x1` and `x2` must both be FP8 or both FP4.
 - Communication buffer size constraint: This operator uses the built-in HCCL communication buffer to complete All-to-All communication. The buffer size is controlled by the environment variable `HCCL_BUFFSIZE` (unit: MB; default value is 200 MB if not configured; twice the value, i.e., 400 MB, is allocated when it is passed to the framework layer). The commBuffer on each rank must hold the data written by all ranks, which requires: `HCCL_BUFFSIZE * 2` >= `BS * (H * sizeof(x1_dtype) + ceil(H / 64) * 2) + 2MB` (bytes), where `sizeof(x1_dtype)` is 1 byte in the FP8 use case and 0.5 byte in the FP4 use case, and `ceil(H / 64) * 2` is the communication volume of x1_scale (1-byte scale per 64 elements, 2 bytes for the last dimension). If the requirement is not met, the operator reports an error in the tiling phase during execution. In this case, run `export HCCL_BUFFSIZE=<suggested value>` to increase the buffer size and retry.
-- The API returns the output tensor y and a placeholder None. For details, see the call description.
+- The API returns the output tensor `y` and a reserved tensor `all2all_out`. See [Example](#example).
+- Only MX quantization is supported. Both `x1_quant_mode` and `x2_quant_mode` must be `6`.
 
 ## Deterministic Computation
 
 Defaults to a deterministic implementation.
 
-## Calling Instructions
+## Example
 
 - Single-operator mode call example (MX FP8 use case, 2 devices), file name demo.py. The details are as follows:
 
@@ -168,7 +169,7 @@ Defaults to a deterministic implementation.
       x2_scale = torch.randint(0, 256, (n, math.ceil(h * world_size / 64), 2), dtype=torch.uint8).npu()
 
       # Call the operator (x2 must be passed in as the .t() transposed view stored in [N, H*world_size]),
-      # The outputs are y and a reserved None.
+      # The second return value is a reserved tensor. You can ignore it for now.
       y, _ = cann_ops_transformer.all_to_all_quant_matmul(
           x1,
           x2.t(),

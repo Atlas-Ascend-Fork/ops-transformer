@@ -104,14 +104,14 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     <th>Data Type</th>
     <th>Data Format</th>
     <th>Dimension (shape)</th>
-    <th>Non-contiguous tensor</th>
+    <th>Non-contiguous Tensor</th>
     </tr></thead>
     <tbody>
     <tr>
     <td>x1</td>
     <td>Input</td>
     <td>Left matrix input of the fusion operator, corresponding to x1 in the formula.</td>
-    <td>After AlltoAll communication and Permute operations, the result of this input serves as the left matrix input of the MatMul computation.</td>
+    <td>After AlltoAll communication and Permute operations, the result of this input serves as the left matrix input of the MatMul computation. Only some products support an empty x1 with BS = 0. For details, see <a href="#constraints">Constraints</a>.</td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
     <td>2 dimensions, shape (BS, H)</td>
@@ -220,7 +220,7 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     <tr>
     <td>executor</td>
     <td>Output</td>
-    <td>Returns the op executor, containing the computation flow of the operator.</td>
+    <td>Returns the operator executor, which contains the computation flow of the operator.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -242,8 +242,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     </colgroup>
     <thead>
      <tr>
-       <th>Return Value</th>
-       <th>Error Code</th>
+       <th>Return Code</th>
+       <th>Value</th>
        <th>Description</th>
      </tr>
     </thead>
@@ -411,7 +411,7 @@ aclnnStatus aclnnAlltoAllMatmulV2(
 
 ## Example
 
-The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
+The following is sample code for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 NOTE: The sample code calls some APIs of the HCCL collective communication library: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 

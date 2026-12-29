@@ -137,21 +137,21 @@ English | [简体中文](./README.md)
     <tr>
     <td>bias</td>
     <td>Optional input</td>
-    <td>Optional input, the bias accumulated after the matrix multiplication operation, corresponding to bias in the formula.</td>
+    <td>Optional input, the bias accumulated after the matrix multiplication operation, corresponding to bias in the formula. By default, no bias is added. Omit this input for HiF4 quantization.</td>
     <td>FLOAT16, BFLOAT16, FLOAT32</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>x1_scale</td>
     <td>Optional input</td>
-    <td>Quantization coefficient of the left matrix, corresponding to x1Scale in the formula.</td>
-    <td>FLOAT32, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
+    <td>Quantization coefficient of the left matrix, corresponding to x1Scale in the formula. Omit this input for non-quantized operations. It is required for A4W4, MX, and HiF4 quantization. For dynamic K-C quantization, omit it by default. You can pass a smoothing scale of the same data type as x1 only when smoothing is supported and x1_quant_mode is 7.</td>
+    <td>FLOAT32, FLOAT16, BFLOAT16, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>x2_scale</td>
     <td>Optional input</td>
-    <td>Quantization coefficient of the right matrix, corresponding to x2Scale in the formula.</td>
+    <td>Quantization coefficient of the right matrix, corresponding to x2Scale in the formula. Omit this input for non-quantized operations. It is required for quantized operations.</td>
     <td>FLOAT32, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
     <td>ND</td>
     </tr>
@@ -184,9 +184,9 @@ English | [简体中文](./README.md)
     <td>ND</td>
     </tr>
     <tr>
-    <td>alltoall_out</td>
+    <td>all2all_out</td>
     <td>Optional output</td>
-    <td>Corresponds to all2all_out in the IR. When alltoall_out_flag is true, retains the result of AlltoAll and Permute, that is, permutedOut in the formula. When false, this optional output is not retained; the main computation still performs AlltoAll and Permute.</td>
+    <td>When alltoall_out_flag is true, retains the result of AlltoAll and Permute, that is, permutedOut in the formula. When false, this optional output is not retained; the main computation still performs AlltoAll and Permute.</td>
     <td>Same as the input x1</td>
     <td>ND</td>
     </tr>
@@ -209,7 +209,7 @@ English | [简体中文](./README.md)
     <td>Optional attribute</td>
     <td>Direction of the data exchange for AlltoAll and Permute. Supports empty or [-2, -1]. When empty is passed, [-2, -1] applies by default, which converts the input from (BS, H) to (BS/rankSize, H*rankSize).</td>
     <td>aclIntArray* (element type INT64)</td>
-    <td>ND</td>
+    <td>-</td>
     </tr>
     <tr>
     <td>y_dtype</td>
@@ -240,13 +240,6 @@ English | [简体中文](./README.md)
     <td>-</td>
     </tr>
     <tr>
-    <td>comm_quant_dtype</td>
-    <td>Optional attribute</td>
-    <td>Quantization data type for low-bit communication. Reserved parameter. Currently only -1 can be configured, indicating ACL_DT_UNDEFINED.</td>
-    <td>INT</td>
-    <td>-</td>
-    </tr>
-    <tr>
     <td>x1_quant_dtype</td>
     <td>Optional attribute</td>
     <td>Quantization data type for quantizing the left matrix of the Matmul. The result of AlltoAll communication and Permute is quantized according to this parameter configuration and then used as the left matrix input of the Matmul computation. Configure it according to the actual scenario.</td>
@@ -254,17 +247,24 @@ English | [简体中文](./README.md)
     <td>-</td>
     </tr>
     <tr>
+    <td>comm_quant_dtype</td>
+    <td>Optional attribute</td>
+    <td>Quantization data type for low-bit communication. Reserved parameter. Currently only -1 can be configured, indicating ACL_DT_UNDEFINED.</td>
+    <td>INT</td>
+    <td>-</td>
+    </tr>
+    <tr>
     <td>transpose_x1</td>
     <td>Optional attribute</td>
     <td>Indicates whether the left matrix is transposed. Setting it to True is not yet supported.</td>
-    <td>bool</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     <tr>
     <td>transpose_x2</td>
     <td>Optional attribute</td>
     <td>Indicates whether the right matrix is transposed. When set to True, the shape of the right matrix is (N, H*rankSize).</td>
-    <td>bool</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     <tr>
@@ -284,8 +284,8 @@ English | [简体中文](./README.md)
     <tr>
     <td>alltoall_out_flag</td>
     <td>Optional attribute</td>
-    <td>Indicates whether to keep the result after AlltoAll and Permute. Defaults to true and controls the optional output alltoall_out.</td>
-    <td>bool</td>
+    <td>Indicates whether to keep the result after AlltoAll and Permute. Defaults to true and controls the optional output all2all_out.</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     </tbody></table>
@@ -361,5 +361,5 @@ The enumeration values of x1QuantMode, x2QuantMode, and commQuantMode map to the
 
 | Calling Method   | Sample Code                                                                                      | Description                                                                                           |
 | ---------------- |-------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------|
-| aclnn interface  | [test_aclnn_allto_all_matmul.cpp](./examples/test_aclnn_allto_all_matmul.cpp)             | Calls the AlltoAllMatMul operator in the non-quantization scenario through the [aclnnAlltoAllMatMul](docs/aclnnAlltoAllMatmul_en.md) interface.          |
-| aclnn interface  | [test_aclnn_allto_all_quant_matmul.cpp](./examples/test_aclnn_allto_all_quant_matmul.cpp) | Calls the AlltoAllMatMul operator in the quantization scenario through the [aclnnAlltoAllQuantMatMul](docs/aclnnAlltoAllQuantMatmul_en.md) interface. |
+| aclnn interface  | [test_aclnn_allto_all_matmul.cpp](./examples/test_aclnn_allto_all_matmul.cpp)             | Calls the AlltoAllMatmul operator in the non-quantization scenario through the [aclnnAlltoAllMatmul](docs/aclnnAlltoAllMatmul_en.md) interface.          |
+| aclnn interface  | [test_aclnn_allto_all_quant_matmul.cpp](./examples/test_aclnn_allto_all_quant_matmul.cpp) | Calls the AlltoAllMatmul operator in the quantization scenario through the [aclnnAlltoAllQuantMatmul](docs/aclnnAlltoAllQuantMatmul_en.md) interface. |

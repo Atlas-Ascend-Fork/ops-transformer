@@ -94,7 +94,7 @@ aclnnStatus aclnnAlltoAllMatmul(
     <td>x1</td>
     <td>Input</td>
     <td>Left matrix input of the fused operator, corresponding to x1 in the formula.</td>
-    <td>After AlltoAll communication and the Permute operation are performed on this input, the result serves as the left matrix input of the MatMul computation.</td>
+    <td>After AlltoAll communication and the Permute operation are performed on this input, the result serves as the left matrix input of the MatMul computation. Only some products support an empty x1 with BS = 0. For details, see <a href="#constraints">Constraints</a>.</td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
     <td>2D, shape (BS, H)</td>
@@ -193,7 +193,7 @@ aclnnStatus aclnnAlltoAllMatmul(
     <tr>
     <td>executor</td>
     <td>Output</td>
-    <td>Returns the op executor, which contains the computation flow of the operator.</td>
+    <td>Returns the operator executor, which contains the computation flow of the operator.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -215,8 +215,8 @@ aclnnStatus aclnnAlltoAllMatmul(
     </colgroup>
     <thead>
      <tr>
-       <th>Return Value</th>
-       <th>Error Code</th>
+       <th>Return Code</th>
+       <th>Value</th>
        <th>Description</th>
      </tr>
     </thead>
@@ -360,7 +360,7 @@ aclnnStatus aclnnAlltoAllMatmul(
 
 ## Example
 
-The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
+The following is sample code for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 NOTE: This sample code calls some HCCL collective communication library APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
@@ -597,6 +597,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
     #include <vector>
     #include <acl/acl.h>
     #include <hccl/hccl.h>
+    #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_allto_all_matmul.h"
 
     int ndev = 2;
@@ -687,11 +688,11 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
         long long biasShapeSize = GetShapeSize(biasShape);
         long long outShapeSize = GetShapeSize(outShape);
         long long alltoalloutShapeSize = GetShapeSize(alltoalloutShape);
-        std::vector<int16_t> x1HostData(x1ShapeSize, 1);
-        std::vector<int16_t> x2HostData(x2ShapeSize, 1);
-        std::vector<int16_t> biasHostData(biasShapeSize, 1);
-        std::vector<int16_t> outHostData(outShapeSize, 0);
-        std::vector<int16_t> alltoalloutHostData(alltoalloutShapeSize, 0);
+        std::vector<op::fp16_t> x1HostData(x1ShapeSize, 1);
+        std::vector<op::fp16_t> x2HostData(x2ShapeSize, 1);
+        std::vector<op::fp16_t> biasHostData(biasShapeSize, 1);
+        std::vector<op::fp16_t> outHostData(outShapeSize, 0);
+        std::vector<op::fp16_t> alltoalloutHostData(alltoalloutShapeSize, 0);
         // Create a tensor
         ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT16, &x1);
         CHECK_RET(ret == ACL_SUCCESS, return ret);

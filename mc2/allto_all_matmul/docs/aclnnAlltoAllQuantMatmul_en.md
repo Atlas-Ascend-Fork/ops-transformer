@@ -177,7 +177,7 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
     <td>x1</td>
     <td>Input</td>
     <td>Left Matrix input of the fused operator, corresponding to x1 in the formula.</td>
-    <td>This input undergoes AlltoAll communication and the Permute operation. The result serves as the Left Matrix input of the MatMul computation. The data type restrictions vary by device model. For details, see <a href="#constraints">Constraints</a>.</td>
+    <td>This input undergoes AlltoAll communication and the Permute operation. The result serves as the Left Matrix input of the MatMul computation. Empty tensors are not supported. The data type restrictions vary by device model. For details, see <a href="#constraints">Constraints</a>.</td>
     <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT4, HIFLOAT4</td>
     <td>ND</td>
     <td>2 dimensions, shape (BS, H)</td>
@@ -386,7 +386,7 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
     <tr>
     <td>executor</td>
     <td>Output</td>
-    <td>Returns the op executor containing the operator computation flow.</td>
+    <td>Returns the operator executor, which contains the computation flow of the operator.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -427,8 +427,8 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
     </colgroup>
     <thead>
      <tr>
-       <th>Return Value</th>
-       <th>Error Code</th>
+       <th>Return Code</th>
+       <th>Value</th>
        <th>Description</th>
      </tr>
     </thead>
@@ -686,7 +686,7 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
 
 ## Example
 
-The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
+The following is sample code for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 NOTE: The sample code calls some APIs of the HCCL collective communication library, including HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 

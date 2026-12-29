@@ -102,14 +102,14 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     <th>数据类型</th>
     <th>数据格式</th>
     <th>维度(shape)</th>
-    <th>非连续tensor</th>
+    <th>非连续Tensor</th>
     </tr></thead>
     <tbody>
     <tr>
     <td>x1</td>
     <td>输入</td>
     <td>融合算子的左矩阵输入，对应公式中的x1。</td>
-    <td>该输入进行AlltoAll通信与Permute操作后结果作为MatMul计算的左矩阵输入。</td>
+    <td>该输入进行AlltoAll通信与Permute操作后结果作为MatMul计算的左矩阵输入。仅部分产品支持BS为0的空Tensor，详见<a href="#约束说明">约束说明</a>。</td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
     <td>2维，shape为(BS, H)</td>
@@ -218,7 +218,7 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     <tr>
     <td>executor</td>
     <td>输出</td>
-    <td>返回op执行器，包含了算子的计算流程。</td>
+    <td>返回算子执行器，包含了算子计算流程。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -240,8 +240,8 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     </colgroup>
     <thead>
      <tr>
-       <th>返回值</th>
-       <th>错误码</th>
+       <th>返回码</th>
+       <th>码值</th>
        <th>描述</th>
      </tr>
     </thead>
@@ -409,7 +409,7 @@ aclnnStatus aclnnAlltoAllMatmulV2(
 
 ## 调用示例
 
-示例代码如下，仅供参考，具体编译和执行过程请参考编译与运行样例。
+示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 

@@ -92,7 +92,7 @@ aclnnStatus aclnnAlltoAllMatmul(
     <td>x1</td>
     <td>输入</td>
     <td>融合算子的左矩阵输入，对应公式中的x1。</td>
-    <td>该输入进行AlltoAll通信与Permute操作后结果作为Matmul计算的左矩阵输入。</td>
+    <td>该输入进行AlltoAll通信与Permute操作后结果作为Matmul计算的左矩阵输入。仅部分产品支持BS为0的空Tensor，详见<a href="#约束说明">约束说明</a>。</td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
     <td>2维，shape为(BS, H)</td>
@@ -191,7 +191,7 @@ aclnnStatus aclnnAlltoAllMatmul(
     <tr>
     <td>executor</td>
     <td>输出</td>
-    <td>返回op执行器，包含了算子的计算流程。</td>
+    <td>返回算子执行器，包含了算子计算流程。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -213,8 +213,8 @@ aclnnStatus aclnnAlltoAllMatmul(
     </colgroup>
     <thead>
      <tr>
-       <th>返回值</th>
-       <th>错误码</th>
+       <th>返回码</th>
+       <th>码值</th>
        <th>描述</th>
      </tr>
     </thead>
@@ -358,7 +358,7 @@ aclnnStatus aclnnAlltoAllMatmul(
 
 ## 调用示例
 
-示例代码如下，仅供参考，具体编译和执行过程请参考编译与运行样例。
+示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 
@@ -595,6 +595,7 @@ aclnnStatus aclnnAlltoAllMatmul(
     #include <vector>
     #include <acl/acl.h>
     #include <hccl/hccl.h>
+    #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_allto_all_matmul.h"
 
     int ndev = 2;
@@ -685,11 +686,11 @@ aclnnStatus aclnnAlltoAllMatmul(
         long long biasShapeSize = GetShapeSize(biasShape);
         long long outShapeSize = GetShapeSize(outShape);
         long long alltoalloutShapeSize = GetShapeSize(alltoalloutShape);
-        std::vector<int16_t> x1HostData(x1ShapeSize, 1);
-        std::vector<int16_t> x2HostData(x2ShapeSize, 1);
-        std::vector<int16_t> biasHostData(biasShapeSize, 1);
-        std::vector<int16_t> outHostData(outShapeSize, 0);
-        std::vector<int16_t> alltoalloutHostData(alltoalloutShapeSize, 0);
+        std::vector<op::fp16_t> x1HostData(x1ShapeSize, 1);
+        std::vector<op::fp16_t> x2HostData(x2ShapeSize, 1);
+        std::vector<op::fp16_t> biasHostData(biasShapeSize, 1);
+        std::vector<op::fp16_t> outHostData(outShapeSize, 0);
+        std::vector<op::fp16_t> alltoalloutHostData(alltoalloutShapeSize, 0);
         // 创建tensor
         ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT16, &x1);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
