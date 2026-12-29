@@ -119,6 +119,13 @@ TEST(FlashAttnErrorCodeTest, ReportsEz0011WhenBlockTableIsOneDimensional)
     RunAndExpect(p, "EZ0011", "block_table");
 }
 
+TEST(FlashAttnErrorCodeTest, RejectsBlockTableForNonPaLayout)
+{
+    Para p;
+    p.blockTable = TD(gert::StorageShape({2, 2}, {2, 2}), ge::DT_INT32, ge::FORMAT_ND);
+    RunAndExpect(p, "EZ0026", "block_table must not be provided");
+}
+
 TEST(FlashAttnErrorCodeTest, ValidatesBandWindowInt32UpperBound)
 {
     constexpr int64_t maxWindow = std::numeric_limits<int32_t>::max();
