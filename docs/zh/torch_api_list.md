@@ -37,7 +37,7 @@
 |[block_sparse_attention](../../attention/block_sparse_attention/docs/torchapi_block_sparse_attention.md)|调用`BlockSparseAttention`完成块级稀疏注意力计算。|-|-|-|
 |[block_sparse_attention_grad](../../attention/block_sparse_attention_grad/docs/torchapi_block_sparse_attention_grad.md)|调用`BlockSparseAttentionGrad`完成块级稀疏注意力计算。|-|-|-|
 |[apply_rotary_pos_emb](../../posembedding/apply_rotary_pos_emb/docs/torchapi_apply_rotary_pos_emb.md)|融合query和key两路旋转位置编码计算，返回旋转位置编码后的query和key输出张量。|默认支持确定性计算|默认支持确定性计算|-|
-|[apply_rotary_pos_emb_grad](../../posembedding/apply_rotary_pos_emb_grad/docs/torchapi_apply_rotary_pos_emb_grad.md)|执行双路旋转位置编码的反向计算，将query和key两路梯度计算融合为一次kernel调用。|-|默认支持确定性计算|-|
+|[apply_rotary_pos_emb_grad](../../posembedding/apply_rotary_pos_emb_grad/docs/torchapi_apply_rotary_pos_emb_grad.md)|执行双路旋转位置编码的反向计算，将query和key两路梯度计算融合为一次kernel调用。|-|默认支持确定性计算|默认支持确定性计算|
 |[attention_to_ffn](../../mc2/attention_to_ffn_v2/docs/torchapi_attention_to_ffn.md)|将Attention节点上数据发往FFN节点。|-|默认支持确定性计算|-|
 |[attention_worker_combine](../../attention/attention_worker_combine/docs/torchapi_attention_worker_combine.md)|融合FFN侧返回的专家token；Ascend 950/960支持MXFP反量化。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
 |[attn_epilogue](../../attention/attn_epilogue/docs/torchapi_attn_epilogue.md)|Attention输出投影后处理，融合inverse RoPE、两级MXFP8激活量化与WoA/WoB矩阵乘，支持NG=8/2/1及ND/NZ权重。|-|沿用DSL算子实现|-|
