@@ -299,13 +299,13 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMapGetWorkspaceSize(const aclTensor* 
     } else {
 #ifdef BUILD_OPEN_PROJECT_API
         if (dropAndPad) {
-            permuteTokensOpOut = l0op::MoeGatherV2(tokensContiguous, 0, sortedIndicesOut, uniqueExecutor.get());
+            permuteTokensOpOut = l0op::MoeGatherV2(tokensContiguous, 0, sortedIndicesOpOut, uniqueExecutor.get());
         } else {
             permuteTokensOpOut = MoeTokenPermuteWithRoutingMapOut[0];
         }
 #else
         if (dropAndPad) {
-            permuteTokensOpOut = l0op::GatherV2(tokensContiguous, 0, sortedIndicesOut, uniqueExecutor.get());
+            permuteTokensOpOut = l0op::GatherV2(tokensContiguous, 0, sortedIndicesOpOut, uniqueExecutor.get());
         } else {
             permuteTokensOpOut = MoeTokenPermuteWithRoutingMapOut[0];
         }
