@@ -17,7 +17,7 @@ must reject NPU outputs whose original shape differs from the golden shape, even
 when both flatten to the same number of elements (including zero). These checks
 are CPU-only and do not validate NPU execution.
 
-Run from the repository root: python3 -m pytest tests/host -q
+Run from the repository root: python3 -m pytest attention/recurrent_gated_delta_rule/tests/pytest/test_recurrent_compare_shapes.py -q
 """
 
 import importlib.util
@@ -27,11 +27,12 @@ import numpy as np
 import pytest
 import torch
 
-COMPARE_PY = "attention/recurrent_gated_delta_rule/tests/assets/impl/compare.py"
+# Paths are relative to the operator tests/ directory (tests/pytest/<this file> -> tests/)
+COMPARE_PY = "assets/impl/compare.py"
 
 
 def load_module(relative):
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location(
         "host_module_under_test", root / relative
     )

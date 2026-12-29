@@ -23,10 +23,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-COMPARE_PY = (
-    Path(__file__).resolve().parents[2]
-    / "attention/recurrent_gated_delta_rule/tests/assets/impl/compare.py"
-)
+# tests/pytest/<this file> -> tests/assets/impl/compare.py
+COMPARE_PY = Path(__file__).resolve().parents[1] / "assets/impl/compare.py"
 
 
 @pytest.fixture(scope="module")
