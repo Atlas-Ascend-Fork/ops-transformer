@@ -160,14 +160,14 @@
     </tr>
     <tr>
     <td>group</td>
-    <td>必选属性</td>
+    <td>属性</td>
     <td>Host侧标识列组的字符串，即通信域名称，通过Hccl接口HcclGetCommName获取commName作为该参数，字符串长度要求(0, 128)。</td>
     <td>STRING</td>
     <td>-</td>
     </tr>
     <tr>
     <td>world_size</td>
-    <td>必选属性</td>
+    <td>属性</td>
     <td>使用的npu卡数，公式中的rankSize。</td>
     <td>INT</td>
     <td>-</td>
@@ -180,52 +180,66 @@
     <td>-</td>
     </tr>
     <tr>
+    <td>y_dtype</td>
+    <td>可选属性</td>
+    <td>输出y的数据类型，IR默认值为DT_UNDEFINED。当前类型推导不接受DT_UNDEFINED，调用时须设置为对应平台和计算场景支持的输出类型。</td>
+    <td>INT</td>
+    <td>-</td>
+    </tr>
+    <tr>
     <td>x1_quant_mode</td>
     <td>可选属性</td>
-    <td>左矩阵的量化方式，按照实际场景配置。</td>
+    <td>左矩阵的量化方式，默认值0，即不量化，按照实际场景配置。</td>
     <td>INT</td>
     <td>-</td>
     </tr>
     <tr>
     <td>x2_quant_mode</td>
     <td>可选属性</td>
-    <td>右矩阵的量化方式，按照实际场景配置。</td>
+    <td>右矩阵的量化方式，默认值0，即不量化，按照实际场景配置。</td>
     <td>INT</td>
     <td>-</td>
     </tr>
     <tr>
     <td>comm_quant_mode</td>
     <td>可选属性</td>
-    <td>低比特通信的量化方式，预留参数，当前仅支持配置为0，表示不量化。</td>
+    <td>低比特通信的量化方式，预留参数，默认值0，当前仅支持配置为0，表示不量化。</td>
     <td>INT</td>
     <td>-</td>
     </tr>
     <tr>
     <td>comm_quant_dtype</td>
     <td>可选属性</td>
-    <td>低比特通信的量化类型，预留参数，当前仅支持配置为-1，表示ACL_DT_UNDEFINED。</td>
+    <td>低比特通信的量化类型，预留参数，IR默认值为DT_UNDEFINED，当前仅支持配置为-1，表示ACL_DT_UNDEFINED。</td>
     <td>INT</td>
     <td>-</td>
     </tr>
     <tr>
     <td>transpose_x1</td>
     <td>可选属性</td>
-    <td>标识左矩阵是否转置过，暂不支持配置为True。</td>
-    <td>bool</td>
+    <td>标识左矩阵是否转置过，默认值False，暂不支持配置为True。</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     <tr>
     <td>transpose_x2</td>
     <td>可选属性</td>
-    <td>标识右矩阵是否转置过，配置为True时右矩阵Shape为(H2，H1)。mx量化模式下必须配置为True；hif4量化模式下支持配置为True或False。</td>
-    <td>bool</td>
+    <td>标识右矩阵是否转置过，默认值False，配置为True时右矩阵Shape为(H2，H1)。mx量化模式下必须配置为True；hif4量化模式下支持配置为True或False。</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     <tr>
     <td>group_size</td>
     <td>可选属性</td>
-    <td>用于MatMul计算三个方向上的量化分组大小，仅在scale输入都是2维及以上数据时取值有效，其他场景默认传入0即可。</td>
+    <td>用于MatMul计算三个方向上的量化分组大小，仅在scale输入都是2维及以上数据时取值有效，默认值0。</td>
     <td>INT</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>comm_mode</td>
+    <td>可选属性</td>
+    <td>通信模式，IR默认值为"ai_cpu"，支持配置为"aiv"、"ai_cpu"或"ccu"。</td>
+    <td>STRING</td>
     <td>-</td>
     </tr>
     </tbody></table>
@@ -249,9 +263,9 @@ x1QuantMode、x2QuantMode、commQuantMode的枚举值与[量化模式](../../doc
     - <term>Atlas A2系列产品</term>：支持2、4、8卡。
     - <term>Atlas A3系列产品</term>：支持2、4、8、16卡。
     - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持2、4、8、16卡。
-* 空tensor和非连续tensor的支持度根据不同设备型号有不同的限制：
-    - <term>Atlas A2系列产品</term>：不支持任何空tensor；不支持任何非连续tensor。
-    - <term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持非量化场景下输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持；仅支持输入x2的转置非连续tensor，其它非连续tensor均不支持。
+* 空Tensor和非连续Tensor的支持度根据不同设备型号有不同的限制：
+    - <term>Atlas A2系列产品</term>：不支持任何空Tensor；不支持任何非连续Tensor。
+    - <term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持非量化场景下输入x1的第一维度（BS）为0的空Tensor，其它空Tensor均不支持；仅支持输入x2的转置非连续Tensor，其它非连续Tensor均不支持。
 * 输入x1必须是2维，其shape为(BS, H1)，BS*rankSize和H2的值不得超过2147483647(INT32_MAX)。
 * 输入x2必须是2维，其shape为(H1, H2)，H2必须整除NPU卡数，H1范围仅支持[1，65535]，H2的值不超过2147483647(INT32_MAX)。
 * bias若非空，其维度必须为1维，shape为(H2)。
@@ -291,5 +305,5 @@ x1QuantMode、x2QuantMode、commQuantMode的枚举值与[量化模式](../../doc
 
 | 调用方式   | 样例代码           | 说明                                         |
 | ---------------- | --------------------------- | --------------------------------------------------- |
-| aclnn接口  | [test_aclnn_matmul_allto_all.cpp](./examples/test_aclnn_matmul_allto_all.cpp) | 通过[aclnnMatMulAlltoAll](./docs/aclnnMatmulAlltoAll.md)接口方式调用非量化场景的MatMulAlltoAll算子。 |
-| aclnn接口  | [test_aclnn_quant_matmul_allto_all.cpp](./examples/test_aclnn_quant_matmul_allto_all.cpp) | 通过[aclnnQuantMatMulAlltoAll](./docs/aclnnQuantMatmulAlltoAll.md)接口方式调用量化场景的MatMulAlltoAll算子。 |
+| aclnn接口  | [test_aclnn_matmul_allto_all.cpp](./examples/test_aclnn_matmul_allto_all.cpp) | 通过[aclnnMatMulAlltoAll](./docs/aclnnMatmulAlltoAll.md)接口方式调用非量化场景的MatmulAlltoAll算子。 |
+| aclnn接口  | [test_aclnn_quant_matmul_allto_all.cpp](./examples/test_aclnn_quant_matmul_allto_all.cpp) | 通过[aclnnQuantMatMulAlltoAll](./docs/aclnnQuantMatmulAlltoAll.md)接口方式调用量化场景的MatmulAlltoAll算子。 |

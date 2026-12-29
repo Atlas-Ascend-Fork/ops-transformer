@@ -117,7 +117,7 @@ bool               transposeX1,
 bool               transposeX2,
 const aclTensor*   output,
 uint64_t*          workspaceSize,
-aclOpExecutor**    executor);
+aclOpExecutor**    executor)
 ```
 
 ```cpp
@@ -125,7 +125,7 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
   void*          workspace,
   uint64_t       workspaceSize,
   aclOpExecutor* executor,
-  aclrtStream    stream);
+  aclrtStream    stream)
 ```
 
 ## aclnnQuantMatmulAlltoAllV2GetWorkspaceSize
@@ -151,7 +151,7 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
     <th>数据类型</th>
     <th>数据格式</th>
     <th>维度(shape)</th>
-    <th>非连续tensor</th>
+    <th>非连续Tensor</th>
     </tr></thead>
     <tbody>
     <tr>
@@ -495,14 +495,14 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
   <!-- end id13 -->
 
 * BS*rankSize和H2的值不得超过2147483647(INT32_MAX)，BS的值不得小于1，H2的值不得小于2。
-* 不支持空tensor。
-* 非连续tensor的支持度根据不同设备型号有不同的限制：
+* 不支持空Tensor。
+* 非连续Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id14 -->
-  - <term>Atlas A2系列产品</term>：不支持任何非连续tensor。
+  - <term>Atlas A2系列产品</term>：不支持任何非连续Tensor。
   <!-- end id14 -->
   <!-- npu="950,960" id15 -->
-  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续Tensor（如x2.t()），其它非连续Tensor（含x2的其它非连续形态）均不支持。
   <!-- end id15 -->
 * 传入的x1、x2、x1Scale、x2Scale与output均不为空指针：
 

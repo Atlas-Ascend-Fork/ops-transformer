@@ -362,7 +362,7 @@ aclnnStatus aclnnMatmulAlltoAll(
 
 ## Example
 
-The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
+The following is sample code for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 Note: This sample code calls some HCCL collective communication library APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. See [*HCCL API (C)*](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/commlib/hcclug/docs/en/api_ref/comm_mgr_c/data_type_definition/HcclResult.md).
 

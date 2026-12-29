@@ -84,7 +84,7 @@ aclnnStatus aclnnMatmulAlltoAll(
     <th>数据类型</th>
     <th>数据格式</th>
     <th>维度(shape)</th>
-    <th>非连续tensor</th>
+    <th>非连续Tensor</th>
     </tr></thead>
     <tbody>
     <tr>
@@ -315,27 +315,27 @@ aclnnStatus aclnnMatmulAlltoAll(
   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：不得超过2147483647(INT32_MAX)，不得小于2。
   <!-- end id12 -->
 * BS*rankSize的值不得超过2147483647(INT32_MAX)，不得小于0。
-* 空tensor的支持度根据不同设备型号有不同的限制：
+* 空Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id13 -->
-  - <term>Atlas A2系列产品</term>：不支持任何空tensor。
+  - <term>Atlas A2系列产品</term>：不支持任何空Tensor。
   <!-- end id13 -->
   <!-- npu="A3" id14 -->
-  - <term>Atlas A3系列产品</term>：不支持任何空tensor。
+  - <term>Atlas A3系列产品</term>：不支持任何空Tensor。
   <!-- end id14 -->
   <!-- npu="950,960" id15 -->
-  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空Tensor，其它空Tensor均不支持。
   <!-- end id15 -->
-* 非连续tensor的支持度根据不同设备型号有不同的限制：
+* 非连续Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id16 -->
-  - <term>Atlas A2系列产品</term>：不支持任何非连续tensor。
+  - <term>Atlas A2系列产品</term>：不支持任何非连续Tensor。
   <!-- end id16 -->
   <!-- npu="A3" id17 -->
-  - <term>Atlas A3系列产品</term>：不支持任何非连续tensor。
+  - <term>Atlas A3系列产品</term>：不支持任何非连续Tensor。
   <!-- end id17 -->
   <!-- npu="950,960" id18 -->
-  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续Tensor（如x2.t()），其它非连续Tensor（含x2的其它非连续形态）均不支持。
   <!-- end id18 -->
 * x1、x2计算输入的数据类型要和output计算输出的数据类型一致，传入的x1、x2与output均不为空指针。
 * biasOptional的数据类型根据不同设备型号有不同的限制：
@@ -366,7 +366,7 @@ aclnnStatus aclnnMatmulAlltoAll(
 
 ## 调用示例
 
-示例代码如下，仅供参考，具体编译和执行过程请参考编译与运行样例。
+示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 

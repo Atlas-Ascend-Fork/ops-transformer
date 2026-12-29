@@ -119,7 +119,7 @@ bool               transposeX1,
 bool               transposeX2,
 const aclTensor*   output,
 uint64_t*          workspaceSize,
-aclOpExecutor**    executor);
+aclOpExecutor**    executor)
 ```
 
 ```cpp
@@ -127,7 +127,7 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
   void*          workspace,
   uint64_t       workspaceSize,
   aclOpExecutor* executor,
-  aclrtStream    stream);
+  aclrtStream    stream)
 ```
 
 ## aclnnQuantMatmulAlltoAllV2GetWorkspaceSize

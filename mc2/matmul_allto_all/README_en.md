@@ -162,14 +162,14 @@ English | [简体中文](./README.md)
     </tr>
     <tr>
     <td>group</td>
-    <td>Required attribute</td>
+    <td>Attribute</td>
     <td>String on the Host that identifies the column group, that is, the communicator name. Obtain commName through the Hccl API HcclGetCommName and use it as this parameter. The string length must be (0, 128).</td>
     <td>STRING</td>
     <td>-</td>
     </tr>
     <tr>
     <td>world_size</td>
-    <td>Required attribute</td>
+    <td>Attribute</td>
     <td>Number of NPU cards used, corresponding to rankSize in the formula.</td>
     <td>INT</td>
     <td>-</td>
@@ -182,52 +182,66 @@ English | [简体中文](./README.md)
     <td>-</td>
     </tr>
     <tr>
+    <td>y_dtype</td>
+    <td>Optional attribute</td>
+    <td>Data type of output y. The IR default is DT_UNDEFINED. Current data type inference does not accept DT_UNDEFINED, so callers must set a supported output type for the platform and computation scenario.</td>
+    <td>INT</td>
+    <td>-</td>
+    </tr>
+    <tr>
     <td>x1_quant_mode</td>
     <td>Optional attribute</td>
-    <td>Quantization mode of the left matrix. Set the value based on the actual scenario.</td>
+    <td>Quantization mode of the left matrix. The default value is 0, indicating no quantization. Set the value based on the actual scenario.</td>
     <td>INT</td>
     <td>-</td>
     </tr>
     <tr>
     <td>x2_quant_mode</td>
     <td>Optional attribute</td>
-    <td>Quantization mode of the right matrix. Set the value based on the actual scenario.</td>
+    <td>Quantization mode of the right matrix. The default value is 0, indicating no quantization. Set the value based on the actual scenario.</td>
     <td>INT</td>
     <td>-</td>
     </tr>
     <tr>
     <td>comm_quant_mode</td>
     <td>Optional attribute</td>
-    <td>Quantization mode for low-bit communication. This is a reserved parameter. Currently, only 0 can be configured, indicating no quantization.</td>
+    <td>Quantization mode for low-bit communication. This is a reserved parameter. The default value is 0. Currently, only 0 can be configured, indicating no quantization.</td>
     <td>INT</td>
     <td>-</td>
     </tr>
     <tr>
     <td>comm_quant_dtype</td>
     <td>Optional attribute</td>
-    <td>Quantization type for low-bit communication. This is a reserved parameter. Currently, only -1 can be configured, indicating ACL_DT_UNDEFINED.</td>
+    <td>Quantization type for low-bit communication. This is a reserved parameter. The IR default is DT_UNDEFINED. Currently, only -1 can be configured, indicating ACL_DT_UNDEFINED.</td>
     <td>INT</td>
     <td>-</td>
     </tr>
     <tr>
     <td>transpose_x1</td>
     <td>Optional attribute</td>
-    <td>Identifies whether the left matrix is transposed. Setting the value to True is not yet supported.</td>
-    <td>bool</td>
+    <td>Identifies whether the left matrix is transposed. The default value is False. Setting the value to True is not yet supported.</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     <tr>
     <td>transpose_x2</td>
     <td>Optional attribute</td>
-    <td>Identifies whether the right matrix is transposed. If the value is set to True, the shape of the right matrix is (H2, H1). It must be set to True in mx quantization mode, and can be set to either True or False in hif4 quantization mode.</td>
-    <td>bool</td>
+    <td>Identifies whether the right matrix is transposed. The default value is False. If the value is set to True, the shape of the right matrix is (H2, H1). It must be set to True in mx quantization mode, and can be set to either True or False in hif4 quantization mode.</td>
+    <td>BOOL</td>
     <td>-</td>
     </tr>
     <tr>
     <td>group_size</td>
     <td>Optional attribute</td>
-    <td>Quantization group size used in three directions of the MatMul computation. The value takes effect only when all scale inputs are 2D or higher. In other scenarios, pass 0 by default.</td>
+    <td>Quantization group size used in three directions of the MatMul computation. The value takes effect only when all scale inputs are 2D or higher. The default value is 0.</td>
     <td>INT</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>comm_mode</td>
+    <td>Optional attribute</td>
+    <td>Communication mode. The IR default is "ai_cpu". The value can be "aiv", "ai_cpu", or "ccu".</td>
+    <td>STRING</td>
     <td>-</td>
     </tr>
     </tbody></table>
@@ -293,5 +307,5 @@ The relationship between the enumeration values of x1QuantMode, x2QuantMode, and
 
 | Invocation Method   | Sample Code           | Description                                         |
 | ---------------- | --------------------------- | --------------------------------------------------- |
-| aclnn API  | [test_aclnn_matmul_allto_all.cpp](./examples/test_aclnn_matmul_allto_all.cpp) | Calls the MatMulAlltoAll operator in the non-quantized scenario through the [aclnnMatMulAlltoAll](docs/aclnnMatmulAlltoAll_en.md) API. |
-| aclnn API  | [test_aclnn_quant_matmul_allto_all.cpp](./examples/test_aclnn_quant_matmul_allto_all.cpp) | Calls the MatMulAlltoAll operator in the quantization scenario through the [aclnnQuantMatMulAlltoAll](docs/aclnnQuantMatmulAlltoAll_en.md) API. |
+| aclnn API  | [test_aclnn_matmul_allto_all.cpp](./examples/test_aclnn_matmul_allto_all.cpp) | Calls the MatmulAlltoAll operator in the non-quantized scenario through the [aclnnMatMulAlltoAll](docs/aclnnMatmulAlltoAll_en.md) API. |
+| aclnn API  | [test_aclnn_quant_matmul_allto_all.cpp](./examples/test_aclnn_quant_matmul_allto_all.cpp) | Calls the MatmulAlltoAll operator in the quantization scenario through the [aclnnQuantMatMulAlltoAll](docs/aclnnQuantMatmulAlltoAll_en.md) API. |

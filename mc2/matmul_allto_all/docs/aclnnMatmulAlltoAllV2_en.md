@@ -394,7 +394,7 @@ aclnnStatus aclnnMatmulAlltoAllV2(
 
 ## Example
 
-The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
+The following is sample code for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 Notes:
 
