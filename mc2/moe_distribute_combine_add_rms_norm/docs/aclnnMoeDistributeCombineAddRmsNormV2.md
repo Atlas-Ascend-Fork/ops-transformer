@@ -731,8 +731,8 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
 
 - 环境变量约束：
     - HCCL_BUFFSIZE：调用本接口前需检查HCCL_BUFFSIZE环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。
-        <!-- npu="A3" id17 -->
-        - <term>Atlas A3系列产品</term>：EP通信域内，设置大小要求 >= 2且满足1024 ^ 2 *(HCCL_BUFFSIZE - 2) / 2 >= BS* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1)，localExpertNum表示MoE专家卡的本卡专家数。
+        <!-- npu="950,A3" id17 -->
+        - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：EP通信域内，设置大小要求 >= 2且满足1024 ^ 2 *(HCCL_BUFFSIZE - 2) / 2 >= BS* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1)，localExpertNum表示MoE专家卡的本卡专家数。
         <!-- end id17 -->
         - TP通信域内：预留参数，当前版本不支持。
     <!-- npu="960" id14 -->

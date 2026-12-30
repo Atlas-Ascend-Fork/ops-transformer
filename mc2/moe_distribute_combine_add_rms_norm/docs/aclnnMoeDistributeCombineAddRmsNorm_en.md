@@ -8,7 +8,7 @@
 - <term>Ascend 960DT products</term>: Supported
 <!-- end id11 -->
 <!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+- <term>Ascend 950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: Supported
@@ -578,7 +578,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     - **Bs**: Indicates batch sequence size (number of tokens finally output by the current device), with a value range of:
 
       <!-- npu="950,A3" id13 -->
-      - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: 0 < Bs ≤ 512.
+      - <term>Atlas A3 products</term>, <term>Ascend 950DT products</term>: 0 < Bs ≤ 512.
       <!-- end id13 -->
       <!-- npu="960" id14 -->
       - <term>Ascend 960DT products</term>: 0 < Bs ≤ 1024.
@@ -590,8 +590,8 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 
 6. **HCCL_BUFFSIZE**:
    Before calling this API, check whether the value of the `HCCL_BUFFSIZE` environment variable is appropriate. This environment variable indicates the memory size occupied by a single communicator, in MB. If it is not configured, the default value is 200MB.
-    <!-- npu="A3" id15 -->
-    - <term>Atlas A3 products</term>: in the ep communicator, the configured size must be (≥ 2) and satisfy (1024^2 *(HCCL_BUFFSIZE - 2) / 2 ≥ Bs* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1)), where `localExpertNum` must be the number of local experts on the MoE expert device.
+    <!-- npu="950,A3" id15 -->
+    - <term>Atlas A3 products</term>, <term>Ascend 950DT products</term>: in the ep communicator, the configured size must be (≥ 2) and satisfy (1024^2 *(HCCL_BUFFSIZE - 2) / 2 ≥ Bs* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1)), where `localExpertNum` must be the number of local experts on the MoE expert device.
     <!-- end id15 -->
     - In the tp communicator: reserved parameter, not supported in the current version.
     <!-- npu="960" id12 -->
@@ -616,7 +616,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 8. Communication mode constraints:
 
     <!-- npu="950,960" id8 -->
-    - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: Only UB Memory communication is supported.
+    - <term>Ascend 960DT products</term> and <term>Ascend 950DT products</term>: Only UB Memory communication is supported.
 
     <!-- end id8 -->
 
@@ -625,7 +625,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 <!-- npu="950,A3" id9 -->
-- <term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>:
+- <term>Atlas A3 products</term> and <term>Ascend 950DT products</term>:
 
     ```Cpp
     #include <thread>

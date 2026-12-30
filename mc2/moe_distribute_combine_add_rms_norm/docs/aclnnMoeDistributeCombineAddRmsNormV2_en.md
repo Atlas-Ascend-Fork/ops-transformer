@@ -8,7 +8,7 @@
 - <term>Ascend 960DT products</term>: Supported
 <!-- end id13 -->
 <!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+- <term>Ascend 950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: Supported
@@ -602,7 +602,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
 
     <!-- npu="950" id8 -->
     <details>
-    <summary><term>Ascend 950PR&950DT products</term>:</summary>
+    <summary><term>Ascend 950DT products</term>:</summary>
 
     - groupTp is not supported in the current version. Pass an empty string.
     - tpWorldSize is not supported in the current version. Pass 0.
@@ -721,7 +721,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     - Bs: the batch sequence size, that is, the number of tokens finally output by the current card. The value range is:
 
       <!-- npu="950,A3" id15 -->
-      - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: 0 < Bs ≤ 512.
+      - <term>Atlas A3 products</term>, <term>Ascend 950DT products</term>: 0 < Bs ≤ 512.
       <!-- end id15 -->
       <!-- npu="960" id16 -->
       - <term>Ascend 960DT products</term>: 0 < Bs ≤ 1024.
@@ -733,8 +733,8 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
 
 - Environment variable constraints:
     - HCCL_BUFFSIZE: Before calling this API, check whether the value of the HCCL_BUFFSIZE environment variable is reasonable. This environment variable specifies the memory size occupied by a single communication domain, in MB. The default value is 200 MB when not configured.
-        <!-- npu="A3" id17 -->
-        - <term>Atlas A3 products</term>: in the ep communicator, the size setting must be >= 2 and satisfy 1024 ^ 2 *(HCCL_BUFFSIZE - 2) / 2 >= BS* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1), where localExpertNum indicates the number of local experts on each MoE expert device.
+        <!-- npu="950,A3" id17 -->
+        - <term>Atlas A3 products</term>, <term>Ascend 950DT products</term>: in the ep communicator, the size setting must be >= 2 and satisfy 1024 ^ 2 *(HCCL_BUFFSIZE - 2) / 2 >= BS* 2 *(H + 128)* (epWorldSize * localExpertNum + K + 1), where localExpertNum indicates the number of local experts on each MoE expert device.
         <!-- end id17 -->
         - In the tp communicator: reserved parameter. Not supported in the current version.
     <!-- npu="960" id14 -->
@@ -759,7 +759,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
 - Communication mode constraints:
 
     <!-- npu="950,960" id11 -->
-    - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: Only UB Memory communication is supported.
+    - <term>Ascend 960DT products</term> and <term>Ascend 950DT products</term>: Only UB Memory communication is supported.
 
     <!-- end id11 -->
 
@@ -767,13 +767,13 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     - moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum < MAX_INT32, where the value of MAX_INT32 is 2147483647.
 
     <!-- npu="950,A3" id12 -->
-    - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: Dynamic scale-in is not currently supported.
+    - <term>Atlas A3 products</term>, <term>Ascend 950DT products</term>: Dynamic scale-in is not currently supported.
 
     <!-- end id12 -->
 
 ## Example
 
-<term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: call the aclnnMoeDistributeDispatchV3 and aclnnMoeDistributeCombineAddRmsNormV2 APIs. For the compilation and execution procedure, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
+<term>Atlas A3 products</term>, <term>Ascend 950DT products</term>: call the aclnnMoeDistributeDispatchV3 and aclnnMoeDistributeCombineAddRmsNormV2 APIs. For the compilation and execution procedure, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 - The sample code is as follows, for reference only.
 
