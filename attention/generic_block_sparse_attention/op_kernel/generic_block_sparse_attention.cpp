@@ -1352,14 +1352,184 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention(
                              NpuArch::Epilogue::LseFormat::TN1>(
             query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
             sequsedKv, blockTable, attentionOut, softmaxLse, user, tiling);
-#elif GBSA_IS_MXFP8_UNION_KEY
-#if ((TILING_KEY_VAR / 10ULL) % 10ULL) == 1ULL
-        using MxUnionOutput = half;
-#else
-        using MxUnionOutput = bfloat16_t;
-#endif
-        constexpr bool mxUnionPaged = ((TILING_KEY_VAR / 1000000ULL) % 10ULL) == 1ULL;
-        GbsaInferInterfaceMxfp8Union<MxUnionOutput, mxUnionPaged>(
+// Union PA layouts: PA_BBND pages use BSND strides and PA_BNBD pages use BNSD strides.
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_TND_UNION_FP16
+        GbsaInferInterfaceMxfp8Union<half, Format::TND, Format::TND, false, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_PA_BBND_UNION_FP16
+        GbsaInferInterfaceMxfp8Union<half, Format::TND, Format::BSND, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_PA_BNBD_UNION_FP16
+        GbsaInferInterfaceMxfp8Union<half, Format::TND, Format::BNSD, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_BNSD_UNION_FP16
+        GbsaInferInterfaceMxfp8Union<half, Format::BNSD, Format::BNSD, false, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_PA_BBND_UNION_FP16
+        GbsaInferInterfaceMxfp8Union<half, Format::BNSD, Format::BSND, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_PA_BNBD_UNION_FP16
+        GbsaInferInterfaceMxfp8Union<half, Format::BNSD, Format::BNSD, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_BSND_UNION_FP16
+        GbsaInferInterfaceMxfp8Union<half, Format::BSND, Format::BSND, false, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_PA_BBND_UNION_FP16
+        GbsaInferInterfaceMxfp8Union<half, Format::BSND, Format::BSND, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_PA_BNBD_UNION_FP16
+        GbsaInferInterfaceMxfp8Union<half, Format::BSND, Format::BNSD, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_TND_UNION_BF16
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::TND, Format::TND, false, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_PA_BBND_UNION_BF16
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::TND, Format::BSND, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_PA_BNBD_UNION_BF16
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::TND, Format::BNSD, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_BNSD_UNION_BF16
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BNSD, Format::BNSD, false, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_PA_BBND_UNION_BF16
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BNSD, Format::BSND, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_PA_BNBD_UNION_BF16
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BNSD, Format::BNSD, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_BSND_UNION_BF16
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BSND, Format::BSND, false, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_PA_BBND_UNION_BF16
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BSND, Format::BSND, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_PA_BNBD_UNION_BF16
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BSND, Format::BNSD, true, false>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_TND_UNION_FP16_LSE
+        GbsaInferInterfaceMxfp8Union<half, Format::TND, Format::TND, false, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_PA_BBND_UNION_FP16_LSE
+        GbsaInferInterfaceMxfp8Union<half, Format::TND, Format::BSND, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_PA_BNBD_UNION_FP16_LSE
+        GbsaInferInterfaceMxfp8Union<half, Format::TND, Format::BNSD, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_BNSD_UNION_FP16_LSE
+        GbsaInferInterfaceMxfp8Union<half, Format::BNSD, Format::BNSD, false, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_PA_BBND_UNION_FP16_LSE
+        GbsaInferInterfaceMxfp8Union<half, Format::BNSD, Format::BSND, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_PA_BNBD_UNION_FP16_LSE
+        GbsaInferInterfaceMxfp8Union<half, Format::BNSD, Format::BNSD, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_BSND_UNION_FP16_LSE
+        GbsaInferInterfaceMxfp8Union<half, Format::BSND, Format::BSND, false, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_PA_BBND_UNION_FP16_LSE
+        GbsaInferInterfaceMxfp8Union<half, Format::BSND, Format::BSND, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_PA_BNBD_UNION_FP16_LSE
+        GbsaInferInterfaceMxfp8Union<half, Format::BSND, Format::BNSD, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_TND_UNION_BF16_LSE
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::TND, Format::TND, false, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_PA_BBND_UNION_BF16_LSE
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::TND, Format::BSND, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_TND_PA_BNBD_UNION_BF16_LSE
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::TND, Format::BNSD, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_BNSD_UNION_BF16_LSE
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BNSD, Format::BNSD, false, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_PA_BBND_UNION_BF16_LSE
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BNSD, Format::BSND, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BNSD_PA_BNBD_UNION_BF16_LSE
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BNSD, Format::BNSD, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_BSND_UNION_BF16_LSE
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BSND, Format::BSND, false, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_PA_BBND_UNION_BF16_LSE
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BSND, Format::BSND, true, true>(
+            query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+            sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
+            user, tiling, attenMask);
+#elif TILING_KEY_VAR == GBSA_MXFP8_BSND_PA_BNBD_UNION_BF16_LSE
+        GbsaInferInterfaceMxfp8Union<bfloat16_t, Format::BSND, Format::BNSD, true, true>(
             query, key, value, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
             sequsedKv, blockTable, qDequantScale, kDequantScale, vDequantScale, pQuantScale, attentionOut, softmaxLse,
             user, tiling, attenMask);

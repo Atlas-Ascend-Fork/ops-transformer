@@ -344,7 +344,7 @@ __aicore__ inline void GbsaInferInterfaceMxfp4(const Mxfp4::KernelParams& params
 #if (!defined(ORIG_DTYPE_QUERY) || ORIG_DTYPE_QUERY == -1 || ORIG_DTYPE_QUERY == DT_FLOAT8_E4M3FN) && \
     (!defined(ORIG_DTYPE_KEY) || ORIG_DTYPE_KEY == -1 || ORIG_DTYPE_KEY == DT_FLOAT8_E4M3FN)
 #if !defined(TILING_KEY_VAR) || GBSA_IS_MXFP8_UNION_KEY
-template <class Output, bool Paged>
+template <class Output, Format QFormat, Format KvFormat, bool Paged, bool OutputLse>
 __aicore__ inline void GbsaInferInterfaceMxfp8Union(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR idx, GM_ADDR count,
                                                     GM_ADDR metadata, GM_ADDR cuQ, GM_ADDR cuKv, GM_ADDR usedQ,
                                                     GM_ADDR usedKv, GM_ADDR pages, GM_ADDR qScale, GM_ADDR kScale,
@@ -361,7 +361,7 @@ __aicore__ inline void GbsaInferInterfaceMxfp8Union(GM_ADDR q, GM_ADDR k, GM_ADD
     using Scale = Epilogue::Block::PrepareKScaleMxfp8Union<Paged, 256U>;
     Mxfp8Full::KernelParams params{q,     k,      v,      idx,    count,  metadata, cuQ, cuKv,      usedQ, usedKv,
                                    pages, qScale, kScale, vScale, pScale, o,        lse, workspace, tiling};
-    GbsaMxfp8UnionKernelArch35<Qk, Pv, Softmax, Rescale, Offsets, Scale> kernel;
+    GbsaMxfp8UnionKernelArch35<Qk, Pv, Softmax, Rescale, Offsets, Scale, QFormat, KvFormat, OutputLse> kernel;
     kernel(params, exactMask);
 }
 #endif

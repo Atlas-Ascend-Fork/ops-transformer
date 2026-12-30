@@ -289,7 +289,7 @@
 <!-- npu="950" id8 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
   - `quantType`支持0（非量化）、4（A4C4）、5（FP8）、6（A8C8）和8（A8C4）。
-  - 非Union的非量化和常规FP8场景下，blockShapeY支持1～128的任意整数。非量化和FP8 Union（maskType=3）采用`blockShape=[X,Y]`（X为2至16的偶数，`1≤Y≤128`）。A8C8仅支持符合完整tile条件的`blockShape=[1,Y]`（Y为4、8、16、32、64或128），不支持Union。
+  - 非Union的非量化和常规FP8场景下，blockShapeY支持1～128的任意整数。非量化和FP8 Union（maskType=3）采用`blockShape=[X,Y]`（X为2至16的偶数，`1≤Y≤128`）。MXFP8非Union仅支持符合完整tile条件的`blockShape=[1,Y]`（Y为4、8、16、32、64或128），Union使用`[X,Y]`且Y取值相同。
 <!-- end id8 -->
 
 ## 约束说明
@@ -315,12 +315,12 @@
 - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化FLOAT16/BFLOAT16场景：`headDim`支持1～256的任意值；`layoutQ/layoutKv`支持`TND/PA_BBND`、`TND/PA_BNBD`、`TND/TND`、`BSND/BSND`、`BNSD/BNSD`、`BSND/PA_BBND`、`BNSD/PA_BBND`、`BSND/PA_BNBD`和`BNSD/PA_BNBD`；`blockShape=[1,Y]`，Y支持1、2、4、8、16、32、64、128；`maskType`支持0（非因果）、1（causal）和3（union，见下方Union约束）；`residualBlockMode`支持0或1。TND KV须传入`cuSeqLengthsKvOptional`，dense Q/K/V按对应布局连续存储；causal模式下各batch须满足实际KV长度不小于实际Q长度。
 - <term>Ascend 950PR&950DT系列产品</term> 常规 FP8 量化要求 `headDim=128`、`maskType=1`、`residualBlockMode=0`、`blockShape=[1,Y]`（`1≤Y≤128`）。
 - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> Union（`maskType=3`）支持 `quantType=0`（FP16/BF16 非量化）和 `quantType=7`（INT8 全量化）。其中，非量化要求 `residualBlockMode=0`、`blockShape=[X,Y]`（X 为 2 至 16 的偶数），Y 支持 1、2、4、8、16、32、64、128，GQA 分组大小与 `blockShapeX` 的乘积须不大于 128，支持 TND、BSND、BNSD 的同布局 dense KV，以及页大小为 128 的 PA_BBND、PA_BNBD 分页 KV；INT8 全量化要求 `residualBlockMode=0`、`isConsistentTopk=false`，`headDim` 支持 128、192、256，`blockShape=[X,Y]`（X 为 2 至 16 的偶数，Y 支持 4、8、16、32、64、128），GQA 分组大小不得超过 16，且与 X 的乘积不得超过 128，支持 TND、BSND、BNSD 的同布局 dense KV，以及页大小为 128 的 PA_BBND、PA_BNBD 分页 KV。Union 须传 INT32 exactMask。
-- <term>Ascend 950PR&950DT系列产品</term>Union（`maskType=3`）仅支持`quantType=0`（FP16/BF16非量化）、`quantType=4`（MXFP4）和`quantType=5`（FP8）；须传INT32 exactMask，`blockShape=[X,Y]`（X为2至16的偶数，X × groupSize ≤ 128，非量化和FP8支持`1≤Y≤128`），`residualBlockMode=0`；MXFP4 Union仅支持`headDim=192/256`、`Y∈{4,8,16,32,64,128}`，FP8 Union另要求`headDim=128`，分页KV下另要求`Y`整除页大小128。详情见[aclnn文档](./docs/aclnnGenericBlockSparseAttention.md)。
-- <term>Ascend 950PR&950DT系列产品</term> `A8C8`（`quantType=6`）使用Q32/KV512或Q64/KV256完整tile路径：Q为TND/`BSND`/BNSD，KV为同布局dense或`PA_BBND`/`PA_BNBD`（页大小128），D=192/256且blockShape=[1,4/8/16/32/64/128]；D192/256均支持groupSize=1～64，softmaxPrecision=0（FP32 S），可选输出FP32 LSE；D128不支持。完整条件见`A8C8`量化契约，`residualBlockMode=0/1`，不满足完整tile条件直接报不支持。
-- <term>Ascend 950PR&950DT系列产品</term> 常规 FP8（quantType=5，maskType≠3）：`headDim`仅支持128，`maskType=1`、`residualBlockMode=0`、`blockShape=[1,Y]`（`1≤Y≤128`）。FP8 Union 见上条 Union 约束；Union 不支持 `quantType=6`。
+- <term>Ascend 950PR&950DT系列产品</term>Union（`maskType=3`）仅支持`quantType=0`（FP16/BF16非量化）、`quantType=4`（MXFP4）、`quantType=5`（FP8）和`quantType=6`（MXFP8）；须传INT32 exactMask，`blockShape=[X,Y]`（X为2至16的偶数，X × groupSize ≤ 128，非量化和FP8支持`1≤Y≤128`），`residualBlockMode=0`；MXFP4和MXFP8 Union仅支持`headDim=192/256`、`Y∈{4,8,16,32,64,128}`，FP8 Union另要求`headDim=128`，分页KV下另要求`Y`整除页大小128。详情见[aclnn文档](./docs/aclnnGenericBlockSparseAttention.md)。
+- <term>Ascend 950PR&950DT系列产品</term> `MXFP8`（`quantType=6`）非Union使用Q32/KV512或Q64/KV256完整tile路径：Q为TND/`BSND`/BNSD，KV为同布局dense或`PA_BBND`/`PA_BNBD`（页大小128），D=192/256且blockShape=[1,4/8/16/32/64/128]；D192/256均支持groupSize=1～64，softmaxPrecision=0（FP32 S），可选输出FP32 LSE；D128不支持。完整条件见`MXFP8`量化契约，`residualBlockMode=0/1`，不满足完整tile条件直接报不支持。
+- <term>Ascend 950PR&950DT系列产品</term> 常规FP8（quantType=5，maskType≠3）：`headDim`仅支持128，`maskType=1`、`residualBlockMode=0`、`blockShape=[1,Y]`（`1≤Y≤128`）。FP8 Union见上条Union约束。
 - 稀疏索引最后一维容量：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化和INT8全量化支持1～INT32_MAX，<term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16、A8C8及常规 FP8（含 FP8 Union）支持1～INT32_MAX；容量均须不小于稀疏块有效计数的最大值。
 - `quantType`：<term>Ascend 950PR&950DT系列产品</term>支持0（非量化）、4（A4C4）、5（FP8量化）、6（A8C8）或8（A8C4）；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>支持0（非量化）或7（INT8全量化）。
-- `softmaxPrecision`：<term>Ascend 950PR&950DT系列产品</term>非Union场景（maskType=0/1）下，非量化FLOAT16/BFLOAT16支持0或1，quantType=5的FP8量化场景支持0或1，`A8C8`仅支持0（FP32 S/Softmax），显式传入1会报错；Union场景（maskType=3）下，非量化、MXFP4和FP8均仅支持0；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>上FLOAT16支持0或1，BFLOAT16仅支持0。
+- `softmaxPrecision`：<term>Ascend 950PR&950DT系列产品</term>非Union场景（maskType=0/1）下，非量化FLOAT16/BFLOAT16支持0或1，quantType=5的FP8量化场景支持0或1，`MXFP8`仅支持0（FP32 S/Softmax），显式传入1会报错；Union场景（maskType=3）下，非量化、MXFP4、FP8和MXFP8均仅支持0；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>上FLOAT16支持0或1，BFLOAT16仅支持0。
 - <term>Ascend 950PR&950DT系列产品</term> 常规 FP8（`quantType=5`、`maskType=1`）高精模式（`softmaxPrecision=0`）仅支持 `headDim=128` 和 `1≤groupSize≤16`。Q/KV 支持 `TND/TND`、`BSND/BSND`、`BNSD/BNSD`，以及上述三种 Q 布局分别搭配 `PA_BBND` 或 `PA_BNBD`。 `returnSoftmaxlse` 支持 0 或 1。 低精模式（`softmaxPrecision=1`）仅支持 `TND/PA_BBND`，且关闭 LSE。
 
 `A8C8`的Q/K采用D维group-32 E8M0缩放，V采用per-channel E8M0缩放并由调用方repeat到kernel所需布局，P采用外部per-tensor缩放。详细shape与约束见[`A8C8`量化契约](./docs/aclnnGenericBlockSparseAttention.md#a8c8quanttype6)。

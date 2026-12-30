@@ -18,7 +18,8 @@
 
 namespace GbsaKernelArch35 {
 
-template <class Qk, class Pv, class Softmax, class Rescale, class Offsets, class KScale>
+template <class Qk, class Pv, class Softmax, class Rescale, class Offsets, class KScale, Format QFormat,
+          Format KvFormat, bool OutputLse>
 class GbsaMxfp8UnionKernelArch35 {
 private:
     static constexpr uint32_t Q = 128U;
@@ -151,12 +152,11 @@ private:
         uint64_t kvOffset, vScaleOffset;
     };
 
-    __aicore__ inline void ReadSequence(bool tnd, GM_ADDR cu, GM_ADDR used, uint32_t batch, uint32_t capacity,
-                                        BatchSeqInfo& seq)
+    __aicore__ inline void ReadSequence(GM_ADDR cu, GM_ADDR used, uint32_t batch, uint32_t capacity, BatchSeqInfo& seq)
     {
         auto boundaries = Global<int64_t>(cu);
         auto lengths = Global<int32_t>(used);
-        if (tnd) {
+        if constexpr (QFormat == Format::TND) {
             ReadBatchSeqInfo<Format::TND>(boundaries, lengths, used != nullptr, batch, seq);
         } else {
             ReadBatchSeqInfo<Format::BSND>(boundaries, lengths, used != nullptr, batch, seq, capacity);
@@ -171,7 +171,7 @@ private:
         BatchSeqInfo q{};
         uint32_t batch = 0U;
         for (; batch < t.batch; ++batch) {
-            ReadSequence(t.qLayout == 0U, params.cuSeqLengths, params.sequsedQ, batch, t.qSeqCapacity, q);
+            ReadSequence(params.cuSeqLengths, params.sequsedQ, batch, t.qSeqCapacity, q);
             const uint32_t groups = (q.actualLen + blockX - 1U) / blockX;
             if (group < groups) {
                 break;
@@ -195,22 +195,22 @@ private:
         task.halfSlots = tileSpan / 2U;
         task.tokens = min(tileSpan, q.actualLen - token);
         task.heads = min(16U, t.groupSize - 16U * headTile);
-        task.oHeadStride = t.qLayout == 2U ? q.storageLen : 1U;
-        task.oTokenStride = t.qLayout == 2U ? 1U : t.numHeads;
-        task.lseHeadStride = t.qLayout == 0U ? 1U : q.storageLen;
-        task.lseTokenStride = t.qLayout == 0U ? t.numHeads : 1U;
+        task.oHeadStride = QFormat == Format::BNSD ? q.storageLen : 1U;
+        task.oTokenStride = QFormat == Format::BNSD ? 1U : t.numHeads;
+        task.lseHeadStride = QFormat == Format::TND ? 1U : q.storageLen;
+        task.lseTokenStride = QFormat == Format::TND ? t.numHeads : 1U;
         task.qRow = q.storageStart * t.numHeads + token * task.oTokenStride + head * task.oHeadStride;
         task.lseRow = q.storageStart * t.numHeads + token * task.lseTokenStride + head * task.lseHeadStride;
         if constexpr (Qk::DispatchPolicy::PAGED_CACHE_FLAG) {
             task.kvLength = Global<int32_t>(params.sequsedKv).GetValue(batch);
-            task.kvOffset = static_cast<uint64_t>(kvHead) * (t.kvLayout == 3U ? t.blockSize : 1U) * Dim;
-            task.vScaleOffset = static_cast<uint64_t>(kvHead) * (t.kvLayout == 3U ? t.blockSize / 64U : 1U) * Dim * 2U;
+            task.kvOffset = static_cast<uint64_t>(kvHead) * (KvFormat == Format::BNSD ? t.blockSize : 1U) * Dim;
+            task.vScaleOffset =
+                static_cast<uint64_t>(kvHead) * (KvFormat == Format::BNSD ? t.blockSize / 64U : 1U) * Dim * 2U;
         } else {
             BatchSeqInfo kv{};
-            ReadSequence(t.qLayout == 0U, params.cuSeqLengthsKv, params.sequsedKv, batch, t.kvSeqCapacity, kv);
+            ReadSequence(params.cuSeqLengthsKv, params.sequsedKv, batch, t.kvSeqCapacity, kv);
             task.kvLength = kv.actualLen;
-            task.kvOffset = t.kvLayout == 2U ? GetTensorOffset<Format::BNSD>(kv, 0U, kvHead, t.kvHeads, Dim) :
-                                               GetTensorOffset<Format::TND>(kv, 0U, kvHead, t.kvHeads, Dim);
+            task.kvOffset = GetTensorOffset<KvFormat>(kv, 0U, kvHead, t.kvHeads, Dim);
             task.vScaleOffset = (static_cast<uint64_t>(batch) * t.kvHeads + kvHead) * Dim * 2U;
         }
         return true;
@@ -235,7 +235,7 @@ private:
         const uint32_t headTiles = (t.groupSize + 15U) / 16U;
         const uint32_t subTiles = tokenTiles * headTiles;
         const uint64_t numTasks = static_cast<uint64_t>(meta->saTotalTaskNum) * subTiles;
-        const uint64_t kvStride = t.kvLayout != 2U && t.kvLayout != 3U ? static_cast<uint64_t>(t.kvHeads) * dim : dim;
+        const uint64_t kvStride = GbsaLayoutHelper<KvFormat>::TokenStride(t.kvHeads, dim);
         auto sparseCounts = Global<int32_t>(params.sparseBlockCount);
         auto sparseIndices = Global<int32_t>(params.sparseBlockIdx);
         auto blockTable = Global<int32_t>(params.blockTable);
@@ -258,7 +258,7 @@ private:
         }
         auto query = Global<uint8_t>(params.q);
         // Token-major Q tiles are streamed into L1; BNSD gathers separate head planes.
-        if (t.qLayout != 2U) {
+        if constexpr (QFormat != Format::BNSD) {
             query.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
         }
         auto qScale = Global<uint8_t>(params.qDequantScale);
@@ -296,7 +296,7 @@ private:
         auto ubVisible = resource.ubBuf.template GetBufferByByte<uint32_t>(VISIBLE_SLOTS);
         auto output = Global<Output>(params.o);
         auto lse = Global<float>(params.softmaxLse);
-        const bool outputLse = t.returnSoftmaxLse != 0U;
+        constexpr bool outputLse = OutputLse;
         SetFlag<HardEvent::MTE3_S>(EVENT_ID5);
         SetFlag<HardEvent::MTE3_S>(EVENT_ID6);
         SetFlag<HardEvent::V_MTE2>(MASK_EVENT);
@@ -308,11 +308,11 @@ private:
             uint32_t paddingTask = 0U;
             for (uint32_t batch = 0U; batch < t.batch; ++batch) {
                 BatchSeqInfo q{};
-                ReadSequence(t.qLayout == 0U, params.cuSeqLengths, params.sequsedQ, batch, t.qSeqCapacity, q);
-                const uint64_t oHeadStride = t.qLayout == 2U ? q.storageLen : 1U;
-                const uint64_t oTokenStride = t.qLayout == 2U ? 1U : t.numHeads;
-                const uint64_t lseHeadStride = t.qLayout == 0U ? 1U : q.storageLen;
-                const uint64_t lseTokenStride = t.qLayout == 0U ? t.numHeads : 1U;
+                ReadSequence(params.cuSeqLengths, params.sequsedQ, batch, t.qSeqCapacity, q);
+                const uint64_t oHeadStride = QFormat == Format::BNSD ? q.storageLen : 1U;
+                const uint64_t oTokenStride = QFormat == Format::BNSD ? 1U : t.numHeads;
+                const uint64_t lseHeadStride = QFormat == Format::TND ? 1U : q.storageLen;
+                const uint64_t lseTokenStride = QFormat == Format::TND ? t.numHeads : 1U;
                 for (uint32_t token = q.actualLen; token < q.storageLen; ++token) {
                     for (uint32_t kvHead = 0U; kvHead < t.kvHeads; ++kvHead) {
                         for (uint32_t headTile = 0U; headTile < headTiles; ++headTile, ++paddingTask) {
@@ -367,8 +367,7 @@ private:
             }
             // Half the token tile belongs to each AIV. Their rows must start and end on a Cube N block.
             // A strided LSE store normalizes one token at a time from aligned UB statistics.
-            const bool contiguousLse =
-                !t.returnSoftmaxLse || (task.lseHeadStride == 1U && task.lseTokenStride == task.heads);
+            const bool contiguousLse = !OutputLse || (task.lseHeadStride == 1U && task.lseTokenStride == task.heads);
             const bool contiguousRows = contiguousLse && task.tokens == task.tileSpan && task.oHeadStride == 1U &&
                                         task.oTokenStride == task.heads && (task.halfSlots * task.heads) % 16U == 0U;
             const uint32_t groupSize = contiguousRows ? task.heads : 16U;
