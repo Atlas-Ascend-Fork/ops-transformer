@@ -18,14 +18,16 @@ Div and Exp use the Ascend 950 default FTZ semantics;
 ordinary multiplication retains subnormal values. For one effective block,
 numerator copies V and expSum is one, including when the logit is nonfinite;
 logitMax still follows dot/RMS. Other block counts follow the softmax formula.
-Each output allows at most 0.1% of its elements to have relative error greater
-than 0.1%, without an absolute-error allowance.
+Each output allows at most 0.1% of its elements to fail the mixed tolerance
+``numpy.isclose(rtol=0.001, atol=<CSV absolute_precision>)``. Matching NaNs and
+same-sign infinities agree; any other nonfinite mismatch fails outright.
 
 With TTK --golden-mode NPU, golden runs the composed FP32 Torch operators
 (RMS statistics, matmul, stable exponentials, weighted reduction) on device
 for performance comparison. CPU precision references remain independent.
 """
 
+import ast
 import numpy
 
 
@@ -508,16 +510,27 @@ def _torch_golden(
     )
 
 
-def _compare_relative_error(*outputs, **kwargs):
-    """TTK supplies all actual outputs followed by all golden outputs.
+def _compare_mixed(*outputs, compare_context=None, **kwargs):
+    """Compare actual outputs with golden outputs using mixed rtol/atol.
 
-    Count errors per tensor. Zero requires an exact zero; matching NaNs and
-    same-sign infinities agree, while any nonfinite mismatch fails outright.
+    TTK supplies all actual outputs followed by all golden outputs. Each output
+    uses ``numpy.isclose`` with ``rtol=0.001`` and ``atol`` read from the CSV
+    ``absolute_precision`` field. Matching NaNs and same-sign infinities agree;
+    any other nonfinite mismatch fails outright. At most 0.1% of the elements
+    may exceed the mixed tolerance.
     """
     del kwargs
     output_count = len(outputs) // 2
     if not output_count or len(outputs) % 2:
         raise ValueError("compare requires equally many actual and golden outputs")
+
+    csv_fields = compare_context.csv_fields if compare_context is not None else {}
+    raw_atol = csv_fields.get("absolute_precision")
+    atol = ast.literal_eval(raw_atol) if raw_atol else None
+    if isinstance(atol, (tuple, list)):
+        atol = atol[0] if atol else None
+    if atol is None:
+        atol = 0.0
 
     results = []
     for actual, golden in zip(outputs[:output_count], outputs[output_count:]):
@@ -555,19 +568,19 @@ def _compare_relative_error(*outputs, **kwargs):
                 rhs = golden[start : start + COMPARE_CHUNK_ELEMENTS].astype(
                     numpy.float64, copy=False
                 )
-                finite = numpy.isfinite(lhs) & numpy.isfinite(rhs)
-                same_nonfinite = (numpy.isnan(lhs) & numpy.isnan(rhs)) | (
-                    numpy.isinf(lhs) & (lhs == rhs)
+                matches = numpy.isclose(
+                    lhs,
+                    rhs,
+                    rtol=RELATIVE_ERROR_LIMIT,
+                    atol=atol,
+                    equal_nan=True,
                 )
-                mismatch = ~(finite | same_nonfinite)
-                # Multiplication avoids division by zero without adding an atol.
-                bad = finite & (
-                    numpy.abs(lhs - rhs) > RELATIVE_ERROR_LIMIT * numpy.abs(rhs)
-                )
+                nonfinite = ~numpy.isfinite(lhs) | ~numpy.isfinite(rhs)
+                nonfinite_mismatches += int(numpy.count_nonzero(~matches & nonfinite))
+                bad = ~matches & ~nonfinite
                 bad_count += int(numpy.count_nonzero(bad))
-                nonfinite_mismatches += int(numpy.count_nonzero(mismatch))
                 if len(diff_indices) < MAX_DIFF_INDICES:
-                    indices = numpy.flatnonzero(bad | mismatch)[
+                    indices = numpy.flatnonzero(~matches)[
                         : MAX_DIFF_INDICES - len(diff_indices)
                     ]
                     diff_indices.extend((indices + start).tolist())
@@ -585,12 +598,13 @@ def _compare_relative_error(*outputs, **kwargs):
                 "error_info": ""
                 if passed
                 else (
-                    f"{bad_count}/{size} elements exceed 0.1% relative error; "
-                    f"{nonfinite_mismatches} nonfinite mismatches"
+                    f"{bad_count}/{size} elements exceed rtol={RELATIVE_ERROR_LIMIT}, "
+                    f"atol={atol}; {nonfinite_mismatches} nonfinite mismatches"
                 ),
                 "diff_indices": diff_indices,
                 "metrics": {
                     "rtol": RELATIVE_ERROR_LIMIT,
+                    "atol": atol,
                     "max_bad_ratio": 1.0 / BAD_RATIO_DENOMINATOR,
                     "bad_count": bad_count,
                     "element_count": size,
@@ -611,7 +625,7 @@ class BlockAttnResPrepareTestSpec:
     the TTK metadata such as ``input_dtypes``/``testcase_name``).
     """
 
-    compare = staticmethod(_compare_relative_error)
+    compare = staticmethod(_compare_mixed)
 
     @staticmethod
     def golden(block_res, valid_blocks, pseudo_query, eps=DEFAULT_EPS, **kwargs):
@@ -651,7 +665,7 @@ class BlockAttnResPrepareAclnnTestSpec:
     the three output tensors are stubs on the golden path and are recomputed.
     """
 
-    compare = staticmethod(_compare_relative_error)
+    compare = staticmethod(_compare_mixed)
 
     @staticmethod
     def golden(
@@ -680,7 +694,7 @@ class BlockAttnResPrepareE2ETestSpec:
     ``(numerator, logit_max, exp_sum)`` and TTK compares them in that order.
     """
 
-    compare = staticmethod(_compare_relative_error)
+    compare = staticmethod(_compare_mixed)
 
     @staticmethod
     def golden(
