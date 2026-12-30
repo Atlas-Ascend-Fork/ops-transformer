@@ -183,7 +183,7 @@ template <bool Deterministic, bool KvToQ, bool IsBf16, uint32_t QLayout>
     } else if constexpr (QLayout == 1) {
         GET_TILING_DATA_WITH_STRUCT(QsagMlaTilingDataArch22, mlaData, tiling);
         TPipe pipe;
-        QSAG::Kernel<InputType, QsagMlaTilingDataArch22, false> op;
+        QSAG::Kernel<InputType, QsagMlaTilingDataArch22, Deterministic> op;
         op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, cuSeqLengthsQ,
                cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &mlaData, &pipe, mlaData.valueDim,
                mlaData.valueDimAlign, mlaData.valueInputRowPitch, mlaData.transferElements);

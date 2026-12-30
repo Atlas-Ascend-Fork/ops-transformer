@@ -191,8 +191,6 @@ protected:
         if (!cores)
             return Fail("QSAG requires AIC cores");
         deterministic_ = context_->GetDeterministic() != 0;
-        if (isMla_ && deterministic_)
-            return Fail("QSAG MLA does not support deterministic execution", "deterministic");
         if (isMla_) {
             uint64_t l1Bytes = 0, ubBytes = 0, l0aBytes = 0, l0bBytes = 0, l0cBytes = 0;
             platform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, l1Bytes);

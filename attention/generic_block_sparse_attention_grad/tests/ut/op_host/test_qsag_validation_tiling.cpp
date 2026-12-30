@@ -388,6 +388,13 @@ TEST_F(QsagValidationTilingTest, plans_arch22_mla_workspace_by_head_dimension)
     EXPECT_EQ(workspace.qPadOffset, workspace.scoreGmOffset);
     EXPECT_EQ(workspace.bytes % 256, 0U);
     EXPECT_FALSE(qsag::PlanArch22Workspace(shape, INT64_MAX, kSk, 2, 64, 16, workspace));
+
+    constexpr uint64_t writers = 3;
+    qsag::Arch22Workspace deterministic;
+    ASSERT_TRUE(qsag::PlanArch22Workspace(shape, kSq, kSk, 6, 64, 16, deterministic, writers));
+    EXPECT_EQ(deterministic.dvOffset - deterministic.dkOffset, writers * kSk * kNk * 576 * sizeof(float));
+    EXPECT_EQ(deterministic.mm4Offset - deterministic.dvOffset, writers * kSk * kNk * 512 * sizeof(float));
+    EXPECT_FALSE(qsag::PlanArch22Workspace(shape, kSq, kSk, 6, 64, 16, deterministic, INT64_MAX));
 }
 
 TEST_F(QsagValidationTilingTest, keeps_legacy_arch22_workspace_offsets)

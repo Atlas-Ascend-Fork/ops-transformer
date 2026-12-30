@@ -249,6 +249,16 @@ TEST_F(QsagArch22TilingTest, mla_serializes_split_dimensions_with_new_keys)
                     sizeof(mlaFields));
         EXPECT_EQ(mlaFields, expectedMlaFields);
 
+        auto deterministicContext = context;
+        deterministicContext.deterministicInfo_ = 1;
+        TilingInfo deterministic;
+        ASSERT_TRUE(ExecuteTiling(deterministicContext, deterministic));
+        EXPECT_EQ(deterministic.tilingKey, GET_TPL_TILING_KEY(true, false, dtype == ge::DT_BF16, 1));
+        ASSERT_EQ(info.workspaceSizes.size(), 1U);
+        ASSERT_EQ(deterministic.workspaceSizes.size(), 1U);
+        EXPECT_GT(deterministic.workspaceSizes[0], info.workspaceSizes[0]);
+        EXPECT_EQ(deterministic.tilingDataSize, info.tilingDataSize);
+
         auto wrongPitch = context;
         wrongPitch.inputTensorDesc_[2].stride_ = gert::Stride({kNk * 512, 512, 1});
         ExecuteTestCase(wrongPitch, ge::GRAPH_FAILED);
