@@ -23,7 +23,7 @@ from .reference_common import batch_views, prepare, row_blocks, score_mask, stat
 
 
 @torch.no_grad()
-def backward(inputs, **attrs):
+def backward(inputs, *, sink_stats=None, **attrs):
     data = prepare(inputs, attrs)
     if fusionop_enabled():
         from .fusionop_reference import backward_npu
@@ -38,6 +38,10 @@ def backward(inputs, **attrs):
         if data["sinks"] is None
         else torch.zeros_like(data["sinks"], dtype=torch.float32)
     )
+    if accum_sink is not None and sink_stats is not None:
+        # Collect the scale of the signed reduction before cancellation.
+        sink_stats["row_l1"] = torch.zeros_like(accum_sink, dtype=torch.float64)
+        sink_stats["rows"] = 0
     dtype = data["q"].dtype
     for batch in range(data["batches"]):
         nq, nk = data["used_q"][batch], data["used_k"][batch]
@@ -77,10 +81,14 @@ def backward(inputs, **attrs):
                 grad_scores = probability * (grad_probability - sfmg)
                 if accum_sink is not None:
                     sink_probability = torch.exp(data["sinks"][hq].float() - norm)
-                    accum_sink[hq] -= torch.sum(
-                        sink_probability
-                        * torch.sum(probability * grad_probability, dim=-1)
+                    terms = sink_probability * torch.sum(
+                        probability * grad_probability, dim=-1
                     )
+                    accum_sink[hq] -= terms.sum()
+                    if sink_stats is not None:
+                        sink_stats["row_l1"][hq] += terms.abs().sum(dtype=torch.float64)
+                        if hq == 0:  # The visibility mask is shared across heads.
+                            sink_stats["rows"] += int(allowed.any(dim=1).sum())
                 rounded_p = probability.to(dtype).float()
                 rounded_ds = grad_scores.to(dtype).float()
                 grad_q[hq, start:stop] = torch.matmul(rounded_ds, key) * data["scale"]

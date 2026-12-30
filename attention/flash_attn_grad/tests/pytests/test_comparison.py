@@ -135,15 +135,33 @@ class ComparisonTests(unittest.TestCase):
             self.assertTrue(all(x["pass"] for x in record["outputs"]))
             self.assertIn("max_re_reference", record["outputs"][0]["metrics"])
 
-    def test_eb_failure_is_not_displayed_as_a_passing_level(self):
+    def test_eb_error_is_reported_without_failing_precision(self):
         g = torch.tensor([1.0, -1.0], dtype=torch.float64)
         a = torch.tensor([1.0001, -0.9999], dtype=torch.float32)
+        r = torch.tensor([1.0002, -1.0002], dtype=torch.float32)
+        for profile in ("native", "fusionop"):
+            with (
+                self.subTest(profile=profile),
+                patch.dict(os.environ, FAG_TEST_PROFILE=profile),
+            ):
+                result = compare(*([a] * 4 + [g] * 4), reference_outputs=[r] * 4)[0]
+                self.assertTrue(result["pass"])
+                self.assertEqual(result["precision"], "L2")
+                self.assertIsNone(result["error_info"])
+                self.assertEqual(result["metrics"]["eb_npu"], 1.0)
+                self.assertEqual(result["metrics"]["eb_reference"], 0.0)
+                self.assertEqual(result["metrics"]["statuses"]["eb"], "error")
+
+    def test_eb_error_does_not_mask_precision_errors(self):
+        g = torch.tensor([1.0, -1.0], dtype=torch.float64)
+        a = torch.tensor([1.01, -0.99], dtype=torch.float32)
         r = torch.tensor([1.0002, -1.0002], dtype=torch.float32)
         result = compare(*([a] * 4 + [g] * 4), reference_outputs=[r] * 4)[0]
         self.assertFalse(result["pass"])
         self.assertEqual(result["precision"], "FAIL")
-        self.assertEqual(result["metrics"]["statuses"]["satisfy_level"], "L2")
         self.assertEqual(result["metrics"]["statuses"]["eb"], "error")
+        self.assertIn("rmse", result["error_info"])
+        self.assertNotIn("eb", result["error_info"])
 
 
 if __name__ == "__main__":

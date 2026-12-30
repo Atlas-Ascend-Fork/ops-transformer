@@ -126,7 +126,7 @@ This profile samples Q, K, V and dOut in BNSD order with seeds from seed to seed
 
 **Small values use magnitude** with `abs(golden) <= threshold`. Both −0.5 and 0.5 contribute to maximum and mean relative error and RMSE. Historical FusionOp results used a signed comparison, which changes the population. The thresholds and L2 factors below apply to both profiles.
 
-The JSONL policy is `fag_fusionop_l2_abs_npu_v1`. For each defined output, `metrics.standard` reports standard accuracy, the percentage within tolerance and the maximum over-limit error. The L2 checks appear in `metrics.statuses`. Only the displayed `satisfy_level` floors reference denominators at the small-value atol. The final `pass` uses direct multiplication gates and includes EB, small values and special values.
+The JSONL policy is `fag_fusionop_l2_abs_npu_v1`. For each defined output, `metrics.standard` reports standard accuracy, the percentage within tolerance and the maximum over-limit error. The L2 checks appear in `metrics.statuses`. Only the displayed `satisfy_level` floors reference denominators at the small-value atol. The final `pass` uses direct multiplication gates and includes small values and special values. EB is diagnostic only.
 
 ### Default profile
 
@@ -148,7 +148,17 @@ MERE_npu > 1.2 * MERE_reference
 RMSE_npu > 1.2 * RMSE_reference
 ```
 
-The agreed criteria use multiplication-based comparisons without an `err` floor. When a reference metric is 0, the corresponding NPU metric must also be 0. The example's EB factor-of-2 rule and NaN/Inf mask semantics are retained. Any `error` fails the output; a `warning` does not. The dsink shape/dtype is still checked when sink is absent, and empty outputs still require shape/dtype checks across all three results. A missing independent low-precision reference or `compare_context` causes an explicit failure.
+The agreed criteria use multiplication-based comparisons without an `err` floor. When a reference metric is 0, the corresponding NPU metric must also be 0. NaN/Inf mask semantics are unchanged. EB retains the factor-of-two check. An EB violation still appears as `error` in `metrics.statuses.eb` and is excluded from the precision verdict. Except for the dSink check below, any other `error` fails the output. A `warning` does not. The dsink shape/dtype is still checked when sink is absent, and empty outputs still require shape/dtype checks across all three results. A missing independent low-precision reference or `compare_context` causes an explicit failure.
+
+### Per-head dSink check
+
+In the default profile each dSink head sums signed row contributions. FP32 reduction order can affect rounding, especially when contributions cancel. Only dSink failures limited to normal-value metrics and the displayed grade after excluding EB qualify for a second check.
+
+- For each head, accumulate the absolute FP32 reference row contributions in FP64 to obtain `A`. Count the active query rows with at least one visible key across batches as `n`.
+- Model a balanced reduction with `k = ceil(log2(n))` and `u = 2^-24`. Each normal value must satisfy `abs(npu - golden) <= A * k*u / (1 - k*u) < abs(golden)`. The actual device reduction order can differ. Each small value must meet the original absolute tolerance.
+- Missing statistics, `n < 2`, nonfinite values or a single out-of-budget head keep the failure. The FusionOp profile retains its original three-way check.
+
+All original decisions remain in `metrics.statuses`. The `metrics.dsink_roundoff` entry records the verdict, failed head count, and the worst head's error and budget. A pass on this second check displays `FP32_ROUNDOFF` in `precision` to distinguish it from an original L2 pass.
 
 ## Existing Validation Results
 

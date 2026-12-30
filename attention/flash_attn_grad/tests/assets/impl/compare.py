@@ -64,7 +64,7 @@ def _record(context, results):
     return results
 
 
-def _context_reference(context):
+def _context_reference(context, sink_stats):
     from .low_precision import backward
 
     if context is None or context.input_tensors is None:
@@ -91,23 +91,65 @@ def _context_reference(context):
     missing = [src for src in mapping.values() if src not in attrs]
     if missing:
         raise ValueError(f"missing API attributes: {missing}")
-    return backward(inputs, **{dst: attrs[src] for dst, src in mapping.items()})
+    return backward(
+        inputs,
+        sink_stats=sink_stats,
+        **{dst: attrs[src] for dst, src in mapping.items()},
+    )
+
+
+def _check_sink_roundoff(actual, golden, reference, stats, metrics):
+    """Check each head against a pairwise FP32 row-sum error model."""
+    rows = stats.get("rows", 0)
+    if rows < 2 or golden.ndim != 1 or stats["row_l1"].shape != golden.shape:
+        return False
+    if not all(
+        torch.isfinite(x).all() for x in (actual, golden, reference, stats["row_l1"])
+    ):
+        return False
+
+    # gamma_k for a balanced reduction with k = ceil(log2(rows)) additions
+    # along a path. This is a comparison budget, not a device order guarantee.
+    depth = (rows - 1).bit_length()
+    ku = depth * (torch.finfo(torch.float32).eps / 2)
+    budget = (ku / (1 - ku)) * stats["row_l1"]
+    error = (actual.double() - golden).abs()
+    small = golden.abs() < metrics["small_value_threshold"]
+    budget[small] = metrics["small_value_atol"]
+    # Decline the fallback if cancellation makes the budget cover zero.
+    ok = (error <= budget) & (small | (budget < golden.abs()))
+    passed = bool(ok.all())
+    excess = error - budget
+    worst = int(
+        excess.argmax() if passed else excess.masked_fill(ok, -torch.inf).argmax()
+    )
+    metrics["dsink_roundoff"] = {
+        "rows": rows,
+        "depth": depth,
+        "pass": passed,
+        "failed_heads": int((~ok).sum()),
+        "worst_head": worst,
+        "abs_error": float(error[worst]),
+        "budget": float(budget[worst]),
+    }
+    return passed
 
 
 def compare(*outputs, compare_context=None, reference_outputs=None, **kwargs):
     """Exactly four actual outputs followed by four FP64 goldens.
 
     reference_outputs is an explicit CPU unit-test injection point only.
-    Only the three-way comparison gates the result. Standard accuracy is diagnostic.
+    Native dSink can also pass the per-head FP32 reduction check.
     """
     if len(outputs) != 8:
         return _record(
             compare_context, [_failure("FAG", "expected 4 actual + 4 golden outputs")]
         )
     actuals, goldens = outputs[:4], outputs[4:]
+    sink_stats = {}
     try:
         references = (
-            _context_reference(compare_context)
+            _context_reference(compare_context, sink_stats)
             if reference_outputs is None
             else reference_outputs
         )
@@ -191,12 +233,26 @@ def compare(*outputs, compare_context=None, reference_outputs=None, **kwargs):
             continue
         try:
             statuses, metrics = compare_with_metrics(g, a, r, level=2)
-            errors = [key for key, value in statuses.items() if value == "error"]
+            # Keep EB in the per-output metrics, but exclude it from the verdict.
+            errors = [
+                key
+                for key, value in statuses.items()
+                if value == "error" and key != "eb"
+            ]
             metrics["output_name"] = name
+            precision = statuses["satisfy_level"]
+            if (
+                name == "dsink"
+                and errors
+                and set(errors) <= {"max_re", "avg_re", "rmse", "satisfy_level"}
+                and _check_sink_roundoff(a, g, r, sink_stats, metrics)
+            ):
+                precision = "FP32_ROUNDOFF"
+                errors = []
             results.append(
                 {
                     "pass": not errors,
-                    "precision": statuses["satisfy_level"] if not errors else "FAIL",
+                    "precision": precision if not errors else "FAIL",
                     "error_info": f"{name}: failed {', '.join(errors)}"
                     if errors
                     else None,

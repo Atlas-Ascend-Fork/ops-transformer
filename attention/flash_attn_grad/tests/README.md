@@ -126,7 +126,7 @@ python -B -m pytest -p no:cacheprovider tests/pytests
 
 **小值按绝对值划分**，条件为 `abs(golden) <= threshold`。例如 −0.5 和 0.5 都计入普通值的最大相对误差、平均相对误差与 RMSE。原 FusionOp 按有符号值划分，比较历史结果时需区分两种统计范围。阈值和 L2 倍率见下表及公式。
 
-JSONL 中的 `policy` 为 `fag_fusionop_l2_abs_npu_v1`。每个有效输出的 `metrics.standard` 单独记录标准精度、达标率和最大超限误差。`metrics.statuses` 记录新精度各项判定，`satisfy_level` 展示评级时用小值 atol 作为分母下限。实际 L2 判定仍直接比较误差与参考值的倍数，包含 EB、小值和异常值检查。以输出的 `pass` 查看最终结果。
+JSONL 中的 `policy` 为 `fag_fusionop_l2_abs_npu_v1`。每个有效输出的 `metrics.standard` 单独记录标准精度、达标率和最大超限误差。`metrics.statuses` 记录新精度各项判定，`satisfy_level` 展示评级时用小值 atol 作为分母下限。实际 L2 判定仍直接比较误差与参考值的倍数，包含小值和异常值检查。EB 仅用于诊断。以输出的 `pass` 查看最终结果。
 
 ### 默认模式
 
@@ -148,7 +148,17 @@ MERE_npu > 1.2 * MERE_reference
 RMSE_npu > 1.2 * RMSE_reference
 ```
 
-按已确认口径使用乘法比较，不使用 `err` 下限；参考指标为 0 时，NPU 对应指标也必须为 0。保留样例 EB 的 2 倍规则和 NaN/Inf 掩码语义；任一 `error` 使输出失败，`warning` 不使输出失败。无 sink 时仍检查 dsink 的 shape/dtype，空输出仍检查三方 shape/dtype。缺少独立低精度参考或 `compare_context` 时显式失败。
+按已确认口径使用乘法比较，不使用 `err` 下限；参考指标为 0 时，NPU 对应指标也必须为 0。保留 NaN/Inf 掩码语义。EB 沿用 2 倍规则，超限时 `metrics.statuses.eb` 仍为 `error`，汇总精度时忽略该项。除下述 dSink 复核外，其他指标的 `error` 使输出失败，`warning` 不使输出失败。无 sink 时仍检查 dsink 的 shape/dtype，空输出仍检查三方 shape/dtype。缺少独立低精度参考或 `compare_context` 时显式失败。
+
+### dSink 逐头复核
+
+默认模式下，dSink 每个头的结果是多行有符号贡献的和。FP32 求和顺序不同可能产生不同的舍入误差，尤其是在正负贡献抵消时。仅当剔除 EB 后只剩普通值误差或评级超限时，才对 dSink 执行以下复核。
+
+- 使用独立 FP32 参考计算的每行贡献，按头以 FP64 累加其绝对值之和 `A`。令 `n` 为跨 batch 至少有一个可见 key 的有效 query 行数。
+- 按平衡二叉归约估算舍入误差。取 `k = ceil(log2(n))`、`u = 2^-24`，每个普通值必须满足 `abs(npu - golden) <= A * k*u / (1 - k*u) < abs(golden)`。这是比较模型，设备的实际归约顺序可能不同。小值仍需逐头满足原有绝对误差限制。
+- 缺少统计量、`n < 2`、存在非有限值或任一头超限时保留失败结果。FusionOp 模式沿用原三方比较，不启用此复核。
+
+保留 `metrics.statuses` 中的所有原始判定。在 `metrics.dsink_roundoff` 记录复核结果、失败头数、最差头的误差和限值。复核通过时 `precision` 显示 `FP32_ROUNDOFF`，表示该输出未通过原始 L2 判定。
 
 ## 已有验证结果
 

@@ -40,9 +40,9 @@ from assets.impl.compare import compare
 
 class IntegrationTests(unittest.TestCase):
     def case(self, **overrides):
-        return normalize_case(
-            dict(B=2, S1=3, S2=4, N1=4, N2=2, D=8, use_sinks=True, **overrides)
-        )
+        case = dict(B=2, S1=3, S2=4, N1=4, N2=2, D=8, use_sinks=True)
+        case.update(overrides)
+        return normalize_case(case)
 
     def test_e2e_aclnn_plugin_binding_and_comparison(self):
         for layout in ("BSND", "BNSD", "TND"):
@@ -94,6 +94,61 @@ class IntegrationTests(unittest.TestCase):
         attrs["mask_mode"] = 3
         with self.assertRaisesRegex(ValueError, "differs from fag_case"):
             spec.e2e_inputs(*values, **attrs, fag_case=case)
+
+    def test_dsink_roundoff_is_checked_per_head(self):
+        case = self.case(B=1, S1=8, S2=1, N1=2, N2=2, D=1, layout="BSND")
+        attrs = api_attributes(case)
+        values = inputs.make_inputs(case)
+        # Equal logits give P = P_sink = 1/2. The first head has eight
+        # signed terms of magnitude 1/4. The second head is 64 times larger.
+        q, k, v, dy, out, lse = values[:6]
+        q.zero_()
+        k.zero_()
+        v.fill_(1)
+        dy.fill_(1)
+        dy[:, 5:] = -1
+        dy[:, :, 1] *= 64
+        out.fill_(0.5)
+        lse.fill_(2).log_()
+        values[10].zero_()
+        ctx = SimpleNamespace(api_name=E2E_API, input_tensors=values, attributes=attrs)
+        ref = low_precision.backward(values, **attrs)
+        gold = golden.backward(values, **attrs)
+
+        def check(delta):
+            actual = ref[:3] + [ref[3] + torch.tensor([delta, 0.0])]
+            return compare(*(actual + gold), compare_context=ctx)[3]
+
+        result = check(2**-22)
+        self.assertTrue(result["pass"])
+        self.assertEqual(result["precision"], "FP32_ROUNDOFF")
+        self.assertEqual(result["metrics"]["statuses"]["max_re"], "error")
+        self.assertEqual(result["metrics"]["dsink_roundoff"]["depth"], 3)
+        # A global allowance based on the second head would hide this error.
+        failed = check(2**-21)
+        self.assertFalse(failed["pass"])
+        self.assertEqual(failed["metrics"]["dsink_roundoff"]["failed_heads"], 1)
+        self.assertEqual(failed["metrics"]["dsink_roundoff"]["worst_head"], 0)
+        self.assertFalse(check(float("nan"))["pass"])
+
+    def test_dsink_scale_counts_only_visible_rows(self):
+        case = self.case(
+            layout="TND",
+            S1=5,
+            S2=3,
+            mask_mode=3,
+            seqused_q=[5, 2],
+            seqused_kv=[2, 0],
+        )
+        attrs = api_attributes(case)
+        values = inputs.make_inputs(case)
+        stats = {}
+        baseline = low_precision.backward(values, **attrs)
+        observed = low_precision.backward(values, sink_stats=stats, **attrs)
+        self.assertEqual(stats["rows"], 2)
+        self.assertEqual(stats["row_l1"].shape, baseline[3].shape)
+        for x, y in zip(baseline, observed):
+            self.assertTrue(torch.equal(x, y))
 
     def test_replay_uses_current_saved_inputs_not_cached_reference(self):
         case = self.case()
