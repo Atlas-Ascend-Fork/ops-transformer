@@ -310,8 +310,8 @@ aclnnStatus aclnnChunkGatedDeltaRule(
   - $-1 \le key[i][j][k] \le 1$，且key需要归一化处理
   - $-1 \le g[i][j] \le 0$
   - $0 < beta[i][j] < 1$
-<!-- npu="950,960" id8 -->
-- 仅Ascend 950PR&950DT系列产品和Ascend 960PR&960DT系列产品支持initialState和finalState使用FLOAT32数据类型。
+<!-- npu="910b,A3,950,960" id8 -->
+- Atlas A2系列产品、Atlas A3系列产品、Ascend 950PR&950DT系列产品和Ascend 960PR&960DT系列产品支持initialState和finalState使用FLOAT32数据类型。
 <!-- end id8 -->
 
 ## 调用示例

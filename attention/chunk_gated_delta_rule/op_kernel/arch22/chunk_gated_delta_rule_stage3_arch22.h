@@ -36,6 +36,7 @@ struct StageThreeParams {
     ChunkGroup* cg;
     int64_t Nv;
     int64_t Dv;
+    int64_t coreStart = 0;
 };
 
 constexpr uint32_t MASKED_QKT_ALIGN = 16; // BF16 一个 32B 块的元素个数
@@ -44,8 +45,8 @@ class Stage3 {
 public:
     __aicore__ inline void Init(StageThreeParams* initParams, int32_t coreNum)
     {
-        coreId_ = GetBlockIdx();
         sTP_ = initParams;
+        coreId_ = GetBlockIdx() - sTP_->coreStart;
         chunkSize_ = sTP_->cg->chunkSize;
         seqLength_ = sTP_->cg->length;
         Sp_ = (seqLength_ + chunkSize_ - 1) / chunkSize_ * chunkSize_;

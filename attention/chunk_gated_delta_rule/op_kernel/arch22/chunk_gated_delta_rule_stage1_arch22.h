@@ -28,9 +28,9 @@ using bT1 = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using cT1 = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using StageOneMT = matmul::MatmulImpl<aT1, bT1, cT1>;
 
-constexpr uint64_t UB_REST_BYTES = 152 * 1024; // 152KB，含掩码 Q^T 所用的下三角掩码 16KB、单位阵 4KB 等
-constexpr uint64_t INVERSE_SHAPE = 32;         // 对角块边长
-constexpr uint64_t INVERSE_COUNT = 5;          // 求逆所需空间
+constexpr uint64_t UB_REST_BYTES = 156 * 1024; // 153KB，含掩码 Q^T 所用的下三角掩码 16KB、单位阵 4KB、求逆重排临时区等
+constexpr uint64_t INVERSE_SHAPE = 32; // 对角块边长
+constexpr uint64_t INVERSE_COUNT = 5;  // 求逆所需空间
 constexpr uint32_t ALIGN_SIZE = 16;
 constexpr uint32_t MAX_PARALLEL_NUM = 6;
 constexpr uint32_t INVERSE_BATCH_SLOTS = 4; // 批量求逆一次最多处理的 chunk 数，相关缓冲区按它分配
@@ -66,6 +66,18 @@ struct GDRStageOneInitParams {
     GlobalTensor<float> stageThreeMask; // 含对角线的下三角掩码，用于在 stage1 内生成 masked qkt
     ChunkGroup cg;
     bool gOptional;
+    // 若 g/beta 已按 (Nv, Sp) 连续转置（arch22 预转置缓冲），stage1 直接连续读取
+    GlobalTensor<float> gTrans;
+    GlobalTensor<bfloat16_t> betaTrans;
+    bool useGBTrans = false;
+    int32_t coreStart = 0;
+    int32_t coreNum = 0;
+    bool useFullGB = false;
+    int64_t gbRowStride = 0;
+    GlobalTensor<bfloat16_t> qTrans;
+    GlobalTensor<bfloat16_t> kTrans;
+    bool useQKTrans = false;
+    bool reuseConstUb = false;
 };
 
 class Stage1 {
@@ -88,6 +100,19 @@ public:
         outQkGm_ = initParams.qK;
         stageOneMask_ = initParams.stageOneMask;
         stageThreeMask_ = initParams.stageThreeMask;
+        useGBTrans_ = initParams.useGBTrans;
+        useFullGB_ = initParams.useFullGB;
+        gbRowStride_ = initParams.gbRowStride;
+        useQKTrans_ = initParams.useQKTrans;
+        useStackQK_ = useQKTrans_;
+        if (useQKTrans_) {
+            qTransGm_ = initParams.qTrans;
+            kTransGm_ = initParams.kTrans;
+        }
+        if (useGBTrans_) {
+            gTransGm_ = initParams.gTrans;
+            betaTransGm_ = initParams.betaTrans;
+        }
 
         if (gOptional_) {
             gGm_ = initParams.g;
@@ -194,6 +219,16 @@ public:
         buffOffset += INVERSE_SHAPE * INVERSE_SHAPE * sizeof(float);
 
         ltUpperMask_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(INVERSE_SHAPE * INVERSE_SHAPE), buffOffset);
+        buffOffset += INVERSE_SHAPE * INVERSE_SHAPE * sizeof(float);
+
+        // stage1 下三角掩码本 subblock 负责的 32 行，每个 chunk group 搬入一次，后续各 chunk 复用
+        stageOneMaskUb_ = tmpBuff_.GetWithOffset<float>(static_cast<uint32_t>(halfChunkSize_ * chunkSize_), buffOffset);
+        buffOffset += halfChunkSize_ * chunkSize_ * sizeof(float);
+
+        // L 对角块转置为 LT 的 Gather 偏移：每次处理 8 行 j（1024 个 float），共 4 次
+        const uint32_t gatherElems = static_cast<uint32_t>(INVERSE_SHAPE * INVERSE_BATCH_SLOTS * 8);
+        gatherOffsets_ = tmpBuff_.GetWithOffset<uint32_t>(gatherElems, buffOffset);
+        buffOffset += gatherElems * sizeof(uint32_t);
     }
 
     __aicore__ inline void InitGatherBuffer()
@@ -232,6 +267,44 @@ public:
         for (uint32_t i = 0; i < INVERSE_SHAPE; ++i) {
             identity_.SetValue(i * INVERSE_SHAPE + i, static_cast<float>(1.0f));
         }
+        // L 对角块转置 Gather 偏移（向量生成）：a = jl*128 + t*4 + slot ->
+        // source = slot*count + t*chunkSize + jl
+        {
+            constexpr uint32_t G = 1024;
+            LocalTensor<int32_t> A = qPrimeUbFloat_.ReinterpretCast<int32_t>();
+            LocalTensor<int32_t> B = qPrimeUbFloat_[G].ReinterpretCast<int32_t>();
+            LocalTensor<int32_t> C = qPrimeUbFloat_[2 * G].ReinterpretCast<int32_t>();
+            LocalTensor<int32_t> D = qPrimeUbFloat_[3 * G].ReinterpretCast<int32_t>();
+            LocalTensor<int32_t> go = gatherOffsets_.ReinterpretCast<int32_t>();
+            const int32_t count = static_cast<int32_t>(halfChunkSize_ * chunkSize_);
+            const int32_t cs = static_cast<int32_t>(chunkSize_);
+            CreateVecIndex<int32_t>(A, static_cast<int32_t>(0), G);
+            PipeBarrier<PIPE_V>();
+            ShiftRight<int32_t, int32_t>(B, A, static_cast<int32_t>(2), G); // jl*32 + t
+            PipeBarrier<PIPE_V>();
+            ShiftLeft<int32_t, int32_t>(C, B, static_cast<int32_t>(2), G);
+            PipeBarrier<PIPE_V>();
+            Sub(C, A, C, G); // slot
+            PipeBarrier<PIPE_V>();
+            ShiftRight<int32_t, int32_t>(D, A, static_cast<int32_t>(7), G); // jl
+            PipeBarrier<PIPE_V>();
+            ShiftLeft<int32_t, int32_t>(A, D, static_cast<int32_t>(5), G); // jl*32
+            PipeBarrier<PIPE_V>();
+            Sub(B, B, A, G); // t
+            PipeBarrier<PIPE_V>();
+            Muls(C, C, count, G); // slot*count
+            PipeBarrier<PIPE_V>();
+            Muls(B, B, cs, G); // t*chunkSize
+            PipeBarrier<PIPE_V>();
+            Add(C, C, B, G);
+            PipeBarrier<PIPE_V>();
+            Add(C, C, D, G);
+            PipeBarrier<PIPE_V>();
+            ShiftLeft<int32_t, int32_t>(C, C, static_cast<int32_t>(2), G); // bytes
+            PipeBarrier<PIPE_V>();
+            Adds(go, C, static_cast<int32_t>(0), G);
+            PipeBarrier<PIPE_V>();
+        }
         int32_t eventID = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::S_V));
         SetFlag<HardEvent::S_V>(eventID);
         WaitFlag<HardEvent::S_V>(eventID);
@@ -252,7 +325,7 @@ public:
         dkAligned_ = (dk_ + ALIGN_SIZE - 1) / ALIGN_SIZE * ALIGN_SIZE;
         dvAligned_ = (dv_ + ALIGN_SIZE - 1) / ALIGN_SIZE * ALIGN_SIZE;
         scale_ = tiling_->scale;
-        coreNum_ = tiling_->aiCoreNum;
+        coreNum_ = static_cast<uint32_t>(initParams.coreNum);
         cg_ = initParams.cg;
         gOptional_ = initParams.gOptional;
         vRowStride_ = nv_ * dv_;
@@ -260,25 +333,36 @@ public:
         subBlockIdx_ = GetSubBlockIdx();
         halfChunkSize_ = chunkSize_ / TASK_RATIO;
         subOffset_ = subBlockIdx_ * halfChunkSize_;
-        coreIdx_ = GetBlockIdx();
+        uint32_t physCore = static_cast<uint32_t>(GetBlockIdx());
         ccOffset_ = chunkSize_ * chunkSize_;
         ckOffset_ = chunkSize_ * dk_;
         cvOffset_ = chunkSize_ * dv_;
+        bool needConstInit = true;
         if ASCEND_IS_AIV {
-            coreIdx_ /= TASK_RATIO;
-            InitLocalBuffers();
-            InitGatherBuffer();
+            physCore /= TASK_RATIO;
+            needConstInit = !(initParams.reuseConstUb && ubConstReady_);
+            if (needConstInit) {
+                InitLocalBuffers();
+                InitGatherBuffer();
+            }
         }
+        coreIdx_ = physCore - static_cast<uint32_t>(initParams.coreStart);
         SetGlobalTensors(initParams);
         if ASCEND_IS_AIV {
-            // 本 subblock 负责的 32 行下三角掩码（含对角线），每个 chunk group 搬入一次
-            DataCopyExtParams maskInParams{static_cast<uint16_t>(chunkSize_),
-                                           static_cast<uint32_t>(chunkSize_ * sizeof(float)), 0, 0, 0};
-            DataCopyPadExtParams<float> maskPadParams{false, 0, 0, 0};
-            DataCopyPad(maskedQktMask_, stageThreeMask_[GetBlockIdx() * ccOffset_], maskInParams, maskPadParams);
-            const int32_t maskEvent = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::MTE2_V));
-            SetFlag<HardEvent::MTE2_V>(maskEvent);
-            WaitFlag<HardEvent::MTE2_V>(maskEvent);
+            if (needConstInit) {
+                // 本 subblock 负责的 32 行下三角掩码（含对角线），每个 chunk group 搬入一次
+                DataCopyExtParams maskInParams{static_cast<uint16_t>(chunkSize_),
+                                               static_cast<uint32_t>(chunkSize_ * sizeof(float)), 0, 0, 0};
+                DataCopyPadExtParams<float> maskPadParams{false, 0, 0, 0};
+                DataCopyPad(maskedQktMask_, stageThreeMask_[0], maskInParams, maskPadParams);
+                DataCopyExtParams s1MaskParams{static_cast<uint16_t>(halfChunkSize_),
+                                               static_cast<uint32_t>(chunkSize_ * sizeof(float)), 0, 0, 0};
+                DataCopyPad(stageOneMaskUb_, stageOneMask_[subOffset_ * chunkSize_], s1MaskParams, maskPadParams);
+                const int32_t maskEvent = static_cast<int32_t>(pipe_->FetchEventID(HardEvent::MTE2_V));
+                SetFlag<HardEvent::MTE2_V>(maskEvent);
+                WaitFlag<HardEvent::MTE2_V>(maskEvent);
+                ubConstReady_ = true;
+            }
         }
     }
 
@@ -332,6 +416,16 @@ private:
         // offset
         uint64_t cgLenPad = (cg_.length + chunkSize_ - 1) / chunkSize_ * chunkSize_;
         chunkRowBase_[id] = curNId * cgLenPad + curCgId * chunkSize_;
+        if (useFullGB_) {
+            transRowBase_[id] = curNId * static_cast<uint64_t>(gbRowStride_) + cg_.startPos + curCgId * chunkSize_;
+        } else {
+            transRowBase_[id] = chunkRowBase_[id];
+        }
+        if (useQKTrans_) {
+            const uint64_t keyHead = curNId * nk_ / nv_;
+            const uint64_t globalRow = cg_.startPos + curCgId * chunkSize_;
+            qkTransRowBase_[id] = keyHead * (2 * static_cast<uint64_t>(gbRowStride_)) + 2 * globalRow;
+        }
 
         chunkStartRowBatch_[id] = cg_.startPos + curCgId * chunkSize_;
         nIdBatch_[id] = curNId;
@@ -351,17 +445,41 @@ private:
     __aicore__ inline void ParaChunkAIC(int32_t curParaNum)
     {
         AscendC::CrossCoreWaitFlag(0x9); // 同步0
-        // key @ key.transpose(-1,-2)
+        // key @ key.transpose(-1,-2)，整块 chunk 时将 query@key^T 与 key@key^T 合并为一次 matmul
         for (uint32_t i = 0; i < curParaNum; ++i) {
-            AICProcess(keyConGm_[i * ckOffset_], keyConGm_[i * ckOffset_], kkWsGm_[i * ccOffset_],
-                       {chunkSize_, chunkSize_, dk_, chunkSize_, chunkSize_, dk_}, true);
+            if (useStackQK_ && validLenBatch_[i] == chunkSize_) {
+                auto qkSlice = qTransGm_[qkTransRowBase_[i] * dk_];
+                auto keySlice = qTransGm_[(qkTransRowBase_[i] + chunkSize_) * dk_];
+                auto outStack = queryConGm_[i * ckOffset_];
+                AICProcess(qkSlice, keySlice, outStack,
+                           {2 * chunkSize_, chunkSize_, dk_, 2 * chunkSize_, chunkSize_, dk_}, true);
+            } else if (useQKTrans_) {
+                auto keySlice = qTransGm_[(qkTransRowBase_[i] + chunkSize_) * dk_];
+                AICProcess(keySlice, keySlice, kkWsGm_[i * ccOffset_],
+                           {chunkSize_, chunkSize_, dk_, chunkSize_, chunkSize_, dk_}, true);
+            } else {
+                AICProcess(keyConGm_[i * ckOffset_], keyConGm_[i * ckOffset_], kkWsGm_[i * ccOffset_],
+                           {chunkSize_, chunkSize_, dk_, chunkSize_, chunkSize_, dk_}, true);
+            }
         }
         AscendC::CrossCoreSetFlag<0x2, PIPE_FIX>(0x8); // 同步1
 
-        // query @ key.transpose(-1,-2)   stage1 out
+        // query @ key.transpose(-1,-2)   stage1 out（合并 matmul 已完成，仅尾块补算）
         for (uint32_t i = 0; i < curParaNum; ++i) {
-            AICProcess(queryConGm_[i * ckOffset_], keyConGm_[i * ckOffset_], outQkGm_[chunkRowBase_[i] * chunkSize_],
-                       {validLenBatch_[i], validLenBatch_[i], dk_, validLenBatch_[i], validLenBatch_[i], dk_}, true);
+            if (useStackQK_ && validLenBatch_[i] == chunkSize_) {
+                continue;
+            }
+            if (useQKTrans_) {
+                auto querySlice = qTransGm_[qkTransRowBase_[i] * dk_];
+                auto keySlice = qTransGm_[(qkTransRowBase_[i] + chunkSize_) * dk_];
+                AICProcess(querySlice, keySlice, outQkGm_[chunkRowBase_[i] * chunkSize_],
+                           {validLenBatch_[i], validLenBatch_[i], dk_, validLenBatch_[i], validLenBatch_[i], dk_},
+                           true);
+            } else {
+                AICProcess(
+                    queryConGm_[i * ckOffset_], keyConGm_[i * ckOffset_], outQkGm_[chunkRowBase_[i] * chunkSize_],
+                    {validLenBatch_[i], validLenBatch_[i], dk_, validLenBatch_[i], validLenBatch_[i], dk_}, true);
+            }
         }
         AscendC::CrossCoreSetFlag<0x2, PIPE_FIX>(0xA); // 同步5
         AscendC::CrossCoreWaitFlag(0x7);               // 同步2
@@ -388,21 +506,28 @@ private:
 
     __aicore__ inline void ParaChunkAIV(int32_t curParaNum)
     {
-        // 获取连续QK
-        for (uint32_t i = 0; i < curParaNum; ++i) {
-            uint64_t subRow = chunkStartRowBatch_[i] + subOffset_;
-            uint64_t qk_base = subRow * nk_ * dk_ + nIdBatch_[i] * nk_ / nv_ * dk_;
-            uint64_t wsOffset_ = i * ckOffset_ + subOffset_ * dk_;
-            outKgGm_ = outKgBaseGm_[chunkRowBase_[i] * dk_];
-            QKPreProcess(queryGm_[qk_base], queryConGm_[wsOffset_], outKgGm_, subValidLenBatch_[i]);
-            QKPreProcess(keyGm_[qk_base], keyConGm_[wsOffset_], outKgGm_, subValidLenBatch_[i], true);
+        // 获取连续QK（已全序列预转置时直接跳过）
+        if (!useQKTrans_) {
+            for (uint32_t i = 0; i < curParaNum; ++i) {
+                uint64_t subRow = chunkStartRowBatch_[i] + subOffset_;
+                uint64_t qk_base = subRow * nk_ * dk_ + nIdBatch_[i] * nk_ / nv_ * dk_;
+                uint64_t wsOffset_ = i * ckOffset_ + subOffset_ * dk_;
+                outKgGm_ = outKgBaseGm_[chunkRowBase_[i] * dk_];
+                QKPreProcess(queryGm_[qk_base], queryConGm_[wsOffset_], outKgGm_, subValidLenBatch_[i]);
+                QKPreProcess(keyGm_[qk_base], keyConGm_[wsOffset_], outKgGm_, subValidLenBatch_[i], true);
+            }
         }
         AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(0x9); // 同步0
         if (gOptional_) {
+            if (useGBTrans_) {
+                GCumExpBatchContig(curParaNum);
+            } else {
+                for (uint32_t i = 0; i < curParaNum; ++i) {
+                    GCumExpCompute(gGm_[bgOffsetBatch_[i]], outGCumExpGm_[chunkRowBase_[i]],
+                                   gCumSumUbFloat_[i * chunkSize_], gCumExpUbFloat_[i * chunkSize_], validLenBatch_[i]);
+                }
+            }
             for (uint32_t i = 0; i < curParaNum; ++i) {
-                // g_cum_exp = g.cumsum(dim=-1).exp()
-                GCumExpCompute(gGm_[bgOffsetBatch_[i]], outGCumExpGm_[chunkRowBase_[i]],
-                               gCumSumUbFloat_[i * chunkSize_], gCumExpUbFloat_[i * chunkSize_], validLenBatch_[i]);
                 // attn_1 = (g_cum_exp[:None] / g_cum_exp[None,:]) * mask
                 // 只生成本 subblock 负责的 32 行 gamma，紧凑存放到 batchGamma_ 的第 i 个 slot
                 GammaCompute(i, gCumSumUbFloat_[i * chunkSize_]);
@@ -411,40 +536,58 @@ private:
 
         for (uint32_t i = 0; i < curParaNum; ++i) {
             uint64_t betaUbOffset = i * halfChunkSize_;
-            BetaCopyInWithStride(betaGm_[bgOffsetBatch_[i]], betaUbFloat_[betaUbOffset], subValidLenBatch_[i]);
+            if (useGBTrans_) {
+                BetaCopyInContig(betaTransGm_[transRowBase_[i] + subOffset_], betaUbFloat_[betaUbOffset]);
+            } else {
+                BetaCopyInWithStride(betaGm_[bgOffsetBatch_[i]], betaUbFloat_[betaUbOffset], subValidLenBatch_[i]);
+            }
         }
         AscendC::CrossCoreWaitFlag(0x8); // 同步1
 
         // attn_1 = kkt * beta * gamma，本 para-batch 的各 chunk 的 L tile 先全部生成，
         // 再对最多 4 个 chunk 的 32x32 对角块一次性做前代求逆（各 chunk 的同名向量指令合并执行）
-        for (uint32_t i = 0; i < curParaNum; ++i) {
-            BuildBatchL(i, betaUbFloat_[i * halfChunkSize_]);
-        }
-        for (uint32_t i = curParaNum; i < INVERSE_BATCH_SLOTS; ++i) {
-            // 不足 4 个 chunk 时把空 slot 清零，求逆结果不会被使用
-            Duplicate(batchL_[i * halfChunkSize_ * chunkSize_], static_cast<float>(0.0f), halfChunkSize_ * chunkSize_);
-            PipeBarrier<PIPE_V>();
-        }
-        // L tile 生成后 gamma 不再使用，这段临时区改放转置对角块
-        for (uint32_t i = 0; i < curParaNum; ++i) {
-            BuildBatchLT(i, betaUbFloat_[i * halfChunkSize_], gCumSumUbFloat_[i * chunkSize_]);
-        }
-        for (uint32_t i = curParaNum; i < INVERSE_BATCH_SLOTS; ++i) {
-            Duplicate(batchLT_[i * halfChunkSize_ * halfChunkSize_], static_cast<float>(0.0f),
-                      halfChunkSize_ * halfChunkSize_);
-            PipeBarrier<PIPE_V>();
+        if (gOptional_) {
+            BuildBatchLAll(curParaNum);
+            if (curParaNum < INVERSE_BATCH_SLOTS) {
+                Duplicate(batchL_[curParaNum * halfChunkSize_ * chunkSize_], static_cast<float>(0.0f),
+                          (INVERSE_BATCH_SLOTS - curParaNum) * halfChunkSize_ * chunkSize_);
+                PipeBarrier<PIPE_V>();
+            }
+        } else {
+            for (uint32_t i = 0; i < curParaNum; ++i) {
+                BuildBatchL(i, betaUbFloat_[i * halfChunkSize_]);
+            }
+            for (uint32_t i = curParaNum; i < INVERSE_BATCH_SLOTS; ++i) {
+                // 不足 4 个 chunk 时把空 slot 清零，求逆结果不会被使用
+                Duplicate(batchL_[i * halfChunkSize_ * chunkSize_], static_cast<float>(0.0f),
+                          halfChunkSize_ * chunkSize_);
+                PipeBarrier<PIPE_V>();
+            }
         }
         BatchedInverse(curParaNum);
         StoreInverseTiles(curParaNum);
         AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(0x7); // 同步2
+
+        // 前两个 slot 的 batchGamma_（valueUbFloat_ 前半）在求逆后仍保留，
+        // 在 VBeta/QPrime 覆盖 valueUbFloat_ 之前直接复用 gamma 计算 masked qkt
+        AscendC::CrossCoreWaitFlag(0xA); // 同步5
+        for (uint32_t i = 0; i < curParaNum; ++i) {
+            if (gOptional_ && validLenBatch_[i] == chunkSize_ && i < 2) {
+                auto qktSrc = useStackQK_ ? queryConGm_[i * ckOffset_] : outQkGm_[chunkRowBase_[i] * chunkSize_];
+                auto qktDst = outQkGm_[chunkRowBase_[i] * chunkSize_];
+                MaskedQKTGamma(i, qktSrc, qktDst);
+            }
+        }
 
         for (uint32_t i = 0; i < curParaNum; ++i) {
             // kg = key * (g_cum_exp[-1, None] / g_cum_exp)[..., None]
             // k_cumdecay = -1.0 * k * beta * g_cum_exp
             outKgGm_ = outKgBaseGm_[chunkRowBase_[i] * dk_];
             uint64_t wsOffset_ = i * ckOffset_ + subOffset_ * dk_;
+            auto keySrc =
+                useQKTrans_ ? kTransGm_[(qkTransRowBase_[i] + chunkSize_ + subOffset_) * dk_] : keyConGm_[wsOffset_];
             GBKCompute(gBKWsGm_[i * ckOffset_], outKgGm_, betaUbFloat_[i * halfChunkSize_],
-                       gCumSumUbFloat_[i * chunkSize_], gCumExpUbFloat_[i * chunkSize_], keyConGm_[wsOffset_]);
+                       gCumSumUbFloat_[i * chunkSize_], gCumExpUbFloat_[i * chunkSize_], keySrc);
         }
         AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(0x6); // 同步3
 
@@ -461,21 +604,62 @@ private:
         for (uint32_t i = 0; i < curParaNum; ++i) {
             // q_prime = query * scale_ * g_cum_exp[:, None]  # (C, Dk)
             uint64_t wsOffset_ = i * ckOffset_ + subOffset_ * dk_;
+            auto qSrc = useQKTrans_ ? qTransGm_[(qkTransRowBase_[i] + subOffset_) * dk_] : queryConGm_[wsOffset_];
             QPrimeCompute(outQPrimeGm_[chunkRowBase_[i] * dk_], gCumSumUbFloat_[i * chunkSize_],
-                          gCumExpUbFloat_[i * chunkSize_], queryConGm_[wsOffset_]);
+                          gCumExpUbFloat_[i * chunkSize_], qSrc);
         }
-        AscendC::CrossCoreWaitFlag(0xA); // 同步5
-
         // masked qkt 原在 stage3 由 AIV 逐 tile 计算并与 AIC 握手；这里在 stage1 末尾一次算完，
         // 就地写回 qkt workspace，stage3 只剩 AIC 的 matmul。
         for (uint32_t i = 0; i < curParaNum; ++i) {
-            MaskedQKT(outQkGm_[chunkRowBase_[i] * chunkSize_], gCumSumUbFloat_[i * chunkSize_], validLenBatch_[i]);
+            if (gOptional_ && validLenBatch_[i] == chunkSize_ && i < 2) {
+                continue;
+            }
+            auto qktDst = outQkGm_[chunkRowBase_[i] * chunkSize_];
+            if (useStackQK_ && validLenBatch_[i] == chunkSize_) {
+                MaskedQKT(queryConGm_[i * ckOffset_], qktDst, gCumSumUbFloat_[i * chunkSize_], validLenBatch_[i]);
+            } else {
+                MaskedQKT(qktDst, qktDst, gCumSumUbFloat_[i * chunkSize_], validLenBatch_[i]);
+            }
         }
     }
+    __aicore__ inline void MaskedQKTGamma(uint32_t slot, GlobalTensor<bfloat16_t> qktSrcGm,
+                                          GlobalTensor<bfloat16_t> qktDstGm)
+    {
+        const uint32_t rows = halfChunkSize_;
+        const uint32_t count = rows * chunkSize_;
+        LocalTensor<float> gammaWork = batchBroadA_;
+        LocalTensor<float> diagMask = batchBroadA_[count];
+        LocalTensor<float> qktFp32 = valueUbFloat_[6 * chunkSize_ * halfChunkSize_];
+        LocalTensor<float> gammaSrc = batchGamma_[slot * count];
+        LocalTensor<bfloat16_t> qktBf16 = inQueue_.AllocTensor<bfloat16_t>();
+        DataCopyPadExtParams<bfloat16_t> padParams{false, 0, 0, 0};
+        DataCopyExtParams inParams{static_cast<uint16_t>(rows), static_cast<uint32_t>(chunkSize_ * sizeof(bfloat16_t)),
+                                   0, 0, 0};
+        DataCopyPad(qktBf16, qktSrcGm[subOffset_ * chunkSize_], inParams, padParams);
+        inQueue_.EnQue(qktBf16);
+        qktBf16 = inQueue_.DeQue<bfloat16_t>();
+        LocalTensor<bfloat16_t> outBf16 = outQueue_.AllocTensor<bfloat16_t>();
+        Cast(qktFp32, qktBf16, RoundMode::CAST_NONE, count);
+        Muls(qktFp32, qktFp32, scale_, count);
+        Sub(diagMask, maskedQktMask_[subOffset_ * chunkSize_], stageOneMaskUb_, count);
+        PipeBarrier<PIPE_V>();
+        Add(gammaWork, gammaSrc, diagMask, count);
+        PipeBarrier<PIPE_V>();
+        Mul(qktFp32, qktFp32, gammaWork, count);
+        Cast(outBf16, qktFp32, RoundMode::CAST_RINT, count);
+        outQueue_.EnQue(outBf16);
+        outBf16 = outQueue_.DeQue<bfloat16_t>();
+        DataCopyExtParams outParams{static_cast<uint16_t>(rows), static_cast<uint32_t>(chunkSize_ * sizeof(bfloat16_t)),
+                                    0, 0, 0};
+        DataCopyPad(qktDstGm[subOffset_ * chunkSize_], outBf16, outParams);
+        outQueue_.FreeTensor(outBf16);
+        inQueue_.FreeTensor(qktBf16);
+    }
+
     // M = tril(scale * (Q@K^T) * exp(G_i - G_j))，只算本 subblock 负责的行（token 下标 [subOffset_, subOffset_+32)）。
     // 运算顺序与原 stage3 实现保持一致，结果逐位相同。
-    __aicore__ inline void MaskedQKT(GlobalTensor<bfloat16_t> qktGm, LocalTensor<float> gCumSumUbFloat,
-                                     uint32_t validRows)
+    __aicore__ inline void MaskedQKT(GlobalTensor<bfloat16_t> srcQktGm, GlobalTensor<bfloat16_t> dstQktGm,
+                                     LocalTensor<float> gCumSumUbFloat, uint32_t validRows)
     {
         // 整块：两个 subblock 各处理 32 行，结果按行距 chunkSize 就地写回 qkt tile。
         // 尾块（有效行数 < 64）：Q@K^T 由 Cube 按行距 validRows 紧凑写出，结果也要按紧凑行距存放，由 subblock 0
@@ -526,7 +710,7 @@ private:
             SetFlag<HardEvent::V_MTE2>(zeroEvent);
             WaitFlag<HardEvent::V_MTE2>(zeroEvent);
         }
-        DataCopyPad(qktBf16, qktGm[subOffset_ * qktPitch], inParams, inPadParams);
+        DataCopyPad(qktBf16, srcQktGm[subOffset_ * qktPitch], inParams, inPadParams);
         inQueue_.EnQue(qktBf16);
         qktBf16 = inQueue_.DeQue<bfloat16_t>();
         LocalTensor<bfloat16_t> outBf16 = outQueue_.AllocTensor<bfloat16_t>();
@@ -542,7 +726,7 @@ private:
         DataCopyExtParams outParams{static_cast<uint16_t>(rows), static_cast<uint32_t>(pitch * sizeof(bfloat16_t)),
                                     static_cast<uint32_t>((chunkSize_ - pitch) * sizeof(bfloat16_t) / BLOCK_SIZE), 0,
                                     0};
-        DataCopyPad(qktGm[subOffset_ * pitch], outBf16, outParams);
+        DataCopyPad(dstQktGm[subOffset_ * pitch], outBf16, outParams);
         outQueue_.FreeTensor(outBf16);
         inQueue_.FreeTensor(qktBf16);
     }
@@ -577,6 +761,71 @@ private:
             DataCopyPad(outKgGm[subOffset_ * dk_], tmpTensor, outParams);
         }
         outQueue_.FreeTensor(tmpTensor);
+    }
+
+    __aicore__ inline void GCumExpBatchContig(uint32_t curParaNum)
+    {
+        LocalTensor<float> gIn = inQueue_.AllocTensor<float>();
+        DataCopyParams inParams{static_cast<uint16_t>(1),
+                                static_cast<uint16_t>(chunkSize_ * sizeof(float) / BLOCK_SIZE), 0, 0};
+        for (uint32_t i = 0; i < curParaNum; ++i) {
+            DataCopy(gIn[i * chunkSize_], gTransGm_[transRowBase_[i]], inParams);
+        }
+        inQueue_.EnQue(gIn);
+        gIn = inQueue_.DeQue<float>();
+        // 多 slot 合并一次 CumSum/Exp，减少逐 chunk 的向量指令与同步开销
+        CumSumInfo cumSumInfo{curParaNum, chunkSize_};
+        CumSum<float>(gCumSumUbFloat_, gCumUbFloat_, gIn, cumSumInfo);
+        PipeBarrier<PIPE_V>();
+        inQueue_.FreeTensor(gIn);
+        Exp<float, 0, true>(gCumExpUbFloat_, gCumSumUbFloat_, curParaNum * chunkSize_);
+        PipeBarrier<PIPE_V>();
+        if (subBlockIdx_ == 0) {
+            DataCopyExtParams outParams{static_cast<uint16_t>(1), 0, 0, 0, 0};
+            for (uint32_t i = 0; i < curParaNum; ++i) {
+                auto tmpOut = gOutQueue_.AllocTensor<float>();
+                DataCopy(tmpOut, gCumSumUbFloat_[i * chunkSize_], chunkSize_);
+                gOutQueue_.EnQue(tmpOut);
+                tmpOut = gOutQueue_.DeQue<float>();
+                outParams.blockLen = static_cast<uint32_t>(validLenBatch_[i] * sizeof(float));
+                DataCopyPad(outGCumExpGm_[chunkRowBase_[i]], tmpOut, outParams);
+                gOutQueue_.FreeTensor(tmpOut);
+            }
+        }
+        PipeBarrier<PIPE_V>();
+    }
+
+    __aicore__ inline void GCumExpComputeContig(const GlobalTensor<float> src, const GlobalTensor<float> dst,
+                                                LocalTensor<float> gCumSumUbFloat, LocalTensor<float> gCumExpUbFloat,
+                                                uint32_t validLen)
+    {
+        DataCopyParams inParams{static_cast<uint16_t>(1),
+                                static_cast<uint16_t>(chunkSize_ * sizeof(float) / BLOCK_SIZE), 0, 0};
+        LocalTensor<float> gIn = inQueue_.AllocTensor<float>();
+        DataCopy(gIn, src, inParams);
+        inQueue_.EnQue(gIn);
+        gIn = inQueue_.DeQue<float>();
+        uint32_t outer = 1;
+        uint32_t inner = chunkSize_;
+        CumSumInfo cumSumInfo{outer, inner};
+        CumSum<float>(gCumSumUbFloat, gCumUbFloat_, gIn, cumSumInfo);
+        PipeBarrier<PIPE_V>();
+        inQueue_.FreeTensor(gIn);
+        // Exp计算
+        Exp<float, 0, true>(gCumExpUbFloat, gCumSumUbFloat, chunkSize_);
+        PipeBarrier<PIPE_V>();
+
+        if (subBlockIdx_ == 0) {
+            auto tmpOut = gOutQueue_.AllocTensor<float>();
+            DataCopy(tmpOut, gCumSumUbFloat, chunkSize_);
+            gOutQueue_.EnQue(tmpOut);
+            tmpOut = gOutQueue_.DeQue<float>();
+            DataCopyExtParams params{static_cast<uint16_t>(1), static_cast<uint32_t>(validLen * sizeof(float)), 0, 0,
+                                     0};
+            DataCopyPad(dst, tmpOut, params);
+            gOutQueue_.FreeTensor(tmpOut);
+        }
+        PipeBarrier<PIPE_V>();
     }
 
     __aicore__ inline void GCumExpCompute(const GlobalTensor<float> src, const GlobalTensor<float> dst,
@@ -625,17 +874,45 @@ private:
         Sub(gamma, batchBroadA_, batchBroadB_, count);
         PipeBarrier<PIPE_V>();
         // mask  1
-        DataCopyInFp32(count, stageOneMask_[GetBlockIdx() * ccOffset_ + subOffset_ * chunkSize_]);
-        auto maskLocal = inQueue_.DeQue<float>();
-        Mul(gamma, gamma, maskLocal, count);
+        Mul(gamma, gamma, stageOneMaskUb_, count);
         PipeBarrier<PIPE_V>();
         // exp
         Exp<float, 0, true>(gamma, gamma, count);
         PipeBarrier<PIPE_V>();
         // mask  2
-        Mul(gamma, gamma, maskLocal, count);
+        Mul(gamma, gamma, stageOneMaskUb_, count);
         PipeBarrier<PIPE_V>();
-        inQueue_.FreeTensor(maskLocal);
+    }
+
+    // 批量生成 para-batch 内各 slot 的 L tile：一次读入 kk 缓存块并向量化乘 beta/gamma
+    __aicore__ inline void BuildBatchLAll(uint32_t curParaNum)
+    {
+        const uint32_t count = halfChunkSize_ * chunkSize_;
+        LocalTensor<bfloat16_t> kkIn = inQueue_.AllocTensor<bfloat16_t>();
+        DataCopyExtParams inParams{static_cast<uint16_t>(1), static_cast<uint32_t>(count * sizeof(bfloat16_t)), 0, 0,
+                                   0};
+        DataCopyPadExtParams<bfloat16_t> padParams{false, 0, 0, 0};
+        for (uint32_t i = 0; i < curParaNum; ++i) {
+            if (useStackQK_ && validLenBatch_[i] == chunkSize_) {
+                const uint64_t kkOff = i * ckOffset_ + chunkSize_ * chunkSize_ + subOffset_ * chunkSize_;
+                DataCopyPad(kkIn[i * count], queryConGm_[kkOff], inParams, padParams);
+            } else {
+                DataCopyPad(kkIn[i * count], kkWsGm_[i * ccOffset_][subOffset_ * chunkSize_], inParams, padParams);
+            }
+        }
+        inQueue_.EnQue(kkIn);
+        kkIn = inQueue_.DeQue<bfloat16_t>();
+        Cast(batchL_, kkIn, RoundMode::CAST_NONE, curParaNum * count);
+        PipeBarrier<PIPE_V>();
+        inQueue_.FreeTensor(kkIn);
+        const uint32_t rowsAll = curParaNum * halfChunkSize_;
+        uint32_t dstShape[2] = {rowsAll, chunkSize_};
+        uint32_t srcShape[2] = {rowsAll, 1};
+        Broadcast<float, BROADCAST_AXIS, 1>(batchBroadA_, betaUbFloat_, dstShape, srcShape);
+        PipeBarrier<PIPE_V>();
+        Mul(batchL_, batchL_, batchBroadA_, curParaNum * count);
+        PipeBarrier<PIPE_V>();
+        Mul(batchL_, batchL_, batchGamma_, curParaNum * count);
         PipeBarrier<PIPE_V>();
     }
 
@@ -662,10 +939,7 @@ private:
         if (gOptional_) {
             Mul(tile, batchBroadA_, batchGamma_[slot * count], count);
         } else {
-            DataCopyInFp32(count, stageOneMask_[GetBlockIdx() * ccOffset_ + subOffset_ * chunkSize_]);
-            auto maskLocal = inQueue_.DeQue<float>();
-            Mul(tile, batchBroadA_, maskLocal, count);
-            inQueue_.FreeTensor(maskLocal);
+            Mul(tile, batchBroadA_, stageOneMaskUb_, count);
         }
         PipeBarrier<PIPE_V>();
     }
@@ -684,7 +958,13 @@ private:
                                    static_cast<uint32_t>((chunkSize_ - rows) * sizeof(bfloat16_t)), 0, 0};
         DataCopyPadExtParams<bfloat16_t> inPadParams{false, 0, 0, 0};
         LocalTensor<bfloat16_t> kkBlock = inQueue_.AllocTensor<bfloat16_t>();
-        DataCopyPad(kkBlock, kkWsGm_[slot * ccOffset_][subOffset_ * chunkSize_ + subOffset_], inParams, inPadParams);
+        if (useStackQK_ && validLenBatch_[slot] == chunkSize_) {
+            const uint64_t kkOff = slot * ckOffset_ + chunkSize_ * chunkSize_ + subOffset_ * chunkSize_ + subOffset_;
+            DataCopyPad(kkBlock, queryConGm_[kkOff], inParams, inPadParams);
+        } else {
+            DataCopyPad(kkBlock, kkWsGm_[slot * ccOffset_][subOffset_ * chunkSize_ + subOffset_], inParams,
+                        inPadParams);
+        }
         inQueue_.EnQue(kkBlock);
         kkBlock = inQueue_.DeQue<bfloat16_t>();
         Cast(kkLocal_, kkBlock, RoundMode::CAST_NONE, count);
@@ -694,7 +974,8 @@ private:
         uint32_t divShape[2] = {rows, rows};
         uint32_t colShape[2] = {1, rows};
         uint32_t rowShape[2] = {rows, 1};
-        LocalTensor<float> lt = batchLT_[slot * count];
+        // 先在 batchCol_ 临时区算出一个 slot 的 [j][t]，再按 [j][t][slot] 写入 batchLT_
+        LocalTensor<float> lt = batchCol_;
         if (gOptional_) {
             // exp(G[t] - G[j])：列方向广播 G[t]，行方向广播 G[j]
             Broadcast<float, BROADCAST_AXIS, 0>(batchBroadA_, gCumSumUbFloat[subOffset_], divShape, colShape);
@@ -720,6 +1001,11 @@ private:
             Mul(lt, lt, ltUpperMask_, count);
         }
         PipeBarrier<PIPE_V>();
+        const uint32_t slots = INVERSE_BATCH_SLOTS;
+        DataCopyParams toBatchLt(static_cast<uint16_t>(rows), static_cast<uint16_t>(rows / BLOCK_FLOAT_NUM), 0,
+                                 static_cast<uint16_t>((slots * rows - rows) / BLOCK_FLOAT_NUM));
+        DataCopy(batchLT_[slot * rows], lt, toBatchLt);
+        PipeBarrier<PIPE_V>();
     }
 
     // 对一个 para-batch 内各 chunk 的 32x32 单位下三角阵 (I + L) 求逆（前代法）。
@@ -731,38 +1017,41 @@ private:
     // 每个 chunk 用一条带 repeat 的向量指令完成本步对全部 t >= i 的更新；chunk 内的乘加顺序与逐 chunk 求逆相同。
     __aicore__ inline void BatchedInverse(uint32_t validSlots)
     {
+        (void)validSlots;
         constexpr uint32_t N = INVERSE_SHAPE;
         constexpr uint32_t SLOTS = INVERSE_BATCH_SLOTS;
-        const uint32_t usedSlots = (validSlots == 0) ? 1 : validSlots;
+        // 布局：[N 行][SLOTS][N 列]
+        // batchLT_ 布局为 [j][t][slot]，一次 Broadcast 生成全部 slot 的列广播；
+        // batchCol_/batchY_/batchX_ 均为 [t][slot][N]，一次 MulAddDst 处理 2 个 slot（64 lane）。
         Duplicate(batchY_, static_cast<float>(0.0), SLOTS * N * N);
+        // 直接从 batchL_ 的对角块转置得到 LT（LT[j][t] = L[t][j]），放入 kkLocal_ 的 [j][t][slot]
+        for (uint32_t gp = 0; gp < 4; ++gp) {
+            const uint32_t baseBytes = (subOffset_ + gp * 8) * static_cast<uint32_t>(sizeof(float));
+            Gather(kkLocal_[gp * 1024], batchL_, gatherOffsets_, baseBytes, 1024);
+        }
         PipeBarrier<PIPE_V>();
-        // 第 0 行：x_0 = e_0 - y_0
+        // 第 0 行：x_0 = e_0
         Sub(batchX_, identity_, batchY_, N, SLOTS,
-            BinaryRepeatParams(1, 1, 1, N * N / BLOCK_FLOAT_NUM, 0, N * N / BLOCK_FLOAT_NUM));
+            BinaryRepeatParams(1, 1, 1, N / BLOCK_FLOAT_NUM, 0, N / BLOCK_FLOAT_NUM));
         PipeBarrier<PIPE_V>();
         for (uint32_t i = 1; i < N; ++i) {
+            const uint32_t t0 = (i / 2) * 2; // 保证 source 32B 对齐；奇数 i 多带一行零
+            const uint32_t bcastRows = (N - t0) * SLOTS;
+            uint32_t dstShape[2] = {bcastRows, N};
+            uint32_t srcShape[2] = {bcastRows, 1};
+            Broadcast<float, BROADCAST_AXIS, 1>(batchCol_[t0 * SLOTS * N], kkLocal_[(i - 1) * N * SLOTS + t0 * SLOTS],
+                                                dstShape, srcShape);
+            PipeBarrier<PIPE_V>();
             const uint32_t validRows = N - i;
-            // Broadcast 的源地址需要 32B 对齐：从第 i 行所在 32B 块的首行 beginRow 起取列元素并展开。
-            // t < i 的列元素 L[t][i-1] 本来就是 0（严格下三角），多展开的几行不参与乘加。
-            const uint32_t beginRow = i / BLOCK_FLOAT_NUM * BLOCK_FLOAT_NUM;
-            const uint32_t expandRows = N - beginRow;
-            uint32_t dstShape[2] = {expandRows, N};
-            uint32_t srcShape[2] = {expandRows, 1};
-            // 列元素 L[t][i-1] = batchLT_[c][i-1][t]，在行内展开成 32 个 fp32
-            for (uint32_t c = 0; c < usedSlots; ++c) {
-                Broadcast<float, BROADCAST_AXIS, 1>(batchCol_[(c * N + beginRow) * N],
-                                                    batchLT_[(c * N + i - 1) * N + beginRow], dstShape, srcShape);
-            }
+            const uint32_t base = i * SLOTS * N;
+            const uint64_t rowStrideBlocks = (SLOTS * N) / BLOCK_FLOAT_NUM;
+            MulAddDst(batchY_[base], batchCol_[base], batchX_[(i - 1) * SLOTS * N], 2 * N, validRows,
+                      BinaryRepeatParams(1, 1, 1, rowStrideBlocks, rowStrideBlocks, 0));
+            MulAddDst(batchY_[base + 2 * N], batchCol_[base + 2 * N], batchX_[(i - 1) * SLOTS * N + 2 * N], 2 * N,
+                      validRows, BinaryRepeatParams(1, 1, 1, rowStrideBlocks, rowStrideBlocks, 0));
             PipeBarrier<PIPE_V>();
-            // y_t += col * x_{i-1}，t = i..31；repeat 模式的参数顺序是 (mask, repeatTimes)
-            for (uint32_t c = 0; c < usedSlots; ++c) {
-                MulAddDst(batchY_[(c * N + i) * N], batchCol_[(c * N + i) * N], batchX_[(c * N + i - 1) * N], N,
-                          validRows, BinaryRepeatParams(1, 1, 1, N / BLOCK_FLOAT_NUM, N / BLOCK_FLOAT_NUM, 0));
-            }
-            PipeBarrier<PIPE_V>();
-            // x_i = e_i - y_i
-            Sub(batchX_[i * N], identity_[i * N], batchY_[i * N], N, SLOTS,
-                BinaryRepeatParams(1, 1, 1, N * N / BLOCK_FLOAT_NUM, 0, N * N / BLOCK_FLOAT_NUM));
+            Sub(batchX_[base], identity_[i * N], batchY_[base], N, SLOTS,
+                BinaryRepeatParams(1, 1, 1, N / BLOCK_FLOAT_NUM, 0, N / BLOCK_FLOAT_NUM));
             PipeBarrier<PIPE_V>();
         }
     }
@@ -775,11 +1064,13 @@ private:
         const uint32_t count = halfChunkSize_ * chunkSize_;
         Muls(batchL_, batchL_, static_cast<float>(-1.0), SLOTS * count);
         PipeBarrier<PIPE_V>();
-        // 对角块 [32s, 32s+32) 列写入 x：每个 slot 32 行，每行 4 个 32B 块，目的行间距 8 块
-        const DataCopyParams diagParams(static_cast<uint16_t>(N), static_cast<uint16_t>(N / BLOCK_FLOAT_NUM), 0,
+        // 对角块 [32s, 32s+32) 列写入 x：每个 slot 32 行，每行 4 个 32B 块
+        // batchX_ 布局为 [row][slot][N]：行间距 SLOTS*N 浮点，slot 偏移 slot*N
+        const DataCopyParams diagParams(static_cast<uint16_t>(N), static_cast<uint16_t>(N / BLOCK_FLOAT_NUM),
+                                        static_cast<uint16_t>((INVERSE_BATCH_SLOTS * N - N) / BLOCK_FLOAT_NUM),
                                         static_cast<uint16_t>(chunkSize_ / BLOCK_FLOAT_NUM - N / BLOCK_FLOAT_NUM));
         for (uint32_t slot = 0; slot < validSlots; ++slot) {
-            DataCopy(batchL_[slot * count + subOffset_], batchX_[slot * N * N], diagParams);
+            DataCopy(batchL_[slot * count + subOffset_], batchX_[slot * N], diagParams);
         }
         PipeBarrier<PIPE_V>();
         for (uint32_t slot = 0; slot < validSlots; ++slot) {
@@ -887,16 +1178,16 @@ private:
         Cast(qUbFloatCon_, bf16Query, RoundMode::CAST_NONE, halfChunkSize_ * dkAligned_);
         PipeBarrier<PIPE_V>();
         inQueue_.FreeTensor(bf16Query);
-        // query * scale
+        // query * scale * exp(g_cum)[:, None]       # (C, Dk)
+        // 结果直接落在 qPrimeUbFloat_，不再借用 valueUbFloat_ 起始区，避免与 VBeta 输入缓冲区重叠
         if (gOptional_) {
-            Muls(qUbFloat_, qUbFloatCon_, scale_, halfChunkSize_ * dkAligned_);
+            Muls(qPrimeUbFloat_, qUbFloatCon_, scale_, halfChunkSize_ * dkAligned_);
             PipeBarrier<PIPE_V>();
             uint32_t gCumExpShape[2] = {halfChunkSize_, 1};
             uint32_t qShape[2] = {halfChunkSize_, dkAligned_};
             Broadcast<float, BROADCAST_AXIS, 1>(gCumExpBroadUbFloat_, gCumExpUbFloat[subOffset_], qShape, gCumExpShape);
             PipeBarrier<PIPE_V>();
-            // query * scale * exp(g_cum)[:, None]       # (C, Dk)
-            Mul(qPrimeUbFloat_, qUbFloat_, gCumExpBroadUbFloat_, halfChunkSize_ * dkAligned_);
+            Mul(qPrimeUbFloat_, qPrimeUbFloat_, gCumExpBroadUbFloat_, halfChunkSize_ * dkAligned_);
         } else {
             Muls(qPrimeUbFloat_, qUbFloatCon_, scale_, halfChunkSize_ * dkAligned_);
         }
@@ -950,6 +1241,20 @@ private:
         if (subValidRows > 0) {
             inQueue_.FreeTensor(betaLocal_);
         }
+    }
+
+    __aicore__ inline void BetaCopyInContig(const GlobalTensor<bfloat16_t> src, LocalTensor<float> betaUbFloat)
+    {
+        // 转置后的 beta 连续存放，直接搬入本 subblock 的 32 个值
+        DataCopyParams inParams{static_cast<uint16_t>(1),
+                                static_cast<uint16_t>(halfChunkSize_ * sizeof(bfloat16_t) / BLOCK_SIZE), 0, 0};
+        betaLocal_ = inQueue_.AllocTensor<bfloat16_t>();
+        DataCopy(betaLocal_, src, inParams);
+        inQueue_.EnQue<bfloat16_t>(betaLocal_);
+        betaLocal_ = inQueue_.DeQue<bfloat16_t>();
+        Cast(betaUbFloat, betaLocal_, AscendC::RoundMode::CAST_NONE, halfChunkSize_);
+        PipeBarrier<PIPE_V>();
+        inQueue_.FreeTensor(betaLocal_);
     }
 
     __aicore__ inline void GCopyInWithStride(const GlobalTensor<float> src, uint32_t validLen)
@@ -1062,6 +1367,9 @@ private:
     uint32_t subBlockIdx_;
     uint32_t subOffset_;
     uint32_t coreIdx_;
+    uint64_t transRowBase_[MAX_PARALLEL_NUM];
+    bool useFullGB_ = false;
+    int64_t gbRowStride_ = 0;
     uint32_t chunkSize_;
     uint32_t maxLen_;
     uint32_t coreNum_;
@@ -1099,6 +1407,15 @@ private:
     GlobalTensor<bfloat16_t> keyConGm_;
     GlobalTensor<float> stageOneMask_;
     GlobalTensor<float> stageThreeMask_;
+    GlobalTensor<float> gTransGm_;
+    GlobalTensor<bfloat16_t> betaTransGm_;
+    GlobalTensor<bfloat16_t> qTransGm_;
+    GlobalTensor<bfloat16_t> kTransGm_;
+    bool useGBTrans_ = false;
+    bool useQKTrans_ = false;
+    bool useStackQK_ = false;
+    bool ubConstReady_ = false;
+    uint64_t qkTransRowBase_[MAX_PARALLEL_NUM];
 
     // UB queues
     TQue<QuePosition::VECIN, 1> inQueue_;
@@ -1111,17 +1428,19 @@ private:
     LocalTensor<bfloat16_t> betaUbBfloat16_;
     LocalTensor<float> betaUbFloat_;
     LocalTensor<float> valueUbFloat_;
-    LocalTensor<float> batchL_;        // [4][32][64] fp32，批量求逆的 L tile
-    LocalTensor<float> batchGamma_;    // [4][32][64] fp32，本 subblock 行的 gamma
-    LocalTensor<float> batchY_;        // [4][32][32] fp32，累加器
-    LocalTensor<float> batchX_;        // [4][32][32] fp32
-    LocalTensor<float> batchLT_;       // [4][32][32] fp32，L 对角块的转置
-    LocalTensor<float> batchCol_;      // [4][32][32] fp32，行内展开后的列操作数
-    LocalTensor<float> ltUpperMask_;   // [32, 32] fp32 严格上三角 mask
-    LocalTensor<float> batchBroadA_;   // [32][64] fp32，gamma 计算的行广播临时区
-    LocalTensor<float> batchBroadB_;   // [32][64] fp32，gamma 计算的列广播临时区
-    LocalTensor<float> maskedQktMask_; // [C, C] fp32 下三角（含对角线）掩码
-    LocalTensor<float> identity_;      // [32, 32] fp32 单位阵
+    LocalTensor<float> batchL_;           // [4][32][64] fp32，批量求逆的 L tile
+    LocalTensor<float> batchGamma_;       // [4][32][64] fp32，本 subblock 行的 gamma
+    LocalTensor<float> batchY_;           // [4][32][32] fp32，累加器
+    LocalTensor<float> batchX_;           // [4][32][32] fp32
+    LocalTensor<float> batchLT_;          // [4][32][32] fp32，L 对角块的转置
+    LocalTensor<float> batchCol_;         // [4][32][32] fp32，行内展开后的列操作数
+    LocalTensor<float> ltUpperMask_;      // [32, 32] fp32 严格上三角 mask
+    LocalTensor<uint32_t> gatherOffsets_; // 求逆 Gather 重排偏移
+    LocalTensor<float> batchBroadA_;      // [32][64] fp32，gamma 计算的行广播临时区
+    LocalTensor<float> batchBroadB_;      // [32][64] fp32，gamma 计算的列广播临时区
+    LocalTensor<float> maskedQktMask_;    // [C, C] fp32 下三角（含对角线）掩码
+    LocalTensor<float> identity_;         // [32, 32] fp32 单位阵
+    LocalTensor<float> stageOneMaskUb_;   // [32, 64] fp32 本 subblock 行的下三角掩码
     LocalTensor<float> gCumUbFloat_;
     LocalTensor<float> gCumSumUbFloat_;
     LocalTensor<float> gCumExpUbFloat_;

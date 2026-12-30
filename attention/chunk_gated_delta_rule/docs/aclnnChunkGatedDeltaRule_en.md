@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960PR&960DT products</term>: Supported
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -308,7 +311,9 @@ aclnnStatus aclnnChunkGatedDeltaRule(
   - $-1 \le key[i][j][k] \le 1$, and key must be normalized
   - $-1 \le g[i][j] \le 0$
   - $0 < beta[i][j] < 1$
-- The float32 data type is supported for initialState and finalState only on Ascend 950PR&950DT products.
+<!-- npu="910b,A3,950,960" id8 -->
+- The float32 data type is supported for initialState and finalState on Atlas A2 products, Atlas A3 products, Ascend 950PR&950DT products, and Ascend 960PR&960DT products.
+<!-- end id8 -->
 
 ## Example
 

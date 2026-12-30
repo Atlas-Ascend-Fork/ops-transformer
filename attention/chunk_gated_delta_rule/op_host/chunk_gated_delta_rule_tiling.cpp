@@ -158,29 +158,50 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::DoOpTiling()
     tilingData_.interWorkspaceSz = 0;
     int64_t sizeHigh = ge::GetSizeByDataType(ge::DT_FLOAT);
     int64_t sizeLow = ge::GetSizeByDataType(ge::DT_BF16);
+    int64_t nk = tilingData_.nk;
     int64_t nv = tilingData_.nv;
     int64_t dv = tilingData_.dv;
     int64_t dk = tilingData_.dk;
     int64_t s = tilingData_.maxGroupLength;
     tilingData_.interWorkspaceSz += sizeHigh * nv * s;     // gCumExp (FP32)
     tilingData_.interWorkspaceSz += sizeLow * nv * s * dk; // kCumDecay (BF16)
-    if (tilingData_.stateIsFp32) {
-        tilingData_.interWorkspaceSz += sizeHigh * nv * s * dv; // vInner (FP32)
-        tilingData_.interWorkspaceSz += sizeLow * nv * s * dv;  // vInnerBf16 (BF16, for stage3)
-    } else {
-        tilingData_.interWorkspaceSz += sizeLow * nv * s * dv; // vInner (BF16)
-    }
+    tilingData_.interWorkspaceSz += sizeLow * nv * s * dv; // vInner (BF16)
     tilingData_.interWorkspaceSz += sizeLow * nv * s * dk; // qPrime (BF16)
     tilingData_.interWorkspaceSz += sizeLow * nv * s * dv; // attnInter (BF16, arch22 compat)
     tilingData_.interWorkspaceSz += sizeLow * nv * s * dk; // kg (BF16)
     tilingData_.interWorkspaceSz += sizeLow * nv * s * c;  // qkt (BF16)
     if (tilingData_.stateIsFp32) {
-        tilingData_.interWorkspaceSz += sizeLow * nv * dv * dk; // stateBf16Wk (BF16, arch35)
+        // stateBf16Wk: 双缓冲 curStateBf16 (BF16, 供 AIC 使用；按 chunk 奇偶交替)
+        tilingData_.interWorkspaceSz += 2 * sizeLow * nv * dv * dk;
     } else if (npuArch_ != NpuArch::DAV_3510) {
         tilingData_.interWorkspaceSz +=
             sizeHigh * tilingData_.b * nv * dv * dk; // highState_ (arch22: kernel unconditionally advances offset)
     }
     tilingData_.interWorkspaceSz += sizeHigh * c * c * tilingData_.aiCoreNum * MASK_NUM; // mask (FP32)
+    if (npuArch_ == NpuArch::DAV_2201) {
+        // arch22 chunk-group 流水线：第二套 stage1 输出缓冲（gCumExp/kCumDecay/vInner/qPrime/kg/qkt）
+        tilingData_.interWorkspaceSz += sizeHigh * nv * s;
+        tilingData_.interWorkspaceSz += sizeLow * nv * s * dk;
+        tilingData_.interWorkspaceSz += sizeLow * nv * s * dv;
+        tilingData_.interWorkspaceSz += sizeLow * nv * s * dk;
+        tilingData_.interWorkspaceSz += sizeLow * nv * s * dk;
+        tilingData_.interWorkspaceSz += sizeLow * nv * s * c;
+        if (tilingData_.stateIsFp32) {
+            // fp32 state 流水线：qkt/vInner 三缓冲（stage3(g-1)/stage2(g)/stage1(g+1) 可重叠执行）
+            tilingData_.interWorkspaceSz += sizeLow * nv * s * dv;
+            tilingData_.interWorkspaceSz += sizeLow * nv * s * c;
+        }
+        if (tilingData_.b == 1 && tilingData_.hasGamma != 0 && tilingData_.nv * 2 <= tilingData_.aiCoreNum &&
+            tilingData_.dk >= 2 * c) {
+            const int64_t tPad = (tilingData_.t + c - 1) / c * c;
+            if (3 * tPad <= s * tilingData_.dv) {
+                const int64_t qkBytes = 2 * sizeLow * nk * tPad * tilingData_.dk; // Q/K 全序列转置缓冲
+                if (qkBytes <= 16LL * 1024 * 1024) {
+                    tilingData_.interWorkspaceSz += qkBytes;
+                }
+            }
+        }
+    }
 
     // stage1 临时变量空间
     tilingData_.stageWorkspaceSz =
@@ -298,6 +319,9 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::DoLibApiTiling()
 {
     if (npuArch_ == NpuArch::DAV_3510 || IsA6Arch(npuArch_)) {
         tilingKey_ = (tilingData_.stateIsFp32 ? 1UL : 0UL) + (tilingData_.hasGamma != 0 ? 10UL : 0UL);
+    } else if (npuArch_ == NpuArch::DAV_2201 && tilingData_.stateIsFp32 != 0) {
+        // arch22 的 bf16 state 路径保持 tilingKey 0；fp32 state 路径沿用 stateIsFp32/hasGamma 编码
+        tilingKey_ = 1UL + (tilingData_.hasGamma != 0 ? 10UL : 0UL);
     } else {
         tilingKey_ = 0UL;
     }
@@ -452,10 +476,11 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::AnalyzeDtype()
                                                       ge::TypeUtils::DataTypeToSerialString(stateDtype).c_str(),
                                                       "the dtype of initial_state must be bfloat16 or float32"),
                 return ge::GRAPH_FAILED);
-    if (stateDtype == ge::DT_FLOAT && npuArch_ != NpuArch::DAV_3510 && !IsA6Arch(npuArch_)) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-            context_->GetNodeName(), "initial_state", "float32",
-            "When the dtype of initial_state is float32, it is only supported on Ascend950/Ascend960");
+    if (stateDtype == ge::DT_FLOAT && npuArch_ != NpuArch::DAV_3510 && !IsA6Arch(npuArch_) &&
+        npuArch_ != NpuArch::DAV_2201) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "initial_state", "float32",
+                                              "When the dtype of initial_state is float32, it is only supported on "
+                                              "Ascend910B/Ascend910_93/Ascend950/Ascend960");
         return ge::GRAPH_FAILED;
     }
     tilingData_.stateIsFp32 = (stateDtype == ge::DT_FLOAT) ? 1 : 0;

@@ -247,6 +247,143 @@ TEST_F(ChunkGatedDeltaRuleTilingTest, BasicFp32StateWithGamma)
     EXPECT_EQ(tilingInfo.tilingKey, expectTilingKey);
 }
 
+TEST_F(ChunkGatedDeltaRuleTilingTest, BasicFp32StateWithoutGammaArch22)
+{
+    optiling::ChunkGatedDeltaRuleCompileInfo compileinfo = {48, 196608};
+
+    uint32_t bs = 2;
+    uint32_t seqLen = 100;
+    uint32_t t = bs * seqLen;
+    uint32_t nk = 4;
+    uint32_t nv = 8;
+    uint32_t dk = 128;
+    uint32_t dv = 128;
+
+    gert::StorageShape queryShape = {{t, nk, dk}, {t, nk, dk}};
+    gert::StorageShape keyShape = {{t, nk, dk}, {t, nk, dk}};
+    gert::StorageShape valueShape = {{t, nv, dv}, {t, nv, dv}};
+    gert::StorageShape betaShape = {{t, nv}, {t, nv}};
+    gert::StorageShape stateShape = {{bs, nv, dv, dk}, {bs, nv, dv, dk}};
+    gert::StorageShape seqLengthsShape = {{bs}, {bs}};
+
+    gert::TilingContextPara tilingContextPara("ChunkGatedDeltaRule",
+                                              {
+                                                  {queryShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {keyShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {valueShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {betaShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {stateShape, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {seqLengthsShape, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{t, nv, dv}, {t, nv, dv}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{bs, nv, dv, dk}, {bs, nv, dv, dk}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(1.0f)},
+                                              },
+                                              &compileinfo);
+
+    int64_t expectTilingKey = 1UL;
+    TilingInfo tilingInfo;
+    EXPECT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    EXPECT_EQ(tilingInfo.tilingKey, expectTilingKey);
+    ASSERT_EQ(tilingInfo.workspaceSizes.size(), 1U);
+    EXPECT_GT(tilingInfo.workspaceSizes[0], 16LL * 1024LL * 1024LL);
+    ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(ChunkGatedDeltaRule::ChunkGatedDeltaRuleTilingData));
+    const auto* tilingData =
+        reinterpret_cast<const ChunkGatedDeltaRule::ChunkGatedDeltaRuleTilingData*>(tilingInfo.tilingData.get());
+    EXPECT_EQ(tilingData->stateIsFp32, 1);
+}
+
+TEST_F(ChunkGatedDeltaRuleTilingTest, BasicFp32StateWithGammaArch22)
+{
+    optiling::ChunkGatedDeltaRuleCompileInfo compileinfo = {48, 196608};
+
+    uint32_t bs = 2;
+    uint32_t seqLen = 100;
+    uint32_t t = bs * seqLen;
+    uint32_t nk = 4;
+    uint32_t nv = 8;
+    uint32_t dk = 128;
+    uint32_t dv = 128;
+
+    gert::StorageShape queryShape = {{t, nk, dk}, {t, nk, dk}};
+    gert::StorageShape keyShape = {{t, nk, dk}, {t, nk, dk}};
+    gert::StorageShape valueShape = {{t, nv, dv}, {t, nv, dv}};
+    gert::StorageShape betaShape = {{t, nv}, {t, nv}};
+    gert::StorageShape stateShape = {{bs, nv, dv, dk}, {bs, nv, dv, dk}};
+    gert::StorageShape seqLengthsShape = {{bs}, {bs}};
+    gert::StorageShape gShape = {{t, nv}, {t, nv}};
+
+    gert::TilingContextPara tilingContextPara("ChunkGatedDeltaRule",
+                                              {
+                                                  {queryShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {keyShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {valueShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {betaShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {stateShape, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {seqLengthsShape, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {gShape, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{t, nv, dv}, {t, nv, dv}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{bs, nv, dv, dk}, {bs, nv, dv, dk}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(1.0f)},
+                                              },
+                                              &compileinfo);
+
+    int64_t expectTilingKey = 11UL;
+    TilingInfo tilingInfo;
+    EXPECT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    EXPECT_EQ(tilingInfo.tilingKey, expectTilingKey);
+    ASSERT_EQ(tilingInfo.workspaceSizes.size(), 1U);
+    EXPECT_GT(tilingInfo.workspaceSizes[0], 16LL * 1024LL * 1024LL);
+}
+
+TEST_F(ChunkGatedDeltaRuleTilingTest, Invalid_Fp32InitialState_Bf16FinalState)
+{
+    optiling::ChunkGatedDeltaRuleCompileInfo compileinfo = {48, 196608};
+
+    uint32_t bs = 2;
+    uint32_t seqLen = 64;
+    uint32_t t = bs * seqLen;
+    uint32_t nk = 4;
+    uint32_t nv = 8;
+    uint32_t dk = 64;
+    uint32_t dv = 64;
+
+    gert::StorageShape queryShape = {{t, nk, dk}, {t, nk, dk}};
+    gert::StorageShape keyShape = {{t, nk, dk}, {t, nk, dk}};
+    gert::StorageShape valueShape = {{t, nv, dv}, {t, nv, dv}};
+    gert::StorageShape betaShape = {{t, nv}, {t, nv}};
+    gert::StorageShape stateShape = {{bs, nv, dv, dk}, {bs, nv, dv, dk}};
+    gert::StorageShape seqLengthsShape = {{bs}, {bs}};
+
+    gert::TilingContextPara tilingContextPara("ChunkGatedDeltaRule",
+                                              {
+                                                  {queryShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {keyShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {valueShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {betaShape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {stateShape, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {seqLengthsShape, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{t, nv, dv}, {t, nv, dv}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{bs, nv, dv, dk}, {bs, nv, dv, dk}}, ge::DT_BF16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(1.0f)},
+                                              },
+                                              &compileinfo);
+
+    TilingInfo tilingInfo;
+    EXPECT_FALSE(ExecuteTiling(tilingContextPara, tilingInfo));
+}
+
 // ============================================================================
 // 2. 不同 batch size 测试
 // ============================================================================
