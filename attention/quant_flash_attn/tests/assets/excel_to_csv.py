@@ -142,6 +142,7 @@ DTYPE_MAP = {
     "FLOAT32": "float32",
     "INT32": "int32",
     "INT8": "int8",
+    "UINT64": "uint64",
     "BOOL": "bool",
 }
 
@@ -327,6 +328,44 @@ def _str_to_float(s):
     if not s:
         return None
     return float(s)
+
+
+def _str_to_uint64_exact(s, field):
+    """十进制原文转 uint64，不能用 float 中转，否则会丢高位精度。"""
+    raw = _strip_or_none(s)
+    if raw is None:
+        return None
+    if not raw.isascii() or not raw.isdigit():
+        raise ValueError(f"{field} must be an unsigned decimal integer, got {raw!r}")
+    value = int(raw)
+    if value >= (1 << 64):
+        raise ValueError(f"{field} exceeds uint64 range: {raw!r}")
+    return value
+
+
+def _dropout_values(row, cols):
+    """返回 (p, seed, offset)；缺省的 seed/offset 保持 None。"""
+    p_raw = (
+        _strip_or_none(row.get(cols.get("dropout_p")))
+        if cols.get("dropout_p") is not None
+        else None
+    )
+    if p_raw is None:
+        return None, None, None
+    p = _str_to_float(p_raw)
+    if not 0.0 <= p <= 1.0:
+        raise ValueError(f"dropout_p must be in [0, 1], got {p_raw!r}")
+    seed = (
+        _str_to_uint64_exact(row.get(cols.get("seed_value")), "seed_value")
+        if cols.get("seed_value") is not None
+        else None
+    )
+    offset = (
+        _str_to_uint64_exact(row.get(cols.get("offset_value")), "offset_value")
+        if cols.get("offset_value") is not None
+        else None
+    )
+    return p, seed, offset
 
 
 def _str_to_int_list(s):
@@ -521,6 +560,15 @@ def _build_tensor_lists(row, cols, quant_mode):
     dtypes.extend(vt_dtypes)
     data_ranges.extend(vt_dranges)
 
+    # HIF8 dropout 的 seed/offset 是可选 uint64 标量槽 (slot 18/19)。
+    # 仅表格显式给值时才建 slot；缺省不建，避免 TTK 随机值覆盖算子默认 0。
+    _dropout_p, _seed, _offset = _dropout_values(row, cols)
+    if _dropout_p is not None:
+        for _value in (_seed, _offset):
+            shapes.append((1,) if _value is not None else None)
+            dtypes.append("uint64")
+            data_ranges.append(_DRANGE_PLACEHOLDER)
+
     # GQA FP8 (quant_mode=6) + PA cache: K/V 每个 block 在数据行之后追加
     # K_SCALE_ROWS(4) 行占位 (K 存 FP32 scale, V 为占位), 属算子物理布局;
     # Excel 的 k_shape/v_shape 只填数据行数, 转换时按 cache 布局补齐,
@@ -604,7 +652,22 @@ def _build_attributes(row, cols):
     _set("attn_mask_shape", _str_to_shape(row.get(cols.get("attn_mask_shape"))))
     _set("attn_mask_dtype", _map_dtype_or(row.get(cols.get("attn_mask_dtype")), "int8"))
     _set("quant_mode", _str_to_int(row.get(cols.get("quant_mode"))))
-    _set("softmax_scale", _str_to_float(row.get(cols.get("softmax_scale"))))
+    _softmax_scale = _str_to_float(row.get(cols.get("softmax_scale")))
+    if _softmax_scale is not None:
+        # Excel 此处按 6 位小数展示 default scale，直接透传会让 p_scale 中点
+        # 附近的 HIF8 量化偏到另一档；与 pytest 一样按 head_dim 恢复精确值。
+        _head_dim = _str_to_int(row.get(cols.get("head_dim")))
+        if _head_dim is not None and _head_dim > 0:
+            _exact_scale = float(_head_dim) ** -0.5
+            if _softmax_scale == float(f"{_exact_scale:.6f}"):
+                _softmax_scale = _exact_scale
+    _set("softmax_scale", _softmax_scale)
+    _dropout_p, _seed, _offset = _dropout_values(row, cols)
+    _set("dropout_p", _dropout_p)
+    if _seed is not None:
+        _set("seed_values", _seed)
+    if _offset is not None:
+        _set("offset_values", _offset)
     _set("mask_mode", _str_to_int(row.get(cols.get("mask_mode"))))
     _set("win_left", _str_to_int(row.get(cols.get("win_left"))))
     _set("win_right", _str_to_int(row.get(cols.get("win_right"))))

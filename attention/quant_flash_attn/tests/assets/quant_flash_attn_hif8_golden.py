@@ -209,7 +209,11 @@ def _align16(value):
 
 
 def _keep_prob():
-    return 1.0 - float(DROPOUT_P)
+    # The operator accepts a float32 keep probability; round on the host the same
+    # way so probabilities near a byte-cutoff boundary do not select adjacent bins.
+    import numpy as np
+
+    return np.float32(1.0) - np.float32(DROPOUT_P)
 
 
 def _dropout_enabled():
@@ -217,11 +221,16 @@ def _dropout_enabled():
 
 
 def _dropout_threshold():
-    return int(math.floor(_U8_MAX * _keep_prob()))
+    import numpy as np
+
+    # Match host tiling: uint32(float32(255.0f) * float32(1.0f - float32(p))).
+    return int(np.float32(_U8_MAX) * np.float32(_keep_prob()))
 
 
 def _dropout_inv_keep():
-    return 1.0 / _keep_prob()
+    import numpy as np
+
+    return float(np.float32(1.0) / np.float32(_keep_prob()))
 
 
 def _dropout_keep_from_counters(counter, byte_in_counter):
