@@ -44,6 +44,14 @@ aclnnStatus aclnnQuantFlashMlaMetadataGetWorkspaceSize(const aclTensor* cacheSeq
                                                        int64_t maskMode, const char* layoutQ, const aclTensor* metaData,
                                                        uint64_t* workspaceSize, aclOpExecutor** executor)
 {
+    if (workspaceSize == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT("QuantFlashMlaMetadata", "workspaceSize");
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    if (executor == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT("QuantFlashMlaMetadata", "executor");
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
     L2_DFX_PHASE_1(aclnnQuantFlashMlaMetadata,
                    DFX_IN(cacheSeqlens, numHeadsQ, numHeadsKv, quantMode, cuSeqlensQOptional, sequsedQOptional,
                           maxSeqlenQ, maxSeqlenKv, headDimQk, headDimV, maskMode, layoutQ),
