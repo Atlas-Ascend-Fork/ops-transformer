@@ -41,16 +41,18 @@ class QsliCube:
         self.scale_b = None
 
     def load_query(self, query, query_scale):
-        # Q 只搬有效 head；L1/L0A 帧按 32 行配置。
+        """每行只加载一次有效 Q 和 scale，后续候选 tile 复用 L0A 中的数据。"""
         cbd.mem_copy(
             cbd.from_tensor(self.q_l1.next_write(), dtype=cbd.dtypes.uint8,
                             layout=cbd.make_layout((self.tile_m, PACKED_D)), data_format="nz"),
             query,)
-        cbd.mem_copy(self.q_scale_l1.permute(1, 0), query_scale, options=self.scale_a)
+        scale = self.q_scale_l1.permute(1, 0)
+        cbd.mem_copy(scale, query_scale, options=self.scale_a)
         cbd.mem_copy(self.l0a.next_write(), self.q_l1.next_read(),
-                     options=cbd.copy_options(mx_scale=self.q_scale_l1.permute(1, 0)))
+                     options=cbd.copy_options(mx_scale=scale))
 
-    def compute_qk(self, key_tile, key_scale_tile, qk_handoff, slot):
+    def compute_qk(self, key_tile, key_scale_tile, qk_handoff):
+        """K 和 scale 分别载入 L1，一起装入 L0B。FIXPIPE 将完整的 32×512 结果交给配对的 AIV。"""
         cbd.mem_copy(self.k_l1.next_write(), key_tile)
         cbd.mem_copy(self.k_scale_l1.next_write(), key_scale_tile.flatten(1, 2).permute(1, 0), options=self.scale_b)
         cbd.mem_copy(self.l0b.next_write(), self.k_l1.next_read(),
@@ -58,8 +60,5 @@ class QsliCube:
         l0c = self.l0c.next_write()
         cbd.matmul(l0c, self.l0a.next_read(), self.l0b.next_read(), init=True, mx_mode=True, unit_flag=0)
         l0c_read = self.l0c.next_read()
-        cbd.cube_sync_intra_wait(cbd.PIPE.FIXPIPE, 4 + slot)
-        # CV1:1 owns the full N dimension in one contiguous UB slot.
-        cbd.mem_copy(cbd.tile_slice(qk_handoff, (self.tile_m, TILE_N), (slot, 0)), l0c_read,
+        cbd.mem_copy(qk_handoff, l0c_read,
                      options=cbd.copy_options(dst_subblock=0, unit_flag=0))
-        cbd.cube_sync_intra_arrive(cbd.PIPE.FIXPIPE, 14 + slot)

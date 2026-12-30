@@ -20,7 +20,7 @@ from .quant_sparse_lightning_indexer_common import (
     BF16_NEG_INF_BITS,
     MAX_MERGE_PARTS,
     TOPK_TRUNK_LEN,
-    ceil_div,
+    _ceil_div,
 )
 
 
@@ -37,23 +37,18 @@ class LdMergeRows(NamedTuple):
     workers: object
     ld_start: object
     cu_seqlens_q: object
-    query_tile_rows: object
     batch_count: object
-
-
-class LdMergeOptions(NamedTuple):
-    has_cu: object
-    output_offset_address: object
+    output_idx_offset: object
 
 
 class QsliMergeTopKWorkspace:
-    """UB scratch shared by sequential Sparse and Candidate TopK stages."""
+    """LD 每轮复用的排序键、位置索引和直方图工作区。"""
 
     def __init__(self, max_trunk_len: int, max_topk: int):
         self.max_trunk_len = int(max_trunk_len)
         self.max_topk = int(max_topk)
-        self.topk_pad = ceil_div(self.max_topk, 256) * 256
-        self.merge_len_pad = ceil_div(self.topk_pad + self.max_trunk_len, 128) * 128
+        self.topk_pad = _ceil_div(self.max_topk, 256) * 256
+        self.merge_len_pad = _ceil_div(self.topk_pad + self.max_trunk_len, 128) * 128
         self.merge_key = cbd.Buffer(
             cbd.MemLoc.UB, cbd.dtypes.uint16, cbd.make_layout((1, self.merge_len_pad)))
         self.tmp_idx = cbd.Buffer(
@@ -69,21 +64,16 @@ class QsliRadixTopKSelector:
         self.topk = rank
         if topk_capacity <= 0:
             raise ValueError("ASC raw TopK requires positive topk")
-        # The ASC VF works in fixed 16K trunks.  The number of complete trunks
-        # and the final tail length are runtime values so one compiled kernel
-        # can serve every supported S2.
-        self.trunk_len = TOPK_TRUNK_LEN
-        # ASC reserves history in 256-element units before the next trunk.
-        self.topk_pad = ceil_div(topk_capacity, 256) * 256
-        self.merge_len_pad = ceil_div(self.topk_pad + TOPK_TRUNK_LEN, 128) * 128
+        # 每行最多 2048 个候选块，对应 16K 个 token。归并区按 256 个元素对齐。
+        self.topk_pad = _ceil_div(topk_capacity, 256) * 256
+        self.merge_len_pad = _ceil_div(self.topk_pad + TOPK_TRUNK_LEN, 128) * 128
         self.workspace = workspace
         if (
             TOPK_TRUNK_LEN > workspace.max_trunk_len
             or topk_capacity > workspace.max_topk
             or self.merge_len_pad > workspace.merge_len_pad):
             raise ValueError("TopK selector exceeds the shared UB workspace")
-        # Final V->MTE3 stages are selector-owned so Sparse and Candidate can
-        # share computational scratch without racing each other's GM writes.
+        # 索引和分数在独立的 UB 中暂存，避免 MTE3 写回时覆盖排序工作区。
         self.output_idx_stage = cbd.Buffer(
             cbd.MemLoc.UB, cbd.dtypes.int32, cbd.make_layout((1, topk_capacity)))
         self.output_value_bits_stage = cbd.Buffer(
@@ -91,6 +81,7 @@ class QsliRadixTopKSelector:
 
     @cbd.jit
     def _find_radix_positions(self, sort_key, valid_len, tmp_idx, histogram, high_target_carrier):
+        """按高、低字节确定第 K 大的键，先写入严格大于阈值的位置，再依次写入等于阈值的位置。"""
         with cbd.vf(mode="simd"):
             full16 = reg.update_mask(128, elem_bits=16)[0]
             # 统计排序键高八位的直方图。
@@ -214,23 +205,16 @@ class LdTopKSelector(QsliRadixTopKSelector):
         workspace = QsliMergeTopKWorkspace(TOPK_TRUNK_LEN, topk_capacity)
         super().__init__(rank, topk_capacity, workspace)
         self.ld_length = min(TOPK_TRUNK_LEN, MAX_MERGE_PARTS * topk_capacity)
-        storage_length = ceil_div(self.ld_length, 128) * 128
+        storage_length = _ceil_div(self.ld_length, 128) * 128
         self.ld_indices = cbd.Buffer(
             cbd.MemLoc.UB, cbd.dtypes.int32, cbd.make_layout((1, storage_length)))
         self.ld_bits = cbd.Buffer(cbd.MemLoc.UB, cbd.dtypes.uint16, cbd.make_layout((1, storage_length)))
 
     @cbd.jit
-    def merge_ld(self, partial_indices, partial_bits, gm_sparse_indices, gm_selected_value_bits, valid_length,
-                 output_offset=0, preloaded=False, write_output=True):
-        if not preloaded:
-            cbd.mem_copy(cbd.from_tensor(self.ld_indices, layout=cbd.make_layout((1, valid_length))),
-                         partial_indices[0:1, 0:valid_length])
-            cbd.mem_copy(cbd.from_tensor(self.ld_bits, layout=cbd.make_layout((1, valid_length))),
-                         partial_bits[0:1, 0:valid_length])
+    def _merge_ld(self, gm_sparse_indices, gm_selected_value_bits, valid_length, output_offset, write_output):
+        """在已装入 UB 的各分片和上轮结果中选 TopK，仅在最终轮叠加输出偏移。"""
         current_trunk = self.workspace.merge_key
         with cbd.vf(mode="simd"):
-            mask16 = reg.update_mask(64, elem_bits=16)[0]
-            mask32 = reg.update_mask(64, elem_bits=32)[0]
             # Preserve the final partial vector when TopK is smaller than 64.
             for chunk in cbd.range((valid_length + 63) // 64, unroll=1):
                 count = min(64, valid_length - chunk * 64)
@@ -261,24 +245,17 @@ class LdTopKSelector(QsliRadixTopKSelector):
                                    self.workspace.high_target_carrier)
         output_idx_stage = self.output_idx_stage
         out_value_bits = self.output_value_bits_stage
-        output_valid_count = cbd.dtypes.int32(self.topk)
         with cbd.vf(mode="simd"):
             for chunk in cbd.range((self.topk + 63) // 64, unroll=1):
                 count = self.topk - chunk * 64
                 mask32 = reg.update_mask(count, elem_bits=32)[0]
                 mask16 = reg.mask_and(reg.update_mask(count, elem_bits=16)[0], reg.update_mask(64, elem_bits=16)[0],
                                       exec_mask=reg.update_mask(64, elem_bits=16)[0])
-                positions = reg.vunpack(
-                    reg.vload(self.workspace.tmp_idx, chunk * 64), cbd.dtypes.uint32, part="lower")
-                indices = reg.vgather(
-                    self.ld_indices, reg.vreinterpret(positions, cbd.dtypes.uint32), mask=mask32)
                 positions16 = reg.vload(self.workspace.tmp_idx, chunk * 64)
+                positions = reg.vunpack(positions16, cbd.dtypes.uint32, part="lower")
+                indices = reg.vgather(self.ld_indices, positions, mask=mask32)
                 keys = reg.vgather(current_trunk, positions16, mask=mask16)
                 value_bits = reg.vgather(self.ld_bits, positions16, mask=mask16)
-                _valid_rank32 = reg.vlts(
-                    reg.varange(chunk * 64, cbd.dtypes.uint32), output_valid_count, mask=mask32)
-                _valid_rank16 = reg.vlts(
-                    reg.varange(chunk * 64, cbd.dtypes.uint16), output_valid_count, mask=mask16)
                 key_valid16 = reg.vselect(reg.vdups(1, cbd.dtypes.uint16, mask=mask16),
                                           reg.vdups(0, cbd.dtypes.uint16, mask=mask16),
                                           cond_mask=reg.vges(keys, 1, mask=mask16))
@@ -290,8 +267,6 @@ class LdTopKSelector(QsliRadixTopKSelector):
                                             cond_mask=reg.vges(indices, 0, mask=mask32))
                 valid_flags16 = reg.vpack(
                     reg.vreinterpret(valid_flags32, cbd.dtypes.uint32), cbd.dtypes.uint16, part="lower")
-                indices = reg.vselect(indices, reg.vdups(-1, cbd.dtypes.int32, mask=mask32),
-                                      cond_mask=reg.vges(indices, 0, mask=mask32))
                 value_bits = reg.vselect(value_bits, reg.vdups(BF16_NEG_INF_BITS, cbd.dtypes.uint16, mask=mask16),
                                          cond_mask=reg.veqs(valid_flags16, 1, mask=mask16))
                 indices = reg.vselect(reg.vadds(indices, output_offset, mask=mask32),
@@ -305,33 +280,32 @@ class LdTopKSelector(QsliRadixTopKSelector):
             cbd.mem_copy(gm_selected_value_bits, out_value_bits[0:1, 0 : self.topk])
 
     @cbd.jit
-    def process_ld_topk(self, buffers, rows, options):
+    def process_ld_topk(self, buffers, rows):
+        """逐行归并跨核分片。TopK 未按 16 个元素对齐时，上轮结果留在 UB，最终轮才写回 GM。"""
         partial_indices, partial_bits, indices, bits, metadata = buffers
-        rows, workers, ld_start, cu_seqlens_q, query_tile_rows, batch_count = rows
-        has_cu, output_offset_address = options
+        rows, workers, ld_start, cu_seqlens_q, batch_count, output_idx_offset = rows
         vector_idx = cbd.dtypes.int64(cbd.get_block_idx())
         ld_record_idx = ld_start + vector_idx
         if vector_idx < workers and metadata[ld_record_idx, 0] != 0:
             batch_idx = cbd.dtypes.int64(metadata[ld_record_idx, 1])
             query_begin = cbd.dtypes.int64(0)
-            if has_cu:
+            if cu_seqlens_q.shape[0] > 0:
                 query_begin = cbd.dtypes.int64(cu_seqlens_q[batch_idx])
             else:
                 query_begin = batch_idx * (rows // batch_count)
-            row_base = query_begin + cbd.dtypes.int64(metadata[ld_record_idx, 2]) * query_tile_rows
+            row_base = query_begin + cbd.dtypes.int64(metadata[ld_record_idx, 2])
             workspace_begin = cbd.dtypes.int64(metadata[ld_record_idx, 3])
             part_count = cbd.dtypes.int64(metadata[ld_record_idx, 4])
             m_begin = cbd.dtypes.int64(metadata[ld_record_idx, 5])
             m_end = m_begin + cbd.dtypes.int64(metadata[ld_record_idx, 6])
+            carry_layout = cbd.make_layout((1, self.topk))
+            carry_indices = cbd.from_tensor(self.ld_indices, layout=carry_layout)
+            carry_bits = cbd.from_tensor(self.ld_bits, layout=carry_layout)
             for m in cbd.range(m_begin, m_end, unroll=1):
                 row = row_base + m
                 output_offset = cbd.dtypes.int32(0)
-                if output_offset_address != 0:
-                    offsets = cbd.make_tensor(
-                        cbd.tensor.make_pointer(
-                            cbd.dtypes.int32, cbd.dtypes.int64(output_offset_address), cbd.MemLoc.GM),
-                        cbd.make_layout((rows, 1), stride=(1, 1)),)
-                    output_offset = offsets[row, 0]
+                if output_idx_offset.shape[0] > 0:
+                    output_offset = output_idx_offset[row, 0]
                 round_parts = min(MAX_MERGE_PARTS, TOPK_TRUNK_LEN // self.topk) - 1
                 aligned = self.topk % 16 == 0
                 for first in cbd.range(0, part_count, round_parts, unroll=1):
@@ -342,17 +316,13 @@ class LdTopKSelector(QsliRadixTopKSelector):
                     if first > 0:
                         if not aligned:
                             # Carry remains in UB until the final merge round.
-                            cbd.mem_copy(cbd.from_tensor(self.ld_indices, layout=cbd.make_layout((1, self.topk))),
-                                         self.output_idx_stage[0:1, 0 : self.topk])
-                            cbd.mem_copy(cbd.from_tensor(self.ld_bits, layout=cbd.make_layout((1, self.topk))),
-                                         self.output_value_bits_stage[0:1, 0 : self.topk])
+                            cbd.mem_copy(carry_indices, self.output_idx_stage[0:1, 0 : self.topk])
+                            cbd.mem_copy(carry_bits, self.output_value_bits_stage[0:1, 0 : self.topk])
                         else:
-                            cbd.mem_copy(cbd.from_tensor(self.ld_indices, layout=cbd.make_layout((1, self.topk))),
-                                         indices[row : row + 1, 0 : self.topk])
-                            cbd.mem_copy(cbd.from_tensor(self.ld_bits, layout=cbd.make_layout((1, self.topk))),
-                                         bits[row : row + 1, 0 : self.topk])
+                            cbd.mem_copy(carry_indices, indices[row : row + 1, 0 : self.topk])
+                            cbd.mem_copy(carry_bits, bits[row : row + 1, 0 : self.topk])
                     for part in cbd.range(0, count, unroll=1):
-                        source_row = (workspace_begin + first + part) * query_tile_rows + m
+                        source_row = (workspace_begin + first + part) + m
                         if not aligned:
                             # Packed row offsets are not DMA aligned; keep these copies on the scalar unit.
                             for element in cbd.range(self.topk, unroll=1):
@@ -371,9 +341,9 @@ class LdTopKSelector(QsliRadixTopKSelector):
                     cbd.ops.sync.vec_sync_notify(cbd.PIPE.MTE2, cbd.PIPE.V, 5)
                     cbd.ops.sync.vec_sync_wait(cbd.PIPE.MTE2, cbd.PIPE.V, 5)
                     offset = cbd.dtypes.int32((output_offset if first + count == part_count else 0))
-                    self.merge_ld(partial_indices, partial_bits, indices[row : row + 1, 0 : self.topk],
-                                  bits[row : row + 1, 0 : self.topk], (count + carry) * self.topk, offset, True,
-                                  first + count == part_count if not aligned else True)
+                    self._merge_ld(indices[row : row + 1, 0 : self.topk], bits[row : row + 1, 0 : self.topk],
+                                   (count + carry) * self.topk, offset,
+                                   first + count == part_count if not aligned else True)
                     cbd.ops.sync.vec_sync_notify(cbd.PIPE.MTE3, cbd.PIPE.MTE2, 5)
                     cbd.ops.sync.vec_sync_wait(cbd.PIPE.MTE3, cbd.PIPE.MTE2, 5)
 
@@ -384,7 +354,7 @@ class QsliLocalTopKWorkspace:
     def __init__(self, max_trunk_len, max_topk):
         self.max_trunk_len = int(max_trunk_len)
         self.max_topk = int(max_topk)
-        self.merge_len_pad = ceil_div(ceil_div(self.max_topk, 256) * 256 + self.max_trunk_len, 128) * 128
+        self.merge_len_pad = _ceil_div(_ceil_div(self.max_topk, 256) * 256 + self.max_trunk_len, 128) * 128
         self.tmp_idx = cbd.Buffer(
             cbd.MemLoc.UB, cbd.dtypes.uint16, cbd.make_layout((self.merge_len_pad,)))
         self.histogram = cbd.Buffer(cbd.MemLoc.UB, cbd.dtypes.uint16, cbd.make_layout((256,)))
@@ -396,6 +366,7 @@ class QsliLocalTopKSelector(QsliRadixTopKSelector):
 
     @cbd.jit
     def select_local_positions(self, keys, total_tokens, output_valid_count, gm_bits, need_values):
+        """在本分片的排序键上直接选位，候选不足时填充无效位置，按需还原 BF16 分数。"""
         with cbd.vf(mode="simd"):
             full16 = reg.update_mask(128, elem_bits=16)[0]
             zero = reg.vdups(0, cbd.dtypes.uint16, mask=full16)

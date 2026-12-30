@@ -16,14 +16,13 @@ import cannbotdsl as cbd
 import cannbotdsl.reg as reg
 
 from .quant_sparse_lightning_indexer_common import (
-    CANDIDATE_BLOCKS_PER_HALF,
     CANDIDATE_BLOCKS_PER_TILE,
     CANDIDATE_BLOCK_SIZE,
     CANDIDATE_CAPACITY,
     N1,
     TILE_N,
     TOPK_TRUNK_LEN,
-    ceil_div,)
+    _ceil_div,)
 
 
 @cbd.jit
@@ -57,18 +56,7 @@ def _visible_block_counts(ids, positions, valid_s2, candidate_length, candidate_
 
 
 @cbd.jit
-def _store_half_scores(score0, score1, pair_swaps, valid, keys, candidate_base, mask_base, score_base, full32,
-                       mask16):
-    word_lane = reg.varange(0, cbd.dtypes.uint32)
-    local_block = reg.vshr(word_lane, 2, mask=full32)
-    block0 = reg.vadds(local_block, cbd.dtypes.uint32(candidate_base), mask=full32)
-    block1 = reg.vadds(block0, 16, mask=full32)
-    perm0 = reg.vbitwise_xor(word_lane, reg.vgather(pair_swaps, block0, mask=full32), mask=full32)
-    perm1 = reg.vbitwise_xor(word_lane, reg.vgather(pair_swaps, block1, mask=full32), mask=full32)
-    score0 = reg.vreinterpret_lanes(
-        reg.vgather_reg(reg.vreinterpret_lanes(score0, cbd.dtypes.uint32), perm0), cbd.dtypes.bfloat16)
-    score1 = reg.vreinterpret_lanes(
-        reg.vgather_reg(reg.vreinterpret_lanes(score1, cbd.dtypes.uint32), perm1), cbd.dtypes.bfloat16)
+def _store_half_scores(score0, score1, valid, keys, mask_base, score_base, mask16):
     keys0 = _encode_score_key(score0, reg.vload(valid, mask_base), mask16)
     keys1 = _encode_score_key(score1, reg.vload(valid, mask_base + 128), mask16)
     reg.vstore(keys, score_base, keys0, mask16)
@@ -76,7 +64,7 @@ def _store_half_scores(score0, score1, pair_swaps, valid, keys, candidate_base, 
 
 
 class QsliVector1:
-    """Compute the one-query QSLI score row and its logical token payload."""
+    """按候选顺序将单行 QK 分数编码成局部 TopK 使用的排序键。"""
 
     def __init__(self, n1):
         self.n1 = n1
@@ -102,8 +90,8 @@ class QsliVector1:
             reg.vmem_bar("vst_vld")
 
     @cbd.jit
-    def score_tile(self, qk_handoff, candidate_tile, workspace_tile, pair_swaps):
-        candidate_base = candidate_tile * CANDIDATE_BLOCKS_PER_TILE
+    def score_tile(self, qk_handoff, candidate_tile, workspace_tile):
+        """对一行的 512 列 QK 做 ReLU，按 head 顺序加权累加，将不可见 token 的排序键置零。"""
         score_base = workspace_tile * TILE_N
         with cbd.vf(mode="simd"):
             full32 = reg.full_mask()
@@ -138,11 +126,9 @@ class QsliVector1:
                 score1 = reg.vmadd(q1, weight, score1, mask=mask16)
                 score2 = reg.vmadd(q2, weight, score2, mask=mask16)
                 score3 = reg.vmadd(q3, weight, score3, mask=mask16)
-            _store_half_scores(score0, score1, pair_swaps, self.valid_ub, self.key_ub, candidate_base, 0,
-                               score_base, full32, mask16)
-            _store_half_scores(score2, score3, pair_swaps, self.valid_ub, self.key_ub,
-                               candidate_base + CANDIDATE_BLOCKS_PER_HALF, TILE_N // 2, score_base + TILE_N // 2,
-                               full32, mask16)
+            _store_half_scores(score0, score1, self.valid_ub, self.key_ub, 0, score_base, mask16)
+            _store_half_scores(score2, score3, self.valid_ub, self.key_ub, TILE_N // 2,
+                               score_base + TILE_N // 2, mask16)
             reg.vmem_bar("vst_vld")
 
 
@@ -155,7 +141,7 @@ class QsliPositionMapper:
         self.count_ub = cbd.Buffer(cbd.MemLoc.UB, cbd.dtypes.int32, cbd.make_layout((8,)))
         # Reserve padding for full-register accesses at the end of the row.
         self.candidate_ub = cbd.Buffer(cbd.MemLoc.UB, cbd.dtypes.int32, cbd.make_layout((self.candidate_capacity,)),
-                                       physical_layout=cbd.make_layout((ceil_div(self.candidate_capacity,
+                                       physical_layout=cbd.make_layout((_ceil_div(self.candidate_capacity,
                                            64) * 64 + 64,)))
         # Map selected positions in place after each chunk has been loaded.
         self.output_ub = output_ub
@@ -163,6 +149,7 @@ class QsliPositionMapper:
     @cbd.jit
     def count_visible(self, candidate_block_indices, query_row, candidate_length, valid_s2, candidate_begin,
                       candidate_end, valid_counts):
+        """保存当前行候选表，统计本分片每块的可见 token 数，并向 TopK 发布总数。"""
         cbd.mem_copy(
             self.candidate_ub,
             cbd.tile_slice(
@@ -190,7 +177,7 @@ class QsliPositionMapper:
     @cbd.jit
     def write_logical_indices(self, selected_positions, output_indices, valid_count, output_idx_offset,
                               position_base):
-        # count_visible retains this row in private UB through the TopK write.
+        """先补回分片起点，再用候选块号和块内偏移还原逻辑索引。无效位置输出 -1。"""
         with cbd.vf(mode="simd"):
             for chunk in cbd.range((self.topk + 63) // 64, unroll=1):
                 count = self.topk - chunk * 64

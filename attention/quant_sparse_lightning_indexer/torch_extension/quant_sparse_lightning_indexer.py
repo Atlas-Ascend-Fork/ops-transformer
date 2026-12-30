@@ -166,7 +166,16 @@ def _quant_sparse_lightning_indexer_dsl(
         output_idx_offset=output_idx_offset,
         metadata=metadata,
     )
-    if layout_k == "PA_BBND":
+    if arch == "arch92":
+        if descale_k.numel() == 0:
+            if k.dtype != torch.uint8 or descale_k.dtype != torch.uint8:
+                raise TypeError(
+                    "Combined K requires packed uint8 key and an empty uint8 scale"
+                )
+            key_scale = None
+        else:
+            key_scale = _as_e8m0_storage(descale_k, allow_bytes=True)
+    elif layout_k == "PA_BBND":
         if k.dtype != torch.uint8:
             raise TypeError("PA_BBND key must use packed uint8 storage")
         if (
@@ -479,8 +488,11 @@ def _quant_sparse_lightning_indexer_npu(
     candidate_block_size=8,
     return_value=0,
 ):
-    """consumer 专属入口: candidate_block_indices 必传, 在候选块内选 topk
-    (候选块个数由 candidate_block_indices 末维决定, 不再是入参)"""
+    """在每行的有效候选块中选取 TopK，返回逻辑 token 索引和可选分数。
+
+    candidate_block_indices 的末维表示容量，candidate_block_length 指定每行有效的前缀长度。
+    arch92 下，空的 uint8 key_dequant_scale 表示 K 与 scale 合并存储，非空表示分开存储。
+    """
     if query is None:
         raise TypeError("query must be a Tensor, got None")
     if key is None:
@@ -671,8 +683,11 @@ def quant_sparse_lightning_indexer(
     candidate_block_size=8,
     return_value=0,
 ):
-    """consumer 专属入口: candidate_block_indices 必传, 在候选块内选 topk
-    (候选块个数由 candidate_block_indices 末维决定, 不再是入参)"""
+    """在每行的有效候选块中选取 TopK，返回逻辑 token 索引和可选分数。
+
+    candidate_block_indices 的末维表示容量，candidate_block_length 指定每行有效的前缀长度。
+    arch92 下，空的 uint8 key_dequant_scale 表示 K 与 scale 合并存储，非空表示分开存储。
+    """
     return torch.ops.cann_ops_transformer.quant_sparse_lightning_indexer(
         query,
         key,
@@ -723,11 +738,9 @@ def quant_sparse_lightning_indexer_metadata(
     candidate_block_length=None,
     candidate_block_size=8,
 ):
-    """第二级 consumer 算子的分核信息（metadata）生成入口，输出固定 1024 个 int32。
+    """生成 QSLI 分核信息，返回可直接传给计算接口的一维 int32 张量。
 
-    与第一级 metadata 的差异：长度不随设备核数变化，直接对齐本算子 tiling 的
-    METADATA_LIMIT（1024），因此可以被 quant_sparse_lightning_indexer 直接消费，
-    不需要调用方再做补齐。
+    arch35 返回 1024 个元素，arch92 返回 2048 个元素。
     """
     return torch.ops.cann_ops_transformer.quant_sparse_lightning_indexer_metadata(
         num_heads_q,
