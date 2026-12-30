@@ -73,9 +73,9 @@ attention/chunk_gated_delta_rule/tests/assets/
 - **e2e适配器**`cpu_chunk_gated_delta_rule`：使用`*args, **kwargs`签名，按`_PARAM_ORDER`兼容位置参数与关键字参数，返回`[out, final_state]`。
 - **aclnn适配器**`aclnn_chunk_gated_delta_rule_golden`：参数顺序对齐`aclnnChunkGatedDeltaRuleGetWorkspaceSize`函数签名，返回`[out_golden, finalState_golden]`，与`output_tensor_indexes`顺序一致。
 - golden和benchmark在同一函数`_compute_and_store`中计算，benchmark结果存入`_GOLDEN_CONTEXT`供compare取用。
-- **精度基准**：各芯片共用高精度CPU golden和四项比较阈值。低精度benchmark模拟不同芯片的舍入位置。Ascend 950PR&950DT系列产品按输入形状选择streaming或chunk；Ascend 960PR&960DT系列产品对非空序列统一使用chunk，即使序列只有一个token。空序列直接返回初始状态。
-- **目标芯片**：板上测试根据TTK提供的目标SoC元数据选择策略，不根据CPU golden输入张量所在的设备判断。使用Ascend 960PR&960DT系列产品时，日志应包含`[CGDR benchmark] arch=arch92 policy=chunk-only`。在CPU上离线准备数据时，可在命令前加`CGDR_BENCHMARK_SOC=Ascend960DT`。未指定且无法识别目标芯片时沿用原策略。
-- **持久化与回放**：使用`--dump in,golden`时，benchmark写入用例的同级目录。Ascend 960PR&960DT系列产品使用`<用例名>.arch92.bench/`，原策略使用`<用例名>.bench/`。回放只读取当前策略的目录，找不到结果时用恢复的输入重新计算benchmark。
+- **精度基准**：各芯片共用高精度CPU golden和四项比较阈值。低精度benchmark模拟不同芯片的舍入位置。Ascend 950PR&950DT系列产品按输入形状选择streaming或chunk；Ascend 960DT系列产品对非空序列统一使用chunk，即使序列只有一个token。空序列直接返回初始状态。
+- **目标芯片**：板上测试根据TTK提供的目标SoC元数据选择策略，不根据CPU golden输入张量所在的设备判断。使用Ascend 960DT系列产品时，日志应包含`[CGDR benchmark] arch=arch92 policy=chunk-only`。在CPU上离线准备数据时，可在命令前加`CGDR_BENCHMARK_SOC=Ascend960DT`。未指定且无法识别目标芯片时沿用原策略。
+- **持久化与回放**：使用`--dump in,golden`时，benchmark写入用例的同级目录。Ascend 960DT系列产品使用`<用例名>.arch92.bench/`，原策略使用`<用例名>.bench/`。回放只读取当前策略的目录，找不到结果时用恢复的输入重新计算benchmark。
 
 #### impl/inputs.py
 

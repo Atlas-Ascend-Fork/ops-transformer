@@ -3,7 +3,7 @@
 ## 产品支持情况
 
 <!-- npu="960" id7 -->
-- <term>Ascend 960PR&960DT系列产品</term>：支持
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
@@ -311,7 +311,7 @@ aclnnStatus aclnnChunkGatedDeltaRule(
   - $-1 \le g[i][j] \le 0$
   - $0 < beta[i][j] < 1$
 <!-- npu="910b,A3,950,960" id8 -->
-- Atlas A2系列产品、Atlas A3系列产品、Ascend 950PR&950DT系列产品和Ascend 960PR&960DT系列产品支持initialState和finalState使用FLOAT32数据类型。
+- Atlas A2系列产品、Atlas A3系列产品、Ascend 950PR&950DT系列产品、Ascend 960DT系列产品：支持initialState和finalState使用FLOAT32数据类型。
 <!-- end id8 -->
 
 ## 调用示例
