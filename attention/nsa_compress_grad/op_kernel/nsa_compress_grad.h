@@ -359,7 +359,23 @@ __aicore__ inline void NsaCompressGradND<T>::ComputeWtGrad(uint32_t size)
         BlockReduceSum(tmpx[8 * m], inputFp32Ub_[64 * m], size / headDim_, n, m + 1, 1, headDim_ / 8);
         PipeBarrier<PIPE_V>();
     }
-    WholeReduceSum(tmpx, tmpx, headDim_ / 8, size / headDim_, 1, 1, m + 1);
+    // Each block contributes one FP32 partial per 8 channels. Fold extra
+    // partials within each padded row before the final 64-lane reduction.
+    constexpr uint32_t FP32_LANES = 64;
+    const uint32_t partials = headDim_ / 8;
+    const uint32_t rows = size / headDim_;
+    if (partials > FP32_LANES) {
+        const uint8_t rowStride = static_cast<uint8_t>(m + 1);
+        const BinaryRepeatParams strides{1, 1, 1, rowStride, rowStride, rowStride};
+        for (uint32_t offset = FP32_LANES; offset < partials; offset += FP32_LANES) {
+            const uint32_t remaining = partials - offset;
+            const uint32_t count = remaining < FP32_LANES ? remaining : FP32_LANES;
+            Add(tmpx, tmpx, tmpx[offset], count, static_cast<uint8_t>(rows), strides);
+            PipeBarrier<PIPE_V>();
+        }
+    }
+    const uint32_t mask = partials < FP32_LANES ? partials : FP32_LANES;
+    WholeReduceSum(tmpx, tmpx, mask, rows, 1, 1, m + 1);
     PipeBarrier<PIPE_V>();
     SetFlag<HardEvent::V_MTE3>(EVENT_ID3);
 }
