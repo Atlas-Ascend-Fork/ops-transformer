@@ -236,21 +236,30 @@ aclnnStatus aclnnMoeInitRoutingQuant(
         <td>The input or output data type is not in the supported range.</td>
       </tr>
       <tr>
-        <td rowspan="5">ACLNN_ERR_INNER_TILING_ERROR</td>
-        <td rowspan="5">561002</td>
+        <td rowspan="8">ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td rowspan="8">561002</td>
         <td>The dimension of the shape of x is not 2.</td>
       </tr>
       <tr>
-        <td>The shape of rowIdx is not 2, or the shapes of rowIdx and expertIdx are different.</td>
+        <td>The dimension of the shape of rowIdx is not 2, or the shapes of rowIdx and expertIdx are different.</td>
+      </tr>
+      <tr>
+        <td>The first dimensions of x, rowIdx, and expertIdx are different.</td>
       </tr>
       <tr>
         <td>activeNum is less than 0.</td>
       </tr>
       <tr>
-        <td>The shapes of expandedRowIdxOut and expandedExpertIdxOut are different and are not equal to NUM_ROWS * k.</td>
+        <td>The dimension of the shape of expandedXOut is not 2.</td>
       </tr>
       <tr>
-        <td>The shape of expandedXOut is not equal to (min(NUM_ROWS, activeNum) * k, H).</td>
+        <td>The dimension of the shape of expandedRowIdxOut or expandedExpertIdxOut is not 1.</td>
+      </tr>
+      <tr>
+        <td>The shapes of expandedRowIdxOut and expandedExpertIdxOut are different, or are not equal to (NUM_ROWS * K,).</td>
+      </tr>
+      <tr>
+        <td>The shape of expandedXOut is not equal to (min(NUM_ROWS, activeNum) * K, H).</td>
       </tr>
     </tbody>
   </table>

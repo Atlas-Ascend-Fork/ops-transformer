@@ -24,7 +24,7 @@ Computation formula:
  1. When dropAndPad is `false`:
 
   $$
-  expertIndex=arrange(tokens\_num).expand(expert\_num,-1)
+  expertIndex=arange(tokens\_num).expand(expert\_num,-1)
   $$
 
   $$
@@ -44,7 +44,7 @@ Computation formula:
   $$
 
   $$
-  permutedTokensOut[sortedIndicesOut[i]]=tokens[i//topK]
+  permuteTokensOut[sortedIndicesOut[i]]=tokens[i//topK]
   $$
 
   $$
@@ -66,7 +66,7 @@ Computation formula:
   $$
 
   $$
-  permutedTokensOut = tokens.index_select(0, sortedIndicesOut)
+  permuteTokensOut = tokens.index_select(0, sortedIndicesOut)
   $$
 
 - If probsOptional is not `None`:
@@ -134,22 +134,22 @@ Computation formula:
   </tr>
   <tr>
    <td>dropAndPad</td>
-   <td>Attribute</td>
+   <td>Optional attribute</td>
    <td>dropAndPad in the formula, indicating whether the dropAndPad mode is enabled.</td>
    <td>BOOL</td>
    <td>-</td>
   </tr>
   <tr>
-   <td>permutedTokensOut</td>
+   <td>permuteTokensOut</td>
    <td>Output</td>
-   <td>permutedTokensOut in the formula, tokens expanded and sorted based on indices and then filtered.</td>
+   <td>permuteTokensOut in the formula, tokens expanded and sorted based on indices and then filtered.</td>
    <td>BFLOAT16, FLOAT16, FLOAT32</td>
    <td>ND</td>
   </tr>
   <tr>
    <td>sortedIndicesOut</td>
    <td>Output</td>
-   <td>sortedIndicesOut in the formula, the mapping between permutedTokensOut and tokens.</td>
+   <td>sortedIndicesOut in the formula, the mapping between permuteTokensOut and tokens.</td>
    <td>INT32</td>
    <td>ND</td>
   </tr>

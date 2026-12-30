@@ -22,7 +22,7 @@
  1.dropAndPad为`false`时：
 
   $$
-  expertIndex=arrange(tokens\_num).expand(expert\_num,-1)
+  expertIndex=arange(tokens\_num).expand(expert\_num,-1)
   $$
 
   $$
@@ -42,7 +42,7 @@
   $$
 
   $$
-  permutedTokensOut[sortedIndicesOut[i]]=tokens[i//topK]
+  permuteTokensOut[sortedIndicesOut[i]]=tokens[i//topK]
   $$
 
   $$
@@ -64,7 +64,7 @@
   $$
 
   $$
-  permutedTokensOut = tokens.index_select(0, sortedIndicesOut)
+  permuteTokensOut = tokens.index_select(0, sortedIndicesOut)
   $$
 
 - 如果probsOptional不是`None`时：
@@ -132,22 +132,22 @@
   </tr>
   <tr>
    <td>dropAndPad</td>
-   <td>属性</td>
+   <td>可选属性</td>
    <td>公式中的dropAndPad，表示是否开启dropAndPad模式。</td>
    <td>BOOL</td>
    <td>-</td>
   </tr>
   <tr>
-   <td>permutedTokensOut</td>
+   <td>permuteTokensOut</td>
    <td>输出</td>
-   <td>公式中的permutedTokensOut，根据indices进行扩展并排序筛选过的tokens。</td>
+   <td>公式中的permuteTokensOut，根据indices进行扩展并排序筛选过的tokens。</td>
    <td>BFLOAT16、FLOAT16、FLOAT32</td>
    <td>ND</td>
   </tr>
   <tr>
    <td>sortedIndicesOut</td>
    <td>输出</td>
-   <td>公式中的sortedIndicesOut，permutedTokensOut和tokens的映射关系。</td>
+   <td>公式中的sortedIndicesOut，permuteTokensOut和tokens的映射关系。</td>
    <td>INT32</td>
    <td>ND</td>
   </tr>

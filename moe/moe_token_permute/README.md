@@ -100,7 +100,7 @@
 ## 约束说明
 
 - indices要求元素个数小于`16777215`，值大于等于`0`且小于`16777215`。在Ascend 950上调用`aclnnMoeTokenPermute`且tokens数据类型为INT8时，indices表示expert ID，取值范围为`[0, 10240)`。
-- 调用`aclnnMoeTokenPermute`时，tokens必须为2D，indices必须为1D或2D。
+- 调用`aclnnMoeTokenPermute`时，tokens维度不小于2，indices必须为1D或2D。
 - 调用`aclnnMoeTokenPermuteV2`时，tokens必须为2D，indices必须为1D或2D。
 - 不支持paddedMode为`true`。
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：topK小于等于512。

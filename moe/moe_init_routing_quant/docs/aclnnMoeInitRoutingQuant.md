@@ -234,21 +234,30 @@ aclnnStatus aclnnMoeInitRoutingQuant(
         <td>输入和输出的数据类型不在支持的范围内。</td>
       </tr>
       <tr>
-        <td rowspan="5">ACLNN_ERR_INNER_TILING_ERROR</td>
-        <td rowspan="5">561002</td>
+        <td rowspan="8">ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td rowspan="8">561002</td>
         <td>x的shape维度不为2。</td>
       </tr>
       <tr>
-        <td>rowIdx的shape不为2或者rowIdx和expertIdx的shape不相等。</td>
+        <td>rowIdx的shape维度不为2，或者rowIdx和expertIdx的shape不相等。</td>
+      </tr>
+      <tr>
+        <td>x、rowIdx和expertIdx的第一维不相等。</td>
       </tr>
       <tr>
         <td>activeNum小于0。</td>
       </tr>
       <tr>
-        <td>expandedRowIdxOut和expandedExpertIdxOut的shape不相等，且不等于NUM_ROWS * k。</td>
+        <td>expandedXOut的shape维度不为2。</td>
       </tr>
       <tr>
-        <td>expandedXOut的shape不等于(min(NUM_ROWS, activeNum) * k, H)。</td>
+        <td>expandedRowIdxOut或expandedExpertIdxOut的shape维度不为1。</td>
+      </tr>
+      <tr>
+        <td>expandedRowIdxOut和expandedExpertIdxOut的shape不相等，或不等于(NUM_ROWS * K,)。</td>
+      </tr>
+      <tr>
+        <td>expandedXOut的shape不等于(min(NUM_ROWS, activeNum) * K, H)。</td>
       </tr>
     </tbody>
   </table>

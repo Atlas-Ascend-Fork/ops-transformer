@@ -209,7 +209,7 @@ aclnnStatus aclnnMoeTokenPermute(
       <tr>
         <td>ACLNN_ERR_PARAM_INVALID</td>
         <td>161002</td>
-        <td>输入和输出的数据类型不在支持的范围内。</td>
+        <td>输入和输出的数据类型不在支持的范围内；在Ascend 950PR和Ascend 950DT系列产品上，tokens维度小于2、indices维度不是1D或2D、paddedMode为true，或indices与tokens首维不匹配时，也返回该错误码。</td>
       </tr>
       <tr>
         <td rowspan="3">ACLNN_ERR_INNER_TILING_ERROR</td>

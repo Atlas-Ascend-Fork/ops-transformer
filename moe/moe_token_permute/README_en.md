@@ -102,7 +102,7 @@ English | [简体中文](./README.md)
 ## Constraints
 
 - indices requires that the number of elements be less than `16777215` and the values be greater than or equal to `0` and less than `16777215`. When `aclnnMoeTokenPermute` is called on Ascend 950 and the data type of tokens is INT8, indices indicates the expert ID, and the value range is `[0, 10240)`.
-- When `aclnnMoeTokenPermute` is called, tokens must be 2D, and indices must be 1D or 2D.
+- When `aclnnMoeTokenPermute` is called, tokens must have at least 2 dimensions, and indices must be 1D or 2D.
 - When `aclnnMoeTokenPermuteV2` is called, tokens must be 2D, and indices must be 1D or 2D.
 - paddedMode `true` is not supported.
 - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: topK must be less than or equal to 512.

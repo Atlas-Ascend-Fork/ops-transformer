@@ -269,7 +269,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：输入expertIdx数据类型支持INT32、INT64，要求是一个2D的shape [numRows, k]或者1D的shape [numRows]，当shape为1D时表示k=1。
   <!-- end id8 -->
   <!-- npu="310p" id9 -->
-  - <term>Atlas推理系列产品</term>：输入expertIdx数据类型支持INT32，要求是一个2D的shape [numRows, k]，dropPadMode仅支持0。输入x的尾轴大小要求可以整除32。
+  - <term>Atlas推理系列产品</term>：输入x数据类型支持FLOAT16、FLOAT32，不支持BFLOAT16；输入expertIdx数据类型支持INT32，要求是一个2D的shape [numRows, k]，dropPadMode仅支持0。输入x的尾轴大小要求可以整除32。
 
   <!-- end id9 -->
 

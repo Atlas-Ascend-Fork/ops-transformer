@@ -268,7 +268,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
   - <term>Ascend 950PR&950DT products</term>: The data type of the input expertIdx supports INT32 and INT64. It must be a 2D shape [numRows, k] or a 1D shape [numRows]. A 1D shape indicates k=1.
   <!-- end id8 -->
   <!-- npu="310p" id9 -->
-  - |<term>Atlas inference products</term>: The data type of the input expertIdx supports INT32. It must be a 2D shape [numRows, k]. Only 0 is supported for dropPadMode. The trailing axis size of input x must be divisible by 32.
+  - |<term>Atlas inference products</term>: The data types of input x are FLOAT16 and FLOAT32. BFLOAT16 is not supported. The data type of input expertIdx supports INT32. It must be a 2D shape [numRows, k]. Only 0 is supported for dropPadMode. The trailing axis size of input x must be divisible by 32.
 
   <!-- end id9 -->
 

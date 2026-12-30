@@ -215,7 +215,7 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMap(
     </tr>
     <tr>
       <td>permuteProbsOutOptional</td>
-      <td>Output</td>
+      <td>Optional output</td>
       <td>probsOptional that are sorted and filtered according to indices.</td>
       <td><ul><li>Supports empty tensor.</li><li>Shape is (outToken).</li><li>Same data type as probsOptional.</li></ul></td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
@@ -285,20 +285,19 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMap(
         <td>The input or output data type is not within the supported range.</td>
       </tr>
       <tr>
-        <td>The input or output shape does not meet requirements, except for an invalid second dimension of permuteTokensOut or an invalid rank or length of sortedIndicesOut.</td>
+        <td>The input or output shape does not meet requirements, including invalid dimensions or shapes of tokens, routingMap, or probsOptional, or an invalid first dimension of permuteTokensOut or permuteProbsOutOptional.</td>
       </tr>
       <tr>
-        <td>numOutTokens < 0 or numOutTokens > tokens_num * experts_num</td>
+        <td>numOutTokens &lt; 0 or numOutTokens &gt; tokens_num * experts_num.</td>
       </tr>
       <tr>
         <td>ACLNN_ERR_INNER_NULLPTR</td>
         <td>561103</td>
-        <td>The internal pointer is null; or routingMap is non-empty, at least one of permuteTokensOut and sortedIndicesOut is non-empty, and the second dimension of permuteTokensOut or the rank or length of sortedIndicesOut does not meet requirements.</td>
+        <td>An internal computation pointer is null.</td>
       </tr>
     </tbody>
   </table>
 
-> When routingMap is empty, or both permuteTokensOut and sortedIndicesOut are empty, an invalid second dimension of permuteTokensOut or an invalid rank or length of sortedIndicesOut does not trigger error 561103 described above.
 
 ## aclnnMoeTokenPermuteWithRoutingMap
 

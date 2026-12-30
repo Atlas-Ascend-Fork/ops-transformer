@@ -272,7 +272,7 @@ aclnnStatus aclnnMoeInitRoutingQuantV2(
       <td>expandedXOut</td>
       <td>Output</td>
       <td>Features expanded based on expertIdx.</td>
-      <td><ul><li>Supports empty tensors.</li><li>In Dropless/Active scenarios, must be a 2D tensor. The shape is [NUM_ROWS * K, H] in Dropless scenario and [min(activeNum, NUM_ROWS * K), H] in Active scenario.</li><li>In Drop/Pad scenarios, must be a 3D tensor with shape [expertNum, expertCapacity, H].</li><li>Supports the INT8 and INT4 data types. If the data type of expandedXOut is INT4, the following restrictions apply: dropPadMode supports only 0; H must be divisible by 2; when scaleOptional is passed in, the shape of scaleOptional can only be [1, H].</li></ul></td>
+      <td><ul><li>Supports empty tensors.</li><li>In Dropless/Active scenarios, must be a 2D tensor. The shape is [NUM_ROWS * K, H] in Dropless scenario and [min(activeNum, NUM_ROWS * K), H] in Active scenario.</li><li>In Drop/Pad scenarios, must be a 3D tensor with shape [expertNum, expertCapacity, H].</li><li>Supports the INT8 and INT4 data types. If the data type of expandedXOut is INT4, the following restrictions apply: quantMode must be 1; dropPadMode supports only 0; H must be divisible by 2; when scaleOptional is passed in, the shape of scaleOptional can only be [1, H].</li></ul></td>
       <td>INT8, INT4</td>
       <td>ND</td>
       <td>2 or 3</td>

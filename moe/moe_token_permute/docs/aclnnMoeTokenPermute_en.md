@@ -211,7 +211,7 @@ aclnnStatus aclnnMoeTokenPermute(
       <tr>
         <td>ACLNN_ERR_PARAM_INVALID</td>
         <td>161002</td>
-        <td>The data types of the input and output are not within the supported range.</td>
+        <td>The data types of the input and output are not within the supported range. On Ascend 950PR and Ascend 950DT products, this code is also returned when tokens has fewer than 2 dimensions, indices is not 1D or 2D, paddedMode is true, or the first dimensions of indices and tokens do not match.</td>
       </tr>
       <tr>
         <td rowspan="3">ACLNN_ERR_INNER_TILING_ERROR</td>
