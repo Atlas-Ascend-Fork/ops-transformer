@@ -870,9 +870,19 @@ ge::graphStatus SFATilingCheck::CheckSingleParaSparseBlockSize() const
 
 ge::graphStatus SFATilingCheck::CheckSingleParaSparseIndices() const
 {
-    if (ge::GRAPH_SUCCESS != CheckDtypeSupport(opParamInfo_.sparseIndices.desc, SPARSE_INDICES_NAME)) {
+    const auto& indices = opParamInfo_.sparseIndices;
+    // 根据query布局检查sparseIndices轴的数量
+    if (ge::GRAPH_SUCCESS != CheckDtypeSupport(indices.desc, SPARSE_INDICES_NAME) ||
+        ge::GRAPH_SUCCESS != CheckDimNumInLayoutSupport(topkLayout_, indices.shape, SPARSE_INDICES_NAME)) {
         return ge::GRAPH_FAILED;
     }
+
+    const auto& shape = indices.shape->GetStorageShape();
+    // 检查是否为空Tensor
+    OP_CHECK_IF(shape.GetShapeSize() == 0,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName_, SPARSE_INDICES_NAME, SFAToStringRaw(shape).c_str(),
+                                                      "The shape size of sparse_indices should be greater than 0"),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 

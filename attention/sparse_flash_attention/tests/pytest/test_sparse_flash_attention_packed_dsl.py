@@ -16,12 +16,8 @@ import pytest
 import torch
 import torch_npu
 
-entry = import_module(
-    "cann_ops_transformer.ops.attention.sparse_flash_attention.sparse_flash_attention"
-)
-dsl = import_module(
-    "cann_ops_transformer.ops.attention.sparse_flash_attention.op_dsl.sparse_flash_attention"
-)
+entry = import_module("cann_ops_transformer.ops.attention.sparse_flash_attention")
+dsl = entry.dsl
 
 
 @pytest.fixture
@@ -56,7 +52,7 @@ def test_packed_meta(ql, kl, heads, mode, a5_meta):
     if mode is not None:
         kwargs["attention_mode"] = mode
     if mode != 2:
-        with pytest.raises(ValueError, match="attention_mode only supports 2"):
+        with pytest.raises(ValueError, match="Attention_mode only supports 2"):
             op(q, k, None, idx, 576**-0.5, **kwargs)
         return
     out, maximum, total = op(q, k, None, idx, 576**-0.5, **kwargs)
@@ -198,7 +194,7 @@ def test_direct_packed_dsl_rejects_cpu_before_launch():
     q = torch.empty(1, 1, 64, 576, dtype=torch.bfloat16)
     k = torch.empty(1, 2, 1, 576, dtype=q.dtype)
     idx = torch.empty(1, 1, 1, 1, dtype=torch.int32)
-    with patch.object(dsl, "construct_workspace") as workspace:
+    with patch.object(dsl, "_construct_workspace") as workspace:
         with pytest.raises(RuntimeError, match="requires an NPU tensor"):
             dsl.sparse_flash_attention(q, k, None, idx, 1.0, attention_mode=2)
         workspace.assert_not_called()
@@ -249,7 +245,7 @@ def test_packed_rejects_key_width(k_width, a5_meta):
         (torch.float32, torch.float32, 1, 2, "matching FP16/BF16"),
         (torch.bfloat16, torch.float16, 1, 2, "matching FP16/BF16"),
         (torch.float16, torch.float16, 2, 2, "one KV head"),
-        (torch.bfloat16, torch.bfloat16, 1, 3, "attention_mode only supports 2"),
+        (torch.bfloat16, torch.bfloat16, 1, 3, "Attention_mode only supports 2"),
     ],
 )
 def test_packed_contract_in_dsl_and_meta(
@@ -271,7 +267,7 @@ def test_packed_bsnd_rejects_rank_three_query():
     q = torch.empty(2, 64, 576, dtype=torch.bfloat16)
     k = torch.empty(1, 16, 1, 576, dtype=q.dtype)
     idx = torch.empty(1, 2, 1, 4, dtype=torch.int32)
-    with pytest.raises(ValueError, match="query requires its layout rank"):
+    with pytest.raises(ValueError, match="Query requires its layout rank"):
         dsl.sparse_flash_attention(
             q,
             k,
@@ -392,16 +388,61 @@ def test_packed_rejects_incompatible_value(value_shape, device, a5_meta):
         if device == "cpu"
         else torch.ops.cann_ops_transformer.sparse_flash_attention
     )
-    with pytest.raises(ValueError, match="value must match key.*576"):
+    with pytest.raises(ValueError, match="Value must match key.*576"):
         op(q, k, value, idx, 1.0, attention_mode=2)
+
+
+@pytest.mark.parametrize("layout,prefix", [("TND", (2,)), ("BSND", (1, 2))])
+@pytest.mark.parametrize("width", [512, 576])
+@pytest.mark.parametrize("empty", [False, True])
+def test_meta_rejects_scalar_and_empty_indices(layout, prefix, width, empty, a5_meta):
+    q = torch.empty((*prefix, 64, width), dtype=torch.bfloat16, device="meta")
+    k = torch.empty((*prefix, 1, width), dtype=q.dtype, device="meta")
+    shape = (*prefix, 1, 0) if empty else ()
+    indices = torch.empty(shape, dtype=torch.int32, device="meta")
+    message = (
+        "Input sparse_indices should not be empty"
+        if empty
+        else f"sparse_indices dimension must be {len(prefix) + 2}, but got 0"
+    )
+    with pytest.raises(ValueError, match=message):
+        torch.ops.cann_ops_transformer.sparse_flash_attention(
+            q,
+            k,
+            None,
+            indices,
+            1.0,
+            layout_query=layout,
+            layout_kv=layout,
+            attention_mode=2,
+        )
 
 
 @pytest.mark.parametrize(
     "index_shape,dtype,message",
     [
-        ((), torch.int32, "invalid sparse_indices shape"),
-        ((1, 1, 1, 1), torch.int64, "sparse_indices must be an int32"),
-        ((1, 1, 1, 0), torch.int32, "at least one index column"),
+        ((), torch.int32, "Invalid sparse_indices shape"),
+        ((1, 1, 1, 1), torch.int64, "Sparse_indices must be an int32"),
+        (
+            (1, 1, 1, 0),
+            torch.int32,
+            "The shape size of sparse_indices should be greater than 0",
+        ),
+        (
+            (0, 1, 1, 4),
+            torch.int32,
+            "The shape size of sparse_indices should be greater than 0",
+        ),
+        (
+            (1, 0, 1, 4),
+            torch.int32,
+            "The shape size of sparse_indices should be greater than 0",
+        ),
+        (
+            (1, 1, 0, 4),
+            torch.int32,
+            "The shape size of sparse_indices should be greater than 0",
+        ),
     ],
 )
 def test_packed_validates_indices_before_contiguous(index_shape, dtype, message):

@@ -10,5 +10,16 @@
 
 __all__ = ["sparse_flash_attention"]
 
-from .sparse_flash_attention import sparse_flash_attention
+from . import sparse_flash_attention as _impl
 from . import graph_convert_sparse_flash_attention
+
+sparse_flash_attention = _impl.sparse_flash_attention
+sparse_flash_attention_op_builder = _impl.sparse_flash_attention_op_builder
+
+
+def __getattr__(name):
+    if name == "dsl":
+        from .op_dsl import sparse_flash_attention as dsl_module
+
+        return dsl_module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

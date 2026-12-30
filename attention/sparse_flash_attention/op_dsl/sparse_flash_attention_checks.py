@@ -16,6 +16,9 @@ import torch
 
 
 N2 = 1  # KV heads.
+PACKED_DIM = 576
+PACKED_OUTPUT_DIM = 512
+SUPPORTED_QUERY_HEADS = (64, 96, 128)
 _TENSOR_RANK_2D = 2
 _PA_BLOCK_ALIGNMENT = 16
 _MAX_PA_BLOCK_SIZE = 1024
@@ -30,23 +33,32 @@ def _tensor_metadata(tensor):
     return f"shape={tuple(tensor.shape)}, dtype={tensor.dtype}, device={tensor.device}"
 
 
+def _require_contiguous(name, tensor):
+    if tensor is not None and not tensor.is_contiguous():
+        raise ValueError(
+            f"{name[:1].upper()}{name[1:]} must be contiguous, got shape={tuple(tensor.shape)}, strides={tensor.stride()}"
+        )
+
+
 def _validate_dsl_contract(query, key, value, layout_kv, attention_mode):
     """Validate packed tensor metadata and attributes used by eager and Meta."""
     dtype_error = (
-        "packed DSL requires matching FP16/BF16 query and key dtypes, "
+        "Packed DSL requires matching FP16/BF16 query and key dtypes, "
         f"got query.dtype={query.dtype}, key.dtype={key.dtype}"
     )
     if query.dtype not in (torch.bfloat16, torch.float16):
         raise ValueError(dtype_error)
     if key.dtype != query.dtype:
         raise ValueError(dtype_error)
-    if tuple(key.shape[-2:]) != (N2, 576):
+    _require_contiguous("query", query)
+    if tuple(key.shape[-2:]) != (N2, PACKED_DIM):
         raise ValueError(
-            "packed DSL requires one KV head and 576-dimensional key "
-            f"(key.shape[-2:] must be ({N2}, 576)), got {tuple(key.shape[-2:])}"
+            "Packed DSL requires one KV head and "
+            f"{PACKED_DIM}-dimensional key (key.shape[-2:] must be ({N2}, {PACKED_DIM})), "
+            f"got {tuple(key.shape[-2:])}"
         )
     if attention_mode != 2:
-        raise ValueError(f"attention_mode only supports 2, got {attention_mode}")
+        raise ValueError(f"Attention_mode only supports 2, got {attention_mode}")
     if layout_kv == "PA_BSND":
         block_size = key.shape[1]
         if not 0 < block_size <= _MAX_PA_BLOCK_SIZE or block_size % _PA_BLOCK_ALIGNMENT:
@@ -64,7 +76,7 @@ def _validate_dsl_contract(query, key, value, layout_kv, attention_mode):
         )
         if not value_matches_key:
             raise ValueError(
-                f"value must match key's shape, dtype and device with 576 channels: "
+                f"Value must match key's shape, dtype and device with {PACKED_DIM} channels: "
                 f"expected {_tensor_metadata(key)}, got {_tensor_metadata(value)}"
             )
 
@@ -72,12 +84,13 @@ def _validate_dsl_contract(query, key, value, layout_kv, attention_mode):
 def _validate_pa_side(key, block_table):
     if not isinstance(block_table, torch.Tensor):
         raise TypeError(
-            f"block_table must be a torch.Tensor, got {_tensor_metadata(block_table)}"
+            f"Block_table must be a torch.Tensor, got {_tensor_metadata(block_table)}"
         )
     if key.shape[0] <= 0:
         raise ValueError(f"PA key.shape[0] must be positive, got {key.shape[0]}")
     block_table_error = (
-        "block_table must be a non-empty torch.int32 tensor with shape [batch, num_blocks], "
+        "The block_table must be a torch.int32 tensor with shape [batch, num_blocks] "
+        "and both dimensions greater than 0, "
         f"got {_tensor_metadata(block_table)}"
     )
     if block_table.dtype != torch.int32:
@@ -95,24 +108,25 @@ def _validate_pa_side(key, block_table):
     strides = key.stride()
     if strides[1:] != (token_elements, row_elements, 1):
         raise ValueError(
-            "key page dimensions must be contiguous: "
+            "Key page dimensions must be contiguous: "
             f"expected key.stride()[1:]=({token_elements}, {row_elements}, 1), got {strides[1:]} "
             f"(full strides {strides})"
         )
     page_elements = key.shape[1] * token_elements
     if strides[0] < page_elements:
         raise ValueError(
-            f"key page stride must be at least {page_elements} elements "
+            f"Key page stride must be at least {page_elements} elements "
             f"(positive, non-overlapping pages), got key.stride(0)={strides[0]}"
         )
     if strides[0] % token_elements:
         raise ValueError(
-            f"key page stride must be a multiple of {token_elements} elements, "
+            f"Key page stride must be a multiple of {token_elements} elements, "
             f"got key.stride(0)={strides[0]}"
         )
     page_pitch = strides[0] // token_elements
     if page_pitch >= 1 << 32:
-        raise ValueError(f"key page pitch must fit uint32, got {page_pitch} tokens")
+        raise ValueError(f"Key page pitch must fit uint32, got {page_pitch} tokens")
+    _require_contiguous("block_table", block_table)
 
 
 def _validate_indices(sparse_indices, expected_prefix):
@@ -121,18 +135,18 @@ def _validate_indices(sparse_indices, expected_prefix):
         or sparse_indices.dtype != torch.int32
     ):
         raise ValueError(
-            f"sparse_indices must be an int32 torch.Tensor, got {_tensor_metadata(sparse_indices)}"
+            f"Sparse_indices must be an int32 torch.Tensor, got {_tensor_metadata(sparse_indices)}"
+        )
+    if sparse_indices.numel() == 0:
+        raise ValueError(
+            f"The shape size of sparse_indices should be greater than 0, got shape={tuple(sparse_indices.shape)}"
         )
     if sparse_indices.shape[:-1] != expected_prefix:
         raise ValueError(
-            f"invalid sparse_indices shape: expected prefix {tuple(expected_prefix)} "
+            f"Invalid sparse_indices shape: expected prefix {tuple(expected_prefix)} "
             f"followed by an index dimension, got shape={tuple(sparse_indices.shape)}"
         )
-    if sparse_indices.shape[-1] <= 0:
-        raise ValueError(
-            "sparse_indices must have at least one index column, "
-            f"got sparse_indices.shape[-1]={sparse_indices.shape[-1]}"
-        )
+    _require_contiguous("sparse_indices", sparse_indices)
 
 
 @dataclass(frozen=True)
@@ -143,7 +157,7 @@ class SfaInputInfo:
     batch_size: int
     query_s1: int
     kv_s2: int
-    num_query_rows: int
+    total_query_rows: int
 
 
 def _validate_static_inputs(
@@ -157,23 +171,23 @@ def _validate_static_inputs(
         ("TND", "TND"),
     }:
         raise ValueError(
-            "layout_query must be BSND or TND and layout_kv must match layout_query or be PA_BSND, "
+            "Layout_query must be BSND or TND and layout_kv must match layout_query or be PA_BSND, "
             f"got layout_query={layout_query!r}, layout_kv={layout_kv!r}"
         )
     if sparse_block_size != 1:
-        raise ValueError(f"sparse_block_size must be 1, got {sparse_block_size}")
+        raise ValueError(f"Sparse_block_size must be 1, got {sparse_block_size}")
     if sparse_mode not in (0, 3):
-        raise ValueError(f"sparse_mode must be 0 or 3, got {sparse_mode}")
+        raise ValueError(f"Sparse_mode must be 0 or 3, got {sparse_mode}")
     if pre_tokens != _INT64_MAX:
         raise ValueError(
-            f"pre_tokens must be INT64_MAX ({_INT64_MAX}), got {pre_tokens}"
+            f"Pre_tokens must be INT64_MAX ({_INT64_MAX}), got {pre_tokens}"
         )
     if next_tokens != _INT64_MAX:
         raise ValueError(
-            f"next_tokens must be INT64_MAX ({_INT64_MAX}), got {next_tokens}"
+            f"Next_tokens must be INT64_MAX ({_INT64_MAX}), got {next_tokens}"
         )
     if not math.isfinite(scale_value) or scale_value <= 0:
-        raise ValueError(f"scale_value must be finite and positive, got {scale_value}")
+        raise ValueError(f"Scale_value must be finite and positive, got {scale_value}")
     return layout_kv == "PA_BSND"
 
 
@@ -181,30 +195,31 @@ def _validate_query_key(
     query, key, value, layout_query, layout_kv, query_rope, key_rope, attention_mode,
 ):  # fmt: skip
     query_rank = 4 if layout_query == "BSND" else 3
-    if query.ndim != query_rank or query.shape[-1] != 576:
+    if query.ndim != query_rank or query.shape[-1] != PACKED_DIM:
         raise ValueError(
-            f"query requires its layout rank ({query_rank} for {layout_query}) and 576 packed dimensions, "
+            f"Query requires its layout rank ({query_rank} for {layout_query}) and {PACKED_DIM} packed dimensions, "
             f"got shape={tuple(query.shape)}"
         )
     num_query_heads = query.shape[-2]
-    if num_query_heads not in (64, 96, 128):
-        raise ValueError(
-            f"query.shape[-2] must be 64, 96 or 128, got {num_query_heads}"
-        )
+    if num_query_heads not in SUPPORTED_QUERY_HEADS:
+        supported = f"{SUPPORTED_QUERY_HEADS[0]}, {SUPPORTED_QUERY_HEADS[1]} or {SUPPORTED_QUERY_HEADS[2]}"
+        raise ValueError(f"Query.shape[-2] must be {supported}, got {num_query_heads}")
     if query.numel() == 0:
-        raise ValueError(f"query must be non-empty, got shape={tuple(query.shape)}")
+        raise ValueError(
+            f"The shape size of query should be greater than 0, got shape={tuple(query.shape)}"
+        )
     if query_rope is not None:
         raise ValueError(
-            f"query_rope must be None for packed query, got {_tensor_metadata(query_rope)}"
+            f"Query_rope must be None for packed query, got {_tensor_metadata(query_rope)}"
         )
     key_rank = 4 if layout_kv != "TND" else 3
     if key.ndim != key_rank:
         raise ValueError(
-            f"key rank must be {key_rank} for {layout_kv}, got shape={tuple(key.shape)}"
+            f"Key rank must be {key_rank} for {layout_kv}, got shape={tuple(key.shape)}"
         )
     if key_rope is not None:
         raise ValueError(
-            f"key_rope must be None for packed key, got {_tensor_metadata(key_rope)}"
+            f"Key_rope must be None for packed key, got {_tensor_metadata(key_rope)}"
         )
     _validate_dsl_contract(query, key, value, layout_kv, attention_mode)
     return num_query_heads, query.device
@@ -220,11 +235,11 @@ def _validate_batch_inputs(
     else:
         if block_table is not None:
             raise ValueError(
-                f"block_table must be None for continuous KV, got {_tensor_metadata(block_table)}"
+                f"Block_table must be None for continuous KV, got {_tensor_metadata(block_table)}"
             )
         if not key.is_contiguous() or key.numel() == 0:
             raise ValueError(
-                "continuous KV requires a non-empty contiguous key (last stride 1), "
+                "Continuous KV requires a contiguous key (last stride 1) with a shape size greater than 0, "
                 f"got shape={tuple(key.shape)}, strides={key.stride()}"
             )
         if layout_kv == "BSND":
@@ -238,12 +253,12 @@ def _validate_batch_inputs(
                 )
             if actual_seq_lengths_query.ndim != 1:
                 raise ValueError(
-                    "actual_seq_lengths_query must be a rank-1 int32[B] tensor, "
+                    "Actual_seq_lengths_query must be a rank-1 int32[B] tensor, "
                     f"got {_tensor_metadata(actual_seq_lengths_query)}"
                 )
             batch_size = actual_seq_lengths_query.shape[0]
     if batch_size <= 0:
-        raise ValueError(f"batch count must be positive, got {batch_size}")
+        raise ValueError(f"Batch count must be positive, got {batch_size}")
     return batch_size
 
 
@@ -259,7 +274,7 @@ def _validate_lengths_and_devices(
             f"BSND query.shape[0] must match {batch_source}.shape[0]={batch_size}, "
             f"got {query.shape[0]}"
         )
-    num_query_rows = query.numel() // (num_query_heads * 576)
+    total_query_rows = query.numel() // (num_query_heads * PACKED_DIM)
     _validate_indices(sparse_indices, query.shape[:-2] + (N2,))
     if is_pa and actual_seq_lengths_kv is None:
         raise ValueError(
@@ -281,15 +296,17 @@ def _validate_lengths_and_devices(
             )
             if not lengths_match_expected:
                 raise ValueError(
-                    f"{name} must have shape=({batch_size},), dtype=torch.int32, device={device}, "
+                    f"{name[:1].upper()}{name[1:]} must have shape=({batch_size},), dtype=torch.int32, device={device}, "
                     f"got {_tensor_metadata(lengths)}"
                 )
+            _require_contiguous(name, lengths)
     if sinks is not None and (
         sinks.dtype != torch.float32 or tuple(sinks.shape) != (num_query_heads,)
     ):
         raise ValueError(
-            f"sinks must have shape=({num_query_heads},), dtype=torch.float32, got {_tensor_metadata(sinks)}"
+            f"Sinks must have shape=({num_query_heads},), dtype=torch.float32, got {_tensor_metadata(sinks)}"
         )
+    _require_contiguous("sinks", sinks)
     for name, tensor in (
         ("key", key),
         ("value", value),
@@ -299,9 +316,9 @@ def _validate_lengths_and_devices(
     ):
         if tensor is not None and tensor.device != device:
             raise ValueError(
-                f"{name}.device must match query.device={device}, got {tensor.device}"
+                f"{name[:1].upper()}{name[1:]}.device must match query.device={device}, got {tensor.device}"
             )
-    return query_s1, kv_s2, num_query_rows
+    return query_s1, kv_s2, total_query_rows
 
 
 def _validate_inputs(
@@ -339,7 +356,7 @@ def _validate_inputs(
         layout_kv,
         is_pa,
     )
-    query_s1, kv_s2, num_query_rows = _validate_lengths_and_devices(
+    query_s1, kv_s2, total_query_rows = _validate_lengths_and_devices(
         query,
         key,
         value,
@@ -362,5 +379,5 @@ def _validate_inputs(
         batch_size,
         query_s1,
         kv_s2,
-        num_query_rows,
+        total_query_rows,
     )

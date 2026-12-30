@@ -243,6 +243,21 @@ TEST_F(SparseFlashAttentionTilingArch35, SparseFlashAttention_950_tiling_2)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, UINT64_MAX);
 }
 
+TEST_F(SparseFlashAttentionTilingArch35, SparseFlashAttention_950_tiling_rejects_scalar_and_empty_indices)
+{
+    const auto base = MakeBase950TilingContext();
+    ExecuteTestCase(base, ge::GRAPH_SUCCESS, UINT64_MAX);
+
+    const std::vector<gert::Shape> invalidShapes = {{}, {1, 128, 1, 0}, {0, 128, 1, 2048}, {1, 128, 0, 2048}};
+    for (const auto& shape : invalidShapes) {
+        auto params = base;
+        auto& indicesShape = params.inputTensorDesc_[3].shape_;
+        indicesShape.MutableOriginShape() = shape;
+        indicesShape.MutableStorageShape() = shape;
+        ExecuteTestCase(params, ge::GRAPH_FAILED);
+    }
+}
+
 // A5/A6 parser caches key and key_rope page pitches independently.
 TEST_F(SparseFlashAttentionTilingArch35, SparseFlashAttention_950_tiling_cache_page_pitch_variants)
 {

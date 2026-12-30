@@ -13,6 +13,12 @@ from torch.library import impl
 from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 import torch_npu
 
+from .op_dsl.sparse_flash_attention_checks import (
+    PACKED_DIM,
+    PACKED_OUTPUT_DIM,
+    SUPPORTED_QUERY_HEADS,
+)
+
 SFA_TOKENS_DEFAULT = 9223372036854775807
 SFA_SUPPORTED_SOC_NAME = ["Ascend350", "Ascend950", "Ascend960"]
 
@@ -28,8 +34,8 @@ def _query_soc_name(query):
 def _use_packed_dsl(query, query_rope, key_rope, soc_name=None):
     packed_query = (
         query.ndim >= 2
-        and query.shape[-2] in (64, 96, 128)
-        and query.shape[-1] == 576
+        and query.shape[-2] in SUPPORTED_QUERY_HEADS
+        and query.shape[-1] == PACKED_DIM
         and query_rope is None
         and key_rope is None
     )
@@ -125,6 +131,13 @@ class SparseFlashAttentionOpBuilder(OpBuilder):
                             "When layout_kv is not PA_BSND, layout_kv and layout_query must be the same,"
                             f"but found query: {layout_query}, key: {layout_kv}."
                         )
+            # 拦截0维标量
+            expected_indices_rank = require_layout[layout_query]
+            if sparse_indices.dim() != expected_indices_rank:
+                raise ValueError(
+                    f"When the layout of query is {layout_query}, the sparse_indices dimension "
+                    f"must be {expected_indices_rank}, but got {sparse_indices.dim()}."
+                )
 
             key_head_num = key.shape[-2]
             output_shape = query.shape
@@ -132,7 +145,7 @@ class SparseFlashAttentionOpBuilder(OpBuilder):
                 from .op_dsl.sparse_flash_attention_checks import _validate_dsl_contract
 
                 _validate_dsl_contract(query, key, value, layout_kv, attention_mode)
-                output_shape = (*query.shape[:-1], 512)
+                output_shape = (*query.shape[:-1], PACKED_OUTPUT_DIM)
             attention_out = torch.empty(
                 output_shape, dtype=query.dtype, device=query.device
             )

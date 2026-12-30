@@ -576,7 +576,7 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                                                                        this->actualSeqQlenAddr);
                 // s1和s2有任意一个不需要算, 则continue, 如果是当前核最后一次循环，则补充计算taskIdx+2的部分
                 bool s2NoNeedCalc = ComputeS2LoopInfo<TEMPLATE_INTF_ARGS>(sfaRunParam, this->sfaConstInfo);
-                if (s1NoNeedCalc || s2NoNeedCalc) {
+                if (s1NoNeedCalc || s2NoNeedCalc || sfaRunParam.s2LoopEndIdx <= 0) {
                     continue;
                 }
                 s2LoopLimit = sfaRunParam.s2LoopEndIdx - 1;
