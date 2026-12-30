@@ -15,6 +15,7 @@
 #ifndef _RING_ATTENTION_UPDATE_H__KERNEL
 #define _RING_ATTENTION_UPDATE_H__KERNEL
 #include "kernel_operator.h"
+#include "ring_attention_update_normalize.h"
 
 using namespace AscendC;
 
@@ -185,14 +186,17 @@ private:
         Max(softmaxMaxLocal, prevCurSoftmaxMaxLocal, prevCurSoftmaxMaxLocal[softmaxEleNumLoop], mask,
             softmaxRepeatTimes, {1, 1, 1, 8, 8, 8});
         PipeBarrier<PIPE_V>();
+        // Clamp only the subtraction base so two -inf maxima never produce -inf - (-inf).
+        softmaxSumLocal = softmaxSumQueue.AllocTensor<float>();
+        const uint32_t count = softmaxRepeatTimes * repeatNumB32;
+        Maxs(softmaxSumLocal, softmaxMaxLocal, -0x1.fffffep127f, count);
+        PipeBarrier<PIPE_V>();
         // prev_scale = torch.exp(prev_softmax_max - softmax)
         // cur_scale = torch.exp(cur_softmax_max - softmax)
-        Sub(softmaxTempBuf0, prevCurSoftmaxMaxLocal, softmaxMaxLocal, mask, softmaxRepeatTimes, {1, 1, 1, 8, 8, 8});
-        Sub(softmaxTempBuf1, prevCurSoftmaxMaxLocal[softmaxEleNumLoop], softmaxMaxLocal, mask, softmaxRepeatTimes,
+        Sub(softmaxTempBuf0, prevCurSoftmaxMaxLocal, softmaxSumLocal, mask, softmaxRepeatTimes, {1, 1, 1, 8, 8, 8});
+        Sub(softmaxTempBuf1, prevCurSoftmaxMaxLocal[softmaxEleNumLoop], softmaxSumLocal, mask, softmaxRepeatTimes,
             {1, 1, 1, 8, 8, 8});
         PipeBarrier<PIPE_V>();
-        prevCurSoftmaxMaxQueue.FreeTensor<float>(prevCurSoftmaxMaxLocal);
-        softmaxMaxQueue.EnQue<float>(softmaxMaxLocal);
 
         Exp(softmaxTempBuf0, softmaxTempBuf0, mask, softmaxRepeatTimes, {1, 1, 8, 8});
         Exp(softmaxTempBuf1, softmaxTempBuf1, mask, softmaxRepeatTimes, {1, 1, 8, 8});
@@ -204,17 +208,12 @@ private:
         Mul(softmaxTempBuf1, prevCurSoftmaxSumLocal[softmaxEleNumLoop], softmaxTempBuf1, mask, softmaxRepeatTimes,
             {1, 1, 1, 8, 8, 8});
         PipeBarrier<PIPE_V>();
+        // Reuse both input buffers after their last read.
+        RingAttentionUpdate::Normalize(softmaxTempBuf0, softmaxTempBuf1, softmaxSumLocal, softmaxMaxLocal,
+                                       prevCurSoftmaxSumLocal, prevCurSoftmaxMaxLocal, count);
+        prevCurSoftmaxMaxQueue.FreeTensor<float>(prevCurSoftmaxMaxLocal);
         prevCurSoftmaxSumQueue.FreeTensor<float>(prevCurSoftmaxSumLocal);
-
-        // softmax_sum = prev_softmax_sum_scaled + cur_softmax_sum_scaled
-        softmaxSumLocal = softmaxSumQueue.AllocTensor<float>();
-        Add(softmaxSumLocal, softmaxTempBuf0, softmaxTempBuf1, mask, softmaxRepeatTimes, {1, 1, 1, 8, 8, 8});
-        PipeBarrier<PIPE_V>();
-        // prev_out_scale = prev_softmax_sum_scaled / softmax_sum
-        // cur_out_scale = cur_softmax_sum_scaled / softmax_sum
-        Div(softmaxTempBuf0, softmaxTempBuf0, softmaxSumLocal, mask, softmaxRepeatTimes, {1, 1, 1, 8, 8, 8});
-        Div(softmaxTempBuf1, softmaxTempBuf1, softmaxSumLocal, mask, softmaxRepeatTimes, {1, 1, 1, 8, 8, 8});
-        PipeBarrier<PIPE_V>();
+        softmaxMaxQueue.EnQue<float>(softmaxMaxLocal);
         softmaxSumQueue.EnQue<float>(softmaxSumLocal);
     }
 

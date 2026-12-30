@@ -94,12 +94,27 @@ __aicore__ inline void SoftmaxCompute(LocalTensor<float> prevCurSoftmaxMaxLocal,
             AscendC::Reg::StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(softmaxMaxUbAddr, outreg0, VL_FP32,
                                                                                 maskReg);
 
+            // Keep -inf in the output, but avoid subtracting -inf from itself on fully masked rows.
+            constexpr float faSentinel = 0x1.fffffep127f;
+            Reg::MaskReg maskedRow;
+            Reg::CompareScalar<float, CMPMODE::EQ>(maskedRow, outreg0, -faSentinel, maskReg);
+            Reg::Maxs(outreg0, outreg0, -faSentinel, maskReg);
             AscendC::Reg::Sub(vreg2, vreg0, outreg0, maskReg);
             AscendC::Reg::Sub(vreg3, vreg1, outreg0, maskReg);
-            // prev_scale = torch.exp(prev_softmax_max - softmax_max)
-            AscendC::Reg::Exp(vreg4, vreg2, maskReg);
-            // cur_scale = torch.exp(cur_softmax_max - softmax_max)
-            AscendC::Reg::Exp(vreg5, vreg3, maskReg);
+            // Keep the ordinary Exp path for normal factors. On large gaps exp(delta) may
+            // flush to zero before a large sum rescales it. Four equal factors cover the
+            // entire FP32 range of normal products, even when the input sum is FLT_MAX.
+            constexpr float splitThreshold = -87.0f;
+            Reg::MaskReg splitPrev;
+            Reg::MaskReg splitCur;
+            Reg::CompareScalar<float, CMPMODE::LT>(splitPrev, vreg2, splitThreshold, maskReg);
+            Reg::CompareScalar<float, CMPMODE::LT>(splitCur, vreg3, splitThreshold, maskReg);
+            Reg::Muls(vreg4, vreg2, 0.25f, maskReg);
+            Reg::Muls(vreg5, vreg3, 0.25f, maskReg);
+            Reg::Select(vreg2, vreg4, vreg2, splitPrev);
+            Reg::Select(vreg3, vreg5, vreg3, splitCur);
+            Reg::Exp(vreg4, vreg2, maskReg);
+            Reg::Exp(vreg5, vreg3, maskReg);
 
             // copyin prevSoftmaxSum curSoftmaxSum ub->regTensor
             AscendC::Reg::LoadAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(vreg6, prevSoftmaxSumUbAddr, VL_FP32);
@@ -109,17 +124,39 @@ __aicore__ inline void SoftmaxCompute(LocalTensor<float> prevCurSoftmaxMaxLocal,
             AscendC::Reg::Mul(vreg8, vreg6, vreg4, maskReg);
             // cur_softmax_sum_scaled = cur_softmax_sum * cur_scale
             AscendC::Reg::Mul(vreg9, vreg7, vreg5, maskReg);
+            Reg::RegTensor<float> prevProduct;
+            Reg::RegTensor<float> curProduct;
+            Reg::Mul(prevProduct, vreg8, vreg4, splitPrev);
+            Reg::Mul(curProduct, vreg9, vreg5, splitCur);
+            Reg::Mul(prevProduct, prevProduct, vreg4, splitPrev);
+            Reg::Mul(curProduct, curProduct, vreg5, splitCur);
+            Reg::Mul(prevProduct, prevProduct, vreg4, splitPrev);
+            Reg::Mul(curProduct, curProduct, vreg5, splitCur);
+            Reg::Select(vreg8, prevProduct, vreg8, splitPrev);
+            Reg::Select(vreg9, curProduct, vreg9, splitCur);
             // softmax_sum = prev_softmax_sum_scaled + cur_softmax_sum_scaled
             AscendC::Reg::Add(outreg1, vreg8, vreg9, maskReg);
 
+            // Restore the FA sentinel only on masked rows. Otherwise a later valid block
+            // would multiply an infinite history sum by a zero scale.
+            Reg::Mins(vreg6, outreg1, faSentinel, maskReg);
+            Reg::Select(outreg1, vreg6, outreg1, maskedRow);
             // copyout softmaxSum regTensor->ub
             AscendC::Reg::StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(softmaxSumUbAddr, outreg1, VL_FP32,
                                                                                 maskReg);
 
-            // cur_out_scale = cur_softmax_sum_scaled / softmax_sum
-            AscendC::Reg::Div<float, &mode>(vreg11, vreg9, outreg1, maskReg);
-            // prev_out_scale = prev_softmax_sum_scaled / softmax_sum
-            AscendC::Reg::Div<float, &mode>(vreg10, vreg8, outreg1, maskReg);
+            // Scale only large rows by an exact power of two
+            // to leave room for both the addition and the reciprocal used by division.
+            Reg::MaskReg large;
+            Reg::CompareScalar<float, CMPMODE::GT>(large, outreg1, 0x1p125f, maskReg);
+            Reg::Muls(vreg6, vreg8, 0.125f, large);
+            Reg::Muls(vreg7, vreg9, 0.125f, large);
+            Reg::Select(vreg8, vreg6, vreg8, large);
+            Reg::Select(vreg9, vreg7, vreg9, large);
+            Reg::Add(outreg1, vreg8, vreg9, maskReg);
+            Reg::Maxs(outreg1, outreg1, 0x1p-126f, maskReg);
+            Reg::Div<float, &mode>(vreg11, vreg9, outreg1, maskReg);
+            Reg::Div<float, &mode>(vreg10, vreg8, outreg1, maskReg);
 
             // copyout prev_out_scale cur_out_scale regTensor->ub
             AscendC::Reg::StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(tempFp32Buf1UbAddr, vreg10, VL_FP32,
