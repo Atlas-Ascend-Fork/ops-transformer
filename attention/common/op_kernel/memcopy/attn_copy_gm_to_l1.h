@@ -234,6 +234,9 @@ private:
                 s1Size = offsetCalculator.GetDimS1();
             }
         }
+        if (unlikely(s1Size == 0)) {
+            return;
+        }
 
         uint32_t gIdxStart = gmCoord.gS1Idx / s1Size;
         uint32_t s1IdxStart = gmCoord.gS1Idx % s1Size;

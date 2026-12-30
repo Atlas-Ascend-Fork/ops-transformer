@@ -237,7 +237,7 @@ public:
 
     __aicore__ inline int32_t GetBlockIdx(uint32_t bIdx, uint32_t blockIdxInBatch) const
     {
-        return blockTableGm.GetValue(bIdx * maxblockNumPerBatch + blockIdxInBatch);
+        return blockTableGm.GetValue(static_cast<uint64_t>(bIdx) * maxblockNumPerBatch + blockIdxInBatch);
     }
 
 private:

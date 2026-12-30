@@ -455,7 +455,7 @@ private:
         OffsetCalculator<GM_FORMAT>& offsetCalculator = srcTensor.offsetCalculator;
         uint64_t offset = offsetCalculator.GetOffset(gmCoord.bIdx, gmCoord.n2Idx, gmCoord.s2Idx, gmCoord.dIdx);
         CopySingleMatrixNDToND<KV_T>(dstTensor.tensor, srcTensor.gmTensor[offset], gmCoord.s2DealSize,
-                                     offsetCalculator.GetStrideS2(), gmCoord.dDealSize, dstTensor.colCount);
+                                     gmCoord.dDealSize, offsetCalculator.GetStrideS2(), dstTensor.colCount);
     }
 
     __aicore__ inline void ProcessPageAttention(FaUbTensor<KV_T>& dstTensor, FaGmTensor<KV_T, GM_FORMAT>& srcTensor,

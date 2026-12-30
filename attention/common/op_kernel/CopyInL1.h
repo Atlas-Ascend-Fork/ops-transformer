@@ -152,7 +152,7 @@ __aicore__ inline void GmCopyInToL1HasRopePANoContinue(LocalTensor<L1Type>& nope
                                                        const Position& startPos)
 {
     uint32_t copyFinishRowCnt = 0;
-    uint64_t blockTableBaseOffset = startPos.bIdx * shape.maxblockNumPerBatch; // 块表的基偏移量
+    uint64_t blockTableBaseOffset = static_cast<uint64_t>(startPos.bIdx) * shape.maxblockNumPerBatch; // 块表的基偏移量
     uint32_t curS2Idx = startPos.s2Offset;
     uint32_t blockElementCnts = 32U / sizeof(L1Type); // 每个块的元素数量
     // ropeshape的M方向与nopeshape保持一样， 此处只判断nopeshape的
@@ -176,9 +176,9 @@ __aicore__ inline void GmCopyInToL1HasRopePANoContinue(LocalTensor<L1Type>& nope
         }
 
         if (kvLayout == KVLAYOUT::NZ) {
-            offset += static_cast<uint64_t>(startPos.n2Idx * shape.blockSize * shape.headDim) +
+            offset += static_cast<uint64_t>(startPos.n2Idx) * shape.blockSize * shape.headDim +
                       remainRowCnt * blockElementCnts + startPos.dIdx * shape.blockSize;
-            keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx * ropeShape.blockSize * ropeShape.headDim) +
+            keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx) * ropeShape.blockSize * ropeShape.headDim +
                              remainRowCnt * blockElementCnts + startPos.dIdx * ropeShape.blockSize;
             LocalTensor<L1Type> tmpNopeDstTensor = nopeTensor[copyFinishRowCnt * blockElementCnts];
             GlobalTensor<L1Type> tmpNopeSrcTensor = nopeGmTensor[offset];
@@ -193,16 +193,16 @@ __aicore__ inline void GmCopyInToL1HasRopePANoContinue(LocalTensor<L1Type>& nope
             uint64_t dStride = shape.headDim;
             uint64_t dRopeStride = ropeShape.headDim;
             if (kvLayout == KVLAYOUT::BBH) {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim +
                           remainRowCnt * shape.headDim * shape.headNum + startPos.dIdx;
-                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx * ropeShape.headDim) +
+                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx) * ropeShape.headDim +
                                  remainRowCnt * ropeShape.headDim * ropeShape.headNum;
-                dStride = shape.headDim * shape.headNum;
-                dRopeStride = ropeShape.headDim * ropeShape.headNum;
+                dStride = static_cast<uint64_t>(shape.headDim) * shape.headNum;
+                dRopeStride = static_cast<uint64_t>(ropeShape.headDim) * ropeShape.headNum;
             } else {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim * shape.blockSize) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim * shape.blockSize +
                           remainRowCnt * shape.headDim + startPos.dIdx;
-                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx * ropeShape.headDim * ropeShape.blockSize) +
+                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx) * ropeShape.headDim * ropeShape.blockSize +
                                  remainRowCnt * ropeShape.headDim;
             }
 
@@ -229,7 +229,7 @@ __aicore__ inline void GmCopyInToL1HasRopePA(LocalTensor<L1Type>& nopeTensor, Lo
                                              const PAShape& shape, const PAShape& ropeShape, const Position& startPos)
 {
     uint32_t copyFinishRowCnt = 0;
-    uint64_t blockTableOffset = startPos.bIdx * shape.maxblockNumPerBatch; // 块表的基偏移量
+    uint64_t blockTableOffset = static_cast<uint64_t>(startPos.bIdx) * shape.maxblockNumPerBatch; // 块表的基偏移量
     uint32_t curS2Idx = startPos.s2Offset;
     uint32_t blockElementCnt = 32U / sizeof(L1Type); // 每个块的元素数量
     // ropeshape的M方向与nopeshape保持一样， 此处只判断nopeshape的
@@ -250,17 +250,17 @@ __aicore__ inline void GmCopyInToL1HasRopePA(LocalTensor<L1Type>& nopeTensor, Lo
                                      (idInBlockTable * ropeShape.blockSize * ropeShape.headNum * ropeShape.headDim);
         if (kvLayout == KVLAYOUT::NZ) {
             if (shape.n2Stride > 0) {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.n2Stride) + remainRowCnt * blockElementCnt +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.n2Stride + remainRowCnt * blockElementCnt +
                           startPos.dIdx * shape.blockSize;
             } else {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.blockSize * shape.headDim) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.blockSize * shape.headDim +
                           remainRowCnt * blockElementCnt + startPos.dIdx * shape.blockSize;
             }
             if (ropeShape.n2Stride > 0) {
-                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx * ropeShape.n2Stride) +
+                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx) * ropeShape.n2Stride +
                                  remainRowCnt * blockElementCnt + startPos.dIdx * ropeShape.blockSize;
             } else {
-                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx * ropeShape.blockSize * ropeShape.headDim) +
+                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx) * ropeShape.blockSize * ropeShape.headDim +
                                  remainRowCnt * blockElementCnt + startPos.dIdx * ropeShape.blockSize;
             }
             LocalTensor<L1Type> tmpNopeDstTensor = nopeTensor[copyFinishRowCnt * blockElementCnt];
@@ -276,26 +276,26 @@ __aicore__ inline void GmCopyInToL1HasRopePA(LocalTensor<L1Type>& nopeTensor, Lo
             uint64_t dRopeStride = ropeShape.headDim;
             uint64_t dStride = shape.headDim;
             if (kvLayout == KVLAYOUT::BBH) {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim +
                           remainRowCnt * shape.headDim * shape.headNum + startPos.dIdx;
-                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx * ropeShape.headDim) +
+                keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx) * ropeShape.headDim +
                                  remainRowCnt * ropeShape.headDim * ropeShape.headNum;
-                dStride = shape.headDim * shape.headNum;
-                dRopeStride = ropeShape.headDim * ropeShape.headNum;
+                dStride = static_cast<uint64_t>(shape.headDim) * shape.headNum;
+                dRopeStride = static_cast<uint64_t>(ropeShape.headDim) * ropeShape.headNum;
             } else {
                 if (shape.n2Stride > 0) {
-                    offset += static_cast<uint64_t>(startPos.n2Idx * shape.n2Stride) + remainRowCnt * shape.headDim +
+                    offset += static_cast<uint64_t>(startPos.n2Idx) * shape.n2Stride + remainRowCnt * shape.headDim +
                               startPos.dIdx;
                 } else {
-                    offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim * shape.blockSize) +
+                    offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim * shape.blockSize +
                               remainRowCnt * shape.headDim + startPos.dIdx;
                 }
 
                 if (ropeShape.n2Stride > 0) {
                     keyRopeOffset +=
-                        static_cast<uint64_t>(startPos.n2Idx * ropeShape.n2Stride) + remainRowCnt * ropeShape.headDim;
+                        static_cast<uint64_t>(startPos.n2Idx) * ropeShape.n2Stride + remainRowCnt * ropeShape.headDim;
                 } else {
-                    keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx * ropeShape.headDim * ropeShape.blockSize) +
+                    keyRopeOffset += static_cast<uint64_t>(startPos.n2Idx) * ropeShape.headDim * ropeShape.blockSize +
                                      remainRowCnt * ropeShape.headDim;
                 }
             }
@@ -324,7 +324,7 @@ __aicore__ inline void GmCopyInToL1PA(LocalTensor<L1Type>& l1Tensor, GlobalTenso
                                       const Position& startPos)
 {
     uint32_t copyFinishRowCnt = 0;
-    uint64_t blockTableBaseOffset = startPos.bIdx * shape.maxblockNumPerBatch; // 块表的基偏移量
+    uint64_t blockTableBaseOffset = static_cast<uint64_t>(startPos.bIdx) * shape.maxblockNumPerBatch; // 块表的基偏移量
     uint32_t curS2Idx = startPos.s2Offset;
     uint32_t blockElementCnt = 32U / sizeof(L1Type); // 每个块的元素数量
     while (copyFinishRowCnt < shape.copyRowNum) {
@@ -341,10 +341,10 @@ __aicore__ inline void GmCopyInToL1PA(LocalTensor<L1Type>& l1Tensor, GlobalTenso
                                                    (idInBlockTable * shape.blockSize * shape.headNum * shape.headDim);
         if (kvLayout == KVLAYOUT::NZ) {
             if (shape.n2Stride > 0) {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.n2Stride) + remainRowCnt * blockElementCnt +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.n2Stride + remainRowCnt * blockElementCnt +
                           startPos.dIdx * shape.blockSize;
             } else {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.blockSize * shape.headDim) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.blockSize * shape.headDim +
                           remainRowCnt * blockElementCnt + startPos.dIdx * shape.blockSize;
             }
 
@@ -355,15 +355,15 @@ __aicore__ inline void GmCopyInToL1PA(LocalTensor<L1Type>& l1Tensor, GlobalTenso
         } else {
             uint64_t dStride = shape.headDim;
             if (kvLayout == KVLAYOUT::BBH) {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim +
                           remainRowCnt * shape.headDim * shape.headNum + startPos.dIdx;
-                dStride = shape.headDim * shape.headNum;
+                dStride = static_cast<uint64_t>(shape.headDim) * shape.headNum;
             } else {
                 if (shape.n2Stride > 0) {
-                    offset += static_cast<uint64_t>(startPos.n2Idx * shape.n2Stride) + remainRowCnt * shape.headDim +
+                    offset += static_cast<uint64_t>(startPos.n2Idx) * shape.n2Stride + remainRowCnt * shape.headDim +
                               startPos.dIdx;
                 } else {
-                    offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim * shape.blockSize) +
+                    offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim * shape.blockSize +
                               remainRowCnt * shape.headDim + startPos.dIdx;
                 }
             }
@@ -385,7 +385,7 @@ __aicore__ inline void GmScaleCopyInToL1PAForND(LocalTensor<L1Type>& l1Tensor, G
                                                 const PAShape& shape, const Position& startPos)
 {
     uint32_t copyFinishRowCnt = 0;
-    uint64_t blockTableBaseOffset = startPos.bIdx * shape.maxblockNumPerBatch;
+    uint64_t blockTableBaseOffset = static_cast<uint64_t>(startPos.bIdx) * shape.maxblockNumPerBatch;
     uint32_t curS2Idx = startPos.s2Offset;
     constexpr uint32_t blockElementCnt = 32U / sizeof(L1Type);
     while (copyFinishRowCnt < shape.copyRowNum) {
@@ -398,7 +398,7 @@ __aicore__ inline void GmScaleCopyInToL1PAForND(LocalTensor<L1Type>& l1Tensor, G
         }
         uint64_t offset = idInBlockTable * shape.blockSize * shape.headNum * shape.headDim;
         if (kvLayout == KVLAYOUT::NZ) {
-            offset += static_cast<uint64_t>(startPos.n2Idx * shape.blockSize * shape.headDim) +
+            offset += static_cast<uint64_t>(startPos.n2Idx) * shape.blockSize * shape.headDim +
                       remainRowCnt * blockElementCnt + startPos.dIdx * shape.blockSize;
             GlobalTensor<L1Type> tmpNopeSrcTensor = gmTensor[offset];
             LocalTensor<L1Type> tmpNopeDstTensor = l1Tensor[copyFinishRowCnt * blockElementCnt];
@@ -407,11 +407,11 @@ __aicore__ inline void GmScaleCopyInToL1PAForND(LocalTensor<L1Type>& l1Tensor, G
         } else {
             uint64_t dStride = shape.headDim;
             if (kvLayout == KVLAYOUT::BBH) {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim +
                           remainRowCnt * shape.headDim * shape.headNum + startPos.dIdx;
-                dStride = shape.headDim * shape.headNum;
+                dStride = static_cast<uint64_t>(shape.headDim) * shape.headNum;
             } else {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim * shape.blockSize) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim * shape.blockSize +
                           remainRowCnt * shape.headDim + startPos.dIdx;
             }
             uint32_t dValue = shape.actHeadDim;
@@ -431,7 +431,7 @@ __aicore__ inline void GmScaleCopyInToL1PAForDN(LocalTensor<L1Type>& l1Tensor, G
                                                 const PAShape& shape, const Position& startPos)
 {
     uint32_t copyFinishRowCnts = 0;
-    uint64_t blockTableBaseOffset = startPos.bIdx * shape.maxblockNumPerBatch;
+    uint64_t blockTableBaseOffset = static_cast<uint64_t>(startPos.bIdx) * shape.maxblockNumPerBatch;
     uint32_t curS2Idx = startPos.s2Offset;
     constexpr uint32_t blockElementCnt = 32U / sizeof(L1Type);
     while (copyFinishRowCnts < shape.copyRowNum) {
@@ -444,7 +444,7 @@ __aicore__ inline void GmScaleCopyInToL1PAForDN(LocalTensor<L1Type>& l1Tensor, G
         }
         uint64_t offset = idInBlockTable * shape.blockSize * shape.headNum * shape.headDim;
         if (kvLayout == KVLAYOUT::NZ) {
-            offset += static_cast<uint64_t>(startPos.n2Idx * shape.blockSize * shape.headDim) +
+            offset += static_cast<uint64_t>(startPos.n2Idx) * shape.blockSize * shape.headDim +
                       remainRowCnt * blockElementCnt + startPos.dIdx * shape.blockSize;
             GlobalTensor<L1Type> tmpNopeSrcTensor = gmTensor[offset];
             LocalTensor<L1Type> tmpNopeDstTensor = l1Tensor[copyFinishRowCnts * blockElementCnt];
@@ -453,11 +453,11 @@ __aicore__ inline void GmScaleCopyInToL1PAForDN(LocalTensor<L1Type>& l1Tensor, G
         } else {
             uint64_t dStride = shape.headDim;
             if (kvLayout == KVLAYOUT::BBH) {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim +
                           remainRowCnt * shape.headDim * shape.headNum + startPos.dIdx;
-                dStride = shape.headDim * shape.headNum;
+                dStride = static_cast<uint64_t>(shape.headDim) * shape.headNum;
             } else {
-                offset += static_cast<uint64_t>(startPos.n2Idx * shape.headDim * shape.blockSize) +
+                offset += static_cast<uint64_t>(startPos.n2Idx) * shape.headDim * shape.blockSize +
                           remainRowCnt * shape.headDim + startPos.dIdx;
             }
             uint32_t srcDValue = dStride;
