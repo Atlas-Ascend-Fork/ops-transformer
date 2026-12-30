@@ -886,7 +886,7 @@ bool SparseFlashMlaGradMetadataCpuKernel::GenMetadata(SplitResult& splitRes)
         static_cast<optiling::detail::SmlagMetadata*>(metadata_->GetData());
     // Grad Metadata Generate
     uint32_t formerCoreProcessNum = CeilDiv(totalNum_, aicCoreNum_);
-    uint32_t remainCoreProcessNum = formerCoreProcessNum - 1;
+    uint32_t remainCoreProcessNum = formerCoreProcessNum == 0U ? 0U : formerCoreProcessNum - 1U;
     uint32_t remainCoreNum = formerCoreProcessNum * aicCoreNum_ - totalNum_;
     uint32_t usedCoreNum = totalNum_ < aicCoreNum_ ? totalNum_ : aicCoreNum_;
 
