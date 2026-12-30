@@ -52,7 +52,7 @@ static graphStatus InferDataTypeGroupedMatmulAdd(gert::InferDataTypeContext* con
                 OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(context->GetNodeName(), "x, weight",
                                                        Ops::Base::ToString(static_cast<ge::DataType>(xDtype)) + ", " +
                                                            Ops::Base::ToString(static_cast<ge::DataType>(wDtype)),
-                                                       "xDtype must equal to wDtype"),
+                                                       "xDtype must equal wDtype"),
                 return GRAPH_FAILED);
 
     OP_CHECK_IF(yDtype != ge::DataType::DT_FLOAT && yDtype != xDtype,

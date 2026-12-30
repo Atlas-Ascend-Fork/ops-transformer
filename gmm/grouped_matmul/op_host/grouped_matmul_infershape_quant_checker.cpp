@@ -55,7 +55,8 @@ ge::graphStatus GroupedMatmulQuantChecker::GetXAndWeightDimValue(const gert::Inf
     auto xShape = context->GetDynamicInputShape(GMM_INDEX_IN_X, 0);
     auto weightShape = context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, 0);
     OP_CHECK_IF(!(IsNonEmpty(xShape) && IsNonEmpty(weightShape)),
-                OP_LOGE(context->GetNodeName(), "The 1st tensor of tensor list x and weight cannot be empty."),
+                OP_LOGE(context->GetNodeName(), "Expected non-empty x[0] and weight[0], got x[0]=%s and weight[0]=%s.",
+                        IsNonEmpty(xShape) ? "non-empty" : "empty", IsNonEmpty(weightShape) ? "non-empty" : "empty"),
                 return ge::GRAPH_FAILED);
     xdimNum_ = xShape->GetDimNum();
     weightdimNum_ = weightShape->GetDimNum();
@@ -227,11 +228,13 @@ ge::graphStatus GroupedMatmulQuantChecker::CheckScenarioValidForShape(const gert
                 return ge::GRAPH_FAILED);
     // check split item value valid
     OP_CHECK_IF(gmmAttrs.splitItem != GMM_X_SEPARATED && gmmAttrs.splitItem != GMM_NO_SEPARATED,
-                OP_LOGE(context->GetNodeName(), "Invalid splitItem, which can only be one of 2/3, but it is [%ld].",
+                OP_LOGE(context->GetNodeName(),
+                        "Invalid splitItem, which can only be X_SEPARATED (2) or NO_SEPARATED (3), but it is [%ld].",
                         gmmAttrs.splitItem),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(gmmAttrs.groupType != GMM_SPLIT_M && gmmAttrs.groupType != GMM_SPLIT_K,
-                OP_LOGE(context->GetNodeName(), "Invalid groupType, which can only be one of 0/2, but it is [%ld].",
+                OP_LOGE(context->GetNodeName(),
+                        "Invalid groupType, which can only be SPLIT_M (0) or SPLIT_K (2), but it is [%ld].",
                         gmmAttrs.groupType),
                 return ge::GRAPH_FAILED);
     // non split axis cannot be empty tensor
@@ -398,12 +401,11 @@ ge::graphStatus GroupedMatmulQuantChecker::CheckGroupedMatmulPerTileShape(const 
 per_token_scale[%ld] should be consistent.",
                 xMDim_, perTokenMDim),
         return ge::GRAPH_FAILED);
-    OP_CHECK_IF(
-        scaleNDim != (weightNDim_ + PERTILE_GROUP_SIZE - 1) / PERTILE_GROUP_SIZE,
-        OP_LOGE(context->GetNodeName(), "When quantification mode is G-B quantification, the N value in scale [%ld] \
-must be equal to the N value in weight [%ld] divided by 128.",
-                scaleNDim, weightNDim_),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(scaleNDim != (weightNDim_ + PERTILE_GROUP_SIZE - 1) / PERTILE_GROUP_SIZE,
+                OP_LOGE(context->GetNodeName(), "G-B scale N=%ld, expected ceil(weight N=%ld / %ld)=%ld.", scaleNDim,
+                        weightNDim_, static_cast<long>(PERTILE_GROUP_SIZE),
+                        static_cast<long>((weightNDim_ + PERTILE_GROUP_SIZE - 1) / PERTILE_GROUP_SIZE)),
+                return ge::GRAPH_FAILED);
     if (gmmAttrs.groupType == GMM_SPLIT_M) {
         int64_t expectScaleKValue = (weightKDim_ + PERTILE_GROUP_SIZE - 1) / PERTILE_GROUP_SIZE;
         OP_CHECK_IF(perTokenKDim != scaleKDim || scaleKDim != expectScaleKValue,
@@ -418,10 +420,10 @@ must be equal to the N value in weight [%ld] divided by 128.",
         int64_t expectScaleKValue = (weightKDim_ / PERTILE_GROUP_SIZE) + groupNum_;
         OP_CHECK_IF(perTokenKDim != scaleKDim || scaleKDim != expectScaleKValue,
                     OP_LOGE(context->GetNodeName(),
-                            "When quantification mode is G-B quantification, and groupType is 2 (split "
-                            "K), the K dim of per_token_scale [%ld] should equal the K dim of scale [%ld], its value "
-                            "must be equal to the K dim of weight [%ld] divided by 128, plus the groupSize [%ld].",
-                            perTokenKDim, scaleKDim, weightKDim_, groupNum_),
+                            "G-B split K requires per_token_scale K and scale K to equal floor(weight K=%ld / %ld) + "
+                            "group count %ld = %ld, got %ld and %ld.",
+                            weightKDim_, static_cast<long>(PERTILE_GROUP_SIZE), groupNum_, expectScaleKValue,
+                            perTokenKDim, scaleKDim),
                     return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -542,15 +544,17 @@ ge::graphStatus GroupedMatmulQuantChecker::GetGroupNumValue(const gert::InferSha
     const int64_t* groupListTypePtr = attrs->GetAttrPointer<int64_t>(GMM_INDEX_ATTR_GROUP_LIST_TYPE);
     OP_CHECK_NULL_WITH_CONTEXT(context, groupListTypePtr);
     if (*groupListTypePtr == GROUP_LIST_SPARSE) {
-        OP_CHECK_IF(groupListShape->GetDimNum() != GROUP_LIST_SPARSE_DIM_NUM,
-                    OP_LOGE(context->GetNodeName(),
-                            "When groupListType is 2, groupList dim num should be [%zu], but the actual is [%zu].",
-                            GROUP_LIST_SPARSE_DIM_NUM, groupListShape->GetDimNum()),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            groupListShape->GetDimNum() != GROUP_LIST_SPARSE_DIM_NUM,
+            OP_LOGE(context->GetNodeName(),
+                    "When groupListType is sparse (2), groupList dim num should be [%zu], but the actual is [%zu].",
+                    GROUP_LIST_SPARSE_DIM_NUM, groupListShape->GetDimNum()),
+            return ge::GRAPH_FAILED);
     } else {
         OP_CHECK_IF(groupListShape->GetDimNum() != GROUP_LIST_DIM_NUM,
                     OP_LOGE(context->GetNodeName(),
-                            "When groupListType is 0 or 1, groupList dim num should be [%zu], but the actual is [%zu].",
+                            "When groupListType is cumulative (0) or count (1), groupList dim num should be [%zu], but "
+                            "the actual is [%zu].",
                             GROUP_LIST_DIM_NUM, groupListShape->GetDimNum()),
                     return ge::GRAPH_FAILED);
     }
@@ -652,8 +656,9 @@ ge::graphStatus GroupedMatmulQuantChecker::CheckShapeValid(const gert::InferShap
                 "The k dim of x should be equal to the k dim of weight, but x's k is [%ld] and weight's k is [%ld].",
                 xKDim_, weightKDim_),
         return ge::GRAPH_FAILED);
-    OP_CHECK_IF(CheckShapeForGrouplist(context) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "CheckShapeForGrouplist failed."), return ge::GRAPH_FAILED);
+    if (CheckShapeForGrouplist(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     if (isMxMultiTensorWeight) {
         return CheckMxMultiTensorWeightShapes(context, *weightShape);
     }
@@ -678,8 +683,9 @@ but the actual x dim num is [%zu], actual weight dim num is [%zu].",
                             xdimNum_, weightdimNum_),
                     return ge::GRAPH_FAILED);
     }
-    OP_CHECK_IF(CheckShapeForBias(context) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "CheckShapeForBias failed."), return ge::GRAPH_FAILED);
+    if (CheckShapeForBias(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     const bool hasScale = IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_SCALE, 0));
     OP_CHECK_IF(
         gmmAttrs.outputDtype != GMM_OUT_DTYPE_INT32 && !hasScale,
@@ -709,8 +715,9 @@ but the actual x dim num is [%zu], actual weight dim num is [%zu].",
                     OP_LOGE(context->GetNodeName(), "per_token_scale must be empty in static quantization."),
                     return ge::GRAPH_FAILED);
     }
-    OP_CHECK_IF(CheckShapeForQuantParam(context, gmmAttrs) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "CheckShapeForQuantParam failed."), return ge::GRAPH_FAILED);
+    if (CheckShapeForQuantParam(context, gmmAttrs) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     return ge::GRAPH_SUCCESS;
 }
@@ -763,12 +770,15 @@ ge::graphStatus GroupedMatmulQuantChecker::CheckShape(const gert::InferShapeCont
     if (CheckDataContainsNegativeValue() || CheckNonDataInputContainsNegativeValue(context, isMxMultiTensorWeight)) {
         return ge::GRAPH_SUCCESS;
     }
-    OP_CHECK_IF(CheckScenarioValidForShape(context, commonUtil.attrsInfo, isMxMultiTensorWeight) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "CheckScenarioValidForShape failed."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(CheckShapeValid(context, commonUtil.attrsInfo, isMxMultiTensorWeight) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "CheckShapeValid failed."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(CheckFormatValid(context) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "CheckFormatValid failed."), return ge::GRAPH_FAILED);
+    if (CheckScenarioValidForShape(context, commonUtil.attrsInfo, isMxMultiTensorWeight) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckShapeValid(context, commonUtil.attrsInfo, isMxMultiTensorWeight) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckFormatValid(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -854,9 +864,10 @@ ge::graphStatus GroupedMatmulQuantChecker::InferOutDtype(gert::InferDataTypeCont
     ge::DataType yDtype = context->GetDynamicInputDataType(GMM_INDEX_IN_X, 0);
     auto it = GMM_OUTPUT_DTYPE_MAP.find(*outputDtype);
     OP_CHECK_IF(it == GMM_OUTPUT_DTYPE_MAP.end(),
-                OP_LOGE(context->GetNodeName(), "The output dtype should be int8, bfloat16, int32, float16 or float32 \
-, but the actual output dtype is [%s].",
-                        ge::TypeUtils::DataTypeToAscendString(yDtype).GetString()),
+                OP_LOGE(context->GetNodeName(),
+                        "Invalid output dtype attribute %ld. Expected -1 (default), 0 (FP16), 1 (BF16), 2 (INT32), 3 "
+                        "(FP32) or 4 (INT8).",
+                        static_cast<long>(*outputDtype)),
                 return ge::GRAPH_FAILED);
     yDtype = it->second;
     context->SetOutputDataType(GMM_INDEX_OUT_Y, yDtype);

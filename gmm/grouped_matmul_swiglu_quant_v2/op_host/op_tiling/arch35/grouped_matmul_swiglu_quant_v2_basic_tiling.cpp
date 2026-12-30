@@ -92,10 +92,8 @@ template <typename T>
 bool ReadV3Attr(const gert::TilingContext* context, const gert::RuntimeAttrs* attrs, uint32_t index, T& value)
 {
     const auto* ptr = attrs == nullptr ? nullptr : attrs->GetAttrPointer<T>(index);
-    OP_CHECK_IF(
-        ptr == nullptr,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "attribute", "does not support nullptr"),
-        return false);
+    OP_CHECK_IF(ptr == nullptr, OP_LOGE(context->GetNodeName(), "Required V3 attribute at index %u is null.", index),
+                return false);
     value = *ptr;
     return true;
 }
@@ -311,8 +309,8 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckWeightNzDtype(const gert::Shape& 
                     inputParams_.opType, "x, weight",
                     ListToString(ge::TypeUtils::DataTypeToSerialString(inputParams_.aDtype),
                                  ge::TypeUtils::DataTypeToSerialString(inputParams_.bDtype)),
-                    "when the format of weight is FRACTAL_NZ, the dtypes of x and weight must be both "
-                    "DT_FLOAT8_E4M3FN or FLOAT4"),
+                    "when the format of weight is FRACTAL_NZ, the dtypes of x and weight must both be "
+                    "FLOAT8_E4M3FN or both be FLOAT4 (E2M1 or E1M2)"),
                 return false);
     if (IsMxFp4WeightNz() && !CheckMxFp4WeightNzShape(xShape, wShape)) {
         return false;
@@ -325,7 +323,9 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeDtype()
     if (IsSplitSwigluMode()) {
         return AnalyzeV3Dtype();
     }
-    OP_CHECK_IF(!LoadDescsAndDtypes(), OP_LOGE(inputParams_.opName, "LoadDescsAndDtypes failed."), return false);
+    if (!LoadDescsAndDtypes()) {
+        return false;
+    }
     auto x1ScaleStorageShape = context_->GetInputShape(PER_TOKEN_SCALE_INDEX);
     OP_CHECK_IF(x1ScaleStorageShape == nullptr,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "per_token_scale", "nullptr",
@@ -569,7 +569,9 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckDims(const gert::Shape& xShape, c
         (compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9201) ||
          compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202))) {
         OP_CHECK_IF(inputParams_.nSize % GmmConstant::BASIC_BLOCK_SIZE_128 != 0,
-                    OP_LOGE(inputParams_.opName, "On 9201/9202, MX N must be a multiple of 128."), return false);
+                    OP_LOGE(inputParams_.opName, "On 9201/9202, MX N=%ld must be a multiple of 128.",
+                            static_cast<long>(inputParams_.nSize)),
+                    return false);
     }
     auto aInnerSize = inputParams_.transA ? inputParams_.mSize : inputParams_.kSize;
     auto bInnerSize = inputParams_.transB ? inputParams_.kSize : inputParams_.nSize;
@@ -590,9 +592,9 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckDims(const gert::Shape& xShape, c
         OP_CHECK_IF((inputParams_.nSize < MXFP4_N_MIN_VALUE &&
                      !((isV2Mx950 || IsSplitSwigluMode()) && inputParams_.nSize == 0)) ||
                         inputParams_.nSize % EVEN_FACTOR != 0,
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                        inputParams_.opType, "weight", ShapeToString(wShape),
-                        "when inputs and output are FLOAT4, n value must be even and greater or equal to 4"),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(inputParams_.opType, "weight", ShapeToString(wShape),
+                                                          "FLOAT4 requires even N greater than or equal to 4 (N=0 is "
+                                                          "also allowed for V2 MX 950 or split SwiGLU)"),
                     return false);
     }
     // MXFP4、NZ场景下，N需满足128对齐。
@@ -800,13 +802,14 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputs()
     }
     OP_CHECK_IF(!SetGroupNum(GROUPLIST_INDEX), OP_LOGE(inputParams_.opName, "SetGroupNum failed."), return false);
     OP_CHECK_IF(isMultiWeightNz && weightCount != static_cast<size_t>(inputParams_.groupNum),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "weight", std::to_string(weightCount),
-                                                      "weight tensor list size must equal groupList length"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    inputParams_.opType, "weight", std::to_string(weightCount),
+                    "weight tensor list size must equal group_list length " + std::to_string(inputParams_.groupNum)),
                 return false);
     OP_CHECK_IF(isMultiWeightNz && scaleCount != weightCount,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "weight_scale", std::to_string(scaleCount),
-                                                      "weightScale tensor list size must equal "
-                                                      "weight tensor list size"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    inputParams_.opType, "weight_scale", std::to_string(scaleCount),
+                    "weightScale tensor list size must equal weight tensor list size " + std::to_string(weightCount)),
                 return false);
     OP_CHECK_IF(!SetMKN(*xShape, *wShape), OP_LOGE(inputParams_.opName, "SetMKN failed."), return false);
     OP_CHECK_IF(!CheckDims(*xShape, *wShape), OP_LOGE(inputParams_.opName, "CheckDims failed."), return false);
@@ -835,9 +838,10 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckCoreNum() const
                                 compileInfo->npuArch_ == static_cast<int32_t>(NpuArch::DAV_9202)) ?
                                    1U :
                                    GmmConstant::CORE_RATIO;
-    OP_CHECK_IF(aivNum != coreRatio * aicNum,
-                OP_LOGE(inputParams_.opName, "Unexpected AIC/AIV ratio, aicNum: %u, aivNum: %u.", aicNum, aivNum),
-                return false);
+    OP_CHECK_IF(
+        aivNum != coreRatio * aicNum,
+        OP_LOGE(inputParams_.opName, "Expected %u AIVs per AIC, got AIC=%u, AIV=%u.", coreRatio, aicNum, aivNum),
+        return false);
     return true;
 }
 
@@ -862,7 +866,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::DoOpTiling()
     }
     OP_CHECK_IF(context_->GetRawTilingData()->GetCapacity() < tilingData_.GetDataSize(),
                 OP_LOGE(context_->GetNodeName(),
-                        "Tiling data buffer is too small, capacity[%zu] is less than required data size[%zu]",
+                        "Tiling data buffer is too small, capacity %zu bytes is less than the required %zu bytes.",
                         context_->GetRawTilingData()->GetCapacity(), tilingData_.GetDataSize()),
                 return ge::GRAPH_FAILED);
     SetGMMSwigluQuantSwigluParams(tilingData_.swigluParams, swigluParams_);
@@ -1113,8 +1117,8 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::CalBaseSizesAndScaleInit(ui
                                          inputParams_.scaleDtype);
     OP_CHECK_IF(baseScaleASize == 0 || baseScaleBSize == 0,
                 OP_LOGE(context_->GetNodeName(),
-                        "When m(%lu)/n(%lu)/k(%lu)/groupNum(%lu) in mx quant mode, baseScaleASize(%lu) and "
-                        "baseScaleBSize(%lu) should not be equal to 0.",
+                        "When m(%lu)/n(%lu)/k(%lu)/groupNum(%lu) in mx quant mode, baseScaleASize(%lu bytes) and "
+                        "baseScaleBSize(%lu bytes) should not be equal to 0.",
                         inputParams_.mSize, inputParams_.nSize, inputParams_.kSize, inputParams_.groupNum,
                         baseScaleASize, baseScaleBSize),
                 return ge::GRAPH_FAILED);
@@ -1204,10 +1208,10 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::PostTiling()
         // SaveTilingDataToContext checks 8-byte alignment and memcpy_s capacity before setting the data size.
         return SaveTilingDataToContext(tensorApiTilingData_);
     }
-    OP_CHECK_IF(
-        tilingData_.GetDataSize() % sizeof(uint64_t) != 0,
-        OP_LOGE(context_->GetNodeName(), "Tiling data size[%zu] is not aligned to 8", tilingData_.GetDataSize()),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(tilingData_.GetDataSize() % sizeof(uint64_t) != 0,
+                OP_LOGE(context_->GetNodeName(), "Tiling data size[%zu bytes] is not aligned to 8 bytes.",
+                        tilingData_.GetDataSize()),
+                return ge::GRAPH_FAILED);
     tilingData_.SaveToBuffer(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity());
     context_->GetRawTilingData()->SetDataSize(tilingData_.GetDataSize());
     return ge::GRAPH_SUCCESS;
@@ -1360,13 +1364,14 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputsPertoken()
                 OP_LOGE_FOR_INVALID_SHAPEDIM(inputParams_.opType, "x_scale", std::to_string(xScaleDimNum), "1"),
                 return false);
     OP_CHECK_IF(!SetGroupNum(GROUPLIST_INDEX), OP_LOGE(inputParams_.opName, "SetGroupNum failed."), return false);
-    OP_CHECK_IF(
-        wShape.GetDimNum() != PERTOKEN_WEIGHT_ORIGIN_DIM ||
-            static_cast<uint64_t>(wShape.GetDim(0)) != inputParams_.groupNum,
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-            inputParams_.opType, "weight", ShapeToString(wShape),
-            ("weight first dimension must equal groupList length " + std::to_string(inputParams_.groupNum)).c_str()),
-        return false);
+    OP_CHECK_IF(wShape.GetDimNum() != PERTOKEN_WEIGHT_ORIGIN_DIM ||
+                    static_cast<uint64_t>(wShape.GetDim(0)) != inputParams_.groupNum,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    inputParams_.opType, "weight", ShapeToString(wShape),
+                    ("weight rank must be " + std::to_string(PERTOKEN_WEIGHT_ORIGIN_DIM) +
+                     " and its first dimension must equal groupList length " + std::to_string(inputParams_.groupNum))
+                        .c_str()),
+                return false);
     OP_CHECK_IF(static_cast<uint64_t>(wScaleShape.GetDim(0)) != inputParams_.groupNum ||
                     static_cast<uint64_t>(wScaleShape.GetDim(BATCHED_MATRIX_ROW_DIM)) != inputParams_.nSize,
                 OP_LOGE_FOR_INVALID_SHAPE(inputParams_.opType, "weight_scale", ShapeToString(wScaleShape),
@@ -1382,8 +1387,9 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputsPertoken()
                         inputParams_.opType, "weight", ShapeToString(wShape),
                         "in per-token B8 mode, N of FRACTAL_NZ weight must be positive and aligned to 64"),
                     return false);
-        OP_CHECK_IF(!CheckPertokenWeightNzShape(wShape, wNzStorageShape),
-                    OP_LOGE(inputParams_.opName, "CheckPertokenWeightNzShape failed."), return false);
+        if (!CheckPertokenWeightNzShape(wShape, wNzStorageShape)) {
+            return false;
+        }
     }
     OP_CHECK_IF(inputParams_.nSize % GmmConstant::EVEN_FACTOR != 0,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(inputParams_.opType, "weight", ShapeToString(wShape),
@@ -1396,8 +1402,9 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::DoOpTilingPertoken()
 {
     const uint64_t rowLen = inputParams_.nSize >> 1;
     OP_CHECK_IF(rowLen == 0 || rowLen > UINT32_MAX,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "N", std::to_string(inputParams_.nSize),
-                                                      "per-token output row length must be positive and fit in uint32"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "per-token output row length",
+                                                      std::to_string(rowLen),
+                                                      "Expected [1, " + std::to_string(UINT32_MAX) + "]"),
                 return ge::GRAPH_FAILED);
     const uint64_t alignedRowLen = (rowLen + GmmConstant::SCALER_FACTOR_M_BIT - 1) / GmmConstant::SCALER_FACTOR_M_BIT *
                                    GmmConstant::SCALER_FACTOR_M_BIT;
@@ -1479,15 +1486,16 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeActivationAttrs()
     bool transposeWeight = false;
     namespace Activation = GroupedMatmulActivationParams;
     const char* actType = attrs == nullptr ? nullptr : attrs->GetAttrPointer<char>(Activation::ATTR_INDEX_ACT_TYPE);
-    OP_CHECK_IF(!ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_DEQUANT_MODE, dequantMode) ||
-                    !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_DEQUANT_DTYPE, dequantDtype) ||
-                    !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_GROUP_LIST_TYPE, groupListType) ||
-                    !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_SWIGLU_MODE, swigluMode) ||
-                    !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_CLAMP_LIMIT, swigluParams_.clampLimit) ||
-                    !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_GLU_ALPHA, swigluParams_.gluAlpha) ||
-                    !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_GLU_BIAS, swigluParams_.gluBias) ||
-                    !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_TRANSPOSE_WEIGHT, transposeWeight),
-                OP_LOGE(context_->GetNodeName(), "failed to read activation attributes"), return false);
+    if (!ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_DEQUANT_MODE, dequantMode) ||
+        !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_DEQUANT_DTYPE, dequantDtype) ||
+        !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_GROUP_LIST_TYPE, groupListType) ||
+        !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_SWIGLU_MODE, swigluMode) ||
+        !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_CLAMP_LIMIT, swigluParams_.clampLimit) ||
+        !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_GLU_ALPHA, swigluParams_.gluAlpha) ||
+        !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_GLU_BIAS, swigluParams_.gluBias) ||
+        !ReadV3Attr(context_, attrs, Activation::ATTR_INDEX_TRANSPOSE_WEIGHT, transposeWeight)) {
+        return false;
+    }
     // Mode 0 is retained for the legacy activation kernel contract.
     // The public activation ACLNN/Torch interfaces only accept mode 2.
     OP_CHECK_IF(dequantMode != static_cast<int64_t>(MXQuantMode) || dequantDtype != 0 || actType == nullptr ||
@@ -1495,8 +1503,10 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeActivationAttrs()
                     (groupListType != 0 && groupListType != 1),
                 OP_LOGE(context_->GetNodeName(),
                         "unsupported activation attributes: dequant_mode=%ld, dequant_dtype=%ld, act_type=%s, "
-                        "swiglu_mode=%ld, group_list_type=%ld",
-                        dequantMode, dequantDtype, actType == nullptr ? "nullptr" : actType, swigluMode, groupListType),
+                        "swiglu_mode=%ld, group_list_type=%ld. Expected dequant_mode=%ld (MX), dequant_dtype=0, "
+                        "act_type=swiglu, swiglu_mode=0 or %ld, group_list_type=0 (cumulative) or 1 (count).",
+                        dequantMode, dequantDtype, actType == nullptr ? "nullptr" : actType, swigluMode, groupListType,
+                        static_cast<long>(MXQuantMode), static_cast<long>(V3_SWIGLU_MODE)),
                 return false);
     OP_CHECK_IF(swigluMode == V3_SWIGLU_MODE &&
                     (!std::isfinite(swigluParams_.clampLimit) || swigluParams_.clampLimit <= 0 ||
@@ -1508,13 +1518,20 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeActivationAttrs()
                 return false);
     const auto* tuning = attrs->GetListInt(Activation::ATTR_INDEX_TUNING_CONFIG);
     OP_CHECK_IF(tuning != nullptr && tuning->GetSize() != 0,
-                OP_LOGE(context_->GetNodeName(), "tuning_config must be empty"), return false);
+                OP_LOGE(context_->GetNodeName(), "tuning_config must be empty, but got size %zu.", tuning->GetSize()),
+                return false);
     const size_t biasCount = GetDynamicInputCount(context_, Activation::BIAS_INDEX);
     if (biasCount != 0) {
         const auto* biasShape = context_->GetDynamicInputShape(Activation::BIAS_INDEX, 0);
-        OP_CHECK_IF(biasCount != 1 || biasShape == nullptr || biasShape->GetOriginShape().GetDimNum() != 1 ||
-                        biasShape->GetOriginShape().GetDim(0) != 0,
-                    OP_LOGE(context_->GetNodeName(), "bias TensorList must be empty"), return false);
+        OP_CHECK_IF(
+            biasCount != 1 || biasShape == nullptr || biasShape->GetOriginShape().GetDimNum() != 1 ||
+                biasShape->GetOriginShape().GetDim(0) != 0,
+            OP_LOGE(context_->GetNodeName(),
+                    "bias TensorList must be absent or contain one empty 1D tensor. "
+                    "Count=%zu, first shape=%s.",
+                    biasCount,
+                    biasShape == nullptr ? "missing" : Ops::Base::ToString(biasShape->GetOriginShape()).c_str()),
+            return false);
     }
     swigluParams_.swigluMode = swigluMode;
     inputParams_.transA = false;
@@ -1536,21 +1553,21 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Attrs()
     int64_t scaleAlg = V3_SCALE_ALG_OCP;
     float dstTypeMax = V3_DEFAULT_DST_TYPE_MAX;
     const char* roundMode = attrs->GetAttrPointer<char>(GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_ROUND_MODE);
-    OP_CHECK_IF(
-        !ReadV3Attr(context_, attrs, ATTR_INDEX_QUANT_DTYPE, quantDtype) ||
-            !ReadV3Attr(context_, attrs, ATTR_INDEX_TRANS_W, transposeWeight) ||
-            !ReadV3Attr(context_, attrs, ATTR_INDEX_GROUP_LIST_TYPE, groupListType) ||
-            !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_SWIGLU_MODE, swigluMode) ||
-            !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_CLAMP_LIMIT,
-                        swigluParams_.clampLimit) ||
-            !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_GLU_ALPHA,
-                        swigluParams_.gluAlpha) ||
-            !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_GLU_BIAS,
-                        swigluParams_.gluBias) ||
-            roundMode == nullptr ||
-            !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_SCALE_ALG, scaleAlg) ||
-            !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_DST_TYPE_MAX, dstTypeMax),
-        OP_LOGE(context_->GetNodeName(), "failed to read V3 attributes"), return false);
+    if (!ReadV3Attr(context_, attrs, ATTR_INDEX_QUANT_DTYPE, quantDtype) ||
+        !ReadV3Attr(context_, attrs, ATTR_INDEX_TRANS_W, transposeWeight) ||
+        !ReadV3Attr(context_, attrs, ATTR_INDEX_GROUP_LIST_TYPE, groupListType) ||
+        !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_SWIGLU_MODE, swigluMode) ||
+        !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_CLAMP_LIMIT,
+                    swigluParams_.clampLimit) ||
+        !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_GLU_ALPHA, swigluParams_.gluAlpha) ||
+        !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_GLU_BIAS, swigluParams_.gluBias)) {
+        return false;
+    }
+    OP_CHECK_IF(roundMode == nullptr, OP_LOGE(context_->GetNodeName(), "Required round_mode is null."), return false);
+    if (!ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_SCALE_ALG, scaleAlg) ||
+        !ReadV3Attr(context_, attrs, GroupedMatmulSwigluQuantV2Tiling::ATTR_INDEX_DST_TYPE_MAX, dstTypeMax)) {
+        return false;
+    }
 
     if (!CheckV3Attrs(quantDtype, transposeWeight, groupListType, swigluMode, roundMode, scaleAlg, dstTypeMax)) {
         return false;
@@ -1571,7 +1588,9 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Attrs()
 
 bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Dtype()
 {
-    OP_CHECK_IF(!LoadDescsAndDtypes(), OP_LOGE(inputParams_.opName, "LoadDescsAndDtypes failed."), return false);
+    if (!LoadDescsAndDtypes()) {
+        return false;
+    }
     auto xDesc = context_->GetInputDesc(X_INDEX);
     auto xScaleDesc = context_->GetInputDesc(PER_TOKEN_SCALE_INDEX);
     auto groupListDesc = context_->GetInputDesc(GROUPLIST_INDEX);
@@ -1581,7 +1600,12 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Dtype()
     auto yScaleDesc = context_->GetOutputDesc(Y_SCALE_INDEX);
     OP_CHECK_IF(xDesc == nullptr || xScaleDesc == nullptr || groupListDesc == nullptr || weightDesc == nullptr ||
                     weightScaleDesc == nullptr || yDesc == nullptr || (!activation_ && yScaleDesc == nullptr),
-                OP_LOGE(context_->GetNodeName(), "required descriptor is nullptr"), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "Missing descriptor (1 means missing): x=%d, x_scale=%d, group_list=%d, weight=%d, "
+                        "weight_scale=%d, y=%d, required y_scale=%d.",
+                        xDesc == nullptr, xScaleDesc == nullptr, groupListDesc == nullptr, weightDesc == nullptr,
+                        weightScaleDesc == nullptr, yDesc == nullptr, !activation_ && yScaleDesc == nullptr),
+                return false);
 
     inputParams_.cDtype = ge::DT_FLOAT;
     inputParams_.biasDtype = ge::DT_FLOAT;
@@ -1607,12 +1631,14 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3ShapeAndScale(const gert::Shape
                                                                const gert::Shape& weightScaleShape,
                                                                const gert::Shape& groupListShape) const
 {
-    OP_CHECK_IF(xShape.GetDimNum() != V3_X_DIM_NUM, OP_LOGE(context_->GetNodeName(), "x must be a 2D shape"),
-                return false);
+    OP_CHECK_IF(xShape.GetDimNum() != V3_X_DIM_NUM,
+                OP_LOGE(context_->GetNodeName(), "x rank must be 2, but is %zu.", xShape.GetDimNum()), return false);
     OP_CHECK_IF(groupListShape.GetDimNum() != V3_GROUP_LIST_DIM_NUM,
-                OP_LOGE(context_->GetNodeName(), "group_list must be a 1D shape"), return false);
+                OP_LOGE(context_->GetNodeName(), "group_list rank must be 1, but got %zu.", groupListShape.GetDimNum()),
+                return false);
     OP_CHECK_IF(weightShape.GetDimNum() != V3_WEIGHT_VIEW_DIM_NUM,
-                OP_LOGE(context_->GetNodeName(), "weight view must be a 3D shape"), return false);
+                OP_LOGE(context_->GetNodeName(), "weight view rank must be 3, but got %zu.", weightShape.GetDimNum()),
+                return false);
 
     const int64_t m = xShape.GetDim(0);
     const int64_t k = xShape.GetDim(X_K_DIM);
@@ -1623,27 +1649,31 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3ShapeAndScale(const gert::Shape
                                                   weightShape.GetDim(BATCHED_MATRIX_ROW_DIM);
     const int64_t kScale = GroupedMatmul::CeilDiv(k, V3_MX_GROUP_SIZE);
     const bool emptyOutput = m == 0 || n == 0;
-    OP_CHECK_IF(m < 0 || k < 0 || (k == 0 && !emptyOutput),
-                OP_LOGE(context_->GetNodeName(), "M must be non-negative; K must be positive unless M or N is zero"),
-                return false);
+    OP_CHECK_IF(
+        m < 0 || k < 0 || (k == 0 && !emptyOutput),
+        OP_LOGE(context_->GetNodeName(),
+                "M must be non-negative; K must be positive unless M or N is zero. M=%ld, K=%ld, N=%ld.", m, k, n),
+        return false);
     OP_CHECK_IF(e <= 0 || e > V3_MAX_GROUP_NUM,
                 OP_LOGE(context_->GetNodeName(), "group_list length must be in [1, 1024], but got %ld", e),
                 return false);
-    OP_CHECK_IF(
-        weightShape.GetDim(0) != e || weightK != k || n < 0,
-        OP_LOGE(context_->GetNodeName(), "weight view must be (E, K, N) or transposed (E, N, K), with non-negative N"),
-        return false);
+    OP_CHECK_IF(weightShape.GetDim(0) != e || weightK != k || n < 0,
+                OP_LOGE(context_->GetNodeName(),
+                        "weight view must be (E=%ld, K=%ld, N>=0) or transposed (E=%ld, N>=0, K=%ld), "
+                        "but got %s (transposeWeight=%d, weightK=%ld, N=%ld).",
+                        e, k, e, k, ShapeToString(weightShape).c_str(), inputParams_.transB, weightK, n),
+                return false);
     const bool isMxfp4A4W4 = IsFp4(inputParams_.aDtype);
     const int64_t nAlignment = (isMxfp4A4W4 || IsV3A8W4()) ? V3_MXFP8_N_ALIGN * V3_SWIGLU_SPLIT : V3_MXFP8_N_ALIGN;
-    OP_CHECK_IF(n % nAlignment != 0, OP_LOGE(context_->GetNodeName(), "N must be divisible by %ld", nAlignment),
+    OP_CHECK_IF(n % nAlignment != 0, OP_LOGE(context_->GetNodeName(), "N=%ld must be divisible by %ld.", n, nAlignment),
                 return false);
     OP_CHECK_IF(
         (IsV3A8W4() || (activation_ && isMxfp4A4W4)) && k % GroupedMatmulSwigluQuantTensorApiTiling::K_ALIGN != 0,
-        OP_LOGE(context_->GetNodeName(), "FLOAT4_E2M1 V3 requires K divisible by %lu",
+        OP_LOGE(context_->GetNodeName(), "V3 requires K=%ld to be divisible by %lu.", k,
                 GroupedMatmulSwigluQuantTensorApiTiling::K_ALIGN),
         return false);
     OP_CHECK_IF(isMxfp4A4W4 && !(emptyOutput && k == 0) && (k <= 2 || k % 2 != 0),
-                OP_LOGE(context_->GetNodeName(), "MXFP4 requires even K greater than 2"), return false);
+                OP_LOGE(context_->GetNodeName(), "MXFP4 requires even K greater than 2, but K=%ld.", k), return false);
     return CheckV3WeightStorageShape(weightStorageShape, e, k, n) &&
            CheckV3WeightScaleShape(weightScaleShape, e, kScale, n);
 }
@@ -1655,20 +1685,26 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3OutputShape() const
     auto outputStorage = context_->GetOutputShape(Y_DATA_INDEX);
     if (activation_) {
         OP_CHECK_IF(xStorage == nullptr || weightStorage == nullptr || outputStorage == nullptr,
-                    OP_LOGE(context_->GetNodeName(), "shape is nullptr"), return false);
+                    OP_LOGE(context_->GetNodeName(), "Missing shape (1 means missing): x=%d, weight=%d, y=%d.",
+                            xStorage == nullptr, weightStorage == nullptr, outputStorage == nullptr),
+                    return false);
         const auto& xs = xStorage->GetOriginShape();
         const auto& ws = weightStorage->GetOriginShape();
         const auto& ys = outputStorage->GetOriginShape();
         const int64_t n = ws.GetDim(inputParams_.transB ? BATCHED_MATRIX_ROW_DIM : BATCHED_MATRIX_COLUMN_DIM);
         OP_CHECK_IF(ys.GetDimNum() != V3_OUTPUT_DIM_NUM || ys.GetDim(0) != xs.GetDim(0) ||
                         ys.GetDim(OUTPUT_N_DIM) != n / V3_SWIGLU_SPLIT,
-                    OP_LOGE(context_->GetNodeName(), "y must have shape (M, N/2)"), return false);
+                    OP_LOGE(context_->GetNodeName(), "y shape must be [%ld, %ld], but got %s.", xs.GetDim(0),
+                            n / V3_SWIGLU_SPLIT, ShapeToString(ys).c_str()),
+                    return false);
         return true;
     }
     auto outputScaleStorage = context_->GetOutputShape(Y_SCALE_INDEX);
     OP_CHECK_IF(
         xStorage == nullptr || weightStorage == nullptr || outputStorage == nullptr || outputScaleStorage == nullptr,
-        OP_LOGE(context_->GetNodeName(), "shape is nullptr"), return false);
+        OP_LOGE(context_->GetNodeName(), "Missing shape (1 means missing): x=%d, weight=%d, y=%d, y_scale=%d.",
+                xStorage == nullptr, weightStorage == nullptr, outputStorage == nullptr, outputScaleStorage == nullptr),
+        return false);
     const auto& xShape = xStorage->GetOriginShape();
     const auto& weightShape = weightStorage->GetOriginShape();
     const auto& yShape = outputStorage->GetOriginShape();
@@ -1676,18 +1712,26 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3OutputShape() const
     OP_CHECK_IF(xShape.GetDimNum() != V3_X_DIM_NUM ||
                     (weightShape.GetDimNum() != 2 && weightShape.GetDimNum() != V3_WEIGHT_VIEW_DIM_NUM) ||
                     yShape.GetDimNum() != V3_OUTPUT_DIM_NUM || yScaleShape.GetDimNum() != V3_OUTPUT_SCALE_DIM_NUM,
-                OP_LOGE(context_->GetNodeName(), "output shape rank is invalid"), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "Invalid shape rank (expected x=2, weight=3, y=2, y_scale=3; "
+                        "got x=%zu, weight=%zu, y=%zu, y_scale=%zu).",
+                        xShape.GetDimNum(), weightShape.GetDimNum(), yShape.GetDimNum(), yScaleShape.GetDimNum()),
+                return false);
     const int64_t m = xShape.GetDim(0);
     const int64_t n = inputParams_.nSize;
     const int64_t outputN = n / V3_SWIGLU_SPLIT;
     const int64_t outputScaleN = GroupedMatmul::CeilDiv(outputN, V3_MX_GROUP_SIZE);
     OP_CHECK_IF(
         yShape.GetDimNum() != V3_OUTPUT_DIM_NUM || yShape.GetDim(0) != m || yShape.GetDim(OUTPUT_N_DIM) != outputN,
-        OP_LOGE(context_->GetNodeName(), "output shape is not (M, N/2)"), return false);
+        OP_LOGE(context_->GetNodeName(), "output shape must be [%ld, %ld], but got %s.", m, outputN,
+                ShapeToString(yShape).c_str()),
+        return false);
     OP_CHECK_IF(yScaleShape.GetDimNum() != V3_OUTPUT_SCALE_DIM_NUM || yScaleShape.GetDim(0) != m ||
                     yScaleShape.GetDim(SCALE_K_GROUP_DIM) != outputScaleN ||
                     yScaleShape.GetDim(SCALE_STORAGE_PAIR_DIM) != V3_MX_SCALE_PAIR,
-                OP_LOGE(context_->GetNodeName(), "output_scale shape is not (M, ceil((N/2)/64), 2)"), return false);
+                OP_LOGE(context_->GetNodeName(), "output_scale shape must be [%ld, %ld, %ld], but got %s.", m,
+                        outputScaleN, static_cast<long>(V3_MX_SCALE_PAIR), ShapeToString(yScaleShape).c_str()),
+                return false);
     return true;
 }
 
@@ -1715,7 +1759,11 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Inputs()
     const auto* weightScaleStorage = context_->GetDynamicInputShape(SCALE_INDEX, 0);
     OP_CHECK_IF(
         xStorage == nullptr || groupListStorage == nullptr || weightStorage == nullptr || weightScaleStorage == nullptr,
-        OP_LOGE(context_->GetNodeName(), "required input shape is nullptr"), return false);
+        OP_LOGE(context_->GetNodeName(),
+                "Missing input shape (1 means missing): x=%d, group_list=%d, weight=%d, weight_scale=%d.",
+                xStorage == nullptr, groupListStorage == nullptr, weightStorage == nullptr,
+                weightScaleStorage == nullptr),
+        return false);
     const bool multi = weightStorage->GetOriginShape().GetDimNum() == 2;
     if (multi) {
         const size_t count = GetDynamicInputCount(context_, WEIGHT_INDEX);
@@ -1756,29 +1804,42 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeV3Inputs()
     }
     OP_CHECK_IF(GetDynamicInputCount(context_, WEIGHT_INDEX) != V3_SINGLE_TENSOR_COUNT ||
                     GetDynamicInputCount(context_, SCALE_INDEX) != V3_SINGLE_TENSOR_COUNT,
-                OP_LOGE(context_->GetNodeName(), "V3 only supports a single weight and weight_scale tensor"),
+                OP_LOGE(context_->GetNodeName(),
+                        "V3 only supports 1 weight and 1 weight_scale tensor, but got weight=%zu, weight_scale=%zu.",
+                        GetDynamicInputCount(context_, WEIGHT_INDEX), GetDynamicInputCount(context_, SCALE_INDEX)),
                 return false);
 
     const auto& xShape = xStorage->GetOriginShape();
     const gert::Shape* xScaleShape = nullptr;
-    OP_CHECK_IF(!GetAndCheckXScaleShape(xScaleShape), OP_LOGE(context_->GetNodeName(), "x_scale shape is invalid"),
-                return false);
+    if (!GetAndCheckXScaleShape(xScaleShape)) {
+        return false;
+    }
     const auto& groupListShape = groupListStorage->GetOriginShape();
     const auto& weightShape = weightStorage->GetOriginShape();
     const auto& weightNzShape = weightStorage->GetStorageShape();
     const auto& weightScaleShape = weightScaleStorage->GetOriginShape();
-    OP_CHECK_IF(!SetGroupNum(GROUPLIST_INDEX), OP_LOGE(context_->GetNodeName(), "SetGroupNum failed"), return false);
-    OP_CHECK_IF(!SetV3MatrixDimensions(xShape, weightShape), OP_LOGE(context_->GetNodeName(), "SetMKN failed"),
+    if (!SetGroupNum(GROUPLIST_INDEX)) {
+        return false;
+    }
+    OP_CHECK_IF(!SetV3MatrixDimensions(xShape, weightShape),
+                OP_LOGE(context_->GetNodeName(), "Cannot derive V3 matrix dimensions from x=%s and weight=%s.",
+                        ShapeToString(xShape).c_str(), ShapeToString(weightShape).c_str()),
                 return false);
-    OP_CHECK_IF(!CheckV3ShapeAndScale(xShape, weightShape, weightNzShape, weightScaleShape, groupListShape),
-                OP_LOGE(context_->GetNodeName(), "shape and scale validation failed"), return false);
-    OP_CHECK_IF(!CheckDims(xShape, weightShape), OP_LOGE(context_->GetNodeName(), "CheckDims failed"), return false);
-    OP_CHECK_IF(!CheckQuantParamsForMXTypeM(*xScaleShape, weightScaleShape),
-                OP_LOGE(context_->GetNodeName(), "CheckQuantParamsForMXTypeM failed"), return false);
-    OP_CHECK_IF(!CheckV3OutputShape(), OP_LOGE(context_->GetNodeName(), "output shape validation failed"),
-                return false);
-    OP_CHECK_IF(!CheckV3SmoothScale(), OP_LOGE(context_->GetNodeName(), "smooth_scale validation failed"),
-                return false);
+    if (!CheckV3ShapeAndScale(xShape, weightShape, weightNzShape, weightScaleShape, groupListShape)) {
+        return false;
+    }
+    if (!CheckDims(xShape, weightShape)) {
+        return false;
+    }
+    if (!CheckQuantParamsForMXTypeM(*xScaleShape, weightScaleShape)) {
+        return false;
+    }
+    if (!CheckV3OutputShape()) {
+        return false;
+    }
+    if (!CheckV3SmoothScale()) {
+        return false;
+    }
     return true;
 }
 
@@ -1797,12 +1858,19 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3SmoothScale() const
                 return false);
     OP_CHECK_IF(desc->GetDataType() != ge::DT_FLOAT ||
                     ge::GetPrimaryFormat(desc->GetFormat().GetStorageFormat()) != ge::FORMAT_ND,
-                OP_LOGE(context_->GetNodeName(), "smooth_scale must be FP32 ND"), return false);
+                OP_LOGE(context_->GetNodeName(), "smooth_scale must be FP32 ND, but got dtype=%s, format=%d.",
+                        ge::TypeUtils::DataTypeToSerialString(desc->GetDataType()).c_str(),
+                        static_cast<int>(ge::GetPrimaryFormat(desc->GetFormat().GetStorageFormat()))),
+                return false);
     const auto& dims = shape->GetOriginShape();
-    OP_CHECK_IF(dims.GetDimNum() != V3_OUTPUT_DIM_NUM || dims.GetDim(0) != inputParams_.groupNum ||
-                    dims.GetDim(OUTPUT_N_DIM) != inputParams_.nSize / V3_SWIGLU_SPLIT ||
-                    shape->GetStorageShape() != dims,
-                OP_LOGE(context_->GetNodeName(), "smooth_scale must have shape (E, N/2)"), return false);
+    OP_CHECK_IF(
+        dims.GetDimNum() != V3_OUTPUT_DIM_NUM || dims.GetDim(0) != inputParams_.groupNum ||
+            dims.GetDim(OUTPUT_N_DIM) != inputParams_.nSize / V3_SWIGLU_SPLIT || shape->GetStorageShape() != dims,
+        OP_LOGE(context_->GetNodeName(), "smooth_scale must have shape [%lu, %lu], but got origin=%s, storage=%s.",
+                static_cast<unsigned long>(inputParams_.groupNum),
+                static_cast<unsigned long>(inputParams_.nSize / V3_SWIGLU_SPLIT), ShapeToString(dims).c_str(),
+                ShapeToString(shape->GetStorageShape()).c_str()),
+        return false);
     return true;
 }
 
@@ -1936,18 +2004,26 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3Attrs(int64_t quantDtype, bool 
         groupListType != GroupedMatmul::GROUPLIST_TYPE_CUMSUM && groupListType != GroupedMatmul::GROUPLIST_TYPE_COUNT,
         OP_LOGE(context_->GetNodeName(), "group_list_type must be 0 or 1, but got %ld", groupListType), return false);
     OP_CHECK_IF(quantDtype != static_cast<int64_t>(inputParams_.outDataDtype),
-                OP_LOGE(context_->GetNodeName(), "quant_dtype must match the FP8 output dtype"), return false);
+                OP_LOGE(context_->GetNodeName(), "quant_dtype=%ld must match FP8 output dtype=%ld.", quantDtype,
+                        static_cast<long>(inputParams_.outDataDtype)),
+                return false);
     OP_CHECK_IF(swigluMode != 0 && swigluMode != V3_SWIGLU_MODE,
                 OP_LOGE(context_->GetNodeName(), "swiglu_mode only supports 0 or 2, but got %ld", swigluMode),
                 return false);
     OP_CHECK_IF(IsV3A8W4() && swigluMode != V3_SWIGLU_MODE,
-                OP_LOGE(context_->GetNodeName(), "A8W4 V3 requires swiglu_mode=2"), return false);
+                OP_LOGE(context_->GetNodeName(), "A8W4 V3 requires swiglu_mode=2, but got %ld.", swigluMode),
+                return false);
     if (swigluMode == V3_SWIGLU_MODE) {
         OP_CHECK_IF(!std::isfinite(swigluParams_.gluAlpha) || !std::isfinite(swigluParams_.gluBias),
-                    OP_LOGE(context_->GetNodeName(), "glu_alpha and glu_bias must be finite"), return false);
-        OP_CHECK_IF((!std::isfinite(swigluParams_.clampLimit) || swigluParams_.clampLimit <= 0.0F),
-                    OP_LOGE(context_->GetNodeName(), "clamp_limit must be finite and positive for swiglu_mode 2"),
+                    OP_LOGE(context_->GetNodeName(),
+                            "glu_alpha and glu_bias must be finite, but got glu_alpha=%f, glu_bias=%f.",
+                            swigluParams_.gluAlpha, swigluParams_.gluBias),
                     return false);
+        OP_CHECK_IF(
+            (!std::isfinite(swigluParams_.clampLimit) || swigluParams_.clampLimit <= 0.0F),
+            OP_LOGE(context_->GetNodeName(), "clamp_limit must be finite and positive for swiglu_mode 2, but got %f.",
+                    swigluParams_.clampLimit),
+            return false);
     }
     OP_CHECK_IF(std::string(roundMode) != V3_DEFAULT_ROUND_MODE,
                 OP_LOGE(context_->GetNodeName(), "round_mode must be rint, but got %s", roundMode), return false);
@@ -1956,7 +2032,8 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3Attrs(int64_t quantDtype, bool 
                         "scale_alg must be 0 or 1 for the MX quantized output path, but got %ld", scaleAlg),
                 return false);
     OP_CHECK_IF(!std::isfinite(dstTypeMax) || dstTypeMax != V3_DEFAULT_DST_TYPE_MAX,
-                OP_LOGE(context_->GetNodeName(), "dst_type_max must be 0.0 for the MX quantized output path"),
+                OP_LOGE(context_->GetNodeName(), "MX quantized output requires dst_type_max=0, but got %g.",
+                        static_cast<double>(dstTypeMax)),
                 return false);
 
     return true;
@@ -1971,21 +2048,32 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3DtypeAndFormat() const
     const bool isMxfp4A4W4 = IsFp4Input();
     const bool isMxfp8A8W4 = IsV3A8W4();
     OP_CHECK_IF(!isMxfp8 && !isMxfp4A4W4 && !isMxfp8A8W4,
-                OP_LOGE(context_->GetNodeName(), "V3 requires E4M3/E4M3, E4M3/E2M1, or FP4/FP4 inputs (E2M1 or E1M2)"),
+                OP_LOGE(context_->GetNodeName(),
+                        "V3 requires E4M3/E4M3, E4M3/E2M1 or FP4/FP4 (E2M1 or E1M2) inputs, but x=%s and weight=%s.",
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.aDtype).c_str(),
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.bDtype).c_str()),
                 return false);
     OP_CHECK_IF(inputParams_.scaleDtype != ge::DT_FLOAT8_E8M0 || inputParams_.perTokenScaleDtype != ge::DT_FLOAT8_E8M0,
-                OP_LOGE(context_->GetNodeName(), "x_scale and weight_scale must be FLOAT8_E8M0"), return false);
+                OP_LOGE(context_->GetNodeName(), "x_scale and weight_scale must be FLOAT8_E8M0, but got %s and %s.",
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.perTokenScaleDtype).c_str(),
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.scaleDtype).c_str()),
+                return false);
     OP_CHECK_IF(groupListDesc->GetDataType() != ge::DT_INT64,
-                OP_LOGE(context_->GetNodeName(), "group_list must be INT64"), return false);
+                OP_LOGE(context_->GetNodeName(), "group_list must be INT64, but is %s.",
+                        ge::TypeUtils::DataTypeToSerialString(groupListDesc->GetDataType()).c_str()),
+                return false);
     OP_CHECK_IF(inputParams_.outScaleDtype != ge::DT_FLOAT8_E8M0,
-                OP_LOGE(context_->GetNodeName(), "V3 internal output scale must be FLOAT8_E8M0"), return false);
+                OP_LOGE(context_->GetNodeName(), "V3 internal output scale must be FLOAT8_E8M0, but is %s.",
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.outScaleDtype).c_str()),
+                return false);
     OP_CHECK_IF(
         ((isMxfp8 || isMxfp8A8W4) && inputParams_.outDataDtype != ge::DT_FLOAT8_E4M3FN) ||
             (isMxfp4A4W4 && !(activation_ && inputParams_.outDataDtype == ge::DT_BF16) &&
              inputParams_.outDataDtype != ge::DT_FLOAT8_E4M3FN && !IsFp4(inputParams_.outDataDtype)),
         OP_LOGE(context_->GetNodeName(),
                 "V3 requires FLOAT8_E4M3FN output for MXFP8, or FLOAT4_E2M1/FLOAT4_E1M2/FLOAT8_E4M3FN output for "
-                "MXFP4"),
+                "MXFP4 (also BF16 with activation). Actual output dtype=%s.",
+                ge::TypeUtils::DataTypeToSerialString(inputParams_.outDataDtype).c_str()),
         return false);
     OP_CHECK_IF(
         inputParams_.aFormat != ge::FORMAT_ND || inputParams_.bFormat != ge::FORMAT_FRACTAL_NZ ||
@@ -1995,7 +2083,17 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3DtypeAndFormat() const
             !IsDenseFormat(static_cast<ge::Format>(ge::GetPrimaryFormat(xScaleDesc->GetFormat().GetStorageFormat()))) ||
             (!activation_ &&
              !IsDenseFormat(static_cast<ge::Format>(ge::GetPrimaryFormat(yScaleDesc->GetFormat().GetStorageFormat())))),
-        OP_LOGE(context_->GetNodeName(), "V3 requires x/scale/output ND and weight FRACTAL_NZ"), return false);
+        OP_LOGE(context_->GetNodeName(),
+                "V3 requires ND x, weight_scale, group_list and y, dense x_scale and required y_scale, "
+                "and FRACTAL_NZ weight. Actual formats: x=%d, weight_scale=%d, group_list=%d, y=%d, "
+                "x_scale=%d, y_scale=%d, weight=%d.",
+                static_cast<int>(inputParams_.aFormat), static_cast<int>(inputParams_.scaleFormat),
+                ge::GetPrimaryFormat(groupListDesc->GetFormat().GetStorageFormat()),
+                static_cast<int>(inputParams_.cFormat),
+                ge::GetPrimaryFormat(xScaleDesc->GetFormat().GetStorageFormat()),
+                activation_ ? -1 : ge::GetPrimaryFormat(yScaleDesc->GetFormat().GetStorageFormat()),
+                static_cast<int>(inputParams_.bFormat)),
+        return false);
     return true;
 }
 
@@ -2015,7 +2113,9 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3WeightStorageShape(const gert::
                     weightStorageShape.GetDim(NZ_K0_DIM) != V3_NZ_K0_SIZE ||
                     weightStorageShape.GetDim(NZ_C0_DIM) != nzC0Size,
                 OP_LOGE(context_->GetNodeName(),
-                        "weight storage shape is not the expected FRACTAL_NZ shape for the transpose setting"),
+                        "weight storage shape must be [%ld, %ld, %ld, %ld, %ld], but is %s (transposeWeight=%d).", e,
+                        expectedStorageDim1, expectedStorageDim2, static_cast<long>(V3_NZ_K0_SIZE), nzC0Size,
+                        Ops::Base::ToString(weightStorageShape).c_str(), inputParams_.transB),
                 return false);
     return true;
 }
@@ -2024,18 +2124,22 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3WeightScaleShape(const gert::Sh
                                                                   int64_t kScale, int64_t n) const
 {
     // x_scale shape and the common MX scale dimensions are checked by the V2/GMM helper.
-    OP_CHECK_IF(weightScaleShape.GetDimNum() != V3_WEIGHT_SCALE_DIM_NUM,
-                OP_LOGE(context_->GetNodeName(), "weight_scale must be 4D"), return false);
+    OP_CHECK_IF(
+        weightScaleShape.GetDimNum() != V3_WEIGHT_SCALE_DIM_NUM,
+        OP_LOGE(context_->GetNodeName(), "weight_scale rank must be 4, but is %zu.", weightScaleShape.GetDimNum()),
+        return false);
     const int64_t weightScaleN = inputParams_.transB ? weightScaleShape.GetDim(BATCHED_MATRIX_ROW_DIM) :
                                                        weightScaleShape.GetDim(BATCHED_MATRIX_COLUMN_DIM);
     const int64_t weightScaleK = inputParams_.transB ? weightScaleShape.GetDim(BATCHED_MATRIX_COLUMN_DIM) :
                                                        weightScaleShape.GetDim(BATCHED_MATRIX_ROW_DIM);
-    OP_CHECK_IF(weightScaleShape.GetDimNum() != V3_WEIGHT_SCALE_DIM_NUM || weightScaleShape.GetDim(0) != e ||
-                    weightScaleN != n || weightScaleK != kScale ||
-                    weightScaleShape.GetDim(SCALE_PAIR_DIM) != V3_MX_SCALE_PAIR,
-                OP_LOGE(context_->GetNodeName(),
-                        "weight_scale must be (E, ceil(K/64), N, 2) or transposed (E, N, ceil(K/64), 2)"),
-                return false);
+    OP_CHECK_IF(
+        weightScaleShape.GetDimNum() != V3_WEIGHT_SCALE_DIM_NUM || weightScaleShape.GetDim(0) != e ||
+            weightScaleN != n || weightScaleK != kScale || weightScaleShape.GetDim(SCALE_PAIR_DIM) != V3_MX_SCALE_PAIR,
+        OP_LOGE(context_->GetNodeName(),
+                "weight_scale shape must be [%ld, %ld, %ld, %ld], but is %s (transposeWeight=%d).", e,
+                inputParams_.transB ? n : kScale, inputParams_.transB ? kScale : n, static_cast<long>(V3_MX_SCALE_PAIR),
+                Ops::Base::ToString(weightScaleShape).c_str(), inputParams_.transB),
+        return false);
     return true;
 }
 

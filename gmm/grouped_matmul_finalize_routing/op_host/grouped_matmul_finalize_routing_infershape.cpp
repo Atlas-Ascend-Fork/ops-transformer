@@ -183,7 +183,12 @@ static ge::graphStatus ValidateScaleAndBias(const InferShapeContext* context, co
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(!(((xAndWParams.k % NZ_K0_VALUE_INT8) == 0) && ((xAndWParams.n % NZ_K0_VALUE_INT8_TRANS) == 0) &&
                       (xAndWParams.n >= N_VALUE_256)),
-                    OPS_REPORT_CUBE_INNER_ERR(op_name, "The input shape (K,N) is not supported"),
+                    OPS_REPORT_CUBE_INNER_ERR(
+                        op_name,
+                        "The input shape (K,N)=(%ld,%ld) is not supported; K must be divisible by %ld and N must be "
+                        "divisible by %ld and >= %ld.",
+                        xAndWParams.k, xAndWParams.n, static_cast<long>(NZ_K0_VALUE_INT8),
+                        static_cast<long>(NZ_K0_VALUE_INT8_TRANS), static_cast<long>(N_VALUE_256)),
                     return ge::GRAPH_FAILED);
     } else if (shape_scale->GetDimNum() == threeDimNum) {
         OP_CHECK_IF(
@@ -196,10 +201,14 @@ static ge::graphStatus ValidateScaleAndBias(const InferShapeContext* context, co
         if (context->GetOptionalInputShape(biasOptionIndex) != nullptr) {
             OP_CHECK_IF((context->GetOptionalInputShape(biasOptionIndex)->GetDim(0) != xAndWParams.e ||
                          context->GetOptionalInputShape(biasOptionIndex)->GetDim(DIM_ONE) != xAndWParams.n),
-                        OPS_REPORT_CUBE_INNER_ERR(op_name, "bias is not supported."), return ge::GRAPH_FAILED);
+                        OPS_REPORT_CUBE_INNER_ERR(
+                            op_name, "bias shape must be (%ld, %ld), but actual shape is %s.", xAndWParams.e,
+                            xAndWParams.n, Shape2String(*context->GetOptionalInputShape(biasOptionIndex)).c_str()),
+                        return ge::GRAPH_FAILED);
         }
     } else {
-        OP_LOGE(op_name, "scale shape is not supported");
+        OP_LOGE(op_name, "scale shape must be [%ld, %ld] or [%ld, 1, %ld], but got %s.", xAndWParams.e, xAndWParams.n,
+                xAndWParams.e, xAndWParams.n, Shape2String(*shape_scale).c_str());
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -236,7 +245,10 @@ static ge::graphStatus ValidateSharedInputAndLogit(const InferShapeContext* cont
     if (context->GetOptionalInputShape(sharedInputOptionIndex) != nullptr) {
         OP_CHECK_IF(context->GetOptionalInputShape(sharedInputOptionIndex)->GetDimNum() != twoDimNum ||
                         context->GetOptionalInputShape(sharedInputOptionIndex)->GetDim(1) != xAndWParams.n,
-                    OPS_REPORT_CUBE_INNER_ERR(op_name, "shared_input's shape is wrong."), return ge::GRAPH_FAILED);
+                    OPS_REPORT_CUBE_INNER_ERR(
+                        op_name, "shared_input shape must be 2D with dim 1 equal to %ld, but actual shape is %s.",
+                        xAndWParams.n, Shape2String(*context->GetOptionalInputShape(sharedInputOptionIndex)).c_str()),
+                    return ge::GRAPH_FAILED);
         bsdp = context->GetOptionalInputShape(sharedInputOptionIndex)->GetDim(0);
         OP_CHECK_IF(
             bsdp <= 0,
@@ -245,9 +257,12 @@ static ge::graphStatus ValidateSharedInputAndLogit(const InferShapeContext* cont
     }
 
     if (context->GetOptionalInputShape(logitOptionIndex) != nullptr) {
-        OP_CHECK_IF(context->GetOptionalInputShape(logitOptionIndex)->GetDimNum() != oneDimNum ||
-                        context->GetOptionalInputShape(logitOptionIndex)->GetDim(0) != xAndWParams.m,
-                    OPS_REPORT_CUBE_INNER_ERR(op_name, "logit's shape is wrong."), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            context->GetOptionalInputShape(logitOptionIndex)->GetDimNum() != oneDimNum ||
+                context->GetOptionalInputShape(logitOptionIndex)->GetDim(0) != xAndWParams.m,
+            OPS_REPORT_CUBE_INNER_ERR(op_name, "logit shape must be (%ld,), but actual shape is %s.", xAndWParams.m,
+                                      Shape2String(*context->GetOptionalInputShape(logitOptionIndex)).c_str()),
+            return ge::GRAPH_FAILED);
     }
 
     return ge::GRAPH_SUCCESS;
@@ -258,9 +273,12 @@ static ge::graphStatus ValidateRowIndex(const InferShapeContext* context, const 
 {
     OP_CHECK_IF(context->GetOptionalInputShape(rowIndexOptionIndex) == nullptr,
                 OPS_REPORT_CUBE_INNER_ERR(op_name, "row_index is not given."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(context->GetOptionalInputShape(rowIndexOptionIndex)->GetDimNum() != oneDimNum ||
-                    context->GetOptionalInputShape(rowIndexOptionIndex)->GetDim(0) != xAndWParams.m,
-                OPS_REPORT_CUBE_INNER_ERR(op_name, "row_index's shape is wrong."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        context->GetOptionalInputShape(rowIndexOptionIndex)->GetDimNum() != oneDimNum ||
+            context->GetOptionalInputShape(rowIndexOptionIndex)->GetDim(0) != xAndWParams.m,
+        OPS_REPORT_CUBE_INNER_ERR(op_name, "row_index shape must be (%ld,), but actual shape is %s.", xAndWParams.m,
+                                  Shape2String(*context->GetOptionalInputShape(rowIndexOptionIndex)).c_str()),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -314,7 +332,8 @@ static ge::graphStatus ValidateOffsetShape(const InferShapeContext* context, con
     auto shape_offset = context->GetOptionalInputShape(offsetOptionIndex);
     if (shape_offset != nullptr) {
         if (shape_offset->GetDimNum() != threeDimNum) {
-            OP_LOGE(op_name, "offset shape is not supported");
+            OP_LOGE(op_name, "offset rank must be %zu, but is %zu.", static_cast<size_t>(threeDimNum),
+                    shape_offset->GetDimNum());
             return ge::GRAPH_FAILED;
         }
         OP_CHECK_IF(shape_offset->GetDim(0) != xAndWParams.e || shape_offset->GetDim(1) != 1 ||
@@ -360,27 +379,27 @@ static ge::graphStatus InferShapeGroupedMatmulFinalizeRouting(InferShapeContext*
                     OPS_REPORT_CUBE_INNER_ERR(op_name, "output is null."), return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     } else {
-        OP_CHECK_IF(ValidateXAndWShapes(op_name, xAndWParams) != ge::GRAPH_SUCCESS,
-                    OPS_REPORT_CUBE_INNER_ERR(op_name, "The dimension of x or w is invalid."), return ge::GRAPH_FAILED);
+        if (ValidateXAndWShapes(op_name, xAndWParams) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
         // 在动态图模式下，跳过校验逻辑
         if (xAndWParams.m != DYNAMIC_DIM && xAndWParams.n != DYNAMIC_DIM && xAndWParams.k != DYNAMIC_DIM &&
             xAndWParams.e != DYNAMIC_DIM) {
-            OP_CHECK_IF(ValidateScaleAndBias(context, op_name, xAndWParams) != ge::GRAPH_SUCCESS,
-                        OPS_REPORT_CUBE_INNER_ERR(
-                            op_name, "scale's size is not (E,N) or (E,1,N), or K,N alignment check failed."),
-                        return ge::GRAPH_FAILED);
-            OP_CHECK_IF(ValidatePertokenAndGroupList(context, op_name, xAndWParams) != ge::GRAPH_SUCCESS,
-                        OPS_REPORT_CUBE_INNER_ERR(
-                            op_name, "pertoken_scale's size is not (M,) or group_list's size is not (e,)."),
-                        return ge::GRAPH_FAILED);
-            OP_CHECK_IF(ValidateSharedInputAndLogit(context, bsdp, op_name, xAndWParams) != ge::GRAPH_SUCCESS,
-                        OPS_REPORT_CUBE_INNER_ERR(op_name, "shared_input's or logit's shape is wrong."),
-                        return ge::GRAPH_FAILED);
-            OP_CHECK_IF(ValidateRowIndex(context, op_name, xAndWParams) != ge::GRAPH_SUCCESS,
-                        OPS_REPORT_CUBE_INNER_ERR(op_name, "row_index is not given or its shape is wrong."),
-                        return ge::GRAPH_FAILED);
-            OP_CHECK_IF(ValidateOffsetShape(context, op_name, xAndWParams) != ge::GRAPH_SUCCESS,
-                        OPS_REPORT_CUBE_INNER_ERR(op_name, "offset's size is not (E,1,N)."), return ge::GRAPH_FAILED);
+            if (ValidateScaleAndBias(context, op_name, xAndWParams) != ge::GRAPH_SUCCESS) {
+                return ge::GRAPH_FAILED;
+            }
+            if (ValidatePertokenAndGroupList(context, op_name, xAndWParams) != ge::GRAPH_SUCCESS) {
+                return ge::GRAPH_FAILED;
+            }
+            if (ValidateSharedInputAndLogit(context, bsdp, op_name, xAndWParams) != ge::GRAPH_SUCCESS) {
+                return ge::GRAPH_FAILED;
+            }
+            if (ValidateRowIndex(context, op_name, xAndWParams) != ge::GRAPH_SUCCESS) {
+                return ge::GRAPH_FAILED;
+            }
+            if (ValidateOffsetShape(context, op_name, xAndWParams) != ge::GRAPH_SUCCESS) {
+                return ge::GRAPH_FAILED;
+            }
         }
         OP_CHECK_IF(SetupOutputAndCheckAttrs(context, op_name, xAndWParams) != ge::GRAPH_SUCCESS,
                     OPS_REPORT_CUBE_INNER_ERR(op_name, "output_bs attr is not given or output shape setup failed."),
@@ -398,26 +417,46 @@ static ge::graphStatus ValidateFailedDataType(const gert::InferDataTypeContext* 
         (context->GetInputDataType(wIndex) == ge::DT_INT8 ||
          context->GetInputDataType(wIndex) == ge::DT_FLOAT8_E4M3FN ||
          context->GetInputDataType(wIndex) == ge::DT_HIFLOAT8)) {
-        OP_CHECK_IF((context->GetOptionalInputDataType(scaleOptionIndex) != ge::DT_FLOAT &&
-                     context->GetOptionalInputDataType(scaleOptionIndex) != ge::DT_BF16),
-                    OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "The W8A8 InputDataType of scale is wrong."),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF((context->GetOptionalInputDataType(groupListOptionIndex) != ge::DT_INT64),
-                    OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "The W8A8 InputDataType of groupList is wrong."),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF((context->GetOptionalInputDataType(rowIndexOptionIndex) != ge::DT_INT64 &&
-                     context->GetOptionalInputDataType(rowIndexOptionIndex) != ge::DT_INT32),
-                    OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "The W8A8 InputDataType of rowIndex is wrong."),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (context->GetOptionalInputDataType(scaleOptionIndex) != ge::DT_FLOAT &&
+             context->GetOptionalInputDataType(scaleOptionIndex) != ge::DT_BF16),
+            OPS_REPORT_CUBE_INNER_ERR(
+                context->GetNodeName(),
+                "The W8A8 InputDataType of scale is wrong. Supported type: FLOAT or BF16, current type: %s.",
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(scaleOptionIndex)).c_str()),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (context->GetOptionalInputDataType(groupListOptionIndex) != ge::DT_INT64),
+            OPS_REPORT_CUBE_INNER_ERR(
+                context->GetNodeName(),
+                "The W8A8 InputDataType of groupList is wrong. Supported type: INT64, current type: %s.",
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(groupListOptionIndex)).c_str()),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (context->GetOptionalInputDataType(rowIndexOptionIndex) != ge::DT_INT64 &&
+             context->GetOptionalInputDataType(rowIndexOptionIndex) != ge::DT_INT32),
+            OPS_REPORT_CUBE_INNER_ERR(
+                context->GetNodeName(),
+                "The W8A8 InputDataType of rowIndex is wrong. Supported type: INT64 or INT32, current type: %s.",
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(rowIndexOptionIndex)).c_str()),
+            return ge::GRAPH_FAILED);
     }
 
     if (context->GetInputDataType(xIndex) == ge::DT_INT8 && context->GetInputDataType(wIndex) == ge::DT_INT4) {
-        OP_CHECK_IF((context->GetOptionalInputDataType(scaleOptionIndex) != ge::DT_INT64),
-                    OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "The W4A8 InputDataType of scale is wrong."),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF((context->GetOptionalInputDataType(biasOptionIndex) != ge::DT_FLOAT),
-                    OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "The W4A8 InputDataType of bias is wrong."),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (context->GetOptionalInputDataType(scaleOptionIndex) != ge::DT_INT64),
+            OPS_REPORT_CUBE_INNER_ERR(
+                context->GetNodeName(),
+                "The W4A8 InputDataType of scale is wrong. Supported type: INT64, current type: %s.",
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(scaleOptionIndex)).c_str()),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (context->GetOptionalInputDataType(biasOptionIndex) != ge::DT_FLOAT),
+            OPS_REPORT_CUBE_INNER_ERR(
+                context->GetNodeName(),
+                "The W4A8 InputDataType of bias is wrong. Supported type: FLOAT, current type: %s.",
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(biasOptionIndex)).c_str()),
+            return ge::GRAPH_FAILED);
         OP_CHECK_IF(
             (context->GetOptionalInputDataType(groupListOptionIndex) != ge::DT_INT64),
             OPS_REPORT_CUBE_INNER_ERR(
@@ -450,33 +489,47 @@ static ge::graphStatus ValidateFailedDataType(const gert::InferDataTypeContext* 
         const int64_t* outputDtype = attrs == nullptr ? nullptr : attrs->GetAttrPointer<int64_t>(0);
         OP_CHECK_IF(
             (context->GetOptionalInputDataType(scaleOptionIndex) != ge::DT_FLOAT8_E8M0),
-            OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(),
-                                      "The MXFP4/MXFP8 InputDataType of scale is wrong. Supported type: FLOAT8_E8M0"),
+            OPS_REPORT_CUBE_INNER_ERR(
+                context->GetNodeName(),
+                "The MXFP4/MXFP8 InputDataType of scale is wrong. Supported type: FLOAT8_E8M0, current type: %s.",
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(scaleOptionIndex)).c_str()),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(
             (context->GetOptionalInputDataType(groupListOptionIndex) != ge::DT_INT64),
-            OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(),
-                                      "The MXFP4/MXFP8 InputDataType of groupList is wrong. Supported type: INT64"),
+            OPS_REPORT_CUBE_INNER_ERR(
+                context->GetNodeName(),
+                "The MXFP4/MXFP8 InputDataType of groupList is wrong. Supported type: INT64, current type: %s.",
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(groupListOptionIndex)).c_str()),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(
             !IsSupportMxRowIndexDtype(context->GetOptionalInputDataType(rowIndexOptionIndex), outputDtype),
             OPS_REPORT_CUBE_INNER_ERR(
                 context->GetNodeName(),
                 "The MXFP4/MXFP8 InputDataType of rowIndex is wrong. Supported type: INT32 when output dtype is BF16, "
-                "otherwise INT64"),
+                "otherwise INT64, current type: %s, output dtype attribute: %s, BF16 attribute value: %ld.",
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(rowIndexOptionIndex)).c_str(),
+                (outputDtype == nullptr ? std::string("missing (defaults to FLOAT)") : std::to_string(*outputDtype))
+                    .c_str(),
+                static_cast<long>(OUT_DTYPE_BF16)),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(
             !IsSupportMxLogitDtype(context->GetOptionalInputDataType(logitOptionIndex), outputDtype),
             OPS_REPORT_CUBE_INNER_ERR(
                 context->GetNodeName(),
                 "The MXFP4/MXFP8 InputDataType of logit is wrong. Supported type: FLOAT, or BF16 when output dtype is "
-                "BF16, current type: %s",
-                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(logitOptionIndex)).c_str()),
+                "BF16, current logit type: %s, output dtype attribute: %s (BF16=%ld).",
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(logitOptionIndex)).c_str(),
+                (outputDtype == nullptr ? std::string("missing (defaults to FLOAT)") : std::to_string(*outputDtype))
+                    .c_str(),
+                static_cast<long>(OUT_DTYPE_BF16)),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF((context->GetOptionalInputDataType(pertokenScaleOptionIndex) != ge::DT_FLOAT8_E8M0),
-                    OPS_REPORT_CUBE_INNER_ERR(
-                        context->GetNodeName(),
-                        "The MXFP4/MXFP8 InputDataType of pertokenscale is wrong. Supported type: FLOAT8_E8M0"),
+                    OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(),
+                                              "The MXFP4/MXFP8 InputDataType of pertokenscale is wrong. Supported "
+                                              "type: FLOAT8_E8M0, current type: %s.",
+                                              ge::TypeUtils::DataTypeToSerialString(
+                                                  context->GetOptionalInputDataType(pertokenScaleOptionIndex))
+                                                  .c_str()),
                     return ge::GRAPH_FAILED);
     }
 
@@ -487,8 +540,12 @@ static ge::graphStatus ValidateFailedDataType(const gert::InferDataTypeContext* 
            CheckType(context->GetInputDataType(wIndex), MXFP4_IN_TYPE_SUPPORT_LIST)) ||
           (CheckType(context->GetInputDataType(xIndex), MXFP8_IN_TYPE_SUPPORT_LIST) &&
            CheckType(context->GetInputDataType(wIndex), MXFP8_IN_TYPE_SUPPORT_LIST))),
-        OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "InputDataType is wrong, only support InputDataType of "
-                                                          "INT4,INT8,FLOAT8_E4M3FN,FLOAT8_E5M2,FLOAT4_E2M1"),
+        OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(),
+                                  "Unsupported input dtype combination: x=%s, w=%s. Expected INT8/INT8, INT8/INT4, "
+                                  "both FLOAT4_E2M1, or both from {FLOAT8_E4M3FN, FLOAT8_E5M2}; "
+                                  "W8A8 also accepts x and w from {INT8, FLOAT8_E4M3FN, HIFLOAT8}.",
+                                  ge::TypeUtils::DataTypeToSerialString(context->GetInputDataType(xIndex)).c_str(),
+                                  ge::TypeUtils::DataTypeToSerialString(context->GetInputDataType(wIndex)).c_str()),
         return ge::GRAPH_FAILED);
 
     return ge::GRAPH_FAILED;
@@ -555,11 +612,32 @@ static ge::graphStatus InferDataTypeGroupedMatmulFinalizeRouting(gert::InferData
     }
 
     if (!(supportDataTypeW4A8 || supportDataTypeW8A8 || supportDataTypeMX)) {
-        OP_CHECK_IF(ValidateFailedDataType(context) != ge::GRAPH_SUCCESS,
-                    OPS_REPORT_CUBE_INNER_ERR(
-                        context->GetNodeName(),
-                        "InputDataType is wrong, please check scale, bias, groupList, rowIndex or logit dtype."),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            ValidateFailedDataType(context) != ge::GRAPH_SUCCESS,
+            OPS_REPORT_CUBE_INNER_ERR(
+                context->GetNodeName(),
+                "Input dtype combination failed validation. Actual output dtype attribute=%s (BF16=%ld), scale=%s, "
+                "bias=%s, groupList=%s, rowIndex=%s, "
+                "logit=%s, sharedInput=%s, offset=%s, pertokenScale=%s. Expected W8A8 scale FLOAT/BF16, groupList "
+                "INT64, "
+                "rowIndex INT64/INT32, optional logit FLOAT; W4A8 scale INT64, bias/logit FLOAT, "
+                "groupList/rowIndex INT64; MX scale/pertokenScale FLOAT8_E8M0, groupList INT64, "
+                "rowIndex INT32 for BF16 output or INT64 otherwise, logit FLOAT or BF16 for BF16 output. "
+                "Optional sharedInput must be BF16 and W4A8 offset FLOAT.",
+                (outputDtype == nullptr ? std::string("missing (defaults to FLOAT)") : std::to_string(*outputDtype))
+                    .c_str(),
+                static_cast<long>(OUT_DTYPE_BF16),
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(scaleOptionIndex)).c_str(),
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(biasOptionIndex)).c_str(),
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(groupListOptionIndex)).c_str(),
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(rowIndexOptionIndex)).c_str(),
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(logitOptionIndex)).c_str(),
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(sharedInputOptionIndex))
+                    .c_str(),
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(offsetOptionIndex)).c_str(),
+                ge::TypeUtils::DataTypeToSerialString(context->GetOptionalInputDataType(pertokenScaleOptionIndex))
+                    .c_str()),
+            return ge::GRAPH_FAILED);
     }
 
     if (supportDataTypeMX && IsMxBf16Output(outputDtype)) {

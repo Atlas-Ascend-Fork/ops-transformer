@@ -100,7 +100,7 @@ bool QuantGroupedInplaceAddTiling::AnalyzeInputs()
     auto scaleDimNum = wScaleShape.GetDimNum();
     OP_CHECK_IF(
         scaleDimNum < 1,
-        OP_LOGE_FOR_INVALID_SHAPEDIM(inputParams_.opType, "scale1", std::to_string(scaleDimNum), "positive integer"),
+        OP_LOGE_FOR_INVALID_SHAPEDIM(inputParams_.opType, "scale2", std::to_string(scaleDimNum), "positive integer"),
         return false);
     auto x1ScaleStorageShape = context_->GetOptionalInputShape(PER_TOKEN_SCALE_INDEX);
     OP_CHECK_IF(x1ScaleStorageShape == nullptr,
@@ -154,7 +154,7 @@ ge::graphStatus QuantGroupedInplaceAddTiling::DoOpTiling()
 {
     tilingData_.quantGmmInplaceAddParams.groupNum = inputParams_.groupNum;
     tilingData_.quantGmmInplaceAddParams.groupListType = static_cast<uint8_t>(inputParams_.groupListType);
-    OP_LOGD(inputParams_.opName, "%ld", LogQuantParams());
+    (void)LogQuantParams();
     return ge::GRAPH_SUCCESS;
 }
 
@@ -234,7 +234,8 @@ ge::graphStatus QuantGroupedInplaceAddTiling::PostTiling()
 {
     context_->SetBlockDim(aicoreParams_.aicNum);
     OP_CHECK_IF(sizeof(tilingData_) % sizeof(uint64_t) != 0,
-                OP_LOGE(context_->GetNodeName(), "Tiling data size[%zu] is not aligned to 8", sizeof(tilingData_)),
+                OP_LOGE(context_->GetNodeName(), "Tiling data size of %zu bytes must be aligned to 8 bytes.",
+                        sizeof(tilingData_)),
                 return ge::GRAPH_FAILED);
     errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                            reinterpret_cast<void*>(&tilingData_), sizeof(tilingData_));
@@ -280,8 +281,8 @@ ASCENDC_EXTERN_C ge::graphStatus TilingPrepareForGMMInplaceAdd(gert::TilingParse
          compileInfoPtr->l1Size == 0 || compileInfoPtr->l0CSize == 0 || compileInfoPtr->l0ASize == 0 ||
          compileInfoPtr->l0BSize == 0 || compileInfoPtr->l2Size == 0),
         OP_LOGE(context->GetNodeName(),
-                "Platform info is invalid, aicNum=%u, aivNum=%u, ubSize=%lu, l1Size=%lu, "
-                "l0CSize=%lu, l0ASize=%lu, l0BSize=%lu, l2Size=%lu",
+                "Platform core counts and memory sizes must be positive. aicNum=%u, aivNum=%u, "
+                "UB=%lu bytes, L1=%lu bytes, L0C=%lu bytes, L0A=%lu bytes, L0B=%lu bytes, L2=%lu bytes.",
                 compileInfoPtr->aicNum, compileInfoPtr->aivNum, compileInfoPtr->ubSize, compileInfoPtr->l1Size,
                 compileInfoPtr->l0CSize, compileInfoPtr->l0ASize, compileInfoPtr->l0BSize, compileInfoPtr->l2Size),
         return ge::GRAPH_FAILED);

@@ -257,7 +257,6 @@ ASCENDC_EXTERN_C graphStatus TilingGMMSwigluQuant(gert::TilingContext* context)
         workspaceSizes[0] = SYS_WORKSPACE_SIZE + (workSpaceMTemp * n * sizeof(int32_t));
     }
     bool isSplitWorkSpace = m > mLimit * DOUBLE_WORKSPACE_SPLIT;
-    OP_LOGD(context->GetNodeName(), "grouped_matmul_swiglu_quant_tiling.");
     OP_LOGD(context->GetNodeName(), "gmmSwigluBaseParams.groupNum:      %ld", groupNum);
     OP_LOGD(context->GetNodeName(), "gmmSwigluBaseParams.coreNum:       %u ", compileInfoPtr->aicNum_);
     OP_LOGD(context->GetNodeName(), "gmmSwigluBaseParams.M:             %ld", m);
@@ -270,8 +269,8 @@ ASCENDC_EXTERN_C graphStatus TilingGMMSwigluQuant(gert::TilingContext* context)
     OP_LOGD(context->GetNodeName(), "gmmSwiglu.maxProcessRowNum:        %ld", row);
     OP_LOGD(context->GetNodeName(), "gmmSwiglu.groupListLen:            %ld", groupNum);
     OP_LOGD(context->GetNodeName(), "gmmSwiglu.tokenLen:                %ld", n);
-    OP_LOGD(context->GetNodeName(), "USER_WORKSPACE_LIMIT:              %ld", usrWorkspaceLimit);
-    OP_LOGD(context->GetNodeName(), "workspaceSizes:                    %lu", workspaceSizes[0]);
+    OP_LOGD(context->GetNodeName(), "USER_WORKSPACE_LIMIT:              %ld bytes", usrWorkspaceLimit);
+    OP_LOGD(context->GetNodeName(), "workspaceSizes:                    %lu bytes", workspaceSizes[0]);
     OP_LOGD(context->GetNodeName(), "isSplitWorkSpace:                  %s", isSplitWorkSpace ? "true" : "false");
     OP_LOGD(context->GetNodeName(), "GMMSWIGLUQUANT_TILING: baseM is %u, baseK is %u, baseN is %u.", A8W4_BASEM,
             A8W4_BASEK, A8W4_BASEN);
@@ -304,7 +303,8 @@ ASCENDC_EXTERN_C graphStatus TilingPrepareForGMMSwigluQuant(gert::TilingParseCon
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     compileInfoPtr->aicNum_ = ascendcPlatform.GetCoreNumAic();
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, compileInfoPtr->ubSize_);
-    OP_LOGD(context->GetNodeName(), "ubSize is %lu, aicNum is %u.", compileInfoPtr->ubSize_, compileInfoPtr->aicNum_);
+    OP_LOGD(context->GetNodeName(), "ubSize is %lu bytes, aicNum is %u.", compileInfoPtr->ubSize_,
+            compileInfoPtr->aicNum_);
     return GRAPH_SUCCESS;
 }
 

@@ -35,6 +35,10 @@
 #include "op_host/util/op_const_def.h"
 #include "gmm_csv_acl_parse_utils.h"
 
+#define private public
+#include "../../../op_api/grouped_matmul_950_checker.h"
+#undef private
+
 using namespace std;
 
 // Defined only in the GMM L0 API UT translation unit.
@@ -632,6 +636,93 @@ aclnnStatus CheckS8S4Inputs(int64_t groupListType, bool hasOffset, bool nullBias
     params.y = out.get();
     params.xDtype = op::DataType::DT_INT8;
     return gmm::AclnnGroupedMatmulWeightQuantDAV3510Checker(params).CheckGroupedMatmulWeightQuantDAV3510();
+}
+
+TEST(GroupedMatmul950LogChecks, ScaleTransposeMismatch)
+{
+    auto x = BuildAclTensorListDesc("64:128", "FLOAT8_E4M3FN", "ND").ToAclType();
+    auto weight = BuildAclTensorListDesc("2:128:64", "FLOAT8_E4M3FN", "ND").ToAclType();
+    auto y = BuildAclTensorListDesc("64:64", "BF16", "ND").ToAclType();
+    auto scale = BuildAclTensorListDesc("2:2:64:2", "FLOAT8_E8M0", "ND").ToAclType();
+    auto perTokenScale = BuildAclTensorListDesc("64:2:2", "FLOAT8_E8M0", "ND").ToAclType();
+    gmm::GroupedMatmulParams params;
+    params.x = x.get();
+    params.weight = weight.get();
+    params.y = y.get();
+    params.scaleOptional = scale.get();
+    params.perTokenScaleOptional = perTokenScale.get();
+    params.groupType = 0;
+    using Checker = gmm::AclnnGroupedMatmulDAV3510Checker<aclTensorList>;
+    EXPECT_EQ(Checker(params).CheckGroupedMatmulMxScaleTranspose(), ACLNN_SUCCESS);
+    params.transposeWeight = true;
+    EXPECT_EQ(Checker(params).CheckGroupedMatmulMxScaleTranspose(), ACLNN_ERR_PARAM_INVALID);
+    params.transposeWeight = false;
+    params.transposeX = true;
+    EXPECT_EQ(Checker(params).CheckGroupedMatmulMxScaleTranspose(), ACLNN_ERR_PARAM_INVALID);
+
+    // HiFloat4 retains warning-only semantics for both mismatches.
+    auto hif4Scale = BuildAclTensorListDesc("2:2:64:1", "HIFLOAT4_SCALE", "ND").ToAclType();
+    auto hif4PerToken = BuildAclTensorListDesc("64:2:1", "HIFLOAT4_SCALE", "ND").ToAclType();
+    params.scaleOptional = hif4Scale.get();
+    params.perTokenScaleOptional = hif4PerToken.get();
+    EXPECT_EQ(Checker(params).CheckGroupedMatmulHif4ScaleTranspose(), ACLNN_SUCCESS);
+    params.transposeX = false;
+    params.transposeWeight = true;
+    EXPECT_EQ(Checker(params).CheckGroupedMatmulHif4ScaleTranspose(), ACLNN_SUCCESS);
+}
+
+TEST(GroupedMatmul950LogChecks, InvalidSplitKTransposeAndWeightNzApi)
+{
+    auto x = BuildAclTensorListDesc("64:128", "FLOAT8_E4M3FN", "ND").ToAclType();
+    auto weight = BuildAclTensorListDesc("128:64", "FLOAT8_E4M3FN", "ND").ToAclType();
+    auto y = BuildAclTensorListDesc("2:64:64", "BF16", "ND").ToAclType();
+    auto scale = BuildAclTensorListDesc("2:64:2", "FLOAT8_E8M0", "ND").ToAclType();
+    auto perTokenScale = BuildAclTensorListDesc("64:2:2", "FLOAT8_E8M0", "ND").ToAclType();
+    gmm::GroupedMatmulParams params;
+    params.x = x.get();
+    params.weight = weight.get();
+    params.y = y.get();
+    params.scaleOptional = scale.get();
+    params.perTokenScaleOptional = perTokenScale.get();
+    params.groupType = 2;
+    params.apiVersion = gmm::GMMApiVersion::V5;
+    using Checker = gmm::AclnnGroupedMatmulDAV3510Checker<aclTensorList>;
+    EXPECT_EQ(Checker(params).CheckWeightNzSpecialParams(), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(Checker(params).CheckGroupedMatmulMxfp8(), ACLNN_ERR_PARAM_INVALID);
+    auto fp4X = BuildAclTensorListDesc("64:128", "FLOAT4_E2M1", "ND").ToAclType();
+    auto fp4Weight = BuildAclTensorListDesc("128:64", "FLOAT4_E2M1", "ND").ToAclType();
+    params.x = fp4X.get();
+    params.weight = fp4Weight.get();
+    EXPECT_EQ(Checker(params).CheckGroupedMatmulMxfp4(), ACLNN_ERR_PARAM_INVALID);
+    params.x = x.get();
+    params.weight = weight.get();
+    EXPECT_EQ(Checker(params).CheckNonMxQuantTransposeStatus(), ACLNN_ERR_PARAM_INVALID);
+    params.transposeX = true;
+    EXPECT_EQ(Checker(params).CheckNonMxQuantTransposeStatus(), ACLNN_SUCCESS);
+}
+
+TEST(GroupedMatmul950LogChecks, PerTileTransposeMismatch)
+{
+    auto x = BuildAclTensorListDesc("64:256", "FLOAT8_E4M3FN", "ND").ToAclType();
+    auto weight = BuildAclTensorListDesc("2:256:256", "FLOAT8_E4M3FN", "ND").ToAclType();
+    auto y = BuildAclTensorListDesc("64:256", "BF16", "ND").ToAclType();
+    auto scale = BuildAclTensorListDesc("2:2:2", "FLOAT", "ND").ToAclType();
+    auto perTokenScale = BuildAclTensorListDesc("64:2", "FLOAT", "ND").ToAclType();
+    auto group = TensorDesc({2}, ACL_INT64, ACL_FORMAT_ND).ToAclType();
+    gmm::GroupedMatmulParams params;
+    params.x = x.get();
+    params.weight = weight.get();
+    params.y = y.get();
+    params.scaleOptional = scale.get();
+    params.perTokenScaleOptional = perTokenScale.get();
+    params.groupTensorOptional = group.get();
+    params.groupType = 0;
+    params.transposeWeight = true;
+    using Checker = gmm::AclnnGroupedMatmulDAV3510Checker<aclTensorList>;
+    EXPECT_EQ(Checker(params).CheckGroupedMatmulPerTile(), ACLNN_ERR_PARAM_INVALID);
+    params.transposeWeight = false;
+    params.transposeX = true;
+    EXPECT_EQ(Checker(params).CheckGroupedMatmulPerTile(), ACLNN_ERR_PARAM_INVALID);
 }
 
 TEST(GroupedMatmulS8S4OpApiChecker, OnlyAcceptsCountGroupListType)

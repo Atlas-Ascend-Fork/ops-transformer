@@ -385,10 +385,11 @@ aclnnStatus CheckMXTranspose(const aclTensor* x, const aclTensor* xScaleOptional
     }
     bool transposeX = IsTransposeLastTwoDims(x);
     bool transposeXScale = IsTransposeForMxShape(xScaleOptional);
-    GMMAQ_CHECK_WITH_LOG(transposeWeightScale == transposeWeightByStride, ACLNN_ERR_PARAM_INVALID,
-                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                             OP_NAME, "weightScale", transposeWeightScale ? "transposed" : "non-transposed",
-                             "the transposition of weightScale must be equal to the transposition of weight"));
+    GMMAQ_CHECK_WITH_LOG(
+        transposeWeightScale == transposeWeightByStride, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            OP_NAME, "weightScale", transposeWeightScale ? "transposed" : "non-transposed",
+            transposeWeightByStride ? "transposed to match weight strides" : "non-transposed to match weight strides"));
     if (transposeWeightScale && transposeWeightByStride) {
         transposeWeight = true;
     }
@@ -515,14 +516,16 @@ aclnnStatus CheckHostGroupListValues(const aclTensor* x, const aclTensor* groupL
         if (groupListType == 0) {
             GMMAQ_CHECK_WITH_LOG(value >= previous && value <= m, ACLNN_ERR_PARAM_INVALID,
                                  OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                                     OP_NAME, "groupList", std::to_string(value),
-                                     "groupListType 0 requires a non-decreasing sequence not greater than M"));
+                                     OP_NAME, "groupList[" + std::to_string(index) + "]", std::to_string(value),
+                                     "Cumulative groupList requires a value in [" + std::to_string(previous) + ", " +
+                                         std::to_string(m) + "] (previous value through M)"));
             previous = value;
         } else {
             GMMAQ_CHECK_WITH_LOG(value <= m - sum, ACLNN_ERR_PARAM_INVALID,
                                  OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                                     OP_NAME, "groupList", std::to_string(value),
-                                     "groupListType 1 requires the sum of values to be no greater than M"));
+                                     OP_NAME, "groupList[" + std::to_string(index) + "]", std::to_string(value),
+                                     "Count groupList requires a value <= M - sum = " + std::to_string(m - sum) +
+                                         " (M=" + std::to_string(m) + ", sum=" + std::to_string(sum) + ")"));
             sum += value;
         }
     }
@@ -621,12 +624,16 @@ aclnnStatus CheckMxQuantAttrs(int64_t groupListType, int64_t effectiveYDtype, co
     GMMAQ_CHECK_WITH_LOG(
         scaleAlg != SCALE_ALG_CUBLAS || effectiveYDtype == FLOAT8_E4M3FN_VALUE || effectiveYDtype == FLOAT8_E5M2_VALUE,
         ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(OP_NAME, "scaleAlg", std::to_string(scaleAlg),
-                                              "scaleAlg 1 only supports FLOAT8_E4M3FN or FLOAT8_E5M2 output"));
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            OP_NAME, "scaleAlg", std::to_string(scaleAlg),
+            "CUBLAS scaleAlg requires FLOAT8_E4M3FN or FLOAT8_E5M2 output, but output dtype is " +
+                std::to_string(effectiveYDtype)));
     GMMAQ_CHECK_WITH_LOG(scaleAlg != SCALE_ALG_DYNAMIC_DTYPE_RANGE || effectiveYDtype == FLOAT4_E2M1_VALUE,
                          ACLNN_ERR_PARAM_INVALID,
-                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(OP_NAME, "scaleAlg", std::to_string(scaleAlg),
-                                                               "scaleAlg 2 only supports FLOAT4_E2M1 output"));
+                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                             OP_NAME, "scaleAlg", std::to_string(scaleAlg),
+                             "Dynamic dtype range scaleAlg requires FLOAT4_E2M1 output, but output dtype is " +
+                                 std::to_string(effectiveYDtype)));
     const bool isDefaultDstTypeMax = std::fabs(dstTypeMax - DEFAULT_DST_TYPE_MAX) <= FLOAT_EPS;
     if (scaleAlg == SCALE_ALG_DYNAMIC_DTYPE_RANGE) {
         const bool isValidDstTypeMax =
@@ -885,8 +892,11 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(void* workspace, uint64_t 
                                                       aclrtStream stream)
 {
     L2_DFX_PHASE_2(aclnnGroupedMatmulActivationQuantWeightNz);
-    CHECK_COND(CommonOpExecutorRun(workspace, workspaceSize, executor, stream) == ACLNN_SUCCESS, ACLNN_ERR_INNER,
-               "An error occurred when aclnnGroupedMatmulActivationQuantWeightNz launched on aicore.");
+    const aclnnStatus status = CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
+    CHECK_COND(
+        status == ACLNN_SUCCESS, ACLNN_ERR_INNER,
+        "Failed to launch aclnnGroupedMatmulActivationQuantWeightNz on AI Core (status=%d, workspace=%lu bytes).",
+        static_cast<int>(status), static_cast<unsigned long>(workspaceSize));
     return ACLNN_SUCCESS;
 }
 

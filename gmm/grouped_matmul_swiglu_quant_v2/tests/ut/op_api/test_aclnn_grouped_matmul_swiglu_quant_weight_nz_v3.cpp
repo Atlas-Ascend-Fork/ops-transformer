@@ -553,6 +553,26 @@ TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, mxa8w4_requires_fp8_output_
     EXPECT_EQ(item.Run(), ACLNN_ERR_PARAM_INVALID);
 }
 
+TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, rejects_unsupported_input_pair_and_a4w4_output_scale)
+{
+    vector<string> cols;
+    SplitStr2Vec("invalid_dtype,ACLNN_ERR_PARAM_INVALID,32:128,FLOAT4_E2M1,ND,"
+                 "1:128:128#16384:128:1#1:2:8:16:64,FLOAT4_E2M1,FRACTAL_NZ,"
+                 "1:2:128:2,FLOAT8_E8M0,ND,32:2:2,FLOAT8_E8M0,1,INT64,"
+                 "32:64,32:1:2,2,0,2,0,2,7.0,1.702,1.0,rint,0,0.0,none,NONE,none",
+                 ",", cols);
+    V3Case item;
+    ASSERT_TRUE(ParseV3Case(cols, item));
+    item.outputDtype = "BF16";
+    item.nullArg = "output_scale";
+    EXPECT_EQ(item.Run(), ACLNN_SUCCESS);
+    item.nullArg = "none";
+    EXPECT_EQ(item.Run(), ACLNN_ERR_PARAM_INVALID);
+    item.outputDtype = "FLOAT8_E4M3FN";
+    item.xDtype = "INT8";
+    EXPECT_EQ(item.Run(), ACLNN_ERR_PARAM_INVALID);
+}
+
 TEST_P(grouped_matmul_swiglu_quant_weight_nz_v3_opapi_csv_test, get_workspace_size)
 {
     CheckWorkspaceSize();
@@ -707,6 +727,13 @@ TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, tensor_list_elements_return
 TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, phase2_executor_returns_param_nullptr)
 {
     EXPECT_EQ(aclnnGroupedMatmulSwigluQuantWeightNzV3(nullptr, 0, nullptr, nullptr), ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, phase2_runs_executor)
+{
+    auto* executor = CreateTestExecutor();
+    ASSERT_NE(executor, nullptr);
+    EXPECT_EQ(aclnnGroupedMatmulSwigluQuantWeightNzV3(nullptr, 0, executor, nullptr), ACLNN_SUCCESS);
 }
 
 TEST(grouped_matmul_swiglu_quant_weight_nz_v3_opapi, phase2_required_workspace_returns_param_nullptr)

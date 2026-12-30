@@ -71,7 +71,10 @@ private:
     {
         if constexpr (FIXPIPE_MODE == McgShfMode::DUAL_DST_SPLIT_M && PhyPosIsUB(C_TYPE::pos)) {
             ASCENDC_ASSERT((baseHeight % 2 == 0), // 校验tileHeight是否2对齐
-                           { KERNEL_LOG(KERNEL_ERROR, "If split M when copy cube out, baseHeight must be even."); });
+                           {
+                               KERNEL_LOG(KERNEL_ERROR, "Split-M cube output requires even baseHeight, but got %lu.",
+                                          static_cast<unsigned long>(baseHeight));
+                           });
         }
         if constexpr (C_TYPE::format == CubeFormat::ND || C_TYPE::format == CubeFormat::ND_ALIGN) {
             CopyOutNZ2ND<enSequentialWrite, T, IS_INTRA_BLOCK>(dst, co1Local, curRow, curCol, baseHeight, baseWidth,

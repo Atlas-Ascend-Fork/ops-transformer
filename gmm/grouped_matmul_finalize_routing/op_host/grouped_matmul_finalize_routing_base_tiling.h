@@ -21,7 +21,8 @@
 
 namespace optiling {
 namespace grouped_matmul_finalize_routing {
-class GroupedMatmulFinalizeRoutingBaseTiling : public Ops::Transformer::OpTiling::TilingBaseClass {
+class __attribute__((visibility("default"))) GroupedMatmulFinalizeRoutingBaseTiling
+    : public Ops::Transformer::OpTiling::TilingBaseClass {
 public:
 public:
     explicit GroupedMatmulFinalizeRoutingBaseTiling(gert::TilingContext* context)

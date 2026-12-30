@@ -266,7 +266,8 @@ ge::graphStatus GroupedMatmulFinalizeRoutingBaseTiling::W4A8BaseTilingProcess()
     }
 
     if (baseN == 0) {
-        OP_LOGE(context_->GetNodeName(), "GroupedMatmulFinalizeRoutingBaseTiling: baseN is 0! Tiling Failed!");
+        OP_LOGE(context_->GetNodeName(),
+                "GroupedMatmulFinalizeRoutingBaseTiling: baseN is 0, expected a positive tile width.");
         return ge::GRAPH_FAILED;
     }
 
@@ -332,7 +333,8 @@ ge::graphStatus GroupedMatmulFinalizeRoutingBaseTiling::W4A8L1OptTilingProcess()
     }
 
     if (baseN == 0) {
-        OP_LOGE(context_->GetNodeName(), "GroupedMatmulFinalizeRoutingBaseTiling: baseN is 0! Tiling Failed!");
+        OP_LOGE(context_->GetNodeName(),
+                "GroupedMatmulFinalizeRoutingBaseTiling: baseN is 0, expected a positive tile width.");
         return ge::GRAPH_FAILED;
     }
 
@@ -527,7 +529,7 @@ void GroupedMatmulFinalizeRoutingBaseTiling::PrintTilingData()
     OP_LOGD(context_->GetNodeName(), "hasPertokenScale: [%u]", tilingData_.get_hasPertokenScale());
     OP_LOGD(context_->GetNodeName(), "hasBias: [%u]", tilingData_.get_hasBias());
     OP_LOGD(context_->GetNodeName(), "deterministicFlag: [%u]", tilingData_.get_deterministicFlag());
-    OP_LOGD(context_->GetNodeName(), "deterWorkspaceSize: [%u]", tilingData_.get_deterWorkspaceSize());
+    OP_LOGD(context_->GetNodeName(), "deterWorkspaceSize: [%u] bytes", tilingData_.get_deterWorkspaceSize());
 }
 
 ge::graphStatus GroupedMatmulFinalizeRoutingBaseTiling::DoOpTiling()

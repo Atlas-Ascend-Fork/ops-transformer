@@ -47,8 +47,11 @@ static ge::graphStatus GroupedMatmulFinalizeRoutingTilingFunc(gert::TilingContex
                 return ge::GRAPH_FAILED);
     if (compileInfoPtr->npuArch == NpuArch::DAV_3510) {
         auto atomicRet = context->SetNeedAtomic(true);
-        OP_CHECK_IF(atomicRet != ge::GRAPH_SUCCESS,
-                    OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "SetNeedAtomic failed"), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            atomicRet != ge::GRAPH_SUCCESS,
+            OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "SetNeedAtomic returned %u, expected %u (GRAPH_SUCCESS).",
+                                      static_cast<unsigned>(atomicRet), static_cast<unsigned>(ge::GRAPH_SUCCESS)),
+            return ge::GRAPH_FAILED);
 
         OP_CHECK_NULL_WITH_CONTEXT(context, context);
         auto xDesc = context->GetDynamicInputDesc(X_INDEX, 0);
@@ -58,7 +61,6 @@ static ge::graphStatus GroupedMatmulFinalizeRoutingTilingFunc(gert::TilingContex
         OP_CHECK_NULL_WITH_CONTEXT(context, w0Desc);
         ge::DataType weightDtype = w0Desc->GetDataType();
         if (GetSizeByDataType(xDType) != GetSizeByDataType(weightDtype)) {
-            OP_LOGI(context->GetNodeName(), "Enter WeightQuant Tiling of A5");
             std::vector<int32_t> tilingRegisterList = {
                 optiling::GroupedMatmulFinalizeRoutingArch35WeightQuantTiling::GMMFR_WEIGHT_QUANT_TILING_VEC_ANTIQUANT};
             return Ops::Transformer::OpTiling::TilingRegistry::GetInstance().DoTilingImpl(context, tilingRegisterList);
@@ -68,8 +70,11 @@ static ge::graphStatus GroupedMatmulFinalizeRoutingTilingFunc(gert::TilingContex
         return Ops::Transformer::OpTiling::TilingRegistry::GetInstance().DoTilingImpl(context, tilingRegisterList);
     } else if (compileInfoPtr->npuArch == NpuArch::DAV_9201 || compileInfoPtr->npuArch == NpuArch::DAV_9202) {
         auto atomicRet = context->SetNeedAtomic(true);
-        OP_CHECK_IF(atomicRet != ge::GRAPH_SUCCESS,
-                    OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "SetNeedAtomic failed"), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            atomicRet != ge::GRAPH_SUCCESS,
+            OPS_REPORT_CUBE_INNER_ERR(context->GetNodeName(), "SetNeedAtomic returned %u, expected %u (GRAPH_SUCCESS).",
+                                      static_cast<unsigned>(atomicRet), static_cast<unsigned>(ge::GRAPH_SUCCESS)),
+            return ge::GRAPH_FAILED);
         OP_CHECK_NULL_WITH_CONTEXT(context, context);
         auto xDesc = context->GetDynamicInputDesc(X_INDEX, 0);
         OP_CHECK_NULL_WITH_CONTEXT(context, xDesc);
@@ -128,7 +133,8 @@ static ge::graphStatus TilingPrepareForGroupedMatmulFinalizeRouting(gert::Tiling
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, compileInfoPtr->l2Size);
 
     OP_LOGI(context->GetNodeName(),
-            "parse compile info success soc:%d, l1Size(bytes):%lu, l2Size(bytes):%lu, coreNum:%lu, supportL0c2out:%d, "
+            "Parsed compile info successfully, soc:%d, l1Size(bytes):%lu, l2Size(bytes):%lu, coreNum:%lu, "
+            "supportL0c2out:%d, "
             "supportL12BtBf16:%d, supportMmadF16S8:%d",
             static_cast<int>(compileInfoPtr->socVersion), compileInfoPtr->l1Size, compileInfoPtr->l2Size,
             compileInfoPtr->aicNum, compileInfoPtr->supportL0c2out, compileInfoPtr->supportL12BtBf16,

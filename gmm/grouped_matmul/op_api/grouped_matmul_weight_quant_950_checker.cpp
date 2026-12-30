@@ -54,7 +54,7 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::GetDimFromEnd(const acl
     auto shape = tensor->GetViewShape();
     if (unlikely(posFromEnd == 0 || posFromEnd > shape.GetDimNum())) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(GetAclnnName(), tensorName, std::to_string(posFromEnd),
-                                              "posFromEnd must be in [1, dimNum]");
+                                              "posFromEnd must be in [1, " + std::to_string(shape.GetDimNum()) + "]");
         return ACLNN_ERR_PARAM_INVALID;
     }
     int64_t v = shape.GetDim(static_cast<int64_t>(shape.GetDimNum() - posFromEnd));
@@ -199,10 +199,13 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4ScaleShape() c
     CHECK_COND(m >= 0 && e > 0 && k >= 0 && n >= 0 && xShape.GetDim(S8S4_WEIGHT_K_DIM) == k &&
                    outShape.GetDim(0) == m && outShape.GetDim(S8S4_WEIGHT_K_DIM) == n,
                ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when S8S4, E must be positive; M, K and N must be nonnegative and compatible.",
-               GetAclnnName());
+               "In op [%s], S8S4 requires E > 0, nonnegative M/K/N, matching x and weight K, and out=[M,N]. "
+               "Actual E=%ld, M=%ld, weight K=%ld, N=%ld, x K=%ld, out=[%ld,%ld].",
+               GetAclnnName(), e, m, k, n, xShape.GetDim(S8S4_WEIGHT_K_DIM), outShape.GetDim(0),
+               outShape.GetDim(S8S4_WEIGHT_K_DIM));
     CHECK_COND(m == 0 || n == 0 || k > 0, ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], S8S4 split-M requires K to be positive when M and N are nonzero.", GetAclnnName());
+               "In op [%s], S8S4 split M requires K > 0 when M and N are nonzero. M=%ld, N=%ld, K=%ld.", GetAclnnName(),
+               m, n, k);
 
     const op::Shape& scaleShape = scale->GetViewShape();
     const op::Shape& perTokenScaleShape = perTokenScale->GetViewShape();
@@ -211,20 +214,20 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4ScaleShape() c
                GetAclnnName(), perTokenScaleShape.GetDimNum(), perTokenScaleShape.GetDim(0), m);
     CHECK_COND(scaleShape.GetDimNum() == S8S4_WEIGHT_DIM_NUM && scaleShape.GetDim(0) == e &&
                    scaleShape.GetDim(S8S4_WEIGHT_N_DIM) == n,
-               ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when S8S4, scale shape must be [E,Q,N], got [dim num %zu, dim0 %ld, dim2 %ld].",
-               GetAclnnName(), scaleShape.GetDimNum(), scaleShape.GetDim(0), scaleShape.GetDim(S8S4_WEIGHT_N_DIM));
+               ACLNN_ERR_PARAM_INVALID, "In op [%s], S8S4 scale shape must be [E=%ld,Q,N=%ld], got %s.", GetAclnnName(),
+               static_cast<long>(e), static_cast<long>(n), op::ToString(scaleShape).GetString());
 
     if (specialWeightFormat) {
         CHECK_COND(scaleShape.GetDim(S8S4_WEIGHT_K_DIM) == 1, ACLNN_ERR_PARAM_INVALID,
-                   "In op [%s], special S8S4 scale shape must be [E,1,N].", GetAclnnName());
+                   "In op [%s], special S8S4 scale dimension 1 must be 1, but is %ld.", GetAclnnName(),
+                   scaleShape.GetDim(S8S4_WEIGHT_K_DIM));
         // WeightNz has already normalized packed INT32 NZ descriptors to INT4.
         const int64_t kBlocks = k / S8S4_SPECIAL_NZ_K_BLOCK + (k % S8S4_SPECIAL_NZ_K_BLOCK != 0 ? 1L : 0L);
         const int64_t nBlocks = n / S8S4_SPECIAL_NZ_N_BLOCK + (n % S8S4_SPECIAL_NZ_N_BLOCK != 0 ? 1L : 0L);
         const op::Shape expectedStorageShape{e, kBlocks, nBlocks, S8S4_SPECIAL_NZ_N_BLOCK, S8S4_SPECIAL_NZ_K_BLOCK};
         CHECK_COND(weight->GetStorageShape() == expectedStorageShape, ACLNN_ERR_PARAM_INVALID,
-                   "In op [%s], special S8S4 weight storage shape must be [E,ceil(K/32),ceil(N/16),16,32].",
-                   GetAclnnName());
+                   "In op [%s], special S8S4 weight storage shape must be [%ld,%ld,%ld,16,32], but got %s.",
+                   GetAclnnName(), e, kBlocks, nBlocks, op::ToString(weight->GetStorageShape()).GetString());
     } else if (IsS8S4AsymmetricQuant()) {
         const aclTensor* offset = (*gmmParams_.offsetOptional)[0];
         const op::Shape& offsetShape = offset->GetViewShape();
@@ -233,9 +236,10 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4ScaleShape() c
                        scaleShape.GetDim(S8S4_WEIGHT_K_DIM) == 1,
                    ACLNN_ERR_PARAM_INVALID,
                    "In op [%s], when asymmetric S8S4, offset and scale shapes must be [E,1,N], got [offset dim0 %ld, "
-                   "offset K dim %ld, offset N dim %ld, scale K dim %ld].",
+                   "offset K dim %ld, offset N dim %ld, scale K dim %ld, offset rank %zu], expected E=%ld and N=%ld.",
                    GetAclnnName(), offsetShape.GetDim(0), offsetShape.GetDim(S8S4_WEIGHT_K_DIM),
-                   offsetShape.GetDim(S8S4_WEIGHT_N_DIM), scaleShape.GetDim(S8S4_WEIGHT_K_DIM));
+                   offsetShape.GetDim(S8S4_WEIGHT_N_DIM), scaleShape.GetDim(S8S4_WEIGHT_K_DIM), offsetShape.GetDimNum(),
+                   e, n);
     } else {
         CHECK_COND(k <= S8S4_PER_GROUP_MAX_K, ACLNN_ERR_PARAM_INVALID,
                    "In op [%s], when per-group S8S4, K must not exceed 18432, but got %ld.", GetAclnnName(), k);
@@ -472,7 +476,9 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckAntiQuantParams() 
     bool antiquantScaleNullFlag = gmmParams_.groupType == NO_SPLIT && gmmParams_.weight->Size() == 1 && w0NDim == 0;
     if (IsS8S4PseudoQuant()) {
         CHECK_COND(gmmParams_.antiquantScaleOptional == nullptr && gmmParams_.antiquantOffsetOptional == nullptr,
-                   ACLNN_ERR_PARAM_INVALID, "In S8S4, antiquantScale and antiquantOffset must be null.");
+                   ACLNN_ERR_PARAM_INVALID, "In S8S4, antiquantScale and antiquantOffset must be null, got %s and %s.",
+                   gmmParams_.antiquantScaleOptional ? "present" : "null",
+                   gmmParams_.antiquantOffsetOptional ? "present" : "null");
     } else if (!antiquantScaleNullFlag) {
         CHECK_COND(gmmParams_.antiquantScaleOptional != nullptr, ACLNN_ERR_PARAM_NULLPTR,
                    "AntiquantScale must not be nullptr in antiquant, but now is nullptr.");
@@ -550,14 +556,17 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckWeightFormat(size_
                                           weightFormat == op::Format::FORMAT_NCL ||
                                           weightFormat == op::Format::FORMAT_NCHW;
         CHECK_COND(weightIsNdCompatible || weightIsNz, ACLNN_ERR_PARAM_INVALID,
-                   "In S8S4, weight format must be ND, NCL, NCHW or FRACTAL_NZ.");
+                   "In S8S4, weight format must be ND, NCL, NCHW or FRACTAL_NZ, but got %s.",
+                   op::ToString(weightFormat).GetString());
         CHECK_COND(!weightIsNz || gmmParams_.apiVersion == GMMApiVersion::WeightNz, ACLNN_ERR_PARAM_INVALID,
                    "The format of weight must be ND for this interface. "
                    "For NZ weight, use aclnnGroupedMatmulWeightNz.");
         CHECK_COND(gmmParams_.apiVersion != GMMApiVersion::WeightNz || weightIsNz, ACLNN_ERR_PARAM_INVALID,
-                   "In S8S4 through WeightNz, weight must be in FRACTAL_NZ format.");
+                   "In S8S4 through WeightNz, weight format must be FRACTAL_NZ, but got %s.",
+                   op::ToString(weightFormat).GetString());
         CHECK_COND(!IsS8S4SpecialWeightFormat() || weightIsNz, ACLNN_ERR_PARAM_INVALID,
-                   "In S8S4, tuningConfig[1]=1 requires FRACTAL_NZ weight.");
+                   "In S8S4, tuningConfig[1]=1 (special ENK-NZ) requires FRACTAL_NZ weight, but got %s.",
+                   op::ToString(weightFormat).GetString());
     } else if (IsA16W8ND() || IsA16F8ND() || IsA16W4()) {
         if (unlikely(op::IsPrivateFormat((*gmmParams_.weight)[wIdx]->GetStorageFormat()))) {
             OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON(
@@ -1074,9 +1083,10 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckScaleAndPerTokenSc
         } else {
             // 64 is the K coverage of each pair in perTokenScale [M, K/64, 2].
             if (unlikely(xShapeKDim != perTokenScaleShapeKDim * 64)) {
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                    GetAclnnName(), "perTokenScale", std::to_string(perTokenScaleShapeKDim),
-                    "The second dim of x must be 64 times the second dim of perTokenScale");
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(GetAclnnName(), "perTokenScale",
+                                                      std::to_string(perTokenScaleShapeKDim),
+                                                      "The second dimension of x (" + std::to_string(xShapeKDim) +
+                                                          ") must be 64 times the second dimension of perTokenScale");
                 return ACLNN_ERR_PARAM_INVALID;
             }
         }
@@ -1138,18 +1148,21 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckUnsupportedApi() c
 {
     if (IsMxA8HiF4() || IsA16MxHiF4()) {
         CHECK_COND(npuArch_ == NpuArch::DAV_9201 || npuArch_ == NpuArch::DAV_9202, ACLNN_ERR_PARAM_INVALID,
-                   "Only DAV_9201/DAV_9202 supports %s.", GetDataFlowString().c_str());
+                   "Only DAV_9201 or DAV_9202 is supported for %s, but got architecture %u.",
+                   GetDataFlowString().c_str(), static_cast<unsigned>(npuArch_));
     }
     if (IsA16W8ND()) {
         if (gmmParams_.groupType == NO_SPLIT) {
             CHECK_COND(gmmParams_.apiVersion != GMMApiVersion::WeightNz, ACLNN_ERR_PARAM_INVALID,
                        "When xDtype-weightDtype is fp16/bf16-int8, only aclnnGroupedMatmul V1/V2/V3/V4/V5 support "
-                       "multi-multi-multi scenario.");
+                       "the multi-multi-multi scenario, but got %s.",
+                       GetAclnnName());
         } else {
             CHECK_COND(gmmParams_.apiVersion != GMMApiVersion::WeightNz && gmmParams_.apiVersion != GMMApiVersion::V1,
                        ACLNN_ERR_PARAM_INVALID,
                        "When xDtype-weightDtype is fp16/bf16-int8, only aclnnGroupedMatmul V2/V3/V4/V5 support "
-                       "single-single-single scenario.");
+                       "the single-single-single scenario, but got %s.",
+                       GetAclnnName());
         }
     } else if (IsA16F8ND() || IsA16W4()) {
         CHECK_COND(gmmParams_.apiVersion == GMMApiVersion::V5 || gmmParams_.apiVersion == GMMApiVersion::V4,
@@ -1164,7 +1177,8 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckUnsupportedApi() c
             gmmParams_.tuningConfigOptional->Size() > TUNING_CONFIG_WEIGHT_FORMAT_INDEX) {
             const int64_t weightFormatFlag = (*gmmParams_.tuningConfigOptional)[TUNING_CONFIG_WEIGHT_FORMAT_INDEX];
             CHECK_COND(weightFormatFlag == 0 || weightFormatFlag == TUNING_CONFIG_SPECIAL_WEIGHT_FORMAT,
-                       ACLNN_ERR_PARAM_INVALID, "In S8S4, tuningConfig[1] must be 0 or 1.");
+                       ACLNN_ERR_PARAM_INVALID, "In S8S4, tuningConfig[1] must be 0 or 1, but got %ld.",
+                       weightFormatFlag);
             CHECK_COND(weightFormatFlag == 0 || gmmParams_.apiVersion == GMMApiVersion::WeightNz,
                        ACLNN_ERR_PARAM_INVALID,
                        "For this interface, tuningConfig[1] must be 0 when provided. "
@@ -1194,8 +1208,11 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4GroupSize(size
         if (kSize == 0) {
             const int64_t m = (*gmmParams_.x)[0]->GetViewShape().GetDim(0);
             const int64_t n = weightShape.GetDim(S8S4_WEIGHT_N_DIM);
-            CHECK_COND((m == 0 || n == 0) && groupNum == 0, ACLNN_ERR_PARAM_INVALID,
-                       "In op [%s], S8S4 K=0 requires an empty output and scale group number 0.", GetAclnnName());
+            CHECK_COND(
+                (m == 0 || n == 0) && groupNum == 0, ACLNN_ERR_PARAM_INVALID,
+                "In op [%s], S8S4 K=0 requires an empty output and scale group number 0, got M=%lu, N=%lu, groups=%lu.",
+                GetAclnnName(), static_cast<unsigned long>(m), static_cast<unsigned long>(n),
+                static_cast<unsigned long>(groupNum));
             return ACLNN_SUCCESS;
         }
         CHECK_COND(groupNum > 0 && kSize % groupNum == 0, ACLNN_ERR_PARAM_INVALID,
@@ -1387,7 +1404,7 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckGroupListAndSplitI
                        "GroupListOptional should not be nullptr when split axis is M."); // V1 没有groupType参数
         } else {
             CHECK_COND(gmmParams_.groupTensorOptional != nullptr, ACLNN_ERR_PARAM_INVALID,
-                       "GroupListOptional should not be nullptr when groupType is 0.");
+                       "groupTensorOptional is null, expected a non-null tensor for groupType 0 (split M).");
         }
 
         if (unlikely(!(gmmParams_.splitItem == X_SEPARATED || gmmParams_.splitItem == NO_SEPARATED))) {
@@ -1638,10 +1655,11 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckGroupedMatmulWeigh
         CHECK_RET(CheckTensorDtype(gmmParams_.y, yDtype_, yIdx, "y") == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
 
         CHECK_RET(CheckDimNumAndFormat(xIdx, yIdx, wIdx) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
-        if (unlikely(IsTransposeLastTwoDims((*gmmParams_.weight)[wIdx]) != gmmParams_.transposeWeight)) {
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(GetAclnnName(), "weight[" + std::to_string(wIdx) + "]",
-                                                  "inconsistent",
-                                                  "The transpose state must be the same for each tensor in weight");
+        const bool actualTranspose = IsTransposeLastTwoDims((*gmmParams_.weight)[wIdx]);
+        if (unlikely(actualTranspose != gmmParams_.transposeWeight)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(GetAclnnName(), "weight[" + std::to_string(wIdx) + "].transpose",
+                                                  actualTranspose ? "true" : "false",
+                                                  gmmParams_.transposeWeight ? "expected true" : "expected false");
             return ACLNN_ERR_PARAM_INVALID;
         }
         CHECK_RET(CheckDimValue(xIdx, yIdx, wIdx) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);

@@ -81,15 +81,6 @@ constexpr const char* GetStatusString(Status status)
         } \
     } while (0)
 
-#define ACT_CHECK(status) \
-    do { \
-        Status ret = status; \
-        if (ret != Status::success) { \
-            std::cerr << "Got Cgmct error: " << GetStatusString(ret) << std::endl; \
-            return; \
-        } \
-    } while (0)
-
 } // namespace Gemm
 } // namespace Cgmct
 #endif

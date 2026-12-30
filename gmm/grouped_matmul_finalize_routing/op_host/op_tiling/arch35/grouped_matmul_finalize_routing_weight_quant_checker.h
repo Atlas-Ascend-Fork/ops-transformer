@@ -49,7 +49,8 @@ public:
     {}
     ~GMMFinalizeRoutingWeightQuantChecker() = default;
 
-    ge::graphStatus CheckGroupedMatmulFinalizeRoutingWeightQuant(NpuArch npuArch, uint64_t aicNum, uint64_t aivNum);
+    __attribute__((visibility("default"))) ge::graphStatus CheckGroupedMatmulFinalizeRoutingWeightQuant(
+        NpuArch npuArch, uint64_t aicNum, uint64_t aivNum);
 
 private:
     bool CheckAttrs();

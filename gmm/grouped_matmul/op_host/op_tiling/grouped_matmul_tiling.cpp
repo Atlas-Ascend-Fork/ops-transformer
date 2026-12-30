@@ -249,10 +249,13 @@ bool GMMTiling::CheckTensorListLength(const gert::TilingContext* context)
                                      *splitItem == 3 && groupType != nullptr && *groupType == 0;
     const uint32_t weightLimit = isA2A3 && isSingleMultiSingle ? 1024U : MAX_TENSOR_CONT;
     auto wTensor = context->GetDynamicInputTensor(WEIGHT_INDEX, weightLimit);
-    OP_CHECK_IF(xTensor != nullptr || wTensor != nullptr,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "GMM tensorList length should be between [1, %d]",
-                                            MAX_TENSOR_CONT),
-                return false);
+    OP_CHECK_IF(
+        xTensor != nullptr || wTensor != nullptr,
+        OPS_REPORT_VECTOR_INNER_ERR(
+            context->GetNodeName(),
+            "Tensor list limits are x=%u and weight=%u. First out-of-range index is present for x=%d, weight=%d.",
+            static_cast<unsigned>(MAX_TENSOR_CONT), weightLimit, xTensor != nullptr, wTensor != nullptr),
+        return false);
     return true;
 }
 
@@ -427,7 +430,9 @@ ge::graphStatus GMMTiling::SplitMSingleXSeparatedWeight(const gert::TilingContex
             OP_CHECK_IF(
                 nList_[i] != nList_[0],
                 OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
-                                            "Single-multi-single with more than 128 groups requires a common N."),
+                                            "Single-multi-single with more than 128 groups requires a common N. "
+                                            "N[%u]=%d, expected N[0]=%d.",
+                                            i, nList_[i], nList_[0]),
                 return ge::GRAPH_FAILED);
         }
     }
@@ -1012,7 +1017,6 @@ bool GMMTiling::CheckTilingMatchStaticValue()
 
 ge::graphStatus GMMTiling::RunFusionKernelTiling(gert::TilingContext* context)
 {
-    OP_LOGI(context->GetNodeName(), "Begin Run GMM Tiling");
     auto compileInfoPtr = context->GetCompileInfo<GMMCompileInfo>();
     OP_CHECK_NULL_WITH_CONTEXT(context, compileInfoPtr); // check compileInfoPtr is not null
 
@@ -1055,7 +1059,6 @@ ge::graphStatus GMMTiling::RunFusionKernelTiling(gert::TilingContext* context)
 
 void GMMTiling::PrintTilingInfo(gert::TilingContext* context)
 {
-    OP_LOGD(context->GetNodeName(), "End Run GMM Tiling");
     OP_LOGD(context->GetNodeName(), "GMM_tiling_new: usedCoreNum is %d.", tilingData.mmTilingData.get_usedCoreNum());
     OP_LOGD(context->GetNodeName(), "GMM_tiling_new: bestSingleN is %u.", tilingData.gmmBaseParams.get_singleN());
     OP_LOGD(context->GetNodeName(), "GMM_tiling_new: with_offset is %d.", tilingData.gmmBaseParams.get_withOffset());
@@ -1101,14 +1104,19 @@ void GMMTiling::PrintTilingInfo(gert::TilingContext* context)
 ge::graphStatus GMMTiling::GMMCalUbSize(const gert::TilingContext* context, uint32_t ubSize)
 {
     OP_CHECK_IF((ubDivideBlkNum_ == 0 || ubBlockAlign_ == 0),
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "ubDivideBlkNum and ubBlockAlign cannot be 0"),
+                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                            "ubDivideBlkNum and ubBlockAlign must be positive. Actual values: %u, %u.",
+                                            ubDivideBlkNum_, ubBlockAlign_),
                 return ge::GRAPH_FAILED);
     uint32_t ubCalSize = ubSize / ubDivideBlkNum_;                       // divide the UB into ubDivideBlkNum_ pieces
     ubCalSize = ubCalSize / ubBlockAlign_ * ubBlockAlign_;               // 16k/8k/4k align.
     uint32_t ubRestBytes = ubSize - ubCalSize * ubIoBlkNum_;             // compute the rest memory in UB space
     ubRestBytes = ubRestBytes / UB_BLOCK_UNIT_SIZE * UB_BLOCK_UNIT_SIZE; // 32B align.
     OP_CHECK_IF((ubCalSize == 0 || ubRestBytes == 0),
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "ubCalSize and ubRestBytes cannot be 0"),
+                OPS_REPORT_VECTOR_INNER_ERR(
+                    context->GetNodeName(),
+                    "ubCalSize and ubRestBytes must be positive. Actual ubCalSize=%u bytes, ubRestBytes=%u bytes.",
+                    ubCalSize, ubRestBytes),
                 return ge::GRAPH_FAILED);
     uint32_t ubBaseN = 0; // init
     uint32_t ubBaseK = 0; // init
@@ -1142,7 +1150,9 @@ ge::graphStatus GMMTiling::GMMCalUbSize(const gert::TilingContext* context, uint
     }
     if (xDType_ == ge::DT_BF16 && (weightDtype_ == ge::DT_INT8 || weightDtype_ == ge::DT_INT4) && !isA16W8Msd_) {
         OP_CHECK_IF(ubBaseK == 0 || ubBaseN == 0,
-                    OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "ubBaseK or ubBaseN cannot be 0"),
+                    OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                                "ubBaseK and ubBaseN must be positive. Actual values: %u, %u.", ubBaseK,
+                                                ubBaseN),
                     return ge::GRAPH_FAILED);
     }
     tilingData.gmmBaseParams.set_ubCalSize(ubCalSize);
@@ -1343,11 +1353,14 @@ ge::graphStatus GMMTiling::GMMGetAttrs(const gert::TilingContext* context)
     auto compileInfoPtr = context->GetCompileInfo<GMMCompileInfo>();
     OP_CHECK_NULL_WITH_CONTEXT(context, compileInfoPtr); // check compileInfoPtr is not null
     if (groupListType_ == GROUP_LIST_SPARSE_M) {
-        OP_CHECK_IF((!(compileInfoPtr->socVersion == platform_ascendc::SocVersion::ASCEND910B ||
-                       compileInfoPtr->socVersion == platform_ascendc::SocVersion::ASCEND910_93)),
-                    OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
-                                                "This platform does not support groupListType 2 (GROUP_LIST_SPARSE_M)"),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (!(compileInfoPtr->socVersion == platform_ascendc::SocVersion::ASCEND910B ||
+               compileInfoPtr->socVersion == platform_ascendc::SocVersion::ASCEND910_93)),
+            OPS_REPORT_VECTOR_INNER_ERR(
+                context->GetNodeName(),
+                "groupListType 2 (GROUP_LIST_SPARSE_M) requires ASCEND910B or ASCEND910_93, got SoC version %u.",
+                static_cast<unsigned>(compileInfoPtr->socVersion)),
+            return ge::GRAPH_FAILED);
     }
 
     auto perTokenScalePtr = context->GetOptionalInputTensor(PER_TOKEN_SCALE_INDEX);
@@ -1383,12 +1396,13 @@ ge::graphStatus GMMTiling::GMMGetAttrs(const gert::TilingContext* context)
     if (((compileInfoPtr->socVersion == platform_ascendc::SocVersion::ASCEND910B ||
           compileInfoPtr->socVersion == platform_ascendc::SocVersion::ASCEND910_93)) &&
         isA4W4_) {
-        OP_CHECK_IF(
-            !((wFormat0 == ge::FORMAT_FRACTAL_NZ) || (wFormat0 != FORMAT_FRACTAL_NZ && transposeWeight_ == 0)),
-            OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
-                                        "A4W4 GMM currently supports only weight tensor nz transpose/untranspose input "
-                                        "or nd format untranspose input."),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(!((wFormat0 == ge::FORMAT_FRACTAL_NZ) || (wFormat0 != FORMAT_FRACTAL_NZ && transposeWeight_ == 0)),
+                    OPS_REPORT_VECTOR_INNER_ERR(
+                        context->GetNodeName(),
+                        "A4W4 GMM currently supports only weight tensor nz transpose/untranspose input "
+                        "or untransposed ND weight, got format=%s, transposeWeight=%d.",
+                        ge::TypeUtils::FormatToSerialString(wFormat0).c_str(), static_cast<int>(transposeWeight_)),
+                    return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -1536,7 +1550,7 @@ ge::graphStatus GMMTiling::CalcStepKaKb(const gert::TilingContext* context, cons
         availableL1Size = BEST_L1_PARTA + BEST_L1_PARTB;
     }
     OP_CHECK_IF(availableL1Size < L1_PARTA_SIZE,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "availableL1Size %llu is less than 256KB",
+                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "availableL1Size %llu bytes is less than 256KB.",
                                             static_cast<unsigned long long>(availableL1Size)),
                 return ge::GRAPH_FAILED);
     // according to double buffer, recompute the params used for data movement from GM to L1
@@ -1566,9 +1580,11 @@ ge::graphStatus GMMTiling::CalcStepKaKb(const gert::TilingContext* context, cons
                 128 / baseK_)); // 128: nz inner block size. In practice, baseK_*mmStepKa=128 makes performance better.
     }
 
-    OP_CHECK_IF(mmStepKa == 0 || mmStepKb == 0,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "stepka or stepkb cannot be 0"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        mmStepKa == 0 || mmStepKb == 0,
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                    "stepKa and stepKb must be positive. Actual values: %u, %u.", mmStepKa, mmStepKb),
+        return ge::GRAPH_FAILED);
 
     if (mmStepKa > mmStepKb) {
         mmStepKa = mmStepKa / mmStepKb * mmStepKb;
@@ -1597,7 +1613,7 @@ ge::graphStatus GMMTiling::GMMSetMMTiling(const gert::TilingContext* context, co
     mm.SetBufferSpace(compileInfoPtr->l1Size, compileInfoPtr->l0CSize, ubSize_);
     if (groupType_ == SPLIT_K && maxK_ == 0) {
         // 切K场景K轴为0时不需要使用高阶API，无需tiling，kernel需要做清零处理，此处无需tiling
-        OP_LOGD("GMM SplitK, and K == 0, no need tiling");
+        OP_LOGD(context->GetNodeName(), "GMM SplitK, and K == 0, no need tiling.");
     } else {
         OP_CHECK_IF(mm.GetTiling(tilingData.mmTilingData) == -1,
                     OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "matmul getTiling failed."),
@@ -1802,9 +1818,9 @@ static void PrintA8W4HPTiling(gert::TilingContext* context, A8W4HPTiling* data)
     OP_LOGD(context->GetNodeName(), "  format_out=%f", data->get_format_out());
     OP_LOGD(context->GetNodeName(), "  numAic=%u", data->get_numAic());
     OP_LOGD(context->GetNodeName(), "  numAiv=%u", data->get_numAiv());
-    OP_LOGD(context->GetNodeName(), "  szUb=%llu", static_cast<long long unsigned int>(data->get_szUb()));
-    OP_LOGD(context->GetNodeName(), "  szL0A=%llu", static_cast<long long unsigned int>(data->get_szL0A()));
-    OP_LOGD(context->GetNodeName(), "  szL0C=%llu", static_cast<long long unsigned int>(data->get_szL0C()));
+    OP_LOGD(context->GetNodeName(), "  szUb=%llu bytes", static_cast<long long unsigned int>(data->get_szUb()));
+    OP_LOGD(context->GetNodeName(), "  szL0A=%llu bytes", static_cast<long long unsigned int>(data->get_szL0A()));
+    OP_LOGD(context->GetNodeName(), "  szL0C=%llu bytes", static_cast<long long unsigned int>(data->get_szL0C()));
     OP_LOGD(context->GetNodeName(), "  pattern=%hhu", data->get_pattern());
     OP_LOGD(context->GetNodeName(), "  kernel_index=%hhu", data->get_kernel_index());
     OP_LOGD(context->GetNodeName(), "  splitTimes=%u", data->get_splitTimes());
@@ -1821,7 +1837,7 @@ static void PrintA8W4HPTiling(gert::TilingContext* context, A8W4HPTiling* data)
             data->get_single_core_base_tiling()[1]);
     OP_LOGD(context->GetNodeName(), "  splitRecord=[%u,%u,%u]", data->get_splitRecord()[0], data->get_splitRecord()[1],
             data->get_splitRecord()[TWO]);
-    OP_LOGD(context->GetNodeName(), "  workspaceOffset=%llu",
+    OP_LOGD(context->GetNodeName(), "  workspaceOffset=%llu bytes",
             static_cast<long long unsigned int>(data->get_workspaceOffset()));
 }
 
@@ -1829,9 +1845,9 @@ ge::graphStatus GMMTiling::CheckA16W4MsdEnable(uint64_t mSize, uint64_t antiquan
                                                const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr)
 {
     if (!isSingleWeight_ || !isSingleX_ || !isSingleY_) {
-        OP_LOGD(context->GetNodeName(),
-                "A16W4 only supports SingleWeight/SingleX/SingleY. current isSingleWeight_: %d, isSingleX_: %d, "
-                "isSingleY_: %d.",
+        OP_LOGE(context->GetNodeName(),
+                "A16W4 requires one tensor each for weight, x and y. isSingleWeight=%d, isSingleX=%d, "
+                "isSingleY=%d.",
                 isSingleWeight_, isSingleX_, isSingleY_);
         return GRAPH_PARAM_INVALID;
     }
@@ -2001,9 +2017,9 @@ ge::graphStatus GMMTiling::A8W4Tiling(gert::TilingContext* context, const GMMCom
             false;
     if (useHighPerf) {
         if (!isSingleTensor) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "weight",
-                                                     Ops::Transformer::Gmm::FormatString("%zu", wDimNum).c_str(),
-                                                     "A8W4 MSD high performance path only support single tensor input");
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                context->GetNodeName(), "weight", Ops::Transformer::Gmm::FormatString("%zu", wDimNum).c_str(),
+                "The A8W4 MSD high-performance path only supports single-tensor input");
             return ge::GRAPH_FAILED;
         }
         OP_LOGD(context->GetNodeName(), "Enter GMM A8W4 MSD high performance path...");
@@ -2153,7 +2169,7 @@ ge::graphStatus GMMTiling::A8W4Tiling(gert::TilingContext* context, const GMMCom
             OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
                 context->GetNodeName(), "K, quantGroupNum",
                 Ops::Transformer::Gmm::FormatString("%u, %u", k, quantGroupNum).c_str(),
-                "GMM_tiling: K should be divisible by quantGroupNum");
+                "GMM_tiling: quantGroupNum must be positive and K must be divisible by quantGroupNum");
             return ge::GRAPH_FAILED;
         }
 
@@ -2238,7 +2254,7 @@ ge::graphStatus GMMTiling::A8W4Tiling(gert::TilingContext* context, const GMMCom
         if (k > MAX_K_A8W4_MSD) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "K",
                                                   Ops::Transformer::Gmm::FormatString("%u", k).c_str(),
-                                                  "GMM_tiling: K should be less than 18432 on the A8W4 scenario");
+                                                  "A8W4 MSD requires K <= " + std::to_string(MAX_K_A8W4_MSD));
             return ge::GRAPH_FAILED;
         }
         matmul_tiling::PlatformInfo platformInfo;
@@ -2446,8 +2462,11 @@ ge::graphStatus GMMTiling::RegBaseWeightQuantTiling(gert::TilingContext* context
     const bool mxC032 = GroupedWeightQuantBatchMatmulTiling::IsMxC032(context);
     if (mxC032) {
         const auto* scale = context->GetDynamicInputDesc(ANTIQUANT_SCALE_INDEX, 0);
-        OP_CHECK_IF(scale == nullptr || scale->GetDataType() != ge::DT_FLOAT8_E8M0,
-                    OP_LOGE(context->GetNodeName(), "MXA8W4 NZ C0=32 requires E8M0 scales."), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            scale == nullptr || scale->GetDataType() != ge::DT_FLOAT8_E8M0,
+            OP_LOGE(context->GetNodeName(), "MXA8W4 NZ C0=32 requires E8M0 scales, but scale dtype is %s.",
+                    scale == nullptr ? "missing" : ge::TypeUtils::DataTypeToSerialString(scale->GetDataType()).c_str()),
+            return ge::GRAPH_FAILED);
         for (size_t i = 0; const auto* weightShape = context->GetDynamicInputShape(WEIGHT_INDEX, i); ++i) {
             const auto& storage = weightShape->GetStorageShape();
             const auto& origin = weightShape->GetOriginShape();
@@ -2459,18 +2478,23 @@ ge::graphStatus GMMTiling::RegBaseWeightQuantTiling(gert::TilingContext* context
                     storage.GetDim(rank - 4) != GroupedMatmul::CeilDiv(origin.GetDim(logicalRank - 1), MX_C032_NZ_K0) ||
                     storage.GetDim(rank - 3) != GroupedMatmul::CeilDiv(origin.GetDim(logicalRank - 2), MX_C032_NZ_N0) ||
                     (rank == NZ_WEIGHT_DIM_LIMIT && storage.GetDim(0) != origin.GetDim(0)),
-                OP_LOGE(context->GetNodeName(), "MXA8W4 requires a consistent NZ C0=32 weight list."),
+                OP_LOGE(context->GetNodeName(),
+                        "MXA8W4 requires a consistent NZ C0=32 weight list. weight[%zu] storage shape=%s, "
+                        "origin shape=%s, expected origin rank=%zu.",
+                        i, Ops::Base::ToString(storage).c_str(), Ops::Base::ToString(origin).c_str(), logicalRank),
                 return ge::GRAPH_FAILED);
         }
     }
     if (compileInfoPtr->npuArch == NpuArch::DAV_3510 || mxC032) {
         GroupedWeightQuantBatchMatmulTiling groupedWeightQuantTiling;
-        OP_CHECK_IF(!groupedWeightQuantTiling.SetTiling(context),
-                    OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "SetTiling failed."), return ge::GRAPH_FAILED);
+        if (!groupedWeightQuantTiling.SetTiling(context)) {
+            return ge::GRAPH_FAILED;
+        }
     } else {
         GroupedWeightQuantMatmulAswTiling groupedWeightQuantMatmulAswTiling;
-        OP_CHECK_IF(!groupedWeightQuantMatmulAswTiling.SetTiling(context),
-                    OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "SetTiling failed."), return ge::GRAPH_FAILED);
+        if (!groupedWeightQuantMatmulAswTiling.SetTiling(context)) {
+            return ge::GRAPH_FAILED;
+        }
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -2499,7 +2523,9 @@ ASCENDC_EXTERN_C ge::graphStatus TilingGMM(gert::TilingContext* context)
                 GroupedS4S4IntQuantTiling s4s4Tiling(context);
                 ge::graphStatus s4s4Ret = s4s4Tiling.DoTiling();
                 OP_CHECK_IF(s4s4Ret != ge::GRAPH_SUCCESS,
-                            OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "S4S4 DoTiling failed."),
+                            OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                                        "S4S4 DoTiling returned status %u, expected GRAPH_SUCCESS.",
+                                                        static_cast<unsigned>(s4s4Ret)),
                             return s4s4Ret);
                 return ge::GRAPH_SUCCESS;
             }
@@ -2517,9 +2543,9 @@ ASCENDC_EXTERN_C ge::graphStatus TilingGMM(gert::TilingContext* context)
             (xDType == ge::DT_FLOAT16 || xDType == ge::DT_BF16 || xDType == ge::DT_FLOAT) && (xDType == weightDtype);
         if (isUnQuant) {
             GroupedNoQuantMatmulTiling groupedNoQuantMatmulTiling;
-            OP_CHECK_IF(!groupedNoQuantMatmulTiling.SetTiling(context),
-                        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "SetTiling failed."),
-                        return ge::GRAPH_FAILED);
+            if (!groupedNoQuantMatmulTiling.SetTiling(context)) {
+                return ge::GRAPH_FAILED;
+            }
             return ge::GRAPH_SUCCESS;
         }
     }
@@ -2531,8 +2557,9 @@ ASCENDC_EXTERN_C ge::graphStatus TilingGMM(gert::TilingContext* context)
         }
     }
 
-    OP_CHECK_IF(tiling.Init(context) != ge::GRAPH_SUCCESS,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "GMM tiling init failed"), return ge::GRAPH_FAILED);
+    if (tiling.Init(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     if (xDType == ge::DT_BF16 && weightDtype == ge::DT_INT4) { // A16W4 Msd Tiling
         ge::graphStatus A16W4MsdTilingResult = tiling.A16W4MsdTiling(context, compileInfoPtr);
@@ -2571,18 +2598,19 @@ ASCENDC_EXTERN_C ge::graphStatus TilingPrepareForGMM(gert::TilingParseContext* c
     OP_CHECK_IF((compileInfoPtr->npuArch != NpuArch::DAV_3510 && compileInfoPtr->npuArch != NpuArch::DAV_9201 &&
                  compileInfoPtr->npuArch != NpuArch::DAV_9202 && compileInfoPtr->aivNum == 0),
                 OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
-                                            "platform info is invalid, aicNum=%u, aivNum=%u, ubSize=%lu, l1Size=%lu, "
-                                            "l0CSize=%lu, l0ASize=%lu, l0BSize=%lu",
-                                            compileInfoPtr->aicNum, compileInfoPtr->aivNum, compileInfoPtr->ubSize,
-                                            compileInfoPtr->l1Size, compileInfoPtr->l0CSize, compileInfoPtr->l0ASize,
-                                            compileInfoPtr->l0BSize),
+                                            "Architecture %u requires a positive AIV count. Actual platform info: "
+                                            "aicNum=%u, aivNum=%u, UB=%lu bytes, L1=%lu bytes, "
+                                            "L0C=%lu bytes, L0A=%lu bytes, L0B=%lu bytes.",
+                                            static_cast<unsigned>(compileInfoPtr->npuArch), compileInfoPtr->aicNum,
+                                            compileInfoPtr->aivNum, compileInfoPtr->ubSize, compileInfoPtr->l1Size,
+                                            compileInfoPtr->l0CSize, compileInfoPtr->l0ASize, compileInfoPtr->l0BSize),
                 return ge::GRAPH_FAILED);
 
     OP_CHECK_IF((compileInfoPtr->aicNum == 0 || compileInfoPtr->ubSize == 0 || compileInfoPtr->l1Size == 0 ||
                  compileInfoPtr->l0CSize == 0 || compileInfoPtr->l0ASize == 0 || compileInfoPtr->l0BSize == 0),
                 OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
-                                            "platform info is invalid, aicNum=%u, aivNum=%u, ubSize=%lu, l1Size=%lu, "
-                                            "l0CSize=%lu, l0ASize=%lu, l0BSize=%lu",
+                                            "Invalid platform info: aicNum=%u, aivNum=%u, UB=%lu bytes, L1=%lu bytes, "
+                                            "L0C=%lu bytes, L0A=%lu bytes, L0B=%lu bytes.",
                                             compileInfoPtr->aicNum, compileInfoPtr->aivNum, compileInfoPtr->ubSize,
                                             compileInfoPtr->l1Size, compileInfoPtr->l0CSize, compileInfoPtr->l0ASize,
                                             compileInfoPtr->l0BSize),

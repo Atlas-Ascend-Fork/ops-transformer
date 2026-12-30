@@ -52,7 +52,11 @@ bool GMMWeightQuantTilingChecker::CheckUnsupportedDataFlow() const
     if (IsA16W4(inputParams_)) {
         OP_CHECK_IF(!inputParams_.isDav920x || inputParams_.isWeightNz ||
                         inputParams_.weightQuantMode != GmmTilingTool::AntiQuantMode::PERCHANNEL_MODE,
-                    OP_LOGE(inputParams_.opName, "A16W4 ASW supports DAV_9201/DAV_9202 perchannel ND only."),
+                    OP_LOGE(inputParams_.opName,
+                            "A16W4 ASW requires DAV_9201/DAV_9202, ND weight and per-channel mode (%d). "
+                            "Actual isDav920x=%d, isWeightNz=%d, weightQuantMode=%d.",
+                            static_cast<int>(GmmTilingTool::AntiQuantMode::PERCHANNEL_MODE), inputParams_.isDav920x,
+                            inputParams_.isWeightNz, static_cast<int>(inputParams_.weightQuantMode)),
                     return false);
     }
     if (IsA16W8(inputParams_) || IsA16W4(inputParams_)) {
@@ -87,8 +91,9 @@ bool GMMWeightQuantTilingChecker::CheckUnsupportedDataFlow() const
     }
     if (IsMxA8W4(inputParams_) || IsMxA8HiF4(inputParams_) || IsA16MxFp4(inputParams_) || IsA16MxHiF4(inputParams_)) {
         OP_CHECK_IF(!(inputParams_.isWeightNz && inputParams_.transWeight),
-                    OP_LOGE(inputParams_.opName, "%s, only transposed weight with NZ format is supported.",
-                            GetDataFlowString().c_str()),
+                    OP_LOGE(inputParams_.opName,
+                            "%s requires transposed FRACTAL_NZ weight, but got transposeWeight=%d, isWeightNz=%d.",
+                            GetDataFlowString().c_str(), inputParams_.transWeight, inputParams_.isWeightNz),
                     return false);
         OP_CHECK_IF(inputParams_.hasAntiquantOffset,
                     OP_LOGE(inputParams_.opName, "%s, antiquantOffset is not supported.", GetDataFlowString().c_str()),
@@ -116,10 +121,14 @@ bool GMMWeightQuantTilingChecker::CheckGroupScenario() const
                         "A16W8 must use group_type 0 and a single x, weight and y tensor"),
                     return false);
         const auto* groupDesc = context_->GetOptionalInputDesc(GmmConstants::GROUPLIST_INDEX);
-        OP_CHECK_IF(groupDesc == nullptr || groupDesc->GetDataType() != ge::DT_INT64 || inputParams_.groupNum == 0,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(inputParams_.opName, "group_list",
-                                                             "group_list must be a nonempty INT64 tensor for A16W8"),
-                    return false);
+        OP_CHECK_IF(
+            groupDesc == nullptr || groupDesc->GetDataType() != ge::DT_INT64 || inputParams_.groupNum == 0,
+            OP_LOGE(inputParams_.opName,
+                    "A16W8 requires a nonempty INT64 group_list, but dtype=%s and group count=%lu.",
+                    groupDesc == nullptr ? "missing" :
+                                           ge::TypeUtils::DataTypeToSerialString(groupDesc->GetDataType()).c_str(),
+                    static_cast<unsigned long>(inputParams_.groupNum)),
+            return false);
         const auto* attrs = context_->GetAttrs();
         const auto* act = attrs->GetAttrPointer<int64_t>(GmmConstants::ATTR_INDEX_ACT_TYPE);
         OP_CHECK_IF(act != nullptr && *act != 0,
@@ -129,21 +138,32 @@ bool GMMWeightQuantTilingChecker::CheckGroupScenario() const
     }
     if (IsA16W4(inputParams_)) {
         OP_CHECK_IF(inputParams_.groupType != GmmConstants::NO_SPLIT && inputParams_.groupType != GmmConstants::SPLIT_M,
-                    OP_LOGE(inputParams_.opName, "DAV_9201/DAV_9202 A16W4 supports group_type -1 or 0 only."),
+                    OP_LOGE(inputParams_.opName,
+                            "DAV_9201/DAV_9202 A16W4 requires NO_SPLIT (-1) or SPLIT_M (0), but group_type=%ld.",
+                            static_cast<long>(inputParams_.groupType)),
                     return false);
         const auto* group = context_->GetOptionalInputShape(GmmConstants::GROUPLIST_INDEX);
         const auto* desc = context_->GetOptionalInputDesc(GmmConstants::GROUPLIST_INDEX);
         if (inputParams_.groupType == GmmConstants::SPLIT_M) {
             OP_CHECK_IF(desc == nullptr || desc->GetDataType() != ge::DT_INT64 || inputParams_.groupNum == 0,
-                        OP_LOGE(inputParams_.opName, "Split-M requires a nonempty INT64 group_list."), return false);
+                        OP_LOGE(inputParams_.opName,
+                                "Split M requires a nonempty INT64 group_list, but dtype=%s and group count=%lu.",
+                                desc == nullptr ? "missing" :
+                                                  ge::TypeUtils::DataTypeToSerialString(desc->GetDataType()).c_str(),
+                                static_cast<unsigned long>(inputParams_.groupNum)),
+                        return false);
         } else {
             OP_CHECK_IF(group != nullptr && group->GetStorageShape().GetShapeSize() != 0,
-                        OP_LOGE(inputParams_.opName, "Multi-tensor A16W4 requires an absent or empty group_list."),
+                        OP_LOGE(inputParams_.opName,
+                                "Multi-tensor A16W4 requires absent or empty group_list, but got %ld elements.",
+                                static_cast<long>(group->GetStorageShape().GetShapeSize())),
                         return false);
         }
         const auto* act = context_->GetAttrs()->GetAttrPointer<int64_t>(GmmConstants::ATTR_INDEX_ACT_TYPE);
         OP_CHECK_IF(act != nullptr && *act != 0,
-                    OP_LOGE(inputParams_.opName, "DAV_9201/DAV_9202 A16W4 requires act_type 0."), return false);
+                    OP_LOGE(inputParams_.opName,
+                            "DAV_9201/DAV_9202 A16W4 requires act_type=0 (no activation), but got %ld.", *act),
+                    return false);
     }
     if (IsMxA8W4(inputParams_) || IsMxA8HiF4(inputParams_) || IsA16MxFp4(inputParams_) || IsA16MxHiF4(inputParams_)) {
         OP_CHECK_IF(inputParams_.groupType != GmmConstants::SPLIT_M,
@@ -175,7 +195,7 @@ bool GMMWeightQuantTilingChecker::CheckGroupScenario() const
 bool GMMWeightQuantTilingChecker::CheckTensorListSize() const
 {
     OP_CHECK_IF(inputNum_.numX >= GmmConstants::MAX_TENSOR_CONT,
-                OP_LOGE(inputParams_.opName, "tensorlist's length cannot exceed [%hu], but the actual length is [%hu].",
+                OP_LOGE(inputParams_.opName, "x tensor list length must be less than %hu, but is %hu.",
                         GmmConstants::MAX_TENSOR_CONT, inputNum_.numX),
                 return false);
 
@@ -228,7 +248,8 @@ bool GMMWeightQuantTilingChecker::CheckTensorListSize() const
             ++outputCount;
         }
         OP_CHECK_IF(outputCount != inputNum_.numX || inputNum_.numX == 0,
-                    OP_LOGE(inputParams_.opName, "A16W4 x and y tensor counts must match and be nonzero."),
+                    OP_LOGE(inputParams_.opName, "A16W4 requires equal, nonzero x and y tensor counts. x=%u, y=%u.",
+                            static_cast<unsigned>(inputNum_.numX), static_cast<unsigned>(outputCount)),
                     return false);
     }
     return true;
@@ -334,11 +355,15 @@ bool GMMWeightQuantTilingChecker::CheckEveryTensor()
 {
     int64_t firstN = 0;
     for (size_t i = 0; i < inputNum_.numWeight; ++i) {
-        OP_CHECK_IF(!CheckNotNull(i), OP_LOGE(inputParams_.opName, "CheckNotNull failed."), return false);
-        OP_CHECK_IF(!CheckEveryTensorDtype(i), OP_LOGE(inputParams_.opName, "CheckEveryTensorDtype failed."),
-                    return false);
-        OP_CHECK_IF(!CheckEveryTensorShape(i), OP_LOGE(inputParams_.opName, "CheckEveryTensorShape failed."),
-                    return false);
+        if (!CheckNotNull(i)) {
+            return false;
+        }
+        if (!CheckEveryTensorDtype(i)) {
+            return false;
+        }
+        if (!CheckEveryTensorShape(i)) {
+            return false;
+        }
         if (i == 0) {
             firstN = dimInfo_.nDim;
         }
@@ -422,7 +447,7 @@ bool GMMWeightQuantTilingChecker::CheckTensorDtype(size_t inputIdx, size_t tenso
                 return false);
     OP_CHECK_IF(tmpDtype != expectedDtype,
                 OP_LOGE(inputParams_.opName,
-                        "The dtype of each tensor in %s tensor list must be consistent. %s[%zu]'s dtype [%s]"
+                        "The dtype of each tensor in %s tensor list must be consistent. %s[%zu]'s dtype [%s] "
                         "is different from the first tensor's dtype [%s].",
                         tensorType.c_str(), tensorType.c_str(), tensorIdx,
                         ge::TypeUtils::DataTypeToSerialString(tmpDtype).c_str(),
@@ -433,20 +458,28 @@ bool GMMWeightQuantTilingChecker::CheckTensorDtype(size_t inputIdx, size_t tenso
 
 bool GMMWeightQuantTilingChecker::CheckEveryTensorShape(size_t tensorIdx)
 {
-    OP_CHECK_IF(!CheckEveryTensorDim(tensorIdx), OP_LOGE(inputParams_.opName, "CheckEveryTensorDim failed."),
-                return false);
+    if (!CheckEveryTensorDim(tensorIdx)) {
+        return false;
+    }
 
-    OP_CHECK_IF(!GetMKN(tensorIdx), OP_LOGE(inputParams_.opName, "GetMKN failed."), return false);
+    if (!GetMKN(tensorIdx)) {
+        return false;
+    }
 
-    OP_CHECK_IF(!CheckXAndWeightShape(tensorIdx), OP_LOGE(inputParams_.opName, "CheckXAndWeightShape failed."),
-                return false);
+    if (!CheckXAndWeightShape(tensorIdx)) {
+        return false;
+    }
 
     if (IsA16W8(inputParams_) || IsA16W4(inputParams_)) {
         const size_t yIndex = inputParams_.isSingleY ? GmmConstants::Y_INDEX : tensorIdx;
         const auto* yDesc = context_->GetOutputDesc(yIndex);
         const auto* yShape = context_->GetOutputShape(yIndex);
-        OP_CHECK_IF(yDesc->GetDataType() != inputParams_.xDtype,
-                    OP_LOGE(inputParams_.opName, "Every output must have the same dtype as x."), return false);
+        OP_CHECK_IF(
+            yDesc->GetDataType() != inputParams_.xDtype,
+            OP_LOGE(inputParams_.opName, "y[%zu] dtype must match x (%s), but got %s.", static_cast<size_t>(tensorIdx),
+                    ge::TypeUtils::DataTypeToSerialString(inputParams_.xDtype).c_str(),
+                    ge::TypeUtils::DataTypeToSerialString(yDesc->GetDataType()).c_str()),
+            return false);
         OP_CHECK_IF(yDesc->GetStorageFormat() != ge::FORMAT_ND,
                     OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(
                         inputParams_.opName, "y", ge::TypeUtils::FormatToSerialString(yDesc->GetStorageFormat()),

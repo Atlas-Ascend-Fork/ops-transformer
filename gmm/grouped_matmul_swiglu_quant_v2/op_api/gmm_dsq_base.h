@@ -705,8 +705,7 @@ protected:
                 const aclTensor* w = (*gmmDsqParams_.weight)[0];
                 bool isNZ = w->GetStorageFormat() == op::Format::FORMAT_FRACTAL_NZ;
                 if (!isNZ) {
-                    OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                            "In op [%s], when transpose weight, the format of weight is not supported, got [%s]",
+                    OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In op [%s], transposed weight must use FRACTAL_NZ, got [%s]",
                             opName_.c_str(), op::ToString(w->GetStorageFormat()).GetString());
                     return false;
                 }
@@ -780,17 +779,17 @@ protected:
         bool isNZ = w->GetStorageFormat() == op::Format::FORMAT_FRACTAL_NZ;
         if ((gmmDsqParams_.x->GetDataType() == DataType::DT_INT8 && w->GetDataType() == DataType::DT_INT8) && !isNZ) {
             // fp16 in fp32 out that is split k template, not precision-advanced now
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In op [%s], when A8W8, the format of weight is not supported, got [%s]",
-                    opName_.c_str(), op::ToString(w->GetStorageFormat()).GetString());
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In op [%s], A8W8 weight must use FRACTAL_NZ, got [%s]", opName_.c_str(),
+                    op::ToString(w->GetStorageFormat()).GetString());
             return false;
         }
         if (IsPrivateFormat(gmmDsqParams_.x->GetStorageFormat())) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In op [%s], the format of [%s] is not supported, got [%s]",
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In op [%s], [%s] requires a non-private format, got [%s]",
                     opName_.c_str(), "x", op::ToString(gmmDsqParams_.x->GetStorageFormat()).GetString());
             return false;
         }
         if (IsPrivateFormat(gmmDsqParams_.output->GetStorageFormat())) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In op [%s], the format of [%s] is not supported, got [%s]",
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In op [%s], [%s] requires a non-private format, got [%s]",
                     opName_.c_str(), "output", op::ToString(gmmDsqParams_.output->GetStorageFormat()).GetString());
             return false;
         }

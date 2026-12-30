@@ -442,6 +442,75 @@ TEST_P(TestGroupedMatmulFinalizeRoutingTiling, csvDrivenCase)
 INSTANTIATE_TEST_SUITE_P(GMMFR_TILING_CSV, TestGroupedMatmulFinalizeRoutingTiling, testing::ValuesIn(GetCases()),
                          MakeParamName);
 
+class BaseTilingForInputTest
+    : public optiling::grouped_matmul_finalize_routing::GroupedMatmulFinalizeRoutingBaseTiling {
+public:
+    using GroupedMatmulFinalizeRoutingBaseTiling::GroupedMatmulFinalizeRoutingBaseTiling;
+    using GroupedMatmulFinalizeRoutingBaseTiling::DoOpTiling;
+    using GroupedMatmulFinalizeRoutingBaseTiling::GetInputShape;
+};
+
+TEST(GroupedMatmulFinalizeRoutingBaseTilingTest, RejectsMissingWeightMetadataAndRankOneNdInput)
+{
+    gert::Tensor x(ops::ut::MakeGertStorageShape(std::vector<int64_t>{128}),
+                   gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                   gert::TensorPlacement::kOnHost, ge::DT_INT8, nullptr);
+    gert::Tensor weight(ops::ut::MakeGertStorageShape(std::vector<int64_t>{2, 128, 256}),
+                        gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                        gert::TensorPlacement::kOnHost, ge::DT_INT8, nullptr);
+    gert::Tensor y(ops::ut::MakeGertStorageShape(std::vector<int64_t>{32, 256}),
+                   gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                   gert::TensorPlacement::kOnHost, ge::DT_FLOAT, nullptr);
+    optiling::GroupedMatmulFinalizeRoutingCompileInfo compileInfo{};
+    fe::PlatFormInfos platform;
+    auto raw = gert::TilingData::CreateCap(4096);
+    auto workspace = gert::ContinuousVector::Create<size_t>(1);
+    auto makeContext = [&](const std::vector<uint32_t>& instances, const std::vector<gert::Tensor*>& inputs) {
+        return gert::TilingContextFaker()
+            .SetOpType("GroupedMatmulFinalizeRouting")
+            .IrInstanceNum(instances, {1})
+            .InputTensors(inputs)
+            .OutputTensors({&y})
+            .CompileInfo(&compileInfo)
+            .PlatformInfo(&platform)
+            .TilingData(raw.get())
+            .Workspace(reinterpret_cast<gert::ContinuousVector*>(workspace.get()))
+            .Build();
+    };
+    auto missing = makeContext({1}, {&x});
+    ASSERT_NE(missing.GetContext(), nullptr);
+    ASSERT_EQ(missing.GetContext()->GetInputDesc(1), nullptr);
+    BaseTilingForInputTest missingTiling(missing.GetContext());
+    EXPECT_EQ(missingTiling.GetInputShape(), ge::GRAPH_FAILED);
+    EXPECT_EQ(missingTiling.DoOpTiling(), ge::GRAPH_FAILED);
+
+    auto rankOne = makeContext({1, 1}, {&x, &weight});
+    ASSERT_NE(rankOne.GetContext(), nullptr);
+    ASSERT_NE(rankOne.GetContext()->GetInputDesc(1), nullptr);
+    BaseTilingForInputTest rankOneTiling(rankOne.GetContext());
+    EXPECT_EQ(rankOneTiling.GetInputShape(), ge::GRAPH_FAILED);
+
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    auto impl = registry->GetOpImpl("GroupedMatmulFinalizeRouting");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->tiling, nullptr);
+    auto* kernel = reinterpret_cast<gert::KernelContext*>(missing.GetContext());
+    auto* runtime = kernel->GetContext();
+    const auto atomicSlot = runtime->input_size + gert::TilingContext::kOutputAtomicCleanFlag;
+    auto* savedAtomicOutput = runtime->values[atomicSlot];
+    ASSERT_NE(savedAtomicOutput, nullptr);
+    for (auto arch : {NpuArch::DAV_3510, NpuArch::DAV_9201}) {
+        compileInfo.npuArch = arch;
+        // Fault injection models a missing framework output for SetNeedAtomic.
+        runtime->values[atomicSlot] = nullptr;
+        const auto status = impl->tiling(missing.GetContext());
+        runtime->values[atomicSlot] = savedAtomicOutput;
+        EXPECT_EQ(status, ge::GRAPH_FAILED);
+        EXPECT_EQ(missing.GetContext()->SetNeedAtomic(true), ge::GRAPH_SUCCESS);
+    }
+}
+
 class TestTilingParseForGroupedMatmulFinalizeRouting : public testing::Test {
 protected:
 };

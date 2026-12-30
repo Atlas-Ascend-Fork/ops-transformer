@@ -266,13 +266,19 @@ bool GroupedNoQuantTilingBase::CalSplitKBasicBlockTiling(const gert::TilingConte
                 OP_LOGE(context->GetNodeName(), "m_ or n_ cannot be 0, m_ is %lu, n_ is %lu.", m_, n_), return false);
     uint32_t remainCoreNum = std::max(1U, compileInfoPtr->aicNum / groupNum_);
     FormulateBasicBlock(compileInfoPtr, remainCoreNum, nAlignment);
-    OP_CHECK_IF(baseM_ == 0UL || baseN_ == 0UL || baseK_ == 0UL,
-                OP_LOGE(context->GetNodeName(), "baseM_, baseN_, or baseK_ cannot be 0."), return false);
+    OP_CHECK_IF(
+        baseM_ == 0UL || baseN_ == 0UL || baseK_ == 0UL,
+        OP_LOGE(context->GetNodeName(), "Expected positive tile dimensions, got baseM=%lu, baseN=%lu, baseK=%lu.",
+                static_cast<unsigned long>(baseM_), static_cast<unsigned long>(baseN_),
+                static_cast<unsigned long>(baseK_)),
+        return false);
     if (groupNum_ == 1U) {
         CalcTailBasicBlock(compileInfoPtr);
         CalAswtL1Tiling(compileInfoPtr);
     }
-    OP_CHECK_IF(stepKa_ == 0UL || stepKb_ == 0UL, OP_LOGE(context->GetNodeName(), "stepKa_ or stepKb_ cannot be 0."),
+    OP_CHECK_IF(stepKa_ == 0UL || stepKb_ == 0UL,
+                OP_LOGE(context->GetNodeName(), "Expected positive K steps, got stepKa=%lu and stepKb=%lu.",
+                        static_cast<unsigned long>(stepKa_), static_cast<unsigned long>(stepKb_)),
                 return false);
     return true;
 }
@@ -295,7 +301,8 @@ void GroupedNoQuantTilingBase::SetDisableL2Cache(const gert::TilingContext* cont
     } else {
         totalSize = m_ * k_ * dataTypeSize + groupNum_ * k_ * n_ * dataTypeSize + m_ * n_ * yDataTypeSize;
     }
-    OP_LOGD(context->GetNodeName(), "Input and Output TotalSize: %lu, l2Size: %lu", totalSize, compileInfoPtr->l2Size);
+    OP_LOGD(context->GetNodeName(), "Input and Output total size: %lu bytes, L2 size: %lu bytes", totalSize,
+            compileInfoPtr->l2Size);
     if (totalSize < compileInfoPtr->l2Size) {
         weightNoL2Cache_ = false;
         return;

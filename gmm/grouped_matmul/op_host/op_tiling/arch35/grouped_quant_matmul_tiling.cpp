@@ -164,10 +164,12 @@ bool GroupedQmmTiling::CheckWeightTensorListForWeightNz() const
     if (!IsWeightNzMultiTensorLayout()) {
         return true;
     }
-    OP_CHECK_IF(!IsMicroScaling(),
-                OP_LOGE(inputParams_.opName,
-                        "WeightNz single-multi-single only supports MX A8W8 or MX A4W4, including a single group."),
-                return false);
+    OP_CHECK_IF(
+        !IsMicroScaling(),
+        OP_LOGE(inputParams_.opName,
+                "WeightNz single-multi-single requires MX A8W8 or MX A4W4 with FLOAT8_E8M0 scale, got scale dtype %s.",
+                ge::TypeUtils::DataTypeToAscendString(inputParams_.scaleDtype).GetString()),
+        return false);
     const uint16_t maxCount = GMM_MAX_GROUP_LIST_SIZE;
     const uint16_t weightTensorNum = GetTensorListSize(WEIGHT_INDEX, maxCount);
     const uint16_t scaleTensorNum = GetTensorListSize(SCALE_INDEX, maxCount);
@@ -218,10 +220,10 @@ bool GroupedQmmTiling::AnalyzeAttrs()
     }
     OP_CHECK_IF(!CheckGroupListType(inputParams_), OP_LOGE(inputParams_.opName, "Check groupListType failed."),
                 return false);
-    OP_CHECK_IF(
-        inputParams_.groupType != SPLIT_M && inputParams_.groupType != SPLIT_K,
-        OP_LOGE_FOR_INVALID_VALUE(inputParams_.opType, "groupType", std::to_string(inputParams_.groupType), "0 or 2"),
-        return false);
+    OP_CHECK_IF(inputParams_.groupType != SPLIT_M && inputParams_.groupType != SPLIT_K,
+                OP_LOGE_FOR_INVALID_VALUE(inputParams_.opType, "groupType", std::to_string(inputParams_.groupType),
+                                          "0 (split M) or 2 (split K)"),
+                return false);
     const bool isFp4A = (inputParams_.aDtype == ge::DT_FLOAT4_E2M1 || inputParams_.aDtype == ge::DT_FLOAT4_E1M2);
     const bool isE2M1Pair = inputParams_.aDtype == ge::DT_FLOAT4_E2M1 && inputParams_.bDtype == ge::DT_FLOAT4_E2M1;
     OP_CHECK_IF(isFp4A && inputParams_.groupType == SPLIT_K && !isE2M1Pair,
@@ -259,9 +261,9 @@ bool GroupedQmmTiling::CheckTransposeAndFormatByGroupType() const
         OP_LOGE_FOR_INVALID_VALUE(inputParams_.opType, "transpose_x2", inputParams_.transB ? "true" : "false", "false"),
         return false);
     OP_CHECK_IF(inputParams_.bFormat == ge::FORMAT_FRACTAL_NZ,
-                OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON(
-                    inputParams_.opType, "weight", ge::TypeUtils::FormatToSerialString(inputParams_.bFormat),
-                    "when group type is 2, format of weight must be within the range ND"),
+                OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON(inputParams_.opType, "weight",
+                                                        ge::TypeUtils::FormatToSerialString(inputParams_.bFormat),
+                                                        "groupType 2 (split K) requires ND weight"),
                 return false);
     return true;
 }
@@ -885,7 +887,7 @@ bool GroupedQmmTiling::CheckScaleNzShape(const gert::StorageShape* wScaleStorage
                 return false);
     OP_CHECK_IF(inputParams_.groupType != SPLIT_M,
                 OP_LOGE_FOR_INVALID_VALUE(inputParams_.opType, "groupType", std::to_string(inputParams_.groupType),
-                                          "0 when scale is nz"),
+                                          "SPLIT_M (0) for NZ scale"),
                 return false);
 
     const gert::Shape& originShape = wScaleStorageShape->GetOriginShape();
@@ -1072,17 +1074,36 @@ bool GroupedQmmTiling::CheckMultiWeightNzInputs(const gert::StorageShape* xScale
         if (isMx) {
             const auto* weightDesc = context_->GetDynamicInputDesc(WEIGHT_INDEX, i);
             const auto* scaleDesc = context_->GetDynamicInputDesc(SCALE_INDEX, i);
-            OP_CHECK_IF(weightDesc == nullptr || weightDesc->GetDataType() != inputParams_.bDtype ||
-                            ge::GetPrimaryFormat(weightDesc->GetStorageFormat()) != inputParams_.bFormat,
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(inputParams_.opName,
-                                                                 ("weight[" + std::to_string(i) + "]").c_str(),
-                                                                 "dtype and storage format must match weight[0]"),
-                        return false);
+            OP_CHECK_IF(
+                weightDesc == nullptr || weightDesc->GetDataType() != inputParams_.bDtype ||
+                    ge::GetPrimaryFormat(weightDesc->GetStorageFormat()) != inputParams_.bFormat,
+                OP_LOGE(inputParams_.opName, "weight[%zu] dtype/format is %s/%s, expected %s/%s as in weight[0].",
+                        static_cast<size_t>(i),
+                        weightDesc == nullptr ?
+                            "missing" :
+                            ge::TypeUtils::DataTypeToAscendString(weightDesc->GetDataType()).GetString(),
+                        weightDesc == nullptr ?
+                            "missing" :
+                            ge::TypeUtils::FormatToSerialString(
+                                static_cast<ge::Format>(ge::GetPrimaryFormat(weightDesc->GetStorageFormat())))
+                                .c_str(),
+                        ge::TypeUtils::DataTypeToAscendString(inputParams_.bDtype).GetString(),
+                        ge::TypeUtils::FormatToSerialString(inputParams_.bFormat).c_str()),
+                return false);
             OP_CHECK_IF(scaleDesc == nullptr || scaleDesc->GetDataType() != inputParams_.scaleDtype ||
                             ge::GetPrimaryFormat(scaleDesc->GetStorageFormat()) != inputParams_.scaleFormat,
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(inputParams_.opName,
-                                                                 ("scale[" + std::to_string(i) + "]").c_str(),
-                                                                 "dtype and storage format must match scale[0]"),
+                        OP_LOGE(inputParams_.opName, "scale[%zu] dtype/format is %s/%s, expected %s/%s as in scale[0].",
+                                static_cast<size_t>(i),
+                                scaleDesc == nullptr ?
+                                    "missing" :
+                                    ge::TypeUtils::DataTypeToAscendString(scaleDesc->GetDataType()).GetString(),
+                                scaleDesc == nullptr ?
+                                    "missing" :
+                                    ge::TypeUtils::FormatToSerialString(
+                                        static_cast<ge::Format>(ge::GetPrimaryFormat(scaleDesc->GetStorageFormat())))
+                                        .c_str(),
+                                ge::TypeUtils::DataTypeToAscendString(inputParams_.scaleDtype).GetString(),
+                                ge::TypeUtils::FormatToSerialString(inputParams_.scaleFormat).c_str()),
                         return false);
         }
         auto curWStorageShape = context_->GetDynamicInputShape(WEIGHT_INDEX, i);
@@ -1178,21 +1199,21 @@ bool GroupedQmmTiling::CheckActiveMode(const gert::Shape& wScaleShape, const ger
         OP_CHECK_IF(xScaleDims != 1,
                     OP_LOGE(context_->GetNodeName(), // 在启用激活函数情景下，perTorkenScale应该为1维
                             "When the activation function is enabled, the dim of perTokenScale should be 1 or nullptr, "
-                            "actual is %d.",
+                            "actual is %zu.",
                             xScaleDims),
                     return false);
         OP_CHECK_IF(static_cast<uint64_t>(xScaleShape[0]) != inputParams_.mSize,
                     OP_LOGE(context_->GetNodeName(),
                             "When the activation function is enabled and the dim of perTokenScale is 1, "
-                            "the shape of perTokenScale should be (%d,), "
-                            "actual is (%d,).",
-                            inputParams_.mSize, static_cast<uint64_t>(xScaleShape[0])),
+                            "the shape of perTokenScale should be (%lu,), "
+                            "actual is (%ld,).",
+                            static_cast<unsigned long>(inputParams_.mSize), static_cast<long>(xScaleShape[0])),
                     return false);
     }
     OP_CHECK_IF(wScaleDims != 2,
                 OP_LOGE(context_->GetNodeName(), // 在启用激活函数情景下，Scale应该为2维
                         "When the activation function is enabled, the dim of Scale should be 2, "
-                        "actual is %d.",
+                        "actual is %zu.",
                         wScaleDims),
                 return false);
     OP_CHECK_IF(static_cast<uint64_t>(wScaleShape[0]) != inputParams_.groupNum ||

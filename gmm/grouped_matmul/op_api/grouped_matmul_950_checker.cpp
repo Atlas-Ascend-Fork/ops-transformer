@@ -465,9 +465,10 @@ template <typename T>
 aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckWeightNzSpecialParams() const
 {
     CHECK_RET_CODE(CheckWeightNzMultiTensorElements(), "Invalid WeightNz tensor list elements.");
-    GMM_CHECK_REPORT(
-        gmmParams_.apiVersion == gmm::GMMApiVersion::WeightNz,
-        OP_LOGE_FOR_INVALID_VALUE(GetAclnnOpName(), "apiVersion", GetAclnnOpName(), "aclnnGroupedMatmulWeightNz"));
+    GMM_CHECK_REPORT(gmmParams_.apiVersion == gmm::GMMApiVersion::WeightNz,
+                     OP_LOGE_FOR_INVALID_VALUE(
+                         GetAclnnOpName(), "apiVersion", std::to_string(static_cast<int>(gmmParams_.apiVersion)),
+                         "WeightNz (" + std::to_string(static_cast<int>(GMMApiVersion::WeightNz)) + ")"));
 
     auto wDtype = GetInputTensor(gmmParams_.weight)->GetDataType();
     bool isInputFp8e4m3 = gmmParams_.xDtype == DataType::DT_FLOAT8_E4M3FN && wDtype == DataType::DT_FLOAT8_E4M3FN;
@@ -1147,8 +1148,9 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulMxScaleTransp
                 OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(GetAclnnOpName(), scaleName_ + " and " + weightName_,
                                                        scaleName_ + "=" + ViewShapeToString(scaleTensor) + ", " +
                                                            weightName_ + "=" + ViewShapeToString(weightTensor),
-                                                       "in mx case, the values of " + scaleName_ + " and " +
-                                                           weightName_ + " transposition must be the same"));
+                                                       "MX requires matching transposition flags, got " + scaleName_ +
+                                                           "=" + std::to_string(transposeScale) + ", " + weightName_ +
+                                                           "=" + std::to_string(gmmParams_.transposeWeight)));
         }
     }
     const auto tensorIndex = GetTensorIndexInfo();
@@ -1159,13 +1161,14 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulMxScaleTransp
                                                            "each perTokenScale and x tensor must be non-null"));
     bool transposePerTokenScale = IsTransposeForMxShape(perTokenScaleTensor);
     if (!IsSpecialMXCase(gmmParams_.perTokenScaleOptional)) {
-        GMM_CHECK_REPORT(
-            transposePerTokenScale == gmmParams_.transposeX,
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(GetAclnnOpName(), perTokenScaleName_ + " and " + xName_,
-                                                   perTokenScaleName_ + "=" + ViewShapeToString(perTokenScaleTensor) +
-                                                       ", " + xName_ + "=" + ViewShapeToString(xTensor),
-                                                   "in mx case, the values of " + perTokenScaleName_ + " and " +
-                                                       xName_ + " transposition must be the same"));
+        GMM_CHECK_REPORT(transposePerTokenScale == gmmParams_.transposeX,
+                         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                             GetAclnnOpName(), perTokenScaleName_ + " and " + xName_,
+                             perTokenScaleName_ + "=" + ViewShapeToString(perTokenScaleTensor) + ", " + xName_ + "=" +
+                                 ViewShapeToString(xTensor),
+                             "MX requires matching transposition flags, got " + perTokenScaleName_ + "=" +
+                                 std::to_string(transposePerTokenScale) + ", " + xName_ + "=" +
+                                 std::to_string(gmmParams_.transposeX)));
     }
     return ACLNN_SUCCESS;
 }
@@ -1175,16 +1178,19 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulHif4ScaleTran
 {
     bool transposeScale = IsTransposeForHif4Shape(GetInputTensor(gmmParams_.scaleOptional));
     bool transposePerTokenScale = IsTransposeForHif4Shape(GetInputTensor(gmmParams_.perTokenScaleOptional));
-    CHECK_COND(
-        transposeScale == gmmParams_.transposeWeight || LastTwoDimValueIsOne(GetInputTensor(gmmParams_.scaleOptional)),
-        ACLNN_SUCCESS, "The transposition of %s/%s should be equal, but actual transpositions are %s/%s.",
-        scaleName_.c_str(), weightName_.c_str(), transposeScale ? "true" : "false",
-        gmmParams_.transposeWeight ? "true" : "false");
-    CHECK_COND(transposePerTokenScale == gmmParams_.transposeX ||
-                   LastTwoDimValueIsOne(GetInputTensor(gmmParams_.perTokenScaleOptional)),
-               ACLNN_SUCCESS, "The transposition of %s/%s should be equal, but actual transpositions are %s/%s.",
-               perTokenScaleName_.c_str(), xName_.c_str(), transposePerTokenScale ? "true" : "false",
-               gmmParams_.transposeX ? "true" : "false");
+    if (!(transposeScale == gmmParams_.transposeWeight ||
+          LastTwoDimValueIsOne(GetInputTensor(gmmParams_.scaleOptional)))) {
+        OP_LOGW("The transposition of %s/%s should be equal, but actual transpositions are %s/%s.", scaleName_.c_str(),
+                weightName_.c_str(), transposeScale ? "true" : "false", gmmParams_.transposeWeight ? "true" : "false");
+        return ACLNN_SUCCESS;
+    }
+    if (!(transposePerTokenScale == gmmParams_.transposeX ||
+          LastTwoDimValueIsOne(GetInputTensor(gmmParams_.perTokenScaleOptional)))) {
+        OP_LOGW("The transposition of %s/%s should be equal, but actual transpositions are %s/%s.",
+                perTokenScaleName_.c_str(), xName_.c_str(), transposePerTokenScale ? "true" : "false",
+                gmmParams_.transposeX ? "true" : "false");
+        return ACLNN_SUCCESS;
+    }
     return ACLNN_SUCCESS;
 }
 
@@ -1198,11 +1204,11 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulMxfp8() const
                                                            "in mx case, the value of perTokenScale cannot be nullptr"));
     CHECK_RET(CheckGroupedMatmulMxDtype() == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
     if (gmmParams_.groupType == SPLIT_M) {
-        GMM_CHECK_REPORT(
-            !gmmParams_.transposeX,
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                GetAclnnOpName(), xName_.c_str(), ViewShapeToString(GetInputTensor(gmmParams_.x)),
-                "when groupType is 0 (split m) and in mx case, the value of x transposition must be false"));
+        GMM_CHECK_REPORT(!gmmParams_.transposeX,
+                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                             GetAclnnOpName(), xName_.c_str(), ViewShapeToString(GetInputTensor(gmmParams_.x)),
+                             "when groupType is 0 (split m) and in mx case, the value of x transposition must be "
+                             "false, but transposeX is true"));
     } else if (gmmParams_.groupType == SPLIT_K) {
         GMM_CHECK_REPORT(
             !gmmParams_.transposeWeight && gmmParams_.transposeX,
@@ -1211,7 +1217,8 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulMxfp8() const
                 xName_ + "=" + ViewShapeToString(GetInputTensor(gmmParams_.x)) + ", " + weightName_ + "=" +
                     ViewShapeToString(GetInputTensor(gmmParams_.weight)),
                 "when groupType is 2 (split K) and in mx case, the value of x and weight transposition must "
-                "be true/false"));
+                "be true/false, but got " +
+                    std::to_string(gmmParams_.transposeX) + "/" + std::to_string(gmmParams_.transposeWeight)));
     }
     CHECK_RET(CheckGroupedMatmulMxScaleTranspose() == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckGroupedMatmulPerGroupDim() == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
@@ -1230,7 +1237,8 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulMxfp4() const
         GMM_CHECK_REPORT(!gmmParams_.transposeX,
                          OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                              GetAclnnOpName(), xName_.c_str(), ViewShapeToString(GetInputTensor(gmmParams_.x)),
-                             "when groupType is 0 (split m) and in mxfp4, the value of x transposition must be false"));
+                             "when groupType is 0 (split m) and in mxfp4, the value of x transposition must be false, "
+                             "but transposeX is true"));
     } else {
         const auto* xTensor = GetInputTensor(gmmParams_.x);
         const auto* weightTensor = GetInputTensor(gmmParams_.weight);
@@ -1256,7 +1264,8 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulMxfp4() const
                 xName_ + "=" + ViewShapeToString(GetInputTensor(gmmParams_.x)) + ", " + weightName_ + "=" +
                     ViewShapeToString(GetInputTensor(gmmParams_.weight)),
                 "when groupType is 2 (split K) and in mxfp4, the value of x and weight transposition must be "
-                "true/false"));
+                "true/false, but got " +
+                    std::to_string(gmmParams_.transposeX) + "/" + std::to_string(gmmParams_.transposeWeight)));
         GMM_CHECK_REPORT(gmmParams_.biasOptional == nullptr,
                          OP_LOGE_FOR_INVALID_VALUE(GetAclnnOpName(), biasName_.c_str(), "nonnull", "nullptr"));
         GMM_CHECK_REPORT(GetInputTensor(gmmParams_.weight)->GetStorageFormat() != op::Format::FORMAT_FRACTAL_NZ,
@@ -1345,9 +1354,13 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulFp4MxDimValue
         const auto tensorIndex = GetTensorIndexInfo(i);
         const auto* xTensor = GetInputTensor(gmmParams_.x, tensorIndex.x);
         const auto* weightTensor = GetInputTensor(gmmParams_.weight, tensorIndex.weight);
-        GMM_CHECK_REPORT(xTensor != nullptr && weightTensor != nullptr,
-                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(GetAclnnOpName(), "x or weight", "nullptr",
-                                                               "each x and weight tensor must be non-null"));
+        GMM_CHECK_REPORT(
+            xTensor != nullptr && weightTensor != nullptr,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                GetAclnnOpName(), "x, weight",
+                std::string("x[") + std::to_string(tensorIndex.x) + "]=" + (xTensor ? "present" : "null") +
+                    ", weight[" + std::to_string(tensorIndex.weight) + "]=" + (weightTensor ? "present" : "null"),
+                "each x and weight tensor must be non-null"));
         const bool isSplitK = (gmmParams_.groupType == SPLIT_K);
         auto weightNIndex = weightTensor->GetViewShape().GetDimNum() - 1;
         auto xKDimValue = xTensor->GetViewShape().GetDim(1);
@@ -1400,7 +1413,7 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckNonMxQuantTransposeStatus(
                          OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                              GetAclnnOpName(), xName_.c_str(), ViewShapeToString(GetInputTensor(gmmParams_.x)),
                              "in non-pergroup quantification mode and when groupType is 0 (split M), the value of x "
-                             "transposition must be false"));
+                             "transposition must be false, but transposeX is true"));
     } else if (gmmParams_.groupType == SPLIT_K) {
         GMM_CHECK_REPORT(
             gmmParams_.transposeX && !gmmParams_.transposeWeight,
@@ -1409,7 +1422,8 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckNonMxQuantTransposeStatus(
                 xName_ + "=" + ViewShapeToString(GetInputTensor(gmmParams_.x)) + ", " + weightName_ + "=" +
                     ViewShapeToString(GetInputTensor(gmmParams_.weight)),
                 "in non-pergroup quantification mode and when groupType is 2 (split K), the value of x and "
-                "weight transposition must be true/false"));
+                "weight transposition must be true/false, but got " +
+                    std::to_string(gmmParams_.transposeX) + "/" + std::to_string(gmmParams_.transposeWeight)));
     }
     return ACLNN_SUCCESS;
 }
@@ -1817,7 +1831,8 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulPerTile() con
             scaleName_ + "=" + ViewShapeToString(GetInputTensor(gmmParams_.scaleOptional)) + ", " + weightName_ + "=" +
                 ViewShapeToString(GetInputTensor(gmmParams_.weight)),
             "when quantification mode is G-B quantification, the values of scale and weight transposition "
-            "must be the same"));
+            "must be the same, but got " +
+                std::to_string(transposeScale) + " and " + std::to_string(gmmParams_.transposeWeight)));
     for (size_t i = 0; i < GetInputTensorSize(gmmParams_.weight); ++i) {
         auto weightDimNumber = GetInputTensor(gmmParams_.weight, i)->GetViewShape().GetDimNum();
         auto groupNum = gmmParams_.groupTensorOptional->GetViewShape().GetDim(0);
@@ -1835,7 +1850,8 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulPerTile() con
                 perTokenScaleName_ + "=" + ViewShapeToString(GetInputTensor(gmmParams_.perTokenScaleOptional, i)) +
                     ", " + xName_ + "=" + ViewShapeToString(GetInputTensor(gmmParams_.x, i)),
                 "when quantification mode is G-B quantification, the values of perTokenScale and x "
-                "transposition must be the same"));
+                "transposition must be the same, but got " +
+                    std::to_string(transposePerTokenScale) + " and " + std::to_string(gmmParams_.transposeX)));
     }
     CHECK_RET(CheckGroupedMatmulPerTileShape() == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
     return ACLNN_SUCCESS;

@@ -48,16 +48,10 @@ bool GroupedMatmulAddNoQuantTiling::Init(const gert::TilingContext* context)
     OP_CHECK_IF(xTensor == nullptr, OP_LOGE(context->GetNodeName(), "xTensor is nullptr."), return false);
     gert::Shape xShape = xTensor->GetStorageShape();
     xDimNum_ = static_cast<uint32_t>(xShape.GetDimNum());
-    for (uint32_t i = 0; i < xDimNum_; i++) {
-        OP_LOGI(context->GetNodeName(), "x DIM[%u] is %lu", i, static_cast<uint64_t>(xShape.GetDim(i)));
-    }
     auto wTensor = context->GetDynamicInputTensor(INDEX_WEIGHT, 0);
     OP_CHECK_IF(wTensor == nullptr, OP_LOGE(context->GetNodeName(), "wTensor is nullptr."), return false);
     gert::Shape wShape = wTensor->GetOriginShape();
     uint32_t wDimNum = static_cast<uint32_t>(wShape.GetDimNum());
-    for (uint32_t i = 0; i < xDimNum_; i++) {
-        OP_LOGI(context->GetNodeName(), "w DIM[%u] is %lu", i, static_cast<uint64_t>(wShape.GetDim(i)));
-    }
     OP_CHECK_IF(wDimNum != MIN_DIM || xDimNum_ != MIN_DIM,
                 OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
                     context->GetNodeName(), "x, weight",
@@ -70,7 +64,11 @@ bool GroupedMatmulAddNoQuantTiling::Init(const gert::TilingContext* context)
     OP_CHECK_IF(context->GetDynamicInputTensor(INDEX_WEIGHT, 1) != nullptr ||
                     context->GetDynamicInputTensor(INDEX_X, 1) != nullptr,
                 OP_LOGE_FOR_INVALID_TENSORNUMS_WITH_REASON(
-                    context->GetNodeName(), "x, weight", "",
+                    context->GetNodeName(), "x, weight",
+                    Ops::Transformer::Gmm::FormatString(
+                        "%s, %s", context->GetDynamicInputTensor(INDEX_X, 1) ? "at least 2" : "1",
+                        context->GetDynamicInputTensor(INDEX_WEIGHT, 1) ? "at least 2" : "1")
+                        .c_str(),
                     Ops::Transformer::Gmm::FormatString("The tensor nums of %s must be %s", "x, weight", "1").c_str()),
                 return false);
     if (groupType_ == SPLIT_K) {
@@ -81,7 +79,7 @@ bool GroupedMatmulAddNoQuantTiling::Init(const gert::TilingContext* context)
     }
     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
         context->GetNodeName(), "groupType", Ops::Transformer::Gmm::FormatString("%d", groupType_).c_str(),
-        Ops::Transformer::Gmm::FormatString("The value of %s must be in %s", "groupType", "{2}").c_str());
+        Ops::Transformer::Gmm::FormatString("The value of %s must be %s", "groupType", "2 (split K)").c_str());
     return false;
 }
 
@@ -106,7 +104,7 @@ bool GroupedMatmulAddNoQuantTiling::GetAttrs(const gert::TilingContext* context)
                         .c_str(),
                     Ops::Transformer::Gmm::FormatString(
                         "The value of %s must be %s, the value of %s must be %s, the value of %s must be %s",
-                        "groupType", "2", "transposeX", "TRUE", "transposeWeight", "FALSE")
+                        "groupType", "2 (split K)", "transposeX", "TRUE", "transposeWeight", "FALSE")
                         .c_str()),
                 return false);
 

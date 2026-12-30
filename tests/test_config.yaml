@@ -956,6 +956,8 @@ gmm:
       - gmm/grouped_matmul/README.md
     ut_cov_exclude:
       - gmm/grouped_matmul/op_kernel
+      # Host/API UT does not link this pass. Its CSV tests run in the separate OP_GRAPH_UT target.
+      - gmm/grouped_matmul/op_graph/fusion_pass/grouped_matmul_transpose_fusion_pass.cpp
     options:
       - grouped_matmul
     test:
@@ -1021,6 +1023,8 @@ gmm:
       - gmm/grouped_matmul_swiglu_quant_v2/tests/ut/op_host/test_grouped_matmul_swiglu_quant_weight_nz_v3_route_tiling.cpp
       - gmm/grouped_matmul_swiglu_quant_v2/torch_extension/csrc/grouped_matmul_swiglu_quant.cpp
       - gmm/grouped_matmul_swiglu_quant_v2/torch_extension/tests/a8w4_bridge_main.cpp
+      # PR gates run Host/API UT; this fusion pass is covered by the separate Graph UT target.
+      - gmm/grouped_matmul_swiglu_quant_v2/op_graph/fusion_pass/grouped_matmul_swiglu_quant_transpose_fusion_pass.cpp
     options:
       - grouped_matmul_swiglu_quant_v2
     test:

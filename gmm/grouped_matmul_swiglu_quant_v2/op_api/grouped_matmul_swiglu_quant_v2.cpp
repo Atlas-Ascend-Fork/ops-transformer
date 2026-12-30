@@ -129,7 +129,8 @@ const std::tuple<aclTensor*, aclTensor*> GroupedMatmulSwigluQuantV2(
         OP_ATTR(dequantMode, dequantDtype, quantMode, quantDtype, transposeWeight, groupListType, tuningConfigOptional,
                 swigluMode, clampLimit, gluAlpha, gluBias, roundMode, scaleAlg, dstTypeMax));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "InferShape failed.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "GroupedMatmulSwigluQuantV2 shape inference failed with status %d.",
+                static_cast<int>(ret));
         return std::tuple(nullptr, nullptr);
     }
 
@@ -140,7 +141,8 @@ const std::tuple<aclTensor*, aclTensor*> GroupedMatmulSwigluQuantV2(
         OP_ATTR(dequantMode, dequantDtype, quantMode, quantDtype, transposeWeight, groupListType, tuningConfigOptional,
                 swigluMode, clampLimit, gluAlpha, gluBias, roundMode, scaleAlg, dstTypeMax));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "ADD_TO_LAUNCHER_LIST_AICORE failed.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Failed to register GroupedMatmulSwigluQuantV2 AI Core launch, status=%d.",
+                static_cast<int>(ret));
         return std::tuple(nullptr, nullptr);
     }
 

@@ -525,11 +525,11 @@ public:
                 OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "dtype", std::to_string(gmmParams_.dtype), "2 (BF16)"));
             GMMFR_CHECK_REPORT(gmmParams_.bias == nullptr, return false,
                                OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "bias", "not nullptr",
-                                                         "when dtype is 2 or y is BF16, bias must be nullptr"));
+                                                         "when dtype is 2 (BF16) or y is BF16, bias must be nullptr"));
             GMMFR_CHECK_REPORT(gmmParams_.out->GetDataType() == DataType::DT_BF16, return false,
                                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
                                    GMMFR_ACLNN_OP_NAME, "y", op::ToString(gmmParams_.out->GetDataType()).GetString(),
-                                   "when dtype is 2 or y is BF16, y must be DT_BF16"));
+                                   "when dtype is 2 (BF16) or y is BF16, y must be DT_BF16"));
         } else {
             GMMFR_CHECK_DTYPE(gmmParams_.rowIndex, "rowIndex", ROW_INDEX_TYPE_SUPPORT_LIST_MX, return false);
             GMMFR_CHECK_DTYPE(gmmParams_.logit, "logit", LOGIT_TYPE_SUPPORT_LIST, return false);

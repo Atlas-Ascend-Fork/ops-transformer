@@ -46,8 +46,9 @@ static ge::graphStatus IsInputTensorNull(const gert::InferShapeContext* context)
 static ge::graphStatus InferShape4QuantGroupedMatmulInplaceAdd(gert::InferShapeContext* context)
 {
     OP_CHECK_NULL_WITH_CONTEXT(context, context);
-    OP_CHECK_IF(IsInputTensorNull(context) != GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "Some of the required inputs are null."), return GRAPH_FAILED);
+    if (IsInputTensorNull(context) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     auto yRefShape = context->GetInputShape(YREF_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, yRefShape);
     auto outShape = context->GetOutputShape(0);

@@ -507,9 +507,11 @@ static aclnnStatus CheckDimNumAndGroupListNoSplitAndFormat(const gmm::GroupedMat
         size_t weightDimNum = (*gmmParams.weight)[i]->GetViewShape().GetDimNum();
         size_t yDimNum = (*gmmParams.y)[i]->GetViewShape().GetDimNum();
         CHECK_COND(xDimNum <= gmm::MAX_FM_DIM && xDimNum >= gmm::MIN_FM_DIM, ACLNN_ERR_PARAM_INVALID,
-                   "X[%lu] dimNum is %lu , but only support 2-6.", i, xDimNum);
+                   "x[%zu] rank is %zu, expected [%zu, %zu].", i, xDimNum, static_cast<size_t>(gmm::MIN_FM_DIM),
+                   static_cast<size_t>(gmm::MAX_FM_DIM));
         CHECK_COND(weightDimNum == SEPARATED_WEIGHT_DIM, ACLNN_ERR_PARAM_INVALID,
-                   "Weight[%lu] dimNum is %lu , but only support 2 when weight separated.", i, weightDimNum);
+                   "weight[%zu] rank is %zu, expected %zu when weight is separated.", i, weightDimNum,
+                   static_cast<size_t>(SEPARATED_WEIGHT_DIM));
         CHECK_COND(xDimNum == yDimNum, ACLNN_ERR_PARAM_INVALID,
                    "Y[%lu] dimNum %lu should be equal with x[%lu] DimNum %lu.", i, yDimNum, i, xDimNum);
         // If not V1 interface and x dim > 2, grouplist be empty.
@@ -1363,13 +1365,12 @@ static aclnnStatus CheckA8W4SymmQuantParamsRelationship(const gmm::GroupedMatmul
     int64_t n = weightShape.GetDim(WEIGHT_DIM_A8W4 - 1);
     if (!(scaleDim == WEIGHT_DIM_A8W4)) {
         OP_LOGW("GMM A8W4 Symmetric Quant: Dim num of scale must be 3, "
-                "but current dim num is %ld",
+                "but current dim num is %zu",
                 scaleDim);
     }
     if (!(scaleShape.GetDim(0) == e && scaleShape.GetDim(scaleDim - 1) == n)) {
-        OP_LOGW("GMM A8W4 Symmetric Quant: scale shape is invalid, "
-                "the last dim of scale shape is %zu, and last dim of weight shape is %ld",
-                scaleShape.GetDim(scaleDim - 1), n);
+        OP_LOGW("GMM A8W4 symmetric quant requires scale shape [%ld, Q, %ld], but got %s.", e, n,
+                op::ToString(scaleShape).GetString());
     }
     if (!(wK == xK)) {
         OP_LOGW("GMM A8W4 Symmetric Quant: dim 1 of x shape must be equal to dim 1 of weight shape. "
@@ -1380,9 +1381,8 @@ static aclnnStatus CheckA8W4SymmQuantParamsRelationship(const gmm::GroupedMatmul
         biasShape = (*gmmParams.biasOptional)[0]->GetViewShape();
         size_t biasDim = biasShape.GetDimNum();
         if (!(biasDim == BIAS_DIM_A8W4 && biasShape.GetDim(0) == e && biasShape.GetDim(1) == n)) {
-            OP_LOGW("GMM A8W4 Symmetric Quant: bias shape is invalid, "
-                    "must be (e, n), the current shape is (%ld, %ld)",
-                    biasShape.GetDim(0), biasShape.GetDim(1));
+            OP_LOGW("GMM A8W4 symmetric quant requires rank-2 bias [%ld, %ld], but got rank %zu, shape %s.", e, n,
+                    biasDim, op::ToString(biasShape).GetString());
         }
     }
     if (!(perTokenScaleShape.GetDim(0) == m)) {

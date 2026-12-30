@@ -145,9 +145,8 @@ static ge::graphStatus CheckGroupType(const gert::InferShapeContext* context, in
                                               "Splitting tensor along the N-axis is not supported yet");
         return GRAPH_FAILED;
     } else {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-            context->GetNodeName(), "groupType", std::to_string(groupType),
-            Ops::Transformer::Gmm::FormatString("GroupType can only be -1/0/2 now", groupType).c_str());
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "groupType", std::to_string(groupType),
+                                              "GroupType can only be -1 (NO_SPLIT), 0 (SPLIT_M), or 2 (SPLIT_K)");
         return GRAPH_FAILED;
     }
 }
@@ -378,10 +377,11 @@ static ge::graphStatus CheckAttrs(gert::InferShapeContext* context, GMMAttrs& gm
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "splitItem", std::to_string(gmmAttrs.splitItem),
                                               "Invalid splitItem, which can only be one of 0/1/2/3"),
         return GRAPH_FAILED);
-    OP_CHECK_IF(CheckGroupType(context, gmmAttrs.groupType) != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "groupType",
-                                                      std::to_string(gmmAttrs.groupType), "Invalid groupType"),
-                return GRAPH_FAILED);
+    OP_CHECK_IF(
+        CheckGroupType(context, gmmAttrs.groupType) != GRAPH_SUCCESS,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "groupType", std::to_string(gmmAttrs.groupType),
+                                              "Expected SPLIT_M (0), SPLIT_K (2), or NO_SPLIT (-1)"),
+        return GRAPH_FAILED);
     const int64_t* activeType = attrs->GetInt(GMM_INDEX_ATTR_ACT_TYPE);
     OP_CHECK_NULL_WITH_CONTEXT(context, activeType);
     OP_CHECK_IF(
@@ -750,7 +750,7 @@ static ge::graphStatus CheckPerTokenScale(const gert::InferShapeContext* context
         OP_LOGE_FOR_INVALID_TENSORNUMS_WITH_REASON(
             context->GetNodeName(), "x, weight, y",
             Ops::Transformer::Gmm::FormatString("%zu, %zu, %zu", xGroupedSize, weightGroupedSize, yGroupedSize).c_str(),
-            "Per-token quantization requires x, weight, and y to each be single tensors");
+            "Per-token quantization requires x, weight, and y to each be a single tensor");
         return GRAPH_FAILED;
     }
     return GRAPH_SUCCESS;
@@ -1237,7 +1237,7 @@ static ge::graphStatus CheckCaseNoSplit(gert::InferShapeContext* context, bool t
             OP_CHECK_IF(xKDimValue > GMM_MAX_INNER_AXIS,
                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                             context->GetNodeName(), "x K", std::to_string(xKDimValue),
-                            Ops::Transformer::Gmm::FormatString("x[%lu] K should be less or equal to %ld", i,
+                            Ops::Transformer::Gmm::FormatString("x[%lu] K should be less than or equal to %ld", i,
                                                                 GMM_MAX_INNER_AXIS)
                                 .c_str()),
                         return GRAPH_FAILED);
@@ -1266,7 +1266,7 @@ static ge::graphStatus CheckCaseNoSplit(gert::InferShapeContext* context, bool t
             OP_CHECK_IF(!transposeWeight && weightNDimValue > GMM_MAX_INNER_AXIS,
                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                             context->GetNodeName(), "weight N", std::to_string(weightNDimValue),
-                            Ops::Transformer::Gmm::FormatString("w[%zu] N should be less or equal to %ld", i,
+                            Ops::Transformer::Gmm::FormatString("w[%zu] N should be less than or equal to %ld", i,
                                                                 GMM_MAX_INNER_AXIS)
                                 .c_str()),
                         return GRAPH_FAILED);
@@ -1290,8 +1290,9 @@ static ge::graphStatus CheckInnerAxisOfTensorList(const gert::InferShapeContext*
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                     context->GetNodeName(), Ops::Transformer::Gmm::FormatString("%s[%zu]", tensorType, i).c_str(),
                     std::to_string(innerAxisValue),
-                    Ops::Transformer::Gmm::FormatString("dim %ld should be less or equal to %ld", innerAxisDimId,
-                                                        static_cast<int64_t>(GMM_MAX_INNER_AXIS))
+                    Ops::Transformer::Gmm::FormatString("axis %ld size must be at most %ld",
+                                                        static_cast<long>(innerAxisDimId),
+                                                        static_cast<long>(GMM_MAX_INNER_AXIS))
                         .c_str()),
                 return GRAPH_FAILED);
         }
@@ -1324,7 +1325,7 @@ static ge::graphStatus CheckShapeSameLengthTensorList(gert::InferShapeContext* c
                 innerAxisValue > GMM_MAX_INNER_AXIS) {
                 OP_LOGW(context->GetNodeName(),
                         "Dim %lu value of %s[%lu] should be less than or equal to %ld,"
-                        "but now is %ld.",
+                        " but now is %ld.",
                         dimIds[0], tensorType[0].c_str(), i, GMM_MAX_INNER_AXIS, innerAxisValue);
             }
         }
@@ -1338,7 +1339,7 @@ static ge::graphStatus CheckShapeSameLengthTensorList(gert::InferShapeContext* c
         if (dimValue1 != dimValue2) {
             OP_LOGW(context->GetNodeName(),
                     "Dim %lu value of %s[%lu] should be equal to dim %lu value of %s[%lu],"
-                    "but now is %ld and %ld respectively.",
+                    " but now is %ld and %ld respectively.",
                     dimIds[0], tensorType[0].c_str(), i, dimIds[1], tensorType[1].c_str(), i, dimValue1, dimValue2);
         }
     }
@@ -1373,7 +1374,7 @@ static ge::graphStatus CheckShapeDiffLengthTensorList(gert::InferShapeContext* c
             OP_CHECK_IF(dimValue > GMM_MAX_INNER_AXIS,
                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                             context->GetNodeName(), tensorType[1].c_str(), std::to_string(dimValue),
-                            Ops::Transformer::Gmm::FormatString("Dim %ld should be less or equal to %ld",
+                            Ops::Transformer::Gmm::FormatString("Dim %ld should be less than or equal to %ld",
                                                                 innerAxisdimId, GMM_MAX_INNER_AXIS)
                                 .c_str()),
                         return GRAPH_FAILED);
@@ -1440,14 +1441,12 @@ static ge::graphStatus SplitMSingleXSingleWeightSingleY(gert::InferShapeContext*
 {
     std::vector<std::string> tenorXAndWeight{"x", "weight", "true"};
     // check dimension
-    OP_CHECK_IF(CheckDimNum(context, paramsInfo.numX, GMM_MIN_FM_DIM, "x") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x",
-                                                         "Dim num or format of tensor in tensor list x is invalid"),
-                return GRAPH_FAILED);
-    OP_CHECK_IF(CheckDimNum(context, paramsInfo.numWeight, GMM_SPLIT_M_SINGLE_WEIGHT_DIM, "weight") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "weight", "Dim num or format of tensor in tensor list weight is invalid"),
-                return GRAPH_FAILED);
+    if (CheckDimNum(context, paramsInfo.numX, GMM_MIN_FM_DIM, "x") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (CheckDimNum(context, paramsInfo.numWeight, GMM_SPLIT_M_SINGLE_WEIGHT_DIM, "weight") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     // check shape, x(m,k), weight(b,k,n), y(m,n)
     int64_t innerAxisDimId = 1; // x always is not transposed, check K axis
     auto weightShape = context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, 0);
@@ -1496,14 +1495,12 @@ static ge::graphStatus SplitMSingleXSeparatedWeightSingleY(gert::InferShapeConte
 {
     std::vector<std::string> tenorWeightAndX{"weight", "x", "true"};
     // check dimension
-    OP_CHECK_IF(CheckDimNum(context, paramsInfo.numX, GMM_MIN_FM_DIM, "x") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x",
-                                                         "Dim num or format of tensor in tensor list x is invalid"),
-                return GRAPH_FAILED);
-    OP_CHECK_IF(CheckDimNum(context, paramsInfo.numWeight, GMM_SEPARATED_WEIGHT_DIM, "weight") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "weight", "Dim num or format of tensor in tensor list weight is invalid"),
-                return GRAPH_FAILED);
+    if (CheckDimNum(context, paramsInfo.numX, GMM_MIN_FM_DIM, "x") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (CheckDimNum(context, paramsInfo.numWeight, GMM_SEPARATED_WEIGHT_DIM, "weight") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     // check shape, x(m,k), weight(k,n), y(m,n)
     int64_t innerAxisDimId = 1; // x always is not transposed, check K axis
     size_t kAxisOfWeight = transposeWeight ? 1UL : 0UL;
@@ -1559,14 +1556,12 @@ static ge::graphStatus SplitMSeparatedXSeparatedWeightSingleY(gert::InferShapeCo
                         .c_str()),
                 return GRAPH_FAILED);
     // check dimension
-    OP_CHECK_IF(CheckDimNum(context, xSize, GMM_MIN_FM_DIM, "x") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x",
-                                                         "Dim num or format of tensor in tensor list x is invalid"),
-                return GRAPH_FAILED);
-    OP_CHECK_IF(CheckDimNum(context, weightSize, GMM_SEPARATED_WEIGHT_DIM, "weight") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "weight", "Dim num or format of tensor in tensor list weight is invalid"),
-                return GRAPH_FAILED);
+    if (CheckDimNum(context, xSize, GMM_MIN_FM_DIM, "x") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (CheckDimNum(context, weightSize, GMM_SEPARATED_WEIGHT_DIM, "weight") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     // check shape, x(m,k), weight(k,n), y(m,n)
     int64_t innerAxisDimId = 1; // originalShape's inner axis of weight
     size_t kAxisOfWeight = transposeWeight ? 1UL : 0UL;
@@ -1755,14 +1750,10 @@ static ge::graphStatus CheckCaseSplitK(gert::InferShapeContext* context, bool tr
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "groupList", "Invalid groupList"),
                 return GRAPH_FAILED);
         }
-        OP_CHECK_IF(
-            CheckInnerAxisOfTensorList(context, GMM_INDEX_IN_WEIGHT, innerAxisDimId, weightSize, "weight") !=
-                GRAPH_SUCCESS,
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                context->GetNodeName(), "weight",
-                Ops::Transformer::Gmm::FormatString("inner axis size of weight is larger than %ld", GMM_MAX_INNER_AXIS)
-                    .c_str()),
-            return GRAPH_FAILED);
+        if (CheckInnerAxisOfTensorList(context, GMM_INDEX_IN_WEIGHT, innerAxisDimId, weightSize, "weight") !=
+            GRAPH_SUCCESS) {
+            return GRAPH_FAILED;
+        }
         return GRAPH_SUCCESS;
     }
     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
@@ -1859,37 +1850,36 @@ static ge::graphStatus CheckParamDifferentGroupType(gert::InferShapeContext* con
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "transposeX", "true",
                                                   "When x, weight and y are all separated, x can not be transposed"),
             return GRAPH_FAILED);
-        OP_CHECK_IF(CheckCaseNoSplit(context, transposeWeight, paramsInfo) != GRAPH_SUCCESS,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input", "Invalid inputs"),
-                    return GRAPH_FAILED);
+        if (CheckCaseNoSplit(context, transposeWeight, paramsInfo) != GRAPH_SUCCESS) {
+            return GRAPH_FAILED;
+        }
     } else if (groupType == GMM_SPLIT_M) {
         OP_CHECK_IF(transposeX,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "transposeX", "true",
                                                           "When groupType is 0, x can not be transposed"),
                     return GRAPH_FAILED);
-        OP_CHECK_IF(CheckCaseSplitM(context, transposeWeight, paramsInfo) != GRAPH_SUCCESS,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input", "Invalid inputs"),
-                    return GRAPH_FAILED);
+        if (CheckCaseSplitM(context, transposeWeight, paramsInfo) != GRAPH_SUCCESS) {
+            return GRAPH_FAILED;
+        }
     } else if (groupType == GMM_SPLIT_K) {
         OP_CHECK_IF(!IsTensorListNullOrEmpty(context, GMM_INDEX_IN_BIAS),
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "bias",
                                                              "When groupType is 2, bias must be empty"),
                     return GRAPH_FAILED);
-        OP_CHECK_IF(CheckCaseSplitK(context, transposeX, transposeWeight, paramsInfo) != GRAPH_SUCCESS,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input", "Invalid inputs"),
-                    return GRAPH_FAILED);
+        if (CheckCaseSplitK(context, transposeX, transposeWeight, paramsInfo) != GRAPH_SUCCESS) {
+            return GRAPH_FAILED;
+        }
     }
     if (!IsTensorListNullOrEmpty(context, GMM_INDEX_IN_BIAS)) {
         if (IsGmmWeightNzMultiTensorSingleCase(context, paramsInfo)) {
             // 特殊多 tensor 场景：bias 为 1 维 (N)，与真多 tensor 口径一致
-            OP_CHECK_IF(CheckBiasSingleWeight2DMultiTensor(context, paramsInfo, transposeWeight) != GRAPH_SUCCESS,
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "bias", "Invalid bias"),
-                        return GRAPH_FAILED);
+            if (CheckBiasSingleWeight2DMultiTensor(context, paramsInfo, transposeWeight) != GRAPH_SUCCESS) {
+                return GRAPH_FAILED;
+            }
         } else {
-            OP_CHECK_IF(
-                CheckOptionalTensorList(context, "bias", paramsInfo, gmmAttrs, GMM_INDEX_IN_BIAS) != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "bias", "Invalid bias"),
-                return GRAPH_FAILED);
+            if (CheckOptionalTensorList(context, "bias", paramsInfo, gmmAttrs, GMM_INDEX_IN_BIAS) != GRAPH_SUCCESS) {
+                return GRAPH_FAILED;
+            }
         }
     }
     return GRAPH_SUCCESS;
@@ -1958,7 +1948,9 @@ static ge::graphStatus GMMSetOutputShape(gert::InferShapeContext* context, GMMAt
         OP_CHECK_IF(gmmAttrs.groupType != GMM_SPLIT_M && gmmAttrs.groupType != GMM_SPLIT_K,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         context->GetNodeName(), "x",
-                        "When x is single tensor, input tensors can only be split along M or K axis"),
+                        "When x is single tensor, input tensors can only be split along M or K axis, "
+                        "but got groupType=" +
+                            std::to_string(gmmAttrs.groupType)),
                     return GRAPH_FAILED);
         std::vector<int64_t> yDims = {x0Shape->GetDim(xDimM), w0Shape->GetDim(weightDimN)};
         if (gmmAttrs.groupType == GMM_SPLIT_K) {
@@ -1995,8 +1987,9 @@ static graphStatus InferShape4DavidWeightQuantGMM(gert::InferShapeContext* conte
         GetGmmPlatformId(GetGmmPlatformCache().shortSocVersion) == PlatformID::ASCEND960DT ||
         GetGmmPlatformId(GetGmmPlatformCache().shortSocVersion) == PlatformID::ASCEND960PR);
     GroupedMatmulCommonUtil utilForDavidWeightQuantGMM;
-    OP_CHECK_IF(GetAttrsValue(context, utilForDavidWeightQuantGMM.attrsInfo) != GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "GetAttrsValue failed"), return GRAPH_FAILED);
+    if (GetAttrsValue(context, utilForDavidWeightQuantGMM.attrsInfo) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     OP_CHECK_IF(davidWeightQuantGMMChecker.GetXAndWeightDimValue(context, utilForDavidWeightQuantGMM.attrsInfo) !=
                     GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "GetXAndWeightDimValue failed"), return GRAPH_FAILED);
@@ -2012,8 +2005,9 @@ static graphStatus InferShape4DavidQuantGMM(gert::InferShapeContext* context)
 {
     GroupedMatmulQuantChecker davidQuantGMMChecker;
     GroupedMatmulCommonUtil utilForDavidQuantGMM;
-    OP_CHECK_IF(GetAttrsValue(context, utilForDavidQuantGMM.attrsInfo) != GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "GetAttrsValue failed"), return GRAPH_FAILED);
+    if (GetAttrsValue(context, utilForDavidQuantGMM.attrsInfo) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     OP_CHECK_IF(davidQuantGMMChecker.GetXAndWeightDimValue(context, utilForDavidQuantGMM.attrsInfo) != GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "GetXAndWeightDimValue failed"), return GRAPH_FAILED);
     OP_CHECK_IF(davidQuantGMMChecker.GetGroupNumValue(context) != GRAPH_SUCCESS,
@@ -2157,10 +2151,9 @@ static ge::graphStatus InferShape4GroupedMatmul(gert::InferShapeContext* context
     size_t numX = 0;
     size_t numWeight = 0;
     int64_t lenGroupList = 0;
-    OP_CHECK_IF(
-        ParseAttrsAndCountInputs(context, gmmAttrs, numX, numWeight, lenGroupList) != GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input", "ParseAttrsAndCountInputs failed"),
-        return GRAPH_FAILED);
+    if (ParseAttrsAndCountInputs(context, gmmAttrs, numX, numWeight, lenGroupList) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     return ComputeAndSetOutputShape(context, gmmAttrs, numX, numWeight, lenGroupList);
 }
 
@@ -2192,27 +2185,15 @@ static graphStatus CheckTensorListDataType(const gert::InferDataTypeContext* con
 static graphStatus CheckMatmulDataType(gert::InferDataTypeContext* context, const DataType xDtype,
                                        const DataType weightDtype, const DataType biasDtype)
 {
-    OP_CHECK_IF(CheckTensorListDataType(context, GMM_INDEX_IN_X, xDtype, "x") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "x",
-                    Ops::Transformer::Gmm::FormatString("x dtype does not match with required dtype[%s]",
-                                                        TypeUtils::DataTypeToAscendString(xDtype).GetString())
-                        .c_str()),
-                return GRAPH_FAILED);
-    OP_CHECK_IF(CheckTensorListDataType(context, GMM_INDEX_IN_WEIGHT, weightDtype, "weight") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "weight",
-                    Ops::Transformer::Gmm::FormatString("weight dtype does not match with required dtype[%s]",
-                                                        TypeUtils::DataTypeToAscendString(weightDtype).GetString())
-                        .c_str()),
-                return GRAPH_FAILED);
-    OP_CHECK_IF(CheckTensorListDataType(context, GMM_INDEX_IN_BIAS, biasDtype, "bias") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "bias",
-                    Ops::Transformer::Gmm::FormatString("bias dtype does not match with required dtype[%s]",
-                                                        TypeUtils::DataTypeToAscendString(biasDtype).GetString())
-                        .c_str()),
-                return GRAPH_FAILED);
+    if (CheckTensorListDataType(context, GMM_INDEX_IN_X, xDtype, "x") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (CheckTensorListDataType(context, GMM_INDEX_IN_WEIGHT, weightDtype, "weight") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (CheckTensorListDataType(context, GMM_INDEX_IN_BIAS, biasDtype, "bias") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     return GRAPH_SUCCESS;
 }
 
@@ -2231,29 +2212,20 @@ static graphStatus CheckNonQuantMatmulParams(const GmmPlatformCache& platformInf
                         return GRAPH_FAILED);
         }
     }
-    OP_CHECK_IF(
-        CheckMatmulDataType(context, xDtype, weightDtype, biasDtype) != GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-            context->GetNodeName(), "x, weight, bias",
-            Ops::Transformer::Gmm::FormatString("%s, %s, %s", TypeUtils::DataTypeToAscendString(xDtype).GetString(),
-                                                TypeUtils::DataTypeToAscendString(weightDtype).GetString(),
-                                                TypeUtils::DataTypeToAscendString(biasDtype).GetString())
-                .c_str(),
-            "x, weight, or bias has an unsupported dtype"),
-        return GRAPH_FAILED);
+    if (CheckMatmulDataType(context, xDtype, weightDtype, biasDtype) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     return GRAPH_SUCCESS;
 }
 
 static graphStatus CheckFunctionQuantParams(gert::InferDataTypeContext* context)
 {
-    OP_CHECK_IF(CheckTensorListDataType(context, GMM_INDEX_IN_X, DataType::DT_INT8, "x") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x",
-                                                         "x dtype does not match with required dtype[INT8]"),
-                return GRAPH_FAILED);
-    OP_CHECK_IF(CheckTensorListDataType(context, GMM_INDEX_IN_WEIGHT, DataType::DT_INT8, "weight") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                         "weight dtype does not match with required dtype[INT8]"),
-                return GRAPH_FAILED);
+    if (CheckTensorListDataType(context, GMM_INDEX_IN_X, DataType::DT_INT8, "x") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (CheckTensorListDataType(context, GMM_INDEX_IN_WEIGHT, DataType::DT_INT8, "weight") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     OP_CHECK_IF(
         (CheckTensorListDataType(context, GMM_INDEX_IN_BIAS, DataType::DT_INT32, "bias") != GRAPH_SUCCESS) &&
             (CheckTensorListDataType(context, GMM_INDEX_IN_BIAS, DataType::DT_BF16, "bias") != GRAPH_SUCCESS),
@@ -2271,37 +2243,25 @@ static graphStatus CheckFunctionQuantParams(gert::InferDataTypeContext* context)
     auto scale0Dtype = context->GetDynamicInputDataType(GMM_INDEX_IN_SCALE, 0);
     // Now we cannot make sure if is pertoken quant case, so scale/offset dtype check is remained to the InferShape
     // stage.
-    OP_CHECK_IF(CheckTensorListDataType(context, GMM_INDEX_IN_SCALE, scale0Dtype, "scale") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "scale",
-                                                         "dtypes of scales in the tensorList should all be the same"),
-                return GRAPH_FAILED);
+    if (CheckTensorListDataType(context, GMM_INDEX_IN_SCALE, scale0Dtype, "scale") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     auto offset0Dtype = context->GetDynamicInputDataType(GMM_INDEX_IN_OFFSET, 0);
-    OP_CHECK_IF(CheckTensorListDataType(context, GMM_INDEX_IN_OFFSET, offset0Dtype, "offset") != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "offset",
-                                                         "dtypes of offsets in the tensorList should all be the same"),
-                return GRAPH_FAILED);
+    if (CheckTensorListDataType(context, GMM_INDEX_IN_OFFSET, offset0Dtype, "offset") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     return GRAPH_SUCCESS;
 }
 
 static graphStatus CheckGroupedMatmulAntiQuantForDtype(gert::InferDataTypeContext* context)
 {
     auto xDtype = context->GetDynamicInputDataType(GMM_INDEX_IN_X, 0);
-    OP_CHECK_IF(
-        CheckTensorListDataType(context, GMM_INDEX_IN_ANTIQUANT_SCALE, xDtype, "antiquantScale") != GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "antiquantScale",
-            Ops::Transformer::Gmm::FormatString("antiquantScale dtype does not match with x dtype[%s]",
-                                                TypeUtils::DataTypeToAscendString(xDtype).GetString())
-                .c_str()),
-        return GRAPH_FAILED);
-    OP_CHECK_IF(
-        CheckTensorListDataType(context, GMM_INDEX_IN_ANTIQUANT_OFFSET, xDtype, "antiquantOffset") != GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "antiquantOffset",
-            Ops::Transformer::Gmm::FormatString("antiquantOffset dtype does not match with x dtype[%s]",
-                                                TypeUtils::DataTypeToAscendString(xDtype).GetString())
-                .c_str()),
-        return GRAPH_FAILED);
+    if (CheckTensorListDataType(context, GMM_INDEX_IN_ANTIQUANT_SCALE, xDtype, "antiquantScale") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (CheckTensorListDataType(context, GMM_INDEX_IN_ANTIQUANT_OFFSET, xDtype, "antiquantOffset") != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     return GRAPH_SUCCESS;
 }
 
@@ -2345,26 +2305,18 @@ static graphStatus CheckFunctionParamsForDtype(gert::InferDataTypeContext* conte
     }
     if (xDtype == DataType::DT_INT8 && weightDtype == DataType::DT_INT8) {
         // quant
-        OP_CHECK_IF(CheckFunctionQuantParams(context) != GRAPH_SUCCESS,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input",
-                                                             "CheckFunctionQuantParams failed"),
-                    return GRAPH_FAILED);
+        if (CheckFunctionQuantParams(context) != GRAPH_SUCCESS) {
+            return GRAPH_FAILED;
+        }
         return GRAPH_SUCCESS;
     }
     if ((xDtype == DataType::DT_BF16 || xDtype == DataType::DT_FLOAT16) &&
         (weightDtype == DataType::DT_INT8 || weightDtype == DataType::DT_INT4)) {
         // antiquant
         DataType biasDtype = xDtype == DataType::DT_BF16 ? DataType::DT_FLOAT : DataType::DT_FLOAT16;
-        OP_CHECK_IF(
-            CheckMatmulDataType(context, xDtype, weightDtype, biasDtype) != GRAPH_SUCCESS,
-            OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-                context->GetNodeName(), "x, weight, bias",
-                Ops::Transformer::Gmm::FormatString("%s, %s, %s", TypeUtils::DataTypeToAscendString(xDtype).GetString(),
-                                                    TypeUtils::DataTypeToAscendString(weightDtype).GetString(),
-                                                    TypeUtils::DataTypeToAscendString(biasDtype).GetString())
-                    .c_str(),
-                "x, weight, or bias has an unsupported dtype"),
-            return GRAPH_FAILED);
+        if (CheckMatmulDataType(context, xDtype, weightDtype, biasDtype) != GRAPH_SUCCESS) {
+            return GRAPH_FAILED;
+        }
         return CheckGroupedMatmulAntiQuantForDtype(context);
     }
     OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
@@ -2372,7 +2324,7 @@ static graphStatus CheckFunctionParamsForDtype(gert::InferDataTypeContext* conte
         Ops::Transformer::Gmm::FormatString("%s, %s", TypeUtils::DataTypeToAscendString(xDtype).GetString(),
                                             TypeUtils::DataTypeToAscendString(weightDtype).GetString())
             .c_str(),
-        "GMM: there is no matching xDtype and weightDtype pattern");
+        "Expected matching FP16, BF16, FP32 or INT8 inputs, INT8/INT4, or FP16/BF16 x with INT8/INT4 weight");
     return GRAPH_FAILED;
 }
 
@@ -2431,10 +2383,12 @@ static graphStatus CheckQuantParamsDtype(const gert::InferDataTypeContext* conte
 static graphStatus InferDtype4DavidWeightQuantGMM(gert::InferDataTypeContext* context)
 {
     GroupedMatmulWeightQuantChecker davidWeightQuantGMMChecker;
-    OP_CHECK_IF(davidWeightQuantGMMChecker.CheckDtype(context) != GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "CheckDtype failed"), return GRAPH_FAILED);
-    OP_CHECK_IF(davidWeightQuantGMMChecker.InferOutDtype(context) != GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "SetYDtype failed"), return GRAPH_FAILED);
+    if (davidWeightQuantGMMChecker.CheckDtype(context) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (davidWeightQuantGMMChecker.InferOutDtype(context) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     return GRAPH_SUCCESS;
 }
 
@@ -2442,12 +2396,15 @@ static graphStatus InferDtype4DavidQuantGMM(gert::InferDataTypeContext* context)
 {
     GroupedMatmulQuantChecker davidQuantGMMChecker;
     GroupedMatmulCommonUtil utilForDavidQuantGMM;
-    OP_CHECK_IF(GetAttrsValue(context, utilForDavidQuantGMM.attrsInfo) != GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "GetAttrsValue failed"), return GRAPH_FAILED);
-    OP_CHECK_IF(davidQuantGMMChecker.CheckDtype(context, utilForDavidQuantGMM) != GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "CheckDtype failed"), return GRAPH_FAILED);
-    OP_CHECK_IF(davidQuantGMMChecker.InferOutDtype(context) != GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "SetYDtype failed"), return GRAPH_FAILED);
+    if (GetAttrsValue(context, utilForDavidQuantGMM.attrsInfo) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (davidQuantGMMChecker.CheckDtype(context, utilForDavidQuantGMM) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
+    if (davidQuantGMMChecker.InferOutDtype(context) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     return GRAPH_SUCCESS;
 }
 
@@ -2466,19 +2423,20 @@ static graphStatus InferDataType4GroupedMatmul(gert::InferDataTypeContext* conte
     auto ret = platformInfo.ret;
     if (ret == GRAPH_SUCCESS && IsGmmDavidSupportSoc(platformInfo.shortSocVersion)) {
         if (IsDavidQuantGMMByShape(context) == GRAPH_SUCCESS) {
-            OP_CHECK_IF(InferDtype4DavidQuantGMM(context) != GRAPH_SUCCESS,
-                        OP_LOGE(context->GetNodeName(), "InferDtype4DavidQuantGMM failed"), return GRAPH_FAILED);
+            if (InferDtype4DavidQuantGMM(context) != GRAPH_SUCCESS) {
+                return GRAPH_FAILED;
+            }
             return GRAPH_SUCCESS;
         } else if (IsDavidWeightQuantGMMByShape(context) == GRAPH_SUCCESS) {
-            OP_CHECK_IF(InferDtype4DavidWeightQuantGMM(context) != GRAPH_SUCCESS,
-                        OP_LOGE(context->GetNodeName(), "InferDtype4DavidWeightQuantGMM failed"), return GRAPH_FAILED);
+            if (InferDtype4DavidWeightQuantGMM(context) != GRAPH_SUCCESS) {
+                return GRAPH_FAILED;
+            }
             return GRAPH_SUCCESS;
         }
     }
-    OP_CHECK_IF(
-        CheckFunctionParamsForDtype(context) != GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input", "CheckFunctionParamsForDtype failed"),
-        return GRAPH_FAILED);
+    if (CheckFunctionParamsForDtype(context) != GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
 
     auto weight0Dtype = context->GetDynamicInputDataType(GMM_INDEX_IN_WEIGHT, 0);
     size_t numY = context->GetComputeNodeOutputNum();
@@ -2495,10 +2453,9 @@ static graphStatus InferDataType4GroupedMatmul(gert::InferDataTypeContext* conte
             return GRAPH_FAILED);
         yDtype = it->second;
         if (*outputDtype != GMM_OUT_DTYPE_INT32) { // output dtype is int32, this scene does not need scale
-            OP_CHECK_IF(CheckQuantParamsDtype(context, *outputDtype, yDtype) != GRAPH_SUCCESS,
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input",
-                                                                 "Check quant params data type failed"),
-                        return GRAPH_FAILED);
+            if (CheckQuantParamsDtype(context, *outputDtype, yDtype) != GRAPH_SUCCESS) {
+                return GRAPH_FAILED;
+            }
         }
     }
     if (isA8W4 && outputDtype != nullptr) {

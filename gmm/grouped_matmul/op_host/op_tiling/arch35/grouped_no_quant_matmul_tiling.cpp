@@ -220,14 +220,22 @@ ge::graphStatus GroupedNoQuantMatmulTiling::SetSwigluTiling(gert::TilingContext*
     OP_CHECK_NULL_WITH_CONTEXT(context, context);
     OP_CHECK_NULL_WITH_CONTEXT(context, context->GetNodeName());
     const bool singleAiv = info.npuArch == NpuArch::DAV_9201 || info.npuArch == NpuArch::DAV_9202;
-    OP_CHECK_IF(info.npuArch != NpuArch::DAV_3510 && !singleAiv,
-                OP_LOGE(context->GetNodeName(), "Unsupported platform for ND SwiGLU"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        info.npuArch != NpuArch::DAV_3510 && !singleAiv,
+        OP_LOGE(context->GetNodeName(), "ND SwiGLU requires DAV_3510, DAV_9201 or DAV_9202, got architecture %u.",
+                static_cast<unsigned>(info.npuArch)),
+        return ge::GRAPH_FAILED);
     const uint64_t aivPerAic = singleAiv ? 1U : NUM_TWO;
-    OP_CHECK_IF(info.aicNum == 0 || info.aivNum != aivPerAic * info.aicNum,
-                OP_LOGE(context->GetNodeName(), "Expected %lu AIV(s) per AIC", aivPerAic), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        info.aicNum == 0 || info.aivNum != aivPerAic * info.aicNum,
+        OP_LOGE(context->GetNodeName(), "Expected a positive AIC count and %lu AIVs per AIC, got AIC=%lu and AIV=%lu.",
+                aivPerAic, static_cast<unsigned long>(info.aicNum), static_cast<unsigned long>(info.aivNum)),
+        return ge::GRAPH_FAILED);
     splitM_ = singleAiv ? 0U : 1U;
     // CalL1Tiling reserves PARTA_L1_SIZE and uses the remainder for the other operand.
-    OP_CHECK_IF(info.l1Size <= PARTA_L1_SIZE, OP_LOGE(context->GetNodeName(), "Insufficient L1 for ND SwiGLU."),
+    OP_CHECK_IF(info.l1Size <= PARTA_L1_SIZE,
+                OP_LOGE(context->GetNodeName(), "ND SwiGLU requires L1 greater than %lu bytes, got %lu bytes.",
+                        static_cast<unsigned long>(PARTA_L1_SIZE), static_cast<unsigned long>(info.l1Size)),
                 return ge::GRAPH_FAILED);
     SwigluTilingData data{};
     isSwiglu_ = true;
@@ -292,7 +300,9 @@ bool GroupedNoQuantMatmulTiling::SetTiling(gert::TilingContext* context)
     }
     OP_CHECK_IF(activeType_ == ACT_TYPE_GELU_TANH &&
                     (compileInfoPtr->aicNum == 0U || compileInfoPtr->aivNum < compileInfoPtr->aicNum),
-                OP_LOGE(context->GetNodeName(), "GMM GELU requires at least one AIV per AIC."), return false);
+                OP_LOGE(context->GetNodeName(), "GMM GELU requires AIC > 0 and AIV >= AIC, but got AIC=%u, AIV=%u.",
+                        compileInfoPtr->aicNum, compileInfoPtr->aivNum),
+                return false);
     const bool hasTwoAivsPerAic =
         static_cast<uint64_t>(compileInfoPtr->aivNum) == static_cast<uint64_t>(compileInfoPtr->aicNum) * NUM_TWO;
     // DAV_3510 GELU requires both AIVs to split the tile across their local UBs.
@@ -375,8 +385,11 @@ bool GroupedNoQuantMatmulTiling::CalL1Tiling(const gert::TilingContext* context,
     stepKa_ = l1ASize / NUM_TWO / baseM_ / baseK_ / GetSizeByDataType(xDType_);      // 2: half of l1
     stepKb_ = l1BSize / NUM_TWO / baseN_ / baseK_ / GetSizeByDataType(weightDtype_); // 2: half of l1
 
-    OP_CHECK_IF(stepKa_ == 0 || stepKb_ == 0, OP_LOGE(context->GetNodeName(), "stepka or stepkb cannot be 0"),
-                return false);
+    OP_CHECK_IF(
+        stepKa_ == 0 || stepKb_ == 0,
+        OP_LOGE(context->GetNodeName(), "stepKa and stepKb must be positive. Actual values: stepKa=%lu, stepKb=%lu.",
+                static_cast<unsigned long>(stepKa_), static_cast<unsigned long>(stepKb_)),
+        return false);
     if (stepKa_ >= stepKb_) {
         stepKa_ = stepKa_ / stepKb_ * stepKb_;
     } else {
@@ -646,8 +659,14 @@ bool GroupedNoQuantMatmulTiling::CalMatMulTiling(const gert::TilingContext* cont
             const uint64_t nAlignment = isSwiglu_ ? SWIGLU_TILE_N_ALIGNMENT : BASIC_BLOCK_SIZE_16;
             OP_CHECK_IF(!CalSplitKBasicBlockTiling(context, compileInfoPtr, nAlignment),
                         OP_LOGE(context->GetNodeName(), "Unable to calculate SplitKBasicBlockTiling."), return false);
-            OP_CHECK_IF(isSwiglu_ && baseM_ > SwigluMaxRowsInUb(compileInfoPtr->ubSize, baseN_, splitM_ != 0),
-                        OP_LOGE(context->GetNodeName(), "Rebalanced SwiGLU tile exceeds UB capacity"), return false);
+            OP_CHECK_IF(
+                isSwiglu_ && baseM_ > SwigluMaxRowsInUb(compileInfoPtr->ubSize, baseN_, splitM_ != 0),
+                OP_LOGE(context->GetNodeName(),
+                        "SwiGLU baseM=%lu exceeds the limit of %lu rows for UB capacity %lu bytes.",
+                        static_cast<unsigned long>(baseM_),
+                        static_cast<unsigned long>(SwigluMaxRowsInUb(compileInfoPtr->ubSize, baseN_, splitM_ != 0)),
+                        static_cast<unsigned long>(compileInfoPtr->ubSize)),
+                return false);
         }
     }
     if (groupNum_ == 1U || groupType_ == SPLIT_M || groupType_ == NO_SPLIT) {
@@ -765,8 +784,8 @@ bool GroupedNoQuantMatmulTiling::GMMGetTensorShapeSplitK(const gert::TilingConte
 void GroupedNoQuantMatmulTiling::PrintTilingResult(const gert::TilingContext* context)
 {
     OP_LOGD(context->GetNodeName(),
-            "GMM Tiling result: groupNum: %u, singleX: %u, singleWeight: %u, singleY: %u,"
-            "groupType: %d, groupListType: %u, hasBias: %u, mTailCnt: %u, nTailCnt: %u, weightNoL2Cache: %u,"
+            "GMM Tiling result: groupNum: %u, singleX: %u, singleWeight: %u, singleY: %u, "
+            "groupType: %d, groupListType: %u, hasBias: %u, mTailCnt: %u, nTailCnt: %u, weightNoL2Cache: %u, "
             "activeType: %u, splitM: %u",
             tilingData_.gmmNoQuantParam.groupNum, tilingData_.gmmNoQuantParam.singleX,
             tilingData_.gmmNoQuantParam.singleWeight, tilingData_.gmmNoQuantParam.singleY,

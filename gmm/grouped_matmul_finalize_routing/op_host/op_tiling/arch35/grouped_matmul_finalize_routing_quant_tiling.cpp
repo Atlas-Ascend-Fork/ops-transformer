@@ -36,7 +36,7 @@ void GroupedMatmulFinalizeRoutingQuantTiling::Reset()
     logitType_ = 0;
     OP_CHECK_IF(memset_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(), 0,
                          context_->GetRawTilingData()->GetCapacity()) != EOK,
-                OP_LOGE(inputParams_.opName, "Fail to clear tiling data"), return);
+                OP_LOGE(inputParams_.opName, "Failed to clear tiling data."), return);
     return;
 }
 
@@ -99,11 +99,12 @@ bool GroupedMatmulFinalizeRoutingQuantTiling::AnalyzeAttrs()
         attrs == nullptr,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "attrs", "nullptr", "attrs cannot be nullptr"),
         return false);
-    OP_CHECK_IF(attrs->GetAttrNum() < ATTR_INDEX_TUNING_CONFIG + 1,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                    inputParams_.opType, "attrs", std::to_string(attrs->GetAttrNum()),
-                    BuildErrorMsgStr("the num of attrs must be greater than ", ATTR_INDEX_TUNING_CONFIG + 1)),
-                return false);
+    OP_CHECK_IF(
+        attrs->GetAttrNum() < ATTR_INDEX_TUNING_CONFIG + 1,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            inputParams_.opType, "attrs", std::to_string(attrs->GetAttrNum()),
+            BuildErrorMsgStr("the num of attrs must be greater than or equal to ", ATTR_INDEX_TUNING_CONFIG + 1)),
+        return false);
     const float* shareInputWeightPtr = attrs->GetAttrPointer<float>(ATTR_INDEX_SHARE_INPUT_WEIGHT);
     const bool* transposeXPtr = attrs->GetAttrPointer<bool>(ATTR_INDEX_TRANSPOSE_X);
     const bool* transposeWeightPtr = attrs->GetAttrPointer<bool>(ATTR_INDEX_TRANSPOSE_W);
@@ -189,10 +190,12 @@ bool GroupedMatmulFinalizeRoutingQuantTiling::LoadInputDescsForRouting()
 
 bool GroupedMatmulFinalizeRoutingQuantTiling::CheckOptionalInputsForRouting()
 {
-    OP_CHECK_IF(!CheckOptional(GROUPLIST_INDEX, "GroupList", ge::DT_INT64),
-                OP_LOGE(context_->GetNodeName(), "GroupList check failed."), return false);
-    OP_CHECK_IF(!CheckOptional(SHARE_INPUT_INDEX, "SharedInput", ge::DT_BF16),
-                OP_LOGE(context_->GetNodeName(), "SharedInput check failed."), return false);
+    if (!CheckOptional(GROUPLIST_INDEX, "GroupList", ge::DT_INT64)) {
+        return false;
+    }
+    if (!CheckOptional(SHARE_INPUT_INDEX, "SharedInput", ge::DT_BF16)) {
+        return false;
+    }
     auto logitDesc = context_->GetOptionalInputDesc(LOGIT_INDEX);
     if (logitDesc != nullptr) {
         auto logitDtype = logitDesc->GetDataType();
@@ -217,8 +220,9 @@ bool GroupedMatmulFinalizeRoutingQuantTiling::CheckOptionalInputsForRouting()
             rowIndexType_ = 1;
         }
     } else if (inputParams_.aDtype != ge::DT_INT8) {
-        OP_CHECK_IF(!CheckOptional(ROW_INDEX_INDEX, "RowIndex", ge::DT_INT64),
-                    OP_LOGE(context_->GetNodeName(), "RowIndex check failed."), return false);
+        if (!CheckOptional(ROW_INDEX_INDEX, "RowIndex", ge::DT_INT64)) {
+            return false;
+        }
     } else if (context_->GetOptionalInputDesc(ROW_INDEX_INDEX) != nullptr) {
         auto rowIndexDtype = context_->GetOptionalInputDesc(ROW_INDEX_INDEX)->GetDataType();
         if (rowIndexDtype == ge::DT_INT32) {
@@ -441,9 +445,9 @@ bool GroupedMatmulFinalizeRoutingQuantTiling::CheckOptionalInputsShape()
 
     OP_CHECK_IF(sharedInputOffset_ + sharedInputLen_ > outputBs_,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                    inputParams_.opType, "share_input_offset, shared_input",
-                    std::to_string(sharedInputOffset_ + sharedInputLen_),
-                    BuildErrorMsgStr("shareInputOffset plus sharedInputLen must be less than or equal to batch(",
+                    inputParams_.opType, "shared_input_offset, shared_input",
+                    BuildErrorMsgStr("sharedInputOffset=", sharedInputOffset_, ", sharedInputLen=", sharedInputLen_),
+                    BuildErrorMsgStr("sharedInputOffset plus sharedInputLen must be less than or equal to batch(",
                                      outputBs_, ")")),
                 return false);
 
@@ -481,11 +485,13 @@ bool GroupedMatmulFinalizeRoutingQuantTiling::CheckInputsShape(const gert::Shape
                                                                const gert::Shape& yShape) const
 {
     const gert::Shape& wShape = wStorageShape->GetOriginShape();
-    OP_CHECK_IF(!CheckDim(xShape, wShape, pertokenScaleStorageShape, scaleShape, yShape),
-                OP_LOGE(context_->GetNodeName(), "CheckDim failed."), return false);
+    if (!CheckDim(xShape, wShape, pertokenScaleStorageShape, scaleShape, yShape)) {
+        return false;
+    }
     if (IsMicroScaling() || IsHif4Scale()) {
-        OP_CHECK_IF(!CheckFp4Shape(xShape, wShape), OP_LOGE(context_->GetNodeName(), "CheckFp4Shape failed."),
-                    return false);
+        if (!CheckFp4Shape(xShape, wShape)) {
+            return false;
+        }
     }
     return true;
 }
@@ -614,7 +620,7 @@ ge::graphStatus GroupedMatmulFinalizeRoutingQuantTiling::DoOpTiling()
 
     OP_CHECK_IF(DeterministicTilingProcess() != ge::GRAPH_SUCCESS,
                 OP_LOGE(context_->GetNodeName(), "DeterministicTilingProcess failed."), return ge::GRAPH_FAILED);
-    OP_LOGD(context_->GetNodeName(), "%ld", LogQuantParams());
+    (void)LogQuantParams();
     return ge::GRAPH_SUCCESS;
 }
 
@@ -666,8 +672,8 @@ ge::graphStatus GroupedMatmulFinalizeRoutingQuantTiling::CalL1Depth(uint64_t lef
     }
     const uint64_t baseL1Size = baseASize + baseBSize + baseScaleASize + baseScaleBSize;
     OP_CHECK_IF(leftL1Size < baseL1Size,
-                OP_LOGE(context_->GetNodeName(), "L1 space overflow. Free L1Size: %lu, used space: %lu", leftL1Size,
-                        baseL1Size),
+                OP_LOGE(context_->GetNodeName(), "L1 space overflow. available=%lu bytes, required=%lu bytes",
+                        leftL1Size, baseL1Size),
                 return ge::GRAPH_FAILED);
 
     const uint64_t depthInit = GetDepthA1B1(leftL1Size, baseL1Size, 1UL);
@@ -855,7 +861,7 @@ ge::graphStatus GroupedMatmulFinalizeRoutingQuantTiling::DoLibApiTiling()
                 (SCALER_FACTOR_DEFAULT << SCALER_FACTOR_B_BIT) + SCALER_FACTOR_DEFAULT;
         }
     }
-    OP_LOGD(context_->GetNodeName(), "%ld", LogMatmulParams());
+    (void)LogMatmulParams();
 
     return ge::GRAPH_SUCCESS;
 }
@@ -865,9 +871,10 @@ ge::graphStatus GroupedMatmulFinalizeRoutingQuantTiling::PostTiling()
     auto tilingDataSize = sizeof(GMMFinalizeRoutingTilingData);
     context_->SetBlockDim(aicoreParams_.aicNum);
     context_->SetScheduleMode(1);
-    OP_CHECK_IF(tilingDataSize % sizeof(uint64_t) != 0,
-                OP_LOGE(context_->GetNodeName(), "Tiling data size[%zu] is not aligned to 8", tilingDataSize),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        tilingDataSize % sizeof(uint64_t) != 0,
+        OP_LOGE(context_->GetNodeName(), "Tiling data size[%zu bytes] is not aligned to 8 bytes.", tilingDataSize),
+        return ge::GRAPH_FAILED);
     error_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                            reinterpret_cast<void*>(&tilingData_), tilingDataSize);
     if (ret != EOK) {

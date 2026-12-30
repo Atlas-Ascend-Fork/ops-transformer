@@ -73,7 +73,11 @@ const std::tuple<aclTensor*, aclTensor*> GroupedMatmulActivationQuant(
                            OP_ATTR(activationType, transposeWeight, groupListType, tuningConfig, quantMode, yDtype,
                                    roundMode, scaleAlg, dstTypeMax));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "InferShape failed.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "GroupedMatmulActivationQuant shape inference returned status %d for M=%ld, N=%ld, transposeWeight=%d, "
+                "yDtype=%ld.",
+                static_cast<int>(ret), static_cast<long>(m), static_cast<long>(n), static_cast<int>(transposeWeight),
+                static_cast<long>(yDtype));
         return std::tuple(nullptr, nullptr);
     }
 
@@ -83,7 +87,11 @@ const std::tuple<aclTensor*, aclTensor*> GroupedMatmulActivationQuant(
                                     OP_ATTR(activationType, transposeWeight, groupListType, tuningConfig, quantMode,
                                             yDtype, roundMode, scaleAlg, dstTypeMax));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "ADD_TO_LAUNCHER_LIST_AICORE failed.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "GroupedMatmulActivationQuant AI Core launch registration returned status %d for M=%ld, N=%ld, "
+                "transposeWeight=%d, yDtype=%ld.",
+                static_cast<int>(ret), static_cast<long>(m), static_cast<long>(n), static_cast<int>(transposeWeight),
+                static_cast<long>(yDtype));
         return std::tuple(nullptr, nullptr);
     }
 

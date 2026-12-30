@@ -99,8 +99,12 @@ ge::graphStatus GroupedMatmulSwigluQuantV2BasicApiTiling::GetShapeAttrsInfo()
     inputParams_.Reset();
     inputParams_.opName = context_->GetNodeName();
     inputParams_.opType = GetOpType();
-    OP_CHECK_IF(!AnalyzeDtype() || !AnalyzeAttrs() || !AnalyzeInputs(),
-                OP_LOGE(inputParams_.opName, "Failed to analyze swiglu quant tiling inputs."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!AnalyzeDtype(), OP_LOGE(inputParams_.opName, "Failed to analyze SwiGLU input dtypes."),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!AnalyzeAttrs(), OP_LOGE(inputParams_.opName, "Failed to analyze SwiGLU attributes."),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!AnalyzeInputs(), OP_LOGE(inputParams_.opName, "Failed to analyze SwiGLU input shapes."),
+                return ge::GRAPH_FAILED);
     inputParams_.initFlag = true;
     return ge::GRAPH_SUCCESS;
 }
@@ -115,7 +119,13 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeDtype()
     auto yScaleDesc = context_->GetOutputDesc(Y_SCALE_INDEX);
     OP_CHECK_IF(xDesc == nullptr || xScaleDesc == nullptr || weightDesc == nullptr || weightScaleDesc == nullptr ||
                     yDesc == nullptr || yScaleDesc == nullptr,
-                OP_LOGE(context_->GetNodeName(), "Tensor API input or output desc is nullptr."), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "Expected non-null descriptors, got xDesc=%s, xScaleDesc=%s, weightDesc=%s, "
+                        "weightScaleDesc=%s, yDesc=%s, yScaleDesc=%s.",
+                        xDesc == nullptr ? "null" : "present", xScaleDesc == nullptr ? "null" : "present",
+                        weightDesc == nullptr ? "null" : "present", weightScaleDesc == nullptr ? "null" : "present",
+                        yDesc == nullptr ? "null" : "present", yScaleDesc == nullptr ? "null" : "present"),
+                return false);
 
     inputParams_.aDtype = xDesc->GetDataType();
     inputParams_.bDtype = weightDesc->GetDataType();
@@ -156,8 +166,13 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeAttrs()
     const int64_t* dequantDtype = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_DEQUANT_DTYPE);
     const int64_t* quantMode = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_QUANT_MODE);
     const int64_t* quantDtype = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_QUANT_DTYPE);
-    OP_CHECK_IF(dequantMode == nullptr || dequantDtype == nullptr || quantMode == nullptr || quantDtype == nullptr,
-                OP_LOGE(context_->GetNodeName(), "Required quantization attrs are nullptr."), return false);
+    OP_CHECK_IF(
+        dequantMode == nullptr || dequantDtype == nullptr || quantMode == nullptr || quantDtype == nullptr,
+        OP_LOGE(context_->GetNodeName(),
+                "Expected non-null attributes, got dequantMode=%s, dequantDtype=%s, quantMode=%s, quantDtype=%s.",
+                dequantMode == nullptr ? "null" : "present", dequantDtype == nullptr ? "null" : "present",
+                quantMode == nullptr ? "null" : "present", quantDtype == nullptr ? "null" : "present"),
+        return false);
     const int64_t quantModeExpected = IsHif4Input() ? GroupedMatmulSwigluQuantParamsV2::Hif4QuantMode : MX_QUANT_MODE;
     OP_CHECK_IF(*dequantMode != quantModeExpected || *quantMode != quantModeExpected,
                 OP_LOGE(context_->GetNodeName(), "dequant_mode=%ld and quant_mode=%ld must be %ld.", *dequantMode,
@@ -235,8 +250,13 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeInputs()
     auto xStorageShape = context_->GetInputShape(X_INDEX);
     auto weightStorageShape = context_->GetDynamicInputShape(WEIGHT_INDEX, 0);
     auto groupListStorageShape = context_->GetOptionalInputShape(GROUPLIST_INDEX);
-    OP_CHECK_IF(xStorageShape == nullptr || weightStorageShape == nullptr || groupListStorageShape == nullptr,
-                OP_LOGE(context_->GetNodeName(), "x, weight or group_list shape is nullptr."), return false);
+    OP_CHECK_IF(
+        xStorageShape == nullptr || weightStorageShape == nullptr || groupListStorageShape == nullptr,
+        OP_LOGE(context_->GetNodeName(),
+                "Expected non-null shapes, got xStorageShape=%s, weightStorageShape=%s, groupListStorageShape=%s.",
+                xStorageShape == nullptr ? "null" : "present", weightStorageShape == nullptr ? "null" : "present",
+                groupListStorageShape == nullptr ? "null" : "present"),
+        return false);
 
     const auto& xShape = xStorageShape->GetOriginShape();
     const auto& weightShape = weightStorageShape->GetOriginShape();
@@ -276,9 +296,13 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeInputs()
     if (IsHif4Input()) {
         OP_CHECK_IF(!CheckInputShapes(),
                     OP_LOGE(context_->GetNodeName(),
-                            "HIF4 requires one weight tensor and one weightScale tensor, x rank %zu, "
-                            "weight rank %zu, and weight expert count equal to groupNum=%lu.",
-                            SHAPE_DIM_TWO, SHAPE_DIM_THREE, inputParams_.groupNum),
+                            "HIF4 requires one weight and one weightScale tensor, x rank %zu, weight rank %zu, "
+                            "and weight experts equal to groupNum=%lu. Actual x rank=%zu, weight rank=%zu, "
+                            "weights=%zu, weight scales=%zu, weight experts=%ld.",
+                            SHAPE_DIM_TWO, SHAPE_DIM_THREE, inputParams_.groupNum, xDimNum, weightDimNum,
+                            static_cast<size_t>(GetDynamicInputCount(WEIGHT_INDEX)),
+                            static_cast<size_t>(GetDynamicInputCount(WEIGHT_SCALE_INDEX)),
+                            static_cast<long>(weightDimNum == 0 ? -1 : weightShape.GetDim(0))),
                     return false);
         return CheckScaleShapes() && CheckHif4Dims() && (swigluParams_.swigluMode == 0 || CheckHif4V3Inputs());
     }
@@ -408,13 +432,22 @@ ge::graphStatus GroupedMatmulSwigluQuantV2BasicApiTiling::DoOpTiling()
 {
     if (IsHif4Input()) {
         OP_CHECK_IF(aicoreParams_.l1Size == 0 || aicoreParams_.l0cSize == 0,
-                    OP_LOGE(context_->GetNodeName(), "HIF4 requires L1 and L0C platform memory information."),
+                    OP_LOGE(context_->GetNodeName(),
+                            "HIF4 requires positive L1 and L0C capacities, got L1=%lu bytes and L0C=%lu bytes.",
+                            static_cast<unsigned long>(aicoreParams_.l1Size),
+                            static_cast<unsigned long>(aicoreParams_.l0cSize)),
                     return ge::GRAPH_FAILED);
         auto* rawTiling = context_->GetRawTilingData();
-        OP_CHECK_IF(rawTiling == nullptr || rawTiling->GetData() == nullptr ||
-                        rawTiling->GetCapacity() < hif4TilingData_.GetDataSize(),
-                    OP_LOGE(context_->GetNodeName(), "HIF4 tiling buffer is unavailable or too small."),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            rawTiling == nullptr || rawTiling->GetData() == nullptr ||
+                rawTiling->GetCapacity() < hif4TilingData_.GetDataSize(),
+            OP_LOGE(context_->GetNodeName(),
+                    "HIF4 tiling buffer is unavailable or too small (rawTilingIsNull=%d, dataIsNull=%d, "
+                    "capacity=%zu bytes, required=%zu bytes).",
+                    rawTiling == nullptr, rawTiling == nullptr ? 1 : (rawTiling->GetData() == nullptr),
+                    rawTiling == nullptr ? static_cast<size_t>(0) : static_cast<size_t>(rawTiling->GetCapacity()),
+                    static_cast<size_t>(hif4TilingData_.GetDataSize())),
+            return ge::GRAPH_FAILED);
         OP_CHECK_IF(memset_s(rawTiling->GetData(), rawTiling->GetCapacity(), 0, hif4TilingData_.GetDataSize()) != EOK,
                     OP_LOGE(context_->GetNodeName(), "Failed to clear HIF4 tiling buffer."), return ge::GRAPH_FAILED);
         hif4TilingData_.gmmSwigluQuantParams.set_groupNum(inputParams_.groupNum);

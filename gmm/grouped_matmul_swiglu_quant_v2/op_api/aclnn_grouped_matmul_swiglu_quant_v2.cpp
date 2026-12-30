@@ -88,7 +88,8 @@ static aclnnStatus CheckMxfp4WeightNzViewShape(const char* apiName, const aclTen
     if (unlikely(!(viewShape.GetDimNum() == expectedViewDimNum))) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
             apiName, "weight viewShape", std::to_string(viewShape.GetDimNum()),
-            "when the dtype of weight is DT_FLOAT4, the dim num of weight viewShape is invalid");
+            "when the dtype of weight is DT_FLOAT4, the dim num of weight viewShape must be " +
+                std::to_string(expectedViewDimNum));
         return ACLNN_ERR_PARAM_INVALID;
     }
     int64_t lastSecondDim = viewShape.GetDim(viewShape.GetDimNum() - 2);
@@ -282,8 +283,10 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(void* workspace, uint64_t workspaceS
                                             aclrtStream stream)
 {
     L2_DFX_PHASE_2(aclnnGroupedMatmulSwigluQuantV2);
-    CHECK_COND(CommonOpExecutorRun(workspace, workspaceSize, executor, stream) == ACLNN_SUCCESS, ACLNN_ERR_INNER,
-               "This is an error in GroupedMatmulSwigluQuantV2 launch aicore");
+    const aclnnStatus status = CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
+    CHECK_COND(status == ACLNN_SUCCESS, ACLNN_ERR_INNER,
+               "Failed to launch GroupedMatmulSwigluQuantV2 on AI Core (status=%d, workspace=%lu bytes).",
+               static_cast<int>(status), static_cast<unsigned long>(workspaceSize));
     return ACLNN_SUCCESS;
 }
 
@@ -291,8 +294,10 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(void* workspace, uint64_t wo
                                                     aclrtStream stream)
 {
     L2_DFX_PHASE_2(aclnnGroupedMatmulSwigluQuantWeightNzV2);
-    CHECK_COND(CommonOpExecutorRun(workspace, workspaceSize, executor, stream) == ACLNN_SUCCESS, ACLNN_ERR_INNER,
-               "This is an error in GroupedMatmulSwigluQuantWeightNzV2 launch aicore");
+    const aclnnStatus status = CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
+    CHECK_COND(status == ACLNN_SUCCESS, ACLNN_ERR_INNER,
+               "Failed to launch GroupedMatmulSwigluQuantWeightNzV2 on AI Core (status=%d, workspace=%lu bytes).",
+               static_cast<int>(status), static_cast<unsigned long>(workspaceSize));
     return ACLNN_SUCCESS;
 }
 

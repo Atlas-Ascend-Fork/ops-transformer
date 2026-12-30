@@ -310,7 +310,7 @@ static inline bool CheckW4orW8DimValue(const CheckW4orW8DimParams& params, bool 
         if (!(params.scale->GetViewShape().GetDim(0) == params.x2EDim &&
               params.scale->GetViewShape().GetDim(1) == params.x2NDim)) {
             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Scale first dim should be equal to weight EDim %lld, but actual is %lld.\
-            Scale last dim should be equal to weight NDim %lld or 1, but actual is %lld.",
+            Scale last dim should be equal to weight NDim %lld, but actual is %lld.",
                     params.x2EDim, params.scale->GetViewShape().GetDim(0), params.x2NDim,
                     params.scale->GetViewShape().GetDim(1));
             return false;
@@ -323,7 +323,7 @@ static inline bool CheckW4orW8DimValue(const CheckW4orW8DimParams& params, bool 
             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
                     "Scale first dim should be equal to weight EDim %lld, but actual is %lld,"
                     " Scale second dim should be 1, but actual is %lld,"
-                    " Scale last dim should be equal to weight NDim %lld or 1, but actual is %lld.",
+                    " Scale last dim should be equal to weight NDim %lld, but actual is %lld.",
                     params.x2EDim, params.scale->GetViewShape().GetDim(0),
                     params.scale->GetViewShape().GetDim(ONE_DIM_NUM), params.x2NDim,
                     params.scale->GetViewShape().GetDim(TWO_DIM_NUM));
@@ -332,19 +332,17 @@ static inline bool CheckW4orW8DimValue(const CheckW4orW8DimParams& params, bool 
         if ((params.offset != nullptr) && !(params.offset->GetViewShape().GetDim(0) == params.x2EDim &&
                                             params.offset->GetViewShape().GetDim(TWO_DIM_NUM) == params.x2NDim &&
                                             params.offset->GetViewShape().GetDim(ONE_DIM_NUM) == ONE_DIM_NUM)) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                    "w4a8 offset's dim value should equal scale,"
-                    " which is (%lld, %lld, %lld)",
-                    params.offset->GetViewShape().GetDim(0), params.offset->GetViewShape().GetDim(ONE_DIM_NUM),
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "W4A8 offset shape must be [%ld, 1, %ld], but got [%ld, %ld, %ld].",
+                    params.x2EDim, params.x2NDim, params.offset->GetViewShape().GetDim(0),
+                    params.offset->GetViewShape().GetDim(ONE_DIM_NUM),
                     params.offset->GetViewShape().GetDim(TWO_DIM_NUM));
             return false;
         }
         if (params.bias != nullptr && !(params.bias->GetViewShape().GetDim(0) == params.x2EDim &&
                                         params.bias->GetViewShape().GetDim(ONE_DIM_NUM) == params.x2NDim)) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                    "w4a8 bias's dim value should be (e, n),"
-                    " which is (%lld, %lld)",
-                    params.bias->GetViewShape().GetDim(0), params.bias->GetViewShape().GetDim(ONE_DIM_NUM));
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "W4A8 bias shape must be [%ld, %ld], but got [%ld, %ld].", params.x2EDim,
+                    params.x2NDim, params.bias->GetViewShape().GetDim(0),
+                    params.bias->GetViewShape().GetDim(ONE_DIM_NUM));
             return false;
         }
         return true;
@@ -376,7 +374,7 @@ static inline bool CheckDimValue(GroupedMatmulParams& params, int64_t x2EDim, in
                                           params.shareInput->GetViewShape().GetDim(1) == x2NDim)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
                 "shareInput first dim should be less than or equal to outputBS %lld, but actual is %lld."
-                "shareInput last dim should be equal to weight NDim %lld, but actual is %lld.",
+                " shareInput last dim should be equal to weight NDim %lld, but actual is %lld.",
                 outputBS, params.shareInput->GetViewShape().GetDim(0), x2NDim,
                 params.shareInput->GetViewShape().GetDim(1));
         return false;
@@ -400,16 +398,15 @@ static inline bool CheckDimValue(GroupedMatmulParams& params, int64_t x2EDim, in
                      x1MDim),
              return false);
 
-    auto shareInputDim = 0;
+    int64_t shareInputDim = 0;
     if (params.shareInput != nullptr) {
         shareInputDim = params.shareInput->GetViewShape().GetDim(0);
     }
 
     OP_CHECK((shareInputOffset + shareInputDim) <= outputBS,
              OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                     "shareInputOffset add shareInputDim should be less than or equal to outputBS, but "
-                     "shareInputOffset is %lld, outputBS is %lld.",
-                     shareInputOffset + shareInputDim, outputBS),
+                     "shareInputOffset (%ld) plus shareInput length (%ld) must not exceed outputBS (%ld).",
+                     shareInputOffset, shareInputDim, outputBS),
              return false);
 
     return true;
@@ -498,8 +495,8 @@ static inline bool CheckShape(GroupedMatmulParams& params)
     int64_t outNDim = params.out->GetViewShape().GetDim(outDimNum - 1);
 
     OP_CHECK(outputBS <= x1MDim && outputBS >= 0,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                     "Out 1st dim should be less than or equal to x MDim , but out 1st dim is %lld", outputBS),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "out dimension 0 is %lld, expected a value in [0, %lld] (x M).", outputBS,
+                     x1MDim),
              return false);
     OP_CHECK(outNDim == x2NDim,
              OP_LOGE(ACLNN_ERR_PARAM_INVALID,
@@ -507,7 +504,7 @@ static inline bool CheckShape(GroupedMatmulParams& params)
                      outNDim, x2NDim),
              return false);
     OP_CHECK(shareInputOffset >= 0,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "sharedInputOffset should be greater than or equal to 0, but is %lld.",
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "shareInputOffset should be greater than or equal to 0, but is %lld.",
                      shareInputOffset),
              return false);
     OP_CHECK(groupListType == 0 || groupListType == 1,
@@ -517,8 +514,8 @@ static inline bool CheckShape(GroupedMatmulParams& params)
     CHECK_RET(CheckDimValue(params, x2EDim, x2NDim, x1MDim, outputBS, shareInputOffset, isWeightInt4), false);
 
     if (params.pertokenScaleOptional != nullptr && CheckInputViewShape(params.pertokenScaleOptional->GetViewShape())) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "GroupedMatmulFinalizeRouting does not support pertokenScaleOptional whose size is 0.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "pertokenScaleOptional shape is %s; expected all dimensions greater than 0.",
+                op::ToString(params.pertokenScaleOptional->GetViewShape()).GetString());
         return false;
     }
 
@@ -528,7 +525,16 @@ static inline bool CheckShape(GroupedMatmulParams& params)
         (params.logit != nullptr && CheckInputViewShape(params.logit->GetViewShape())) ||
         CheckInputViewShape(params.rowIndex->GetViewShape())) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "GroupedMatmulFinalizeRouting WeightNz does not support input tensors whose size is 0.");
+                "WeightNz requires all input dimensions greater than 0. Actual shapes: x1=%s, x2=%s, scale=%s, "
+                "groupList=%s, shareInput=%s, logit=%s, rowIndex=%s.",
+                op::ToString(params.x1->GetViewShape()).GetString(),
+                op::ToString(params.x2->GetViewShape()).GetString(),
+                op::ToString(params.scale->GetViewShape()).GetString(),
+                op::ToString(params.groupList->GetViewShape()).GetString(),
+                params.shareInput == nullptr ? "nullptr (optional)" :
+                                               op::ToString(params.shareInput->GetViewShape()).GetString(),
+                params.logit == nullptr ? "nullptr (optional)" : op::ToString(params.logit->GetViewShape()).GetString(),
+                op::ToString(params.rowIndex->GetViewShape()).GetString());
         return false;
     }
 
@@ -539,8 +545,9 @@ static inline bool CheckEmptyTensor(const GroupedMatmulParams& params)
 {
     // scale, out和可选参数已在CheckShape函数校验，无需再次校验空tensor场景。
     if (params.x1->IsEmpty() || params.x2->IsEmpty()) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "GroupedMatmulFinalizeRouting does not support processing empty tensors currently.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "x1 and x2 must be non-empty. Actual x1 shape=%s, x2 shape=%s.",
+                op::ToString(params.x1->GetViewShape()).GetString(),
+                op::ToString(params.x2->GetViewShape()).GetString());
         return false;
     }
     return true;
@@ -978,7 +985,8 @@ static aclnnStatus PreMatmulCalcProcess(GroupedMatmulParams& params, aclOpExecut
         ret = WeightNZCaseProcessForMXScale(scale, transposeScale, executor);
         CHECK_RET(ret == ACLNN_SUCCESS, ret);
         CHECK_COND(IsMxScaleTransposeCompatible(params, transposeScale), ACLNN_ERR_PARAM_INVALID,
-                   "In MX quantization, x2 and scale must have the same transposition.");
+                   "In MX quantization, x2 and scale must have matching transposition; actual x2=%d, scale=%d.",
+                   transposeX2, transposeScale);
     }
 
     if (!supportsMx) {
@@ -1126,9 +1134,10 @@ static inline aclnnStatus CheckWeightNzFormat(const aclTensor* x1, const aclTens
     op::Shape weightNzShape = GetWeightNzShape(x2, transposeX2);
     if (!CheckWeightNzStorageShape(weightNzShape, x2->GetStorageShape())) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "GroupedMatmulFinalizeRoutingWeightNzV2 x2's format only supports NZ, but current x2's format "
-                "is not NZ (Ascend affinity format). aclnnCalculateMatmulWeightSizeV2 and aclnnTransMatmulWeight "
-                "can be used to convert the input format from ND to Ascend affinity format.");
+                "GroupedMatmulFinalizeRoutingWeightNzV2 x2 format=%s, storage shape=%s; expected NZ storage shape=%s. "
+                "Use aclnnCalculateMatmulWeightSizeV2 and aclnnTransMatmulWeight to convert the weight.",
+                op::ToString(x2->GetStorageFormat()).GetString(), op::ToString(x2->GetStorageShape()).GetString(),
+                op::ToString(weightNzShape).GetString());
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;
@@ -1167,7 +1176,8 @@ static inline aclnnStatus CheckSupportScene(const CheckSupportSceneParams& param
     }
 
     if (!(transposeX == false && transposeW == false)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "%s transpose should be false", opName);
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "%s transposeX=%d, transposeW=%d, both must be false.", opName, transposeX,
+                transposeW);
         return ACLNN_ERR_PARAM_INVALID;
     }
     // check input format
@@ -1462,7 +1472,12 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSize(
     auto scene = x1 != nullptr && x2 != nullptr && scale != nullptr && pertokenScaleOptional != nullptr &&
                  groupList != nullptr && logit != nullptr && rowIndex != nullptr && bias != nullptr;
     if (!scene) {
-        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "GroupedMatmulFinalizeRouting weightNd does not support nullptr input.");
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR,
+                "GroupedMatmulFinalizeRouting weightNd requires non-null x1, x2, scale, pertokenScale, groupList, "
+                "logit, rowIndex and bias; actual null flags: x1=%d, x2=%d, scale=%d, pertokenScale=%d, "
+                "groupList=%d, logit=%d, rowIndex=%d, bias=%d (1 means null).",
+                x1 == nullptr, x2 == nullptr, scale == nullptr, pertokenScaleOptional == nullptr, groupList == nullptr,
+                logit == nullptr, rowIndex == nullptr, bias == nullptr);
         return ACLNN_ERR_PARAM_NULLPTR;
     }
 
@@ -1541,7 +1556,14 @@ static aclnnStatus ValidateV2Inputs(const aclTensor* x1, const aclTensor* x2, co
                  groupListOptional != nullptr && logitOptional != nullptr && rowIndexOptional != nullptr &&
                  biasOptional != nullptr && antiquantScaleOptional == nullptr && antiquantOffsetOptional == nullptr;
     if (!scene) {
-        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "GroupedMatmulFinalizeRoutingV2 weightNd does not support nullptr input.");
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR,
+                "GroupedMatmulFinalizeRoutingV2 weightNd requires non-null x1, x2, scale, pertokenScale, groupList, "
+                "logit, rowIndex and bias, and null antiquantScale/antiquantOffset; actual null flags: "
+                "x1=%d, x2=%d, scale=%d, pertokenScale=%d, groupList=%d, logit=%d, rowIndex=%d, bias=%d, "
+                "antiquantScale=%d, antiquantOffset=%d (1 means null).",
+                x1 == nullptr, x2 == nullptr, scaleOptional == nullptr, pertokenScaleOptional == nullptr,
+                groupListOptional == nullptr, logitOptional == nullptr, rowIndexOptional == nullptr,
+                biasOptional == nullptr, antiquantScaleOptional == nullptr, antiquantOffsetOptional == nullptr);
         return ACLNN_ERR_PARAM_NULLPTR;
     }
     int64_t viewDimNum = x2->GetViewShape().GetDimNum();

@@ -207,17 +207,25 @@ aclnnStatus aclnnGroupedMatmulActivationGetWorkspaceSize(
     if (dequantMode != COMPAT_DEQUANT_MODE || dequantDtype != FLOAT_DEQUANT_DTYPE || actType == nullptr ||
         std::strcmp(actType, "swiglu") != 0 || swigluMode != SPLIT_SWIGLU_MODE ||
         (groupListType != 0 && groupListType != 1)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "%s has unsupported dequant, SwiGLU or groupList attributes", API_NAME);
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "%s requires dequantMode=%ld, dequantDtype=%ld (FLOAT), actType=swiglu, swigluMode=%ld (split), "
+                "groupListType=0 or 1. Got dequantMode=%ld, dequantDtype=%ld, actType=%s, swigluMode=%ld, "
+                "groupListType=%ld.",
+                API_NAME, COMPAT_DEQUANT_MODE, FLOAT_DEQUANT_DTYPE, SPLIT_SWIGLU_MODE, dequantMode, dequantDtype,
+                actType == nullptr ? "null" : actType, swigluMode, groupListType);
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (!FitsFloat(clampLimit) || static_cast<float>(clampLimit) <= 0.0F || !FitsFloat(gluAlpha) ||
         !FitsFloat(gluBias)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "%s has invalid clampLimit, gluAlpha or gluBias", API_NAME);
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "%s requires finite FLOAT values and positive clampLimit, got clampLimit=%g, gluAlpha=%g, gluBias=%g.",
+                API_NAME, clampLimit, gluAlpha, gluBias);
         return ACLNN_ERR_PARAM_INVALID;
     }
     const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
     if (arch != NpuArch::DAV_3510 && arch != NpuArch::DAV_9201 && arch != NpuArch::DAV_9202) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "%s requires Ascend 950, Ascend 960DT or Ascend 960PR", API_NAME);
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "%s requires Ascend 950, Ascend 960DT or Ascend 960PR, got architecture %u.",
+                API_NAME, static_cast<unsigned>(arch));
         return ACLNN_ERR_PARAM_INVALID;
     }
 

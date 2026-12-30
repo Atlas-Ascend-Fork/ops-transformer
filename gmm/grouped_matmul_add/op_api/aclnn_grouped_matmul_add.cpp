@@ -126,20 +126,28 @@ static aclnnStatus CheckShape(gmm_add_advanced::GroupedMatmulAddParams params, c
         constexpr int64_t INT32_LIMIT = std::numeric_limits<int32_t>::max();
         CHECK_COND(aMDim >= 0 && aMDim <= INT32_LIMIT && aKDim >= 0 && aKDim <= INT32_LIMIT && bNDim >= 0 &&
                        bNDim <= INT32_LIMIT && groupListDim >= 0 && groupListDim <= INT32_LIMIT,
-                   ACLNN_ERR_PARAM_INVALID, "In op [%s], M, K, N and group count must fit in int32.", opName);
+                   ACLNN_ERR_PARAM_INVALID,
+                   "In op [%s], M, K, N and group count must be in [0, %ld], got M=%ld, K=%ld, N=%ld and groups=%ld.",
+                   opName, static_cast<long>(INT32_LIMIT), static_cast<long>(aMDim), static_cast<long>(aKDim),
+                   static_cast<long>(bNDim), static_cast<long>(groupListDim));
         CHECK_COND(xViewShape.GetDim(1) < DIM_LIMIT && bNDim < DIM_LIMIT, ACLNN_ERR_PARAM_INVALID,
-                   "In op [%s], the last dimensions of x and weight must be less than 65536.", opName);
+                   "In op [%s], Last dimensions must be less than %ld, got x=%ld and weight=%ld.", opName,
+                   static_cast<long>(DIM_LIMIT), static_cast<long>(xViewShape.GetDim(1)), static_cast<long>(bNDim));
         const auto maxSize = std::numeric_limits<int64_t>::max();
         CHECK_COND(aMDim == 0 || bNDim <= maxSize / aMDim, ACLNN_ERR_PARAM_INVALID,
-                   "In op [%s], output element count exceeds int64.", opName);
+                   "In op [%s], M=%ld times N=%ld exceeds the limit of %ld output elements.", opName,
+                   static_cast<long>(aMDim), static_cast<long>(bNDim), static_cast<long>(maxSize));
         const int64_t matrixSize = aMDim * bNDim;
         CHECK_COND(matrixSize == 0 || groupListDim <= maxSize / matrixSize, ACLNN_ERR_PARAM_INVALID,
-                   "In op [%s], output element count exceeds int64.", opName);
+                   "In op [%s], Matrix size %ld times group count %ld exceeds the limit of %ld output elements.",
+                   opName, static_cast<long>(matrixSize), static_cast<long>(groupListDim), static_cast<long>(maxSize));
         int64_t actualSize = 1;
         for (size_t i = 0; i < yRefDimNum; ++i) {
             const auto dim = yRefViewShape.GetDim(i);
             CHECK_COND(dim >= 0 && (actualSize == 0 || dim <= maxSize / actualSize), ACLNN_ERR_PARAM_INVALID,
-                       "In op [%s], yRef element count exceeds int64 or has a negative dimension.", opName);
+                       "In op [%s], Expected a nonnegative yRef dimension and at most %ld elements, got dimension %ld "
+                       "after %ld elements.",
+                       opName, static_cast<long>(maxSize), static_cast<long>(dim), static_cast<long>(actualSize));
             actualSize *= dim;
         }
     }
@@ -241,15 +249,16 @@ static aclnnStatus CheckDtype(gmm_add_advanced::GroupedMatmulAddParams params, c
     auto xDtype = params.x->GetDataType();
     auto weightDtype = params.weight->GetDataType();
     CHECK_COND(params.yRef->GetDataType() == DataType::DT_FLOAT || params.yRef->GetDataType() == xDtype,
-               ACLNN_ERR_PARAM_INVALID, "In op [%s], when non-quant, the data type of [%s] is not supported, got [%s].",
-               opName, "yRef", op::ToString(params.yRef->GetDataType()).GetString());
+               ACLNN_ERR_PARAM_INVALID, "In op [%s], when non-quant, yRef must be FLOAT or match x dtype %s, got %s.",
+               opName, op::ToString(xDtype).GetString(), op::ToString(params.yRef->GetDataType()).GetString());
     if (params.yRef->GetDataType() != DataType::DT_FLOAT) {
         // The initial 16-bit kernel accesses a flat, 32-byte-aligned output view.
         CHECK_COND(IsContiguous(params.yRef), ACLNN_ERR_PARAM_INVALID, "In op [%s], 16-bit yRef must be contiguous.",
                    opName);
         const auto offset = params.yRef->GetViewOffset();
         CHECK_COND(offset >= 0 && offset % ELEMENTS_PER_32B_16BIT == 0, ACLNN_ERR_PARAM_INVALID,
-                   "In op [%s], 16-bit yRef view offset must be a nonnegative multiple of 16 elements.", opName);
+                   "In op [%s], 16-bit yRef offset must be a nonnegative multiple of 16 elements, got %ld elements.",
+                   opName, static_cast<long>(offset));
     }
     CHECK_COND(params.groupList->GetDataType() == DataType::DT_INT64, ACLNN_ERR_PARAM_INVALID,
                "In op [%s], when non-quant, the data type of [%s] must be [INT64], but got [%s].", opName, "groupList",
@@ -276,7 +285,10 @@ static aclnnStatus CheckAttrs(gmm_add_advanced::GroupedMatmulAddParams params, c
                "In op [%s], when non-quant, [%s] must be 2, but got [%ld].", opName, "groupType", params.groupType);
     CHECK_COND(op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_2201 ||
                    params.yRef->GetDataType() == DataType::DT_FLOAT,
-               ACLNN_ERR_PARAM_INVALID, "In op [%s], 16-bit yRef is supported only on DAV_2201.", opName);
+               ACLNN_ERR_PARAM_INVALID,
+               "In op [%s], 16-bit yRef is supported only on DAV_2201, got architecture %u and yRef dtype %s.", opName,
+               static_cast<unsigned>(op::GetCurrentPlatformInfo().GetCurNpuArch()),
+               op::ToString(params.yRef->GetDataType()).GetString());
     CHECK_COND(!params.transposeWeight, ACLNN_ERR_PARAM_INVALID, "In op [%s], when non-quant,  [%s] must be False.",
                opName, "transposeWeight");
     return ACLNN_SUCCESS;
@@ -365,8 +377,10 @@ aclnnStatus aclnnGroupedMatmulAddV2GetWorkspaceSize(const aclTensor* x, const ac
 aclnnStatus aclnnGroupedMatmulAdd(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor, aclrtStream stream)
 {
     L2_DFX_PHASE_2(aclnnGroupedMatmulAdd);
-    CHECK_COND(CommonOpExecutorRun(workspace, workspaceSize, executor, stream) == ACLNN_SUCCESS, ACLNN_ERR_INNER,
-               "An error occurred when QuantGMMInplaceAdd launched on aicore.");
+    const auto launchStatus = CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
+    CHECK_COND(launchStatus == ACLNN_SUCCESS, ACLNN_ERR_INNER,
+               "aclnnGroupedMatmulAdd execution returned status %d with workspace size %lu bytes.",
+               static_cast<int>(launchStatus), static_cast<unsigned long>(workspaceSize));
     return ACLNN_SUCCESS;
 }
 
@@ -374,8 +388,10 @@ aclnnStatus aclnnGroupedMatmulAddV2(void* workspace, uint64_t workspaceSize, acl
                                     aclrtStream stream)
 {
     L2_DFX_PHASE_2(aclnnGroupedMatmulAddV2);
-    CHECK_COND(CommonOpExecutorRun(workspace, workspaceSize, executor, stream) == ACLNN_SUCCESS, ACLNN_ERR_INNER,
-               "An error occurred when QuantGMMInplaceAdd launched on aicore.");
+    const auto launchStatus = CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
+    CHECK_COND(launchStatus == ACLNN_SUCCESS, ACLNN_ERR_INNER,
+               "aclnnGroupedMatmulAddV2 execution returned status %d with workspace size %lu bytes.",
+               static_cast<int>(launchStatus), static_cast<unsigned long>(workspaceSize));
     return ACLNN_SUCCESS;
 }
 

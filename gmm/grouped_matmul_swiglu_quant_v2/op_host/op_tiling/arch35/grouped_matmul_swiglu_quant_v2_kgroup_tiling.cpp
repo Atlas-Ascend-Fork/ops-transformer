@@ -154,8 +154,8 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::GetPlatformInfo()
                       {"L0C", aicoreParams_.l0cSize}};
     for (const auto& capacity : capacities) {
         OP_CHECK_IF(capacity.size == 0UL,
-                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), capacity.name, std::to_string(capacity.size),
-                                              "greater than 0"),
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), capacity.name,
+                                              std::to_string(capacity.size) + " bytes", "greater than 0 bytes"),
                     return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -451,8 +451,8 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::DoOpTiling()
     OP_CHECK_IF(!CheckOnChipMemoryBudget(kl),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                     context_->GetNodeName(), "L1 K", std::to_string(kl),
-                    "Tile must fit UB/L1/L0A/L0B/L0C capacities=" + std::to_string(aicoreParams_.ubSize) + "/" +
-                        std::to_string(aicoreParams_.l1Size) + "/" + std::to_string(aicoreParams_.l0aSize) + "/" +
+                    "Tile must fit UB/L1/L0A/L0B/L0C capacities in bytes=" + std::to_string(aicoreParams_.ubSize) +
+                        "/" + std::to_string(aicoreParams_.l1Size) + "/" + std::to_string(aicoreParams_.l0aSize) + "/" +
                         std::to_string(aicoreParams_.l0bSize) + "/" + std::to_string(aicoreParams_.l0cSize)),
                 return ge::GRAPH_FAILED);
 
@@ -466,7 +466,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::DoOpTiling()
     OP_CHECK_IF(!ComputeQuantRowsPerPass(h, quantRowsPerPass),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                     context_->GetNodeName(), "Stage-2 row width", std::to_string(h),
-                    "At least one quantization row must fit UB=" + std::to_string(aicoreParams_.ubSize)),
+                    "At least one quantization row must fit in " + std::to_string(aicoreParams_.ubSize) + " UB bytes"),
                 return ge::GRAPH_FAILED);
     data_.quantRowsPerPass = quantRowsPerPass;
     return ge::GRAPH_SUCCESS;
@@ -486,11 +486,11 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::GetWorkspaceSize()
         FloorAlign<uint64_t>(std::numeric_limits<size_t>::max() - static_cast<size_t>(SYS_WORKSPACE_SIZE),
                              GroupedMatmulSwigluQuantV2KGroup::KGROUP_WORKSPACE_ALIGN);
     OP_CHECK_IF(swigluWorkspaceOffset > maxUserBytes || data_.m > (maxUserBytes - swigluWorkspaceOffset) / rowBytes,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "workspace",
-                                                      "offset=" + std::to_string(swigluWorkspaceOffset) +
-                                                          ", rows=" + std::to_string(data_.m) +
-                                                          ", rowBytes=" + std::to_string(rowBytes),
-                                                      "User workspace must not exceed " + std::to_string(maxUserBytes)),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "workspace",
+                    "offset=" + std::to_string(swigluWorkspaceOffset) + " bytes" + ", rows=" + std::to_string(data_.m) +
+                        ", rowBytes=" + std::to_string(rowBytes) + " bytes",
+                    "User workspace must not exceed " + std::to_string(maxUserBytes) + " bytes"),
                 return ge::GRAPH_FAILED);
     const uint64_t end = CeilAlign<uint64_t>(swigluWorkspaceOffset + data_.m * rowBytes,
                                              GroupedMatmulSwigluQuantV2KGroup::KGROUP_WORKSPACE_ALIGN);
@@ -512,17 +512,19 @@ ge::graphStatus GroupedMatmulSwigluQuantV2KGroupTiling::PostTiling()
 {
     context_->SetBlockDim(aicoreParams_.aicNum);
     context_->SetScheduleMode(BATCH_MODE_SCHEDULE);
-    OP_CHECK_IF(sizeof(data_) % sizeof(uint64_t) != 0U,
-                OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "tilingDataSize", std::to_string(sizeof(data_)),
-                                          "multiple of 8"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        sizeof(data_) % sizeof(uint64_t) != 0U,
+        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "tilingDataSize", std::to_string(sizeof(data_)) + " bytes",
+                                  "a multiple of " + std::to_string(sizeof(uint64_t)) + " bytes"),
+        return ge::GRAPH_FAILED);
     auto* rawTiling = context_->GetRawTilingData();
     OP_CHECK_IF(rawTiling == nullptr || rawTiling->GetData() == nullptr || rawTiling->GetCapacity() < sizeof(data_),
                 OP_LOGE_FOR_INVALID_VALUE(
                     context_->GetNodeName(), "rawTilingData capacity",
                     rawTiling == nullptr ?
                         "nullptr" :
-                        (rawTiling->GetData() == nullptr ? "data=nullptr" : std::to_string(rawTiling->GetCapacity())),
+                        (rawTiling->GetData() == nullptr ? "data=nullptr" :
+                                                           std::to_string(rawTiling->GetCapacity()) + " bytes"),
                     "at least " + std::to_string(sizeof(data_)) + " bytes with nonnull data"),
                 return ge::GRAPH_FAILED);
     const errno_t ret = memcpy_s(rawTiling->GetData(), rawTiling->GetCapacity(), &data_, sizeof(data_));

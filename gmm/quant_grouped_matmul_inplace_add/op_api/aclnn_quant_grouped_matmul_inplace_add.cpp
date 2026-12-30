@@ -418,7 +418,7 @@ static aclnnStatus CheckParams(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddParam
 {
     if (!(params.groupListType == 0 || params.groupListType == 1)) {
         OP_LOGE_FOR_INVALID_VALUE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "groupListType", std::to_string(params.groupListType),
-                                  "0 or 1");
+                                  "cumulative (0) or count (1)");
         return ACLNN_ERR_PARAM_INVALID;
     }
     QGMM_INPLACE_ADD_CHECK_REPORT(
@@ -535,7 +535,9 @@ static aclnnStatus aclnnQuantGroupedMatmulInplaceAddGetWorkspaceSizeCommon(
             QGMM_INPLACE_ADD_ACLNN_OP_NAME, "x1 and x2",
             "x1=" + ViewShapeToString(params.x1) + ", x2=" + ViewShapeToString(params.x2),
             "when transpose of x1 is true and transpose of x2 is false, only this transposition combination is "
-            "supported"));
+            "supported, but got transposeX1=" +
+                std::string(transposeX ? "true" : "false") +
+                ", transposeX2=" + std::string(transposeWeight ? "true" : "false")));
 
     CHECK_RET(SetTransViewShape(params.x1, executorPtr) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
     if (params.scale1Optional->GetDataType() == DataType::DT_FLOAT8_E8M0) {
@@ -588,8 +590,10 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(void* workspace, uint64_t workspac
                                               aclrtStream stream)
 {
     L2_DFX_PHASE_2(aclnnQuantGroupedMatmulInplaceAdd);
-    CHECK_COND(CommonOpExecutorRun(workspace, workspaceSize, executor, stream) == ACLNN_SUCCESS, ACLNN_ERR_INNER,
-               "An error occurred when QuantGMMInplaceAdd launched on aicore.");
+    const aclnnStatus status = CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
+    CHECK_COND(status == ACLNN_SUCCESS, ACLNN_ERR_INNER,
+               "Failed to launch QuantGMMInplaceAdd on AI Core (status=%d, workspace=%lu bytes).",
+               static_cast<int>(status), static_cast<unsigned long>(workspaceSize));
     return ACLNN_SUCCESS;
 }
 

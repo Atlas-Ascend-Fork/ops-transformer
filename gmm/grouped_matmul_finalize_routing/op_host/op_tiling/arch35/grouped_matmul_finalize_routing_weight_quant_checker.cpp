@@ -64,8 +64,9 @@ bool GMMFinalizeRoutingWeightQuantChecker::CheckAttrs()
 {
     if (unlikely(inputParams_.groupListType != 0 && inputParams_.groupListType != 1)) {
         std::string groupListTypeVal = std::to_string(inputParams_.groupListType);
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(OP_NAME, "group_list_type", groupListTypeVal.c_str(),
-                                              "the value of group_list_type must be 0 or 1");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            OP_NAME, "group_list_type", groupListTypeVal.c_str(),
+            "the value of group_list_type must be 0 (cumulative group boundaries) or 1 (group sizes)");
         return false;
     }
     if (unlikely(frInfo_.outputDtype != 0)) {

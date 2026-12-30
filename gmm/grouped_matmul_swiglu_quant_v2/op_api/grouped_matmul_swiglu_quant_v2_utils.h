@@ -1159,7 +1159,7 @@ protected:
         if (kValue == MXFP4_K_CONSTRAINT) {
             std::string gotStr = BuildLogValue("K", kValue);
             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                apiName_.c_str(), "x", ViewShapeToString(gmmDsqParams_.x),
+                apiName_.c_str(), "x", gotStr,
                 "when the dtypes of x and weight inputs are DT_FLOAT4, axis K of x must be greater than 2");
             return false;
         }
@@ -1169,7 +1169,7 @@ protected:
         if (kModValue != 0) {
             std::string gotStr = BuildLogValue("K", kValue);
             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                apiName_.c_str(), "x", ViewShapeToString(gmmDsqParams_.x),
+                apiName_.c_str(), "x", gotStr,
                 "when the dtypes of x and weight inputs are DT_FLOAT4, axis K of x must be an even number");
             return false;
         }
@@ -1490,9 +1490,9 @@ protected:
             return false;
         }
         if (g < 1 || k % g != 0) {
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(apiName_.c_str(), "weightScale",
-                                                  ViewShapeToString((*gmmDsqParams_.weightScale)[0]),
-                                                  "A8W4 requires G >= 1 and K % G == 0");
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                apiName_.c_str(), "weightScale", ViewShapeToString((*gmmDsqParams_.weightScale)[0]),
+                "A8W4 requires G >= 1 and K divisible by G. K=" + std::to_string(k) + ", G=" + std::to_string(g));
             return false;
         }
 
@@ -1629,8 +1629,7 @@ protected:
 
         if (IsMultiTensorWeight()) {
             if (!gmmDsqParams_.isMxA8W4 && !IsMxWeightNzMultiTensorSupported()) {
-                OP_LOGE_FOR_INVALID_SHAPEDIM(apiName_.c_str(), "weight", std::to_string(MX_MULTI_WEIGHT_DIM),
-                                             std::to_string(MX_WEIGHT_DIM));
+                OP_LOGE_FOR_INVALID_LISTSIZE(apiName_.c_str(), "weight", std::to_string(wSize), "1");
                 return false;
             }
             for (size_t i = 0; i < wSize; i++) {
@@ -1763,8 +1762,8 @@ protected:
             // 4-bit 数据成对打包，K 必须为偶数且大于 2。
             if (k <= 2 || k % 2 != 0 || n < HIF4_N_ALIGN || n % HIF4_N_ALIGN != 0) {
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(apiName_.c_str(), "x and weight",
-                                                      ViewShapeToString(gmmDsqParams_.x),
-                                                      "HIF4 requires even K greater than 2 and N aligned to 128");
+                                                      "K=" + std::to_string(k) + ", N=" + std::to_string(n),
+                                                      "HIF4 requires even K > 2 and N >= 128 divisible by 128");
                 return false;
             }
         }

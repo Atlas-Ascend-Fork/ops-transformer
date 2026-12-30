@@ -686,7 +686,8 @@ bool CheckEquivalentTransposeNode(GNode& groupedMatmulNode, int32_t index,
                                   const GmmInputPattern& pattern)
 {
     if (pattern.bitcastNode != nullptr && GetOutputConsumerNum(pattern.bitcastNode) != 1) {
-        OP_LOGD(kPassName, "Bitcast output must be used by only one node.");
+        OP_LOGD(kPassName, "Bitcast output must be used by only one node, but has %zu consumers.",
+                static_cast<size_t>(GetOutputConsumerNum(pattern.bitcastNode)));
         return false;
     }
     TensorDesc xDesc;

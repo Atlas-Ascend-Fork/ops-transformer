@@ -19,6 +19,7 @@
 #include "../../../op_host/grouped_matmul_finalize_routing_tiling.h"
 #include "../../../op_host/op_tiling/arch35/grouped_matmul_finalize_routing_weight_quant_asw_tiling.h"
 #include "../../../op_kernel/arch35/grouped_matmul_finalize_routing_tiling_key.h"
+#include "../../../op_host/op_tiling/arch35/grouped_matmul_finalize_routing_weight_quant_checker.h"
 
 namespace {
 
@@ -452,3 +453,16 @@ TEST(GMMFRWeightQuantAswTilingUT, InvalidShapesSharedInputAndCoreNumCases)
 }
 
 } // namespace
+
+TEST(GroupedMatmulFinalizeRoutingWeightQuantChecker, RejectsUnsupportedGroupListType)
+{
+    optiling::GQmmInputInfo inputs{};
+    inputs.aDtype = ge::DT_FLOAT8_E4M3FN;
+    inputs.bDtype = ge::DT_FLOAT4_E2M1;
+    inputs.scaleDtype = ge::DT_FLOAT8_E8M0;
+    inputs.groupListType = 2;
+    optiling::GMMFRTilingTools::GMMFRExtraInfo extra{};
+    optiling::GMMFinalizeRoutingWeightQuantChecker::GMMFinalizeRoutingWeightQuantChecker checker(nullptr, inputs,
+                                                                                                 extra);
+    EXPECT_EQ(checker.CheckGroupedMatmulFinalizeRoutingWeightQuant(NpuArch::DAV_9201, 24, 24), ge::GRAPH_FAILED);
+}

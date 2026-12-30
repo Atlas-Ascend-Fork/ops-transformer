@@ -132,8 +132,7 @@ ge::graphStatus GroupedQmmBasicApiTiling::CalCubeL1Tiling()
     OP_CHECK_IF(
         aSize(basicTiling_.baseK) > halfL0 || bSize(basicTiling_.baseK) > halfL0 || cSize > aicoreParams_.l0cSize,
         OP_LOGE(inputParams_.opName,
-                "Cube basic block exceeds L0 capacity: aSize is %lu, bSize is %lu (limit %lu), cSize is %lu "
-                "(l0cSize %lu).",
+                "Cube basic block exceeds L0 capacity (bytes): L0A=%lu, L0B=%lu (limit %lu), L0C=%lu (limit %lu).",
                 aSize(basicTiling_.baseK), bSize(basicTiling_.baseK), halfL0, cSize, aicoreParams_.l0cSize),
         return ge::GRAPH_FAILED);
     // The grouped fixpipe block reserves scale and bias separately in EACH half of L1.
@@ -383,8 +382,8 @@ ge::graphStatus GroupedQmmBasicApiTiling::CalL1Depth(uint64_t leftL1Size, const 
     }
     uint64_t baseL1Size = baseASize + baseBSize + baseScaleASize + baseScaleBSize;
     OP_CHECK_IF(leftL1Size < baseL1Size,
-                OP_LOGE(context_->GetNodeName(), "L1 space overflow. Free L1Size : %lu, used space: %lu", leftL1Size,
-                        baseL1Size),
+                OP_LOGE(context_->GetNodeName(), "L1 space overflow. available=%lu bytes, required=%lu bytes",
+                        leftL1Size, baseL1Size),
                 return ge::GRAPH_FAILED);
     uint64_t depthInit = GetDepthA1B1(leftL1Size, baseL1Size, 1UL); // 求A+B和的平均depth
     // 根据一条指令带宽要求的数据量求取A,B各自的depth
@@ -755,7 +754,9 @@ ge::graphStatus GroupedS4S4IntQuantTiling::GetPlatformInfo()
                 OP_LOGE(context_->GetNodeName(), "S4S4 mix-core needs aic:aiv=1:2, got aic=%lu aiv=%u",
                         aicoreParams_.aicNum, aivNum),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(aicoreParams_.ubSize == 0, OP_LOGE(context_->GetNodeName(), "ubSize is 0."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(aicoreParams_.ubSize == 0,
+                OP_LOGE(context_->GetNodeName(), "UB capacity must be positive, but is 0 bytes."),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -998,7 +999,8 @@ void GroupedS4S4IntQuantTiling::CalBasicBlockS4S4()
 ge::graphStatus GroupedS4S4IntQuantTiling::CalUbDivideS4S4()
 {
     uint32_t ubSize = static_cast<uint32_t>(aicoreParams_.ubSize);
-    OP_CHECK_IF(ubSize == 0, OP_LOGE(context_->GetNodeName(), "ubSize is 0."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(ubSize == 0, OP_LOGE(context_->GetNodeName(), "UB capacity must be positive, but is 0 bytes."),
+                return ge::GRAPH_FAILED);
 
     uint32_t alignBaseN = AlignUp(s4s4Tiling_.baseN, S4S4_N_ALIGN);
     uint32_t ubCalSize = S4S4_VEC_BASE_M_950 * alignBaseN;
@@ -1006,7 +1008,9 @@ ge::graphStatus GroupedS4S4IntQuantTiling::CalUbDivideS4S4()
 
     uint32_t epilogueBytes = S4S4_EPILOGUE_UB_COEFF * ubCalSize + S4S4_PER_TOKEN_QUEUE_BYTES_PER_M * s4s4Tiling_.baseM;
     OP_CHECK_IF(epilogueBytes >= ubSize,
-                OP_LOGE(context_->GetNodeName(), "S4S4 epilogue UB overflow: %u >= %u.", epilogueBytes, ubSize),
+                OP_LOGE(context_->GetNodeName(),
+                        "S4S4 epilogue requires %lu bytes, which must be less than the UB capacity of %lu bytes.",
+                        static_cast<unsigned long>(epilogueBytes), static_cast<unsigned long>(ubSize)),
                 return ge::GRAPH_FAILED);
 
     // ubRestBytes 给 prologue（32B 对齐）
@@ -1057,11 +1061,11 @@ ge::graphStatus GroupedS4S4IntQuantTiling::CalL1Depth(uint64_t leftL1Size)
 {
     // Validate the double-buffered L0 footprint before deriving the L1 depth.
     OP_CHECK_IF(static_cast<uint64_t>(s4s4Tiling_.baseM) * s4s4Tiling_.baseK * DB_SIZE > aicoreParams_.l0aSize,
-                OP_LOGE(context_->GetNodeName(), "S4S4 L0A overflow: need=%lu cap=%lu.",
+                OP_LOGE(context_->GetNodeName(), "S4S4 L0A overflow: required=%lu bytes, capacity=%lu bytes.",
                         static_cast<uint64_t>(s4s4Tiling_.baseM) * s4s4Tiling_.baseK * DB_SIZE, aicoreParams_.l0aSize),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(static_cast<uint64_t>(s4s4Tiling_.baseN) * s4s4Tiling_.baseK * DB_SIZE > aicoreParams_.l0bSize,
-                OP_LOGE(context_->GetNodeName(), "S4S4 L0B overflow: need=%lu cap=%lu.",
+                OP_LOGE(context_->GetNodeName(), "S4S4 L0B overflow: required=%lu bytes, capacity=%lu bytes.",
                         static_cast<uint64_t>(s4s4Tiling_.baseN) * s4s4Tiling_.baseK * DB_SIZE, aicoreParams_.l0bSize),
                 return ge::GRAPH_FAILED);
 
@@ -1109,8 +1113,10 @@ ge::graphStatus GroupedS4S4IntQuantTiling::CalL1Depth(uint64_t leftL1Size)
     }
     OP_CHECK_IF(depthA1 < DB_SIZE || depthB1 < DB_SIZE,
                 OP_LOGE(context_->GetNodeName(),
-                        "S4S4 L1 overflow: cannot fit one fixed-tile stage. baseM=%u baseN=%u baseK=%u halfL1=%lu.",
-                        s4s4Tiling_.baseM, s4s4Tiling_.baseN, s4s4Tiling_.baseK, halfL1),
+                        "S4S4 L1 overflow: cannot fit one fixed-tile stage. baseM=%u baseN=%u baseK=%u halfL1=%lu "
+                        "bytes. depthA1=%lu and depthB1=%lu must each be at least %lu.",
+                        s4s4Tiling_.baseM, s4s4Tiling_.baseN, s4s4Tiling_.baseK, halfL1, depthA1, depthB1,
+                        static_cast<unsigned long>(DB_SIZE)),
                 return ge::GRAPH_FAILED);
     s4s4Tiling_.depthA1 = depthA1;
     s4s4Tiling_.depthB1 = depthB1;
@@ -1155,8 +1161,9 @@ ge::graphStatus GroupedS4S4IntQuantTiling::GetWorkspaceSize()
     OP_CHECK_NULL_WITH_CONTEXT(context_, workspaces);
     // 布局: [sys 16MB][int8WeightWs][int8XWs][mmOutWs][perTokenScaleFillWs?]  (?=isPerTokenQuant=0)
     workspaces[0] = SYS_WORKSPACE_SIZE + int8WeightWs_ + int8XWs_ + mmOutWs_ + perTokenScaleFillWs_;
-    OP_LOGI(context_->GetNodeName(), "S4S4 workspace: int8Weight=%lu int8X=%lu mmOut=%lu perTokenFill=%lu total=%lu",
-            int8WeightWs_, int8XWs_, mmOutWs_, perTokenScaleFillWs_, workspaces[0]);
+    OP_LOGI(context_->GetNodeName(),
+            "S4S4 workspace (bytes): int8Weight=%lu int8X=%lu mmOut=%lu perTokenFill=%lu total=%lu", int8WeightWs_,
+            int8XWs_, mmOutWs_, perTokenScaleFillWs_, workspaces[0]);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1241,7 +1248,8 @@ ge::graphStatus GroupedS4S4IntQuantTiling::PostTiling()
     SetMmTilingData();
     auto& p = tilingData_.gmmS4S4Params;
     OP_LOGI(context_->GetNodeName(),
-            "S4S4 tiling: baseM=%u baseN=%u baseK=%u ubCalSize=%u ubRestBytes=%u quantGroupNum=%u isPerToken=%u "
+            "S4S4 tiling: baseM=%u baseN=%u baseK=%u ubCalSize=%u elements ubRestBytes=%u bytes quantGroupNum=%u "
+            "isPerToken=%u "
             "depthA1=%lu depthB1=%lu",
             p.baseM, p.baseN, p.baseK, p.ubCalSize, p.ubRestBytes, p.quantGroupNum, p.isPerTokenQuant,
             s4s4Tiling_.depthA1, s4s4Tiling_.depthB1);

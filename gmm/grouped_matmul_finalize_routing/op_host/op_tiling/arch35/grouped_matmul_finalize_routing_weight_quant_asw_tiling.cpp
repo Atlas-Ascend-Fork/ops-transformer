@@ -148,7 +148,7 @@ ge::graphStatus GMMFRWeightQuantAswTiling::PostTiling()
     context_->SetBlockDim(aicoreParams_.aicNum);
     context_->SetScheduleMode(1);
     OP_CHECK_IF(tilingDataSize % sizeof(uint64_t) != 0,
-                OP_LOGE(context_, "Tiling data size[%zu] is not aligned to 8", tilingDataSize),
+                OP_LOGE(context_, "Tiling data size[%zu] bytes is not aligned to 8 bytes", tilingDataSize),
                 return ge::GRAPH_FAILED);
     errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                            &tilingData_, tilingDataSize);
@@ -176,7 +176,7 @@ void GMMFRWeightQuantAswTiling::Reset()
         return;
     }
     OP_CHECK_IF(memset_s(rawTiling->GetData(), rawTiling->GetCapacity(), 0, rawTiling->GetCapacity()) != EOK,
-                OP_LOGE(context_, "Fail to clear tiling data."), return);
+                OP_LOGE(context_, "Failed to clear tiling data."), return);
 }
 
 REGISTER_OPS_TILING_TEMPLATE(GroupedMatmulFinalizeRouting, GMMFRWeightQuantAswTiling, GMMFR_WEIGHT_QUANT_ASW_TILING);

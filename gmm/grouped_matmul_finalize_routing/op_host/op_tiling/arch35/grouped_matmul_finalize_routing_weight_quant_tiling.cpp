@@ -134,8 +134,8 @@ ge::graphStatus GMMFRWeightQuantTiling::DoOpTiling()
     tilingData_.initSize = (inputParams_.outputBS - inputParams_.sharedInputLen) * inputParams_.nSize;
 
     OP_LOGD(context_->GetNodeName(),
-            "Tiling data set: coreNum=%u, groupNum=%ld, outputBs=%ld, "
-            "kSize=%ld, nSize=%ld, initSize=%ld, hasBias=%d, groupListType=%d.",
+            "Tiling data set: coreNum=%u, groupNum=%u, outputBs=%u, "
+            "kSize=%lu, nSize=%lu, initSize=%lu, hasBias=%d, groupListType=%d.",
             tilingData_.coreNum, tilingData_.groupNum, tilingData_.outputBs, tilingData_.kSize, tilingData_.nSize,
             tilingData_.initSize, tilingData_.hasBias, tilingData_.groupListType);
 
@@ -167,8 +167,8 @@ ge::graphStatus GMMFRWeightQuantTiling::GetWorkspaceSize()
 // 7、保存Tiling数据
 ge::graphStatus GMMFRWeightQuantTiling::PostTiling()
 {
-    OP_LOGD(context_->GetNodeName(), "Start posting tiling data, blockDim=%u, tilingSize=%zu.", tilingData_.coreNum,
-            sizeof(tilingData_));
+    OP_LOGD(context_->GetNodeName(), "Start posting tiling data, blockDim=%u, tilingSize=%zu bytes.",
+            tilingData_.coreNum, sizeof(tilingData_));
 
     context_->SetBlockDim(tilingData_.coreNum);
     context_->SetScheduleMode(1);
@@ -191,7 +191,7 @@ void GMMFRWeightQuantTiling::Reset()
     tilingData_ = GMMFinalizeRoutingWeightQuantTilingData();
     OP_CHECK_IF(memset_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(), 0,
                          context_->GetRawTilingData()->GetCapacity()) != EOK,
-                OP_LOGE(inputParams_.opName, "Fail to clear tiling data"), return);
+                OP_LOGE(inputParams_.opName, "Failed to clear tiling data."), return);
 }
 
 bool GMMFRWeightQuantTiling::InferScenario()

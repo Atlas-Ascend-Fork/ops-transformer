@@ -168,7 +168,8 @@ static graphStatus QuantGroupedMatmulInplaceAddExecuteFunc(OpExecuteContext* hos
         OP_CHECK_IF(aclTensorScale1 == nullptr, OP_LOGE("aclnnfallback", "scale1 convert failed"), return GRAPH_FAILED);
     } else {
         OP_CHECK_IF(scale1Tensor == nullptr, OP_LOGE("aclnnfallback", "scale1 nullptr"), return GRAPH_FAILED);
-        OP_LOGE("aclnnfallback", "scale1 dtype is invalid");
+        OP_LOGE("aclnnfallback", "scale1 dtype must be FLOAT8_E8M0 or FLOAT, but got %d.",
+                static_cast<int>(scale1Tensor->GetDataType()));
         return GRAPH_FAILED;
     }
 

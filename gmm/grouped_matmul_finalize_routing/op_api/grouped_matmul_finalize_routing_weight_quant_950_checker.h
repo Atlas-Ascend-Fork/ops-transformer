@@ -309,9 +309,9 @@ public:
             }
             if (unlikely(gmmParams_.shareInputOffset > gmmParams_.out->GetViewShape().GetDim(0) - bsdp)) {
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                    ACLNN_NAME, "sharedInputOffset + shareInput batch",
+                    ACLNN_NAME, "shareInputOffset + shareInput batch",
                     std::to_string(gmmParams_.shareInputOffset) + " + " + std::to_string(bsdp),
-                    "sharedInputOffset + batch of shareInput must be <= batch of out (" +
+                    "shareInputOffset + batch of shareInput must be <= batch of out (" +
                         std::to_string(gmmParams_.out->GetViewShape().GetDim(0)) + ")");
                 return false;
             }

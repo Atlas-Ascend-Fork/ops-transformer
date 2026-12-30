@@ -359,8 +359,9 @@ static ge::graphStatus TilingCheck4GroupedMatmulAdd(const gert::TilingContext* c
     constexpr int64_t ELEMENTS_PER_32B_16BIT = 16;
     OP_CHECK_IF(
         (yType == ge::DT_FLOAT16 || yType == ge::DT_BF16) && wOrgShape.GetDim(DIM1) % ELEMENTS_PER_32B_16BIT != 0,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "y",
-                                                 "16-bit output requires N to be a multiple of 16"),
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            context->GetNodeName(), "y",
+            "16-bit output requires N to be a multiple of 16, got N=" + std::to_string(wOrgShape.GetDim(DIM1))),
         return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -422,15 +423,17 @@ static ge::graphStatus Tiling4GroupedMatmulAdd(gert::TilingContext* context)
         OP_CHECK_IF(baseM == 0 || baseN == 0 || aicNum <= 0,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         context->GetNodeName(), "tiling",
-                        "Invalid block size or core count: baseM = " + std::to_string(baseM) +
+                        "Block sizes and core count must be positive, got baseM = " + std::to_string(baseM) +
                             ", baseN = " + std::to_string(baseN) + ", aicNum = " + std::to_string(aicNum)),
                     return ge::GRAPH_FAILED);
         const uint64_t dimM = (static_cast<uint64_t>(m) + baseM - 1) / baseM;
         const uint64_t dimN = (static_cast<uint64_t>(n) + baseN - 1) / baseN;
         const uint64_t coreStride = static_cast<uint64_t>(aicNum) * AIC_AIV_RATION;
         OP_CHECK_IF(dimM * dimN + 2 * coreStride > std::numeric_limits<uint32_t>::max(),
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "tiling",
-                                                             "Block count exceeds uint32 scheduling range"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), "tiling",
+                        "Block count " + std::to_string(dimM * dimN + 2 * coreStride) +
+                            " exceeds the scheduling limit of " + std::to_string(std::numeric_limits<uint32_t>::max())),
                     return ge::GRAPH_FAILED);
     }
     context->SetBlockDim(aicNum);

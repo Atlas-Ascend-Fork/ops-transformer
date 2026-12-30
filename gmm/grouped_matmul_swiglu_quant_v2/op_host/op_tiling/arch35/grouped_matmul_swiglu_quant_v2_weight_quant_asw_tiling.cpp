@@ -37,7 +37,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantASWTiling::GetShapeAttrsInf
     const auto* compileInfoPtr = context_->GetCompileInfo<GMMSwigluV2CompileInfo>();
     OP_CHECK_IF(compileInfoPtr == nullptr, OP_LOGE(context_, "CompileInfo is null."), return ge::GRAPH_FAILED);
     compileInfoPtr_ = compileInfoPtr;
-    OP_LOGI(context_, "Compile info: npuArch(%u) aicNum(%u) aivNum(%u) ubSize(%lu) l0cSize(%lu).",
+    OP_LOGI(context_, "Compile info: npuArch(%u) aicNum(%u) aivNum(%u) ubSize(%lu bytes) l0cSize(%lu bytes).",
             static_cast<uint32_t>(compileInfoPtr_->npuArch_), compileInfoPtr_->aicNum_, compileInfoPtr_->aivNum_,
             compileInfoPtr_->ubSize_, compileInfoPtr_->l0CSize_);
     const auto status = ValidateWeightQuantAsw(*context_, inputParams_, static_cast<NpuArch>(compileInfoPtr_->npuArch_),
@@ -120,9 +120,10 @@ ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantASWTiling::GetPlatformInfo(
 {
     // GetShapeAttrsInfo在GetPlatformInfo之前调用，但需要用到npuarch，compileInfoPtr_获取提到GetShapeAttrsInfo中
     // 此处仅保留AIC/AIV核数校验
-    OP_CHECK_IF(!CheckWeightQuantAswCoreNum(static_cast<NpuArch>(compileInfoPtr_->npuArch_), compileInfoPtr_->aicNum_,
-                                            compileInfoPtr_->aivNum_),
-                OP_LOGE(context_, "Invalid core number ratio."), return ge::GRAPH_FAILED);
+    if (!CheckWeightQuantAswCoreNum(static_cast<NpuArch>(compileInfoPtr_->npuArch_), compileInfoPtr_->aicNum_,
+                                    compileInfoPtr_->aivNum_)) {
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -138,7 +139,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantASWTiling::DoOpTiling()
     tilingData_.gmmWeightQuantAswParam.groupNum = static_cast<uint32_t>(inputParams_.groupNum);
     tilingData_.gmmWeightQuantAswParam.l0cSize = static_cast<uint32_t>(compileInfoPtr_->l0CSize_ / KB_UNIT);
 
-    OP_LOGD(context_, "DoOpTiling: groupNum=%u, groupListType=%u, l0cSize=%u.",
+    OP_LOGD(context_, "DoOpTiling: groupNum=%u, groupListType=%u, l0cSize=%u KiB.",
             tilingData_.gmmWeightQuantAswParam.groupNum,
             static_cast<uint32_t>(tilingData_.gmmWeightQuantAswParam.groupListType),
             tilingData_.gmmWeightQuantAswParam.l0cSize);
@@ -189,7 +190,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantASWTiling::PostTiling()
         return ge::GRAPH_FAILED;
     }
     context_->GetRawTilingData()->SetDataSize(sizeof(tilingData_));
-    OP_LOGD(context_, "PostTiling: blockDim=%u, tilingSize=%zu.", compileInfoPtr_->aicNum_, sizeof(tilingData_));
+    OP_LOGD(context_, "PostTiling: blockDim=%u, tilingSize=%zu bytes.", compileInfoPtr_->aicNum_, sizeof(tilingData_));
     return ge::GRAPH_SUCCESS;
 }
 
@@ -208,6 +209,6 @@ void GroupedMatmulSwigluQuantV2WeightQuantASWTiling::Reset()
         return;
     }
     OP_CHECK_IF(memset_s(rawTiling->GetData(), rawTiling->GetCapacity(), 0, rawTiling->GetCapacity()) != EOK,
-                OP_LOGE(context_, "Fail to clear tiling data."), return);
+                OP_LOGE(context_, "Failed to clear tiling data."), return);
 }
 } // namespace optiling

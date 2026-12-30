@@ -39,7 +39,9 @@ static ge::graphStatus GroupedMatmulActivationTiling(gert::TilingContext* contex
     auto* info = context->GetCompileInfo<GMMSwigluV2CompileInfo>();
     OP_CHECK_NULL_WITH_CONTEXT(context, info);
     OP_CHECK_IF(info->npuArch_ != static_cast<int32_t>(NpuArch::DAV_3510),
-                OP_LOGE(context->GetNodeName(), "only supports Ascend 950"), return ge::GRAPH_FAILED);
+                OP_LOGE(context->GetNodeName(), "GroupedMatmulActivation requires Ascend 950, but got architecture %d.",
+                        info->npuArch_),
+                return ge::GRAPH_FAILED);
     GroupedMatmulActivationTiling950 tiling(context);
     return tiling.DoTiling();
 }

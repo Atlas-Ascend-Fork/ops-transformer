@@ -91,8 +91,8 @@ int64_t GroupedMatmulSwigluQuantV2BaseTiling::CalMaxRowInUbA4W4(const uint64_t u
     }
 
     if (maxRowEstimate < MIN_ROW_THRESHOLD) {
-        OP_LOGE(context_->GetNodeName(),
-                "GMM_SWIGLU_QUANT TILING A4W4: No valid row found for n = %lu, ubSize = %lu bytes", n, ubSize);
+        OP_LOGE(context_->GetNodeName(), "A4W4 UB row estimate %ld is below %ld for N=%lu and UB=%lu bytes.",
+                static_cast<long>(maxRowEstimate), static_cast<long>(MIN_ROW_THRESHOLD), n, ubSize);
         return 0;
     }
     return maxRowEstimate;
@@ -135,8 +135,8 @@ int64_t GroupedMatmulSwigluQuantV2BaseTiling::CalMaxRowInUbA8W4(const uint64_t u
     }
 
     if (maxRowEstimate < MIN_ROW_THRESHOLD) {
-        OP_LOGE(context_->GetNodeName(), "GMM_SWIGLU_QUANT TILING: No valid row found for n = %lu, ubSize = %lu bytes",
-                n, ubSize);
+        OP_LOGE(context_->GetNodeName(), "UB row estimate %ld is below %ld for N=%lu and UB=%lu bytes.",
+                static_cast<long>(maxRowEstimate), static_cast<long>(MIN_ROW_THRESHOLD), n, ubSize);
         return 0;
     }
     return maxRowEstimate;
@@ -308,7 +308,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2BaseTiling::ParseInputAndAttr()
     OP_CHECK_IF(maxProcessRowNum_ <= 0,
                 OP_LOGE(context_->GetNodeName(),
                         "GMM_SWIGLU_QUANT TILING: CalMaxRowInUb returned invalid maxProcessRowNum = %ld, "
-                        "ubSize = %lu, n = %ld, isA4W4 = %d, isA8W4MSD = %d",
+                        "ubSize = %lu bytes, n = %ld, isA4W4 = %d, isA8W4MSD = %d",
                         maxProcessRowNum_, compileInfoPtr->ubSize_, n_, isA4W4_, isA8W4MSD_),
                 return ge::GRAPH_FAILED);
 
@@ -426,8 +426,12 @@ ge::graphStatus GroupedMatmulSwigluQuantV2BaseTiling::DoOpTiling()
     tiling.SetOrgShape(m_, n_, k_);
     tiling.SetBufferSpace(-1, -1, -1);
     OP_CHECK_IF(tiling.GetTiling(tilingData_.mmTilingData) == -1,
-                OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(),
-                                            "grouped_matmul_swiglu_quant_base_tiling, get tiling failed"),
+                OPS_REPORT_VECTOR_INNER_ERR(
+                    context_->GetNodeName(),
+                    "Matmul GetTiling returned -1 for M=%lu, N=%lu, K=%lu, baseM=%lu, baseN=%lu, baseK=%lu.",
+                    static_cast<unsigned long>(m_), static_cast<unsigned long>(n_), static_cast<unsigned long>(k_),
+                    static_cast<unsigned long>(A8W4_BASEM), static_cast<unsigned long>(A8W4_BASEN),
+                    static_cast<unsigned long>(A8W4_BASEK)),
                 return ge::GRAPH_FAILED);
     if (isA8W4MSD_ || isA4W4_) {
         tilingData_.mmTilingData.set_baseM(A8W4_BASEM);
@@ -532,8 +536,8 @@ void GroupedMatmulSwigluQuantV2BaseTiling::PrintTilingData()
     OP_LOGD(context_->GetNodeName(), "maxProcessRowNum:      %ld", tilingData_.gmmSwigluQuantV2.get_maxProcessRowNum());
     OP_LOGD(context_->GetNodeName(), "groupListLen:          %ld", tilingData_.gmmSwigluQuantV2.get_groupListLen());
     OP_LOGD(context_->GetNodeName(), "tokenLen:              %ld", tilingData_.gmmSwigluQuantV2.get_tokenLen());
-    OP_LOGD(context_->GetNodeName(), "USER_WORKSPACE_LIMIT:  %ld", usrWorkspaceLimit_);
-    OP_LOGD(context_->GetNodeName(), "workspaceSizes:        %lu", workspaceSize_);
+    OP_LOGD(context_->GetNodeName(), "USER_WORKSPACE_LIMIT:  %ld bytes", usrWorkspaceLimit_);
+    OP_LOGD(context_->GetNodeName(), "workspaceSize:         %lu bytes", workspaceSize_);
     OP_LOGD(context_->GetNodeName(), "isSplitWorkSpace:      %s", isSplitWorkSpace_ ? "true" : "false");
 }
 

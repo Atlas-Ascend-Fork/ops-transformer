@@ -337,7 +337,10 @@ bool CheckNodeShape(const GNode& nodeGmmSwiglu)
     const auto xRank = xDesc.GetOriginShape().GetDimNum();
     const auto weightRank = weightDesc.GetOriginShape().GetDimNum();
     if ((xRank != 0 && xRank < MINI_SHAPE_LEN) || (weightRank != 0 && weightRank < WEIGHT_MINI_SHAPE_LEN)) {
-        OP_LOGW(PASS_NAME, "X dim num or weight dim num does not support transpose fusion.");
+        OP_LOGW(PASS_NAME,
+                "Transpose fusion requires rank 0 or x rank >= %zu and weight rank >= %zu, got x=%zu, weight=%zu.",
+                static_cast<size_t>(MINI_SHAPE_LEN), static_cast<size_t>(WEIGHT_MINI_SHAPE_LEN),
+                static_cast<size_t>(xRank), static_cast<size_t>(weightRank));
         return false;
     }
     return true;

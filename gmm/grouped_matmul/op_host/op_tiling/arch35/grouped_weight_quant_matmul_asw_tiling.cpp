@@ -130,7 +130,7 @@ bool GroupedWeightQuantMatmulAswTiling::GetPlatformInfo()
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, aicoreParams_.l0cSize);
     }
 
-    OP_LOGI(inputParams_.opName, "Platform info: aicNum [%llu] l0cSize [%llu].", aicoreParams_.aicNum,
+    OP_LOGI(inputParams_.opName, "Platform info: aicNum [%llu] l0cSize [%llu bytes].", aicoreParams_.aicNum,
             aicoreParams_.l0cSize);
     return true;
 }
@@ -327,9 +327,10 @@ bool GroupedWeightQuantMatmulAswTiling::GetWorkspaceSize()
 bool GroupedWeightQuantMatmulAswTiling::PostTiling()
 {
     context_->SetBlockDim(aicoreParams_.aicNum);
-    OP_CHECK_IF(sizeof(tilingData_) % sizeof(uint64_t) != 0,
-                OP_LOGE(inputParams_.opName, "Tiling data size[%zu] is not aligned to 8", sizeof(tilingData_)),
-                return false);
+    OP_CHECK_IF(
+        sizeof(tilingData_) % sizeof(uint64_t) != 0,
+        OP_LOGE(inputParams_.opName, "Tiling data size of %zu bytes must be aligned to 8 bytes.", sizeof(tilingData_)),
+        return false);
     OP_CHECK_IF(context_->GetRawTilingData() == nullptr, OP_LOGE(inputParams_.opName, "RawTilingData is nullptr."),
                 return false);
     errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),

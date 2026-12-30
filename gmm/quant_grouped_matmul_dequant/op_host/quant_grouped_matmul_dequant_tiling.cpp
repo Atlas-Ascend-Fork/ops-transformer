@@ -1070,24 +1070,36 @@ ge::graphStatus QuantMatmulDequantTiling::runTiling(gert::TilingContext* context
     isGrouped = is_grouped;
     _Params = QuantMatmulDequantParam{};
     // 310P AscendC platformINFO
-    OP_CHECK_IF(!GetPlatformInfo(context), OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "get platforminfo fail."),
+    OP_CHECK_IF(!GetPlatformInfo(context),
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
+                                       "Failed to read platform information for QuantGroupedMatmulDequant."),
                 return ge::GRAPH_FAILED);
     // attr
-    OP_CHECK_IF(!GetCheckAttr(context), OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "check attr fail."),
+    OP_CHECK_IF(!GetCheckAttr(context),
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
+                                       "Failed to validate operator attributes for QuantGroupedMatmulDequant."),
                 return ge::GRAPH_FAILED);
     // shape
-    OP_CHECK_IF(!CheckInOutShapes(context), OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "check shape fail."),
+    OP_CHECK_IF(!CheckInOutShapes(context),
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
+                                       "Failed to validate input and output shapes for QuantGroupedMatmulDequant."),
                 return ge::GRAPH_FAILED);
     // calculate tilingdata
-    OP_CHECK_IF(!GetTilingData(context), OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "get tiling data fail."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        !GetTilingData(context),
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Failed to compute tiling data for QuantGroupedMatmulDequant."),
+        return ge::GRAPH_FAILED);
 
     // tilingdata
-    OP_CHECK_IF(!SetTilingData(context), OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "set tiling data fail."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        !SetTilingData(context),
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Failed to write tiling data for QuantGroupedMatmulDequant."),
+        return ge::GRAPH_FAILED);
 
     // launchinfo: tilingkey, workspace, blockdim
-    OP_CHECK_IF(!SetLaunchInfo(context), OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "set launchinfo fail."),
+    OP_CHECK_IF(!SetLaunchInfo(context),
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
+                                       "Failed to set launch information for QuantGroupedMatmulDequant."),
                 return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -1151,10 +1163,12 @@ ge::graphStatus TilingPrepareForQuantGroupedMatmulDequant(gert::TilingParseConte
             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
             (std::vector<const char*>{
                 (context->GetNodeName() == nullptr ? "QuantGroupedMatmulDequant" : context->GetNodeName()),
-                (std::string("platform invalid, coreNum=") + std::to_string(compileInfoPtr->coreNum) + ", ubSize=" +
-                 std::to_string(compileInfoPtr->ubSize) + ", l1Size=" + std::to_string(compileInfoPtr->l1Size) +
-                 ", l0CSize=" + std::to_string(compileInfoPtr->l0CSize) + ", l0ASize=" +
-                 std::to_string(compileInfoPtr->l0ASize) + ", l0BSize=" + std::to_string(compileInfoPtr->l0BSize))
+                (std::string(
+                     "Expected a positive core count and positive memory capacities in bytes. Actual coreNum=") +
+                 std::to_string(compileInfoPtr->coreNum) + ", ubSize=" + std::to_string(compileInfoPtr->ubSize) +
+                 ", l1Size=" + std::to_string(compileInfoPtr->l1Size) + ", l0CSize=" +
+                 std::to_string(compileInfoPtr->l0CSize) + ", l0ASize=" + std::to_string(compileInfoPtr->l0ASize) +
+                 ", l0BSize=" + std::to_string(compileInfoPtr->l0BSize))
                     .c_str()})),
         return ge::GRAPH_FAILED);
 

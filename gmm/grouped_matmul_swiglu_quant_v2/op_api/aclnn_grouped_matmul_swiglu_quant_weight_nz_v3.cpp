@@ -396,10 +396,10 @@ aclnnStatus CheckDtype(const aclTensor* x, const aclTensorList* weight, const ac
     const bool isMxA8W4 = IsMxA8W4(x->GetDataType(), weightTensor->GetDataType());
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
         isMxfp8 || isMxfp4A4W4 || isMxA8W4, ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "x, weight",
-                                                 "must be FLOAT8_E4M3FN/FLOAT8_E4M3FN, "
-                                                 "FLOAT8_E4M3FN/FLOAT4_E2M1 or "
-                                                 "FLOAT4_E2M1 or FLOAT4_E1M2 for both x and weight"));
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(API_NAME, "x, weight",
+                                               std::string(op::ToString(x->GetDataType()).GetString()) + ", " +
+                                                   op::ToString(weightTensor->GetDataType()).GetString(),
+                                               "Expected E4M3FN/E4M3FN, E4M3FN/E2M1, or FP4/FP4 (E2M1 or E1M2)"));
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
         xScale->GetDataType() == DataType::DT_FLOAT8_E8M0, ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(API_NAME, "xScale", op::ToString(xScale->GetDataType()).GetString(),
@@ -422,10 +422,12 @@ aclnnStatus CheckDtype(const aclTensor* x, const aclTensorList* weight, const ac
         (bf16 && outputScale == nullptr) ||
             (quantized && outputScale != nullptr && outputScale->GetDataType() == DataType::DT_FLOAT8_E8M0),
         ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            API_NAME, "output",
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+            API_NAME, "output, outputScale",
+            std::string(op::ToString(outType).GetString()) + ", " +
+                (outputScale == nullptr ? "missing" : op::ToString(outputScale->GetDataType()).GetString()),
             "MXFP8 requires FLOAT8_E4M3FN output; MXFP4 supports FLOAT4_E2M1, FLOAT4_E1M2 or FLOAT8_E4M3FN output "
-            "and requires FLOAT8_E8M0 outputScale"));
+            "with FLOAT8_E8M0 outputScale, or BF16 with activation and no outputScale"));
     for (size_t i = 0; i < weight->Size(); ++i) {
         GMM_SWIGLU_V3_CHECK_WITH_LOG((*weight)[i]->GetDataType() == weightTensor->GetDataType(),
                                      ACLNN_ERR_PARAM_INVALID,
@@ -650,7 +652,11 @@ aclnnStatus CheckParams(const aclTensor* x, const aclTensorList* weight, const a
                 smoothScale->GetStorageFormat() == op::Format::FORMAT_ND &&
                 smoothScale->GetViewShape() == smoothExpected,
             ACLNN_ERR_PARAM_INVALID,
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(API_NAME, "smoothScale", "must be FLOAT ND with shape (E, N/2)"));
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                    "%s requires smoothScale FLOAT ND with shape %s, got dtype=%s, format=%s, shape=%s.", API_NAME,
+                    op::ToString(smoothExpected).GetString(), op::ToString(smoothScale->GetDataType()).GetString(),
+                    op::ToString(smoothScale->GetStorageFormat()).GetString(),
+                    op::ToString(smoothScale->GetViewShape()).GetString()));
     }
     GMM_SWIGLU_V3_CHECK_WITH_LOG(!IsMxfp4A4W4(x->GetDataType(), (*weight)[0]->GetDataType()) ||
                                      !gert::TensorPlacementUtils::IsOnHost(groupList->GetPlacement()),
@@ -1125,8 +1131,10 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3(void* workspace, uint64_t wo
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(EXECUTE_API_NAME, "workspace",
                                                  "workspace must not be nullptr when workspaceSize is greater than 0"));
     L2_DFX_PHASE_2(aclnnGroupedMatmulSwigluQuantWeightNzV3);
-    CHECK_COND(CommonOpExecutorRun(workspace, workspaceSize, executor, stream) == ACLNN_SUCCESS, ACLNN_ERR_INNER,
-               "This is an error in GroupedMatmulSwigluQuantWeightNzV3 launch aicore");
+    const aclnnStatus status = CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
+    CHECK_COND(status == ACLNN_SUCCESS, ACLNN_ERR_INNER,
+               "Failed to launch GroupedMatmulSwigluQuantWeightNzV3 on AI Core (status=%d, workspace=%lu bytes).",
+               static_cast<int>(status), static_cast<unsigned long>(workspaceSize));
     return ACLNN_SUCCESS;
 }
 

@@ -40,10 +40,12 @@ bool AnalyzeInputs(const gert::TilingContext* context, GMMWeightQuantInputInfo& 
             inputNum.numAntiquantScale > GmmConstants::MAX_TENSOR_CONT ||
             inputNum.numBias > GmmConstants::MAX_TENSOR_CONT ||
             inputNum.numAntiquantOffset > GmmConstants::MAX_TENSOR_CONT,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "weight, antiquantScale, bias, antiquantOffset",
-            ("each parameter list must contain at most " + std::to_string(GmmConstants::MAX_TENSOR_CONT) + " tensors")
-                .c_str()),
+        OP_LOGE(
+            context->GetNodeName(),
+            "Expected at most %lu tensors per list, got weight=%lu, antiquantScale=%lu, bias=%lu, antiquantOffset=%lu.",
+            static_cast<unsigned long>(GmmConstants::MAX_TENSOR_CONT), static_cast<unsigned long>(inputNum.numWeight),
+            static_cast<unsigned long>(inputNum.numAntiquantScale), static_cast<unsigned long>(inputNum.numBias),
+            static_cast<unsigned long>(inputNum.numAntiquantOffset)),
         return false);
 
     OP_CHECK_IF(!AnalyzeAttrs(context, inputParams, inputNum), OP_LOGE(inputParams.opName, "Failed to AnalyzeAttrs."),

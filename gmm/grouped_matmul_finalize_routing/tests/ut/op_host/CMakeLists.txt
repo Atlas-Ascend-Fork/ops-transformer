@@ -12,6 +12,16 @@
 if(UT_TEST_ALL OR OP_HOST_UT)
     add_modules_ut_sources(UT_NAME ${OP_TILING_MODULE_NAME} MODE PRIVATE DIR ${CMAKE_CURRENT_SOURCE_DIR})
     add_modules_ut_sources(UT_NAME ${OP_INFERSHAPE_MODULE_NAME} MODE PRIVATE DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    # PR gates execute Host/API UT. Include fallback metadata checks in the Host target.
+    target_sources(${OP_INFERSHAPE_MODULE_NAME}_cases_obj PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../op_graph/test_grouped_matmul_finalize_routing_fallback.cpp
+        ${OPS_TRANSFORMER_DIR}/common/src/fallback/fallback_comm.cpp)
+    target_include_directories(${OP_INFERSHAPE_MODULE_NAME}_cases_obj PRIVATE
+        ${OPS_TRANSFORMER_DIR}/common/include
+        ${OPS_TRANSFORMER_DIR}/mc2/common/utils
+        ${ASCEND_DIR}/include/experiment/runtime
+        ${ASCEND_DIR}/${SYSTEM_PREFIX}/pkg_inc/runtime)
+
 endif()
 
 file(GLOB CURRENT_DIRS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/*)

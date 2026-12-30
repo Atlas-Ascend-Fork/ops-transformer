@@ -65,7 +65,7 @@ static bool SetShapeAndStrideForLastTwoDimForGMMFinalizeRouting(std::vector<int6
 {
     OP_CHECK_IF(viewShape.size() < DIM_TWO,
                 OP_LOGE("GroupedMatmulFinalizeRouting aclnnfallback",
-                        "The dim num should be greater than 2, but the actual is %zu.", viewShape.size()),
+                        "The dim num should be greater than or equal to 2, but the actual is %zu.", viewShape.size()),
                 return false);
     // when tensor is transposed, last two dims in strides and viewShape should swap
     auto dimM = viewShape.size() - DIM_TWO;

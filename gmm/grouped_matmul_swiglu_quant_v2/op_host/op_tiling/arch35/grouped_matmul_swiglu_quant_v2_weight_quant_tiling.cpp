@@ -198,7 +198,7 @@ bool CheckTilingDataCapacity(gert::TilingContext& context, uint64_t tilingDataSi
     OP_CHECK_IF(rawTiling->GetData() == nullptr, OP_LOGE(OP_NAME, "RawTilingData cannot be a null pointer."),
                 return false);
     OP_CHECK_IF(rawTiling->GetCapacity() < tilingDataSize,
-                OP_LOGE(OP_NAME, "context tiling data capacity %zu < actual tiling data size %zu.",
+                OP_LOGE(OP_NAME, "context tiling data capacity %zu bytes < actual tiling data size %zu bytes.",
                         static_cast<size_t>(rawTiling->GetCapacity()), static_cast<size_t>(tilingDataSize)),
                 return false);
     return true;
@@ -353,9 +353,9 @@ bool CheckDtypes(const gert::TilingContext& context, bool isAsw, NpuArch npuArch
     const auto expectedWeightScaleDtype =
         weightDtype == Ops::Transformer::DT_HIFLOAT4 ? Ops::Transformer::DT_HIFLOAT4_SCALE : ge::DT_FLOAT8_E8M0;
     if (unlikely(wScaleDesc->GetDataType() != expectedWeightScaleDtype)) {
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(OP_NAME, "weightScale",
-                                              ge::TypeUtils::DataTypeToSerialString(wScaleDesc->GetDataType()),
-                                              "weightScale dtype must match the weight quantization type");
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            OP_NAME, "weightScale", ge::TypeUtils::DataTypeToSerialString(wScaleDesc->GetDataType()),
+            "weightScale dtype must be " + ge::TypeUtils::DataTypeToSerialString(expectedWeightScaleDtype));
         return false;
     }
 
@@ -695,7 +695,10 @@ ge::graphStatus ValidateWeightQuantAsw(gert::TilingContext& context, GMMSQWeight
 {
     OP_CHECK_IF(context.GetInputShape(X_INDEX) == nullptr || context.GetInputShape(X_SCALE_INDEX) == nullptr ||
                     context.GetInputShape(GROUPLIST_INDEX) == nullptr,
-                OP_LOGE(OP_NAME, "ASW requires x, xScale and groupList shapes."), return ge::GRAPH_FAILED);
+                OP_LOGE(OP_NAME, "Missing ASW input shape (1 means missing): x=%d, xScale=%d, groupList=%d.",
+                        context.GetInputShape(X_INDEX) == nullptr, context.GetInputShape(X_SCALE_INDEX) == nullptr,
+                        context.GetInputShape(GROUPLIST_INDEX) == nullptr),
+                return ge::GRAPH_FAILED);
     if (!GetContext(params, context) || !CheckContext(context, tilingDataSize) || !GetAttrs(params, context) ||
         !CheckAttrs(context, params) || !CheckDtypes(context, true, npuArch) || !GetInputs(params, context)) {
         return ge::GRAPH_FAILED;
@@ -804,8 +807,8 @@ ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantTiling::GetWorkspaceSize()
 
 ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantTiling::PostTiling()
 {
-    OP_LOGD(context_->GetNodeName(), "Start posting tiling data, blockDim=%u, tilingSize=%zu.", tilingData_.coreNum,
-            sizeof(tilingData_));
+    OP_LOGD(context_->GetNodeName(), "Start posting tiling data, blockDim=%u, tilingSize=%zu bytes.",
+            tilingData_.coreNum, sizeof(tilingData_));
 
     context_->SetBlockDim(tilingData_.coreNum);
     auto* rawTiling = context_->GetRawTilingData();
@@ -830,6 +833,6 @@ void GroupedMatmulSwigluQuantV2WeightQuantTiling::Reset()
         return;
     }
     OP_CHECK_IF(memset_s(rawTiling->GetData(), rawTiling->GetCapacity(), 0, rawTiling->GetCapacity()) != EOK,
-                OP_LOGE(OP_NAME, "Fail to clear tiling data"), return);
+                OP_LOGE(OP_NAME, "Failed to clear tiling data"), return);
 }
 } // namespace optiling

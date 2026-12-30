@@ -131,7 +131,9 @@ bool GroupedWeightQuantBatchMatmulTiling::IsMxC032(const gert::TilingContext* co
 bool GroupedWeightQuantBatchMatmulTiling::SetTiling(gert::TilingContext* context)
 {
     mxSingleAiv_ = IsMxC032(context);
-    OP_CHECK_IF(!AnalyzeAttr(context), OP_LOGE(context->GetNodeName(), "Invalid attr param"), return false);
+    if (!AnalyzeAttr(context)) {
+        return false;
+    }
     platformBandwidth_ = IsMxA8W4() ? GetPlatformBandwidth(context->GetPlatformInfo()) : PlatformBandwidth{};
     OP_CHECK_IF(!CalcResplitTiling(context), OP_LOGE(context->GetNodeName(), "Unable to calculate resplit-tiling"),
                 return false);
@@ -186,7 +188,8 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckTensorListSize() const
 {
     OP_CHECK_IF(numX_ >= GroupedMatmul::MAX_TENSOR_CONT,
                 OP_LOGE_FOR_INVALID_LISTSIZE(OP_NAME, "x", std::to_string(numX_),
-                                             "In multi-multi-multi scenario, listsize of x must <= 128"),
+                                             "In the multi/multi/multi scenario, the x list length must be less than " +
+                                                 std::to_string(GroupedMatmul::MAX_TENSOR_CONT)),
                 return false);
     if (groupType_ == static_cast<int64_t>(GroupType::NO_SPLIT)) {
         OP_CHECK_IF(numX_ != numWeight_,
@@ -211,7 +214,7 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckTensorListSize() const
     uint16_t expectedParamNum = numWeight_;
     OP_CHECK_IF(numAntiquantScale_ != expectedParamNum,
                 OP_LOGE_FOR_INVALID_LISTSIZE(OP_NAME, "antiquantScaleOptional", std::to_string(numAntiquantScale_),
-                                             "The size of antiquantScaleOptional does not match the expected value"),
+                                             std::to_string(expectedParamNum)),
                 return false);
     if (hasAntiquantOffset_) {
         OP_CHECK_IF(
@@ -220,16 +223,15 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckTensorListSize() const
                                          "When x-weight is float8_e4m3fn-float4_e2m1/fp32 in "
                                          "single-multi-single mode, antiquantOffsetOptional must be empty"),
             return false);
-        OP_CHECK_IF(
-            numAntiquantOffset_ != expectedParamNum,
-            OP_LOGE_FOR_INVALID_LISTSIZE(OP_NAME, "antiquantOffsetOptional", std::to_string(numAntiquantOffset_),
-                                         "antiquantOffsetOptional size does not match the expected value"),
-            return false);
+        OP_CHECK_IF(numAntiquantOffset_ != expectedParamNum,
+                    OP_LOGE_FOR_INVALID_LISTSIZE(OP_NAME, "antiquantOffsetOptional",
+                                                 std::to_string(numAntiquantOffset_), std::to_string(expectedParamNum)),
+                    return false);
     }
     if (hasBias_) {
         OP_CHECK_IF(numBias_ != expectedParamNum,
                     OP_LOGE_FOR_INVALID_LISTSIZE(OP_NAME, "biasOptional", std::to_string(numBias_),
-                                                 "biasOptional size does not match the expected value"),
+                                                 std::to_string(expectedParamNum)),
                     return false);
     }
     return true;
@@ -528,15 +530,17 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckTensorShapeSingleXMultiWeightSing
         }
         int64_t scaleGroupNum = tensorShape.GetDim(tensorDimNum - PENULTIMATE_DIM) * MX_GROUP_FACTOR;
         OP_CHECK_IF(scaleGroupNum <= 0 || kSize % static_cast<uint64_t>(scaleGroupNum) != 0,
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                        OP_NAME, tensorType, Ops::Base::ToString(tensorShape),
-                        "The groupNum[" + std::to_string(scaleGroupNum) + "] of " + tensorType +
-                            " must be greater than 0 and divisible by kSize[" + std::to_string(kSize) + "]"),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(OP_NAME, tensorType, Ops::Base::ToString(tensorShape),
+                                                          "The groupNum[" + std::to_string(scaleGroupNum) + "] of " +
+                                                              tensorType + " must be positive and must divide K=[" +
+                                                              std::to_string(kSize) + "]"),
                     return false);
         OP_CHECK_IF(kSize % MX_GROUP_SIZE != 0 || scaleGroupNum != static_cast<int64_t>(kSize / MX_GROUP_SIZE),
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                         OP_NAME, tensorType, Ops::Base::ToString(tensorShape),
-                        "The groupSize of " + tensorType + " must be " + std::to_string(MX_GROUP_SIZE)),
+                        "K=" + std::to_string(kSize) + " must be divisible by " + std::to_string(MX_GROUP_SIZE) +
+                            " and scale group count must equal K / " + std::to_string(MX_GROUP_SIZE) + ", got " +
+                            std::to_string(scaleGroupNum)),
                     return false);
     }
     return true;
@@ -656,8 +660,9 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckWeightSingleXMultiWeightSingleY(c
     for (size_t i = 0; i < numWeight_; ++i) {
         OP_CHECK_IF(!CheckNotNullPtr(context, WEIGHT_IDX, i),
                     OP_LOGE(context->GetNodeName(), "weight's tensor or Desc is nullptr."), return false);
-        OP_CHECK_IF(!CheckTensorDimEqualTarget(context, WEIGHT_IDX, i, targetWeightDim, "weight"),
-                    OP_LOGE(context->GetNodeName(), "Invalid weight dimension."), return false);
+        if (!CheckTensorDimEqualTarget(context, WEIGHT_IDX, i, targetWeightDim, "weight")) {
+            return false;
+        }
         auto wShape = context->GetDynamicInputShape(WEIGHT_IDX, i)->GetStorageShape();
         uint32_t wDimNum = static_cast<uint32_t>(wShape.GetDimNum());
         // ND非转置weight形如(K, N)，转置weight形如(N, K)
@@ -701,8 +706,9 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckAntiquantScaleSingleXMultiWeightS
     for (size_t i = 0; i < numAntiquantScale_; ++i) {
         OP_CHECK_IF(!CheckNotNullPtr(context, ANTIQUANT_SCALE_IDX, i),
                     OP_LOGE(context->GetNodeName(), "antiquantScale's tensor or Desc is nullptr."), return false);
-        OP_CHECK_IF(!CheckTensorDimEqualTarget(context, ANTIQUANT_SCALE_IDX, i, 3, "antiquantScale"),
-                    OP_LOGE(context->GetNodeName(), "Invalid antiquantScale dimension."), return false);
+        if (!CheckTensorDimEqualTarget(context, ANTIQUANT_SCALE_IDX, i, 3, "antiquantScale")) {
+            return false;
+        }
         OP_CHECK_IF(!CheckTensorDtypeSingleXMultiWeightSingleY(context, ANTIQUANT_SCALE_IDX, i, antiquantScaleDtype_,
                                                                "antiquantScale"),
                     OP_LOGE(context->GetNodeName(), "Check Tensor antiquantScale Dtype failed"), return false);
@@ -730,8 +736,9 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckBiasSingleXMultiWeightSingleY(con
     for (size_t i = 0; i < numBias_; ++i) {
         OP_CHECK_IF(!CheckNotNullPtr(context, BIAS_IDX, i),
                     OP_LOGE(context->GetNodeName(), "bias's tensor or Desc is nullptr."), return false);
-        OP_CHECK_IF(!CheckTensorDimEqualTarget(context, BIAS_IDX, i, 1, "bias"),
-                    OP_LOGE(context->GetNodeName(), "Invalid bias dimension."), return false);
+        if (!CheckTensorDimEqualTarget(context, BIAS_IDX, i, 1, "bias")) {
+            return false;
+        }
         OP_CHECK_IF(!CheckTensorDtypeSingleXMultiWeightSingleY(context, BIAS_IDX, i, biasDtype_, "bias"),
                     OP_LOGE(context->GetNodeName(), "Check Tensor bias Dtype failed"), return false);
         OP_CHECK_IF(!CheckTensorShapeSingleXMultiWeightSingleY(context, BIAS_IDX, i, "bias"),
@@ -745,8 +752,9 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckEveryTensorSingleXMultiWeightSing
 {
     OP_CHECK_IF(!CheckNotNullPtr(context, X_IDX, 0), OP_LOGE(context->GetNodeName(), "x's tensor or Desc is nullptr."),
                 return false);
-    OP_CHECK_IF(!CheckTensorDimEqualTarget(context, X_IDX, 0, 2, "x"),
-                OP_LOGE(context->GetNodeName(), "Invalid x dimension."), return false);
+    if (!CheckTensorDimEqualTarget(context, X_IDX, 0, 2, "x")) {
+        return false;
+    }
     OP_CHECK_IF(!CheckDimValue(context, 0), OP_LOGE(context->GetNodeName(), "CheckDimValue failed"), return false);
     OP_CHECK_IF(!CheckXAndWeightFormat(context, 0), OP_LOGE(context->GetNodeName(), "Check X And Weight Format failed"),
                 return false);
@@ -1603,10 +1611,11 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckEmptyTensorDefault(const gert::Ti
         for (size_t dimIdx = 0; dimIdx < xDimNum - 2; dimIdx++) {
             const int64_t batch = xShape.GetDim(dimIdx);
             OP_CHECK_IF(m != 0 && (m < 0 || m > INT32_MAX || batch < 0 || batch > INT32_MAX),
-                        OP_LOGE(context->GetNodeName(), "M and batch dimensions must be in [0, INT32_MAX]."),
+                        OP_LOGE(context->GetNodeName(), "M=%ld and batch=%ld must be in [0, %d].", m, batch, INT32_MAX),
                         return false);
             m *= xShape.GetDim(dimIdx);
-            OP_CHECK_IF(m > INT32_MAX, OP_LOGE(context->GetNodeName(), "Folded M exceeds the int32 tiling range."),
+            OP_CHECK_IF(m > INT32_MAX,
+                        OP_LOGE(context->GetNodeName(), "Folded M=%ld exceeds the tiling limit of %d.", m, INT32_MAX),
                         return false);
         }
         auto wShapePtr = context->GetDynamicInputShape(WEIGHT_IDX, i);
@@ -1797,7 +1806,9 @@ bool GroupedWeightQuantBatchMatmulTiling::SetShapeListMultiXMultiWeightMultiY(co
         }
         int64_t k = transB_ ? wShape.GetDim(1) : wShape.GetDim(0);
         int64_t n = transB_ ? wShape.GetDim(0) : wShape.GetDim(1);
-        OP_CHECK_IF(m > INT32_MAX, OP_LOGE(context->GetNodeName(), "M exceeds the int32 tiling limit."), return false);
+        OP_CHECK_IF(m > INT32_MAX,
+                    OP_LOGE(context->GetNodeName(), "M=%ld exceeds the tiling limit of %d.", m, INT32_MAX),
+                    return false);
         mList_[i] = static_cast<int32_t>(m);
         kList_[i] = static_cast<int32_t>(k);
         nList_[i] = static_cast<int32_t>(n);
@@ -1886,7 +1897,7 @@ bool GroupedWeightQuantBatchMatmulTiling::DeriveGroupSizeSingle(const gert::Tili
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(OP_NAME, "antiquantScaleShape", Ops::Base::ToString(antiquantScaleShape),
                                               "The groupNum[" + std::to_string(groupNum) +
                                                   "] of antiquantScaleShape must be "
-                                                  "greater than 0 and divisible by kSize[" +
+                                                  "positive and must divide K=[" +
                                                   std::to_string(kSize_) + "]"),
         return false);
     groupSize_ = groupNum > 0 ? kSize_ / static_cast<uint64_t>(groupNum) : 0;
@@ -1948,7 +1959,7 @@ bool GroupedWeightQuantBatchMatmulTiling::DeriveA16W4MultiPergroupSizeFromScale(
                     OP_NAME, "antiquantScale[" + std::to_string(idx) + "]", Ops::Base::ToString(scaleShape),
                     "The groupNum[" + std::to_string(scaleGroupNum) + "] of antiquantScale[" + std::to_string(idx) +
                         "] must be greater than 0 and kSize[" + std::to_string(kSize) + "] of tensor[" +
-                        std::to_string(idx) + "] must be divisible by it"),
+                        std::to_string(idx) + "] must be positive and divisible by it"),
                 return false);
     groupSize = static_cast<uint32_t>(kSize / scaleGroupNum);
     return true;
@@ -2008,12 +2019,13 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckAntiquantOffsetMatchScale(const g
     OP_CHECK_IF(offsetShapePtr == nullptr,
                 OP_LOGE(context->GetNodeName(), "antiquantOffset[%u] shape is nullptr.", idx), return false);
     auto offsetShape = offsetShapePtr->GetStorageShape();
-    OP_CHECK_IF(offsetShape.GetDimNum() != scaleShape.GetDimNum(),
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                    OP_NAME, "antiquantOffset[" + std::to_string(idx) + "]", std::to_string(offsetShape.GetDimNum()),
-                    "The dimension of antiquantOffset[" + std::to_string(idx) +
-                        "] must be equal to the dimension of antiquantScale[" + std::to_string(idx) + "]"),
-                return false);
+    OP_CHECK_IF(
+        offsetShape.GetDimNum() != scaleShape.GetDimNum(),
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+            OP_NAME, "antiquantOffset[" + std::to_string(idx) + "]", std::to_string(offsetShape.GetDimNum()),
+            "The dimension of antiquantOffset[" + std::to_string(idx) + "] must equal " +
+                std::to_string(scaleShape.GetDimNum()) + ", the rank of antiquantScale[" + std::to_string(idx) + "]"),
+        return false);
     for (int64_t dimIdx = 0; dimIdx < offsetShape.GetDimNum(); ++dimIdx) {
         OP_CHECK_IF(
             offsetShape.GetDim(dimIdx) != scaleShape.GetDim(dimIdx),
@@ -2330,13 +2342,21 @@ bool GroupedS8S4BasicApiTiling::CheckDtypeAndFormat()
                 return false);
     weightPackedInt32_ = inputParams_.bDtype == ge::DT_INT32;
     OP_CHECK_IF(inputParams_.scaleDtype != ge::DT_UINT64,
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects scale UINT64."), return false);
+                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects scale dtype UINT64, got %s.",
+                        ge::TypeUtils::DataTypeToAscendString(inputParams_.scaleDtype).GetString()),
+                return false);
     OP_CHECK_IF(inputParams_.perTokenScaleDtype != ge::DT_FLOAT,
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects perTokenScale FLOAT."), return false);
+                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects perTokenScale dtype FLOAT, got %s.",
+                        ge::TypeUtils::DataTypeToAscendString(inputParams_.perTokenScaleDtype).GetString()),
+                return false);
     OP_CHECK_IF(inputParams_.cDtype != ge::DT_BF16 && inputParams_.cDtype != ge::DT_FLOAT16,
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects out BF16 or FLOAT16."), return false);
+                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects output dtype BF16 or FLOAT16, got %s.",
+                        ge::TypeUtils::DataTypeToAscendString(inputParams_.cDtype).GetString()),
+                return false);
     OP_CHECK_IF(inputParams_.aFormat != ge::FORMAT_ND,
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects x in ND format."), return false);
+                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects ND x, got %s.",
+                        ge::TypeUtils::FormatToSerialString(inputParams_.aFormat).c_str()),
+                return false);
     return true;
 }
 
@@ -2346,7 +2366,11 @@ bool GroupedS8S4BasicApiTiling::AnalyzeBiasAndOffset()
     inputParams_.hasBias = biasShape != nullptr && biasShape->GetStorageShape().GetShapeSize() != 0;
     auto biasDesc = context_->GetDynamicInputDesc(BIAS_INDEX, 0);
     OP_CHECK_IF(!inputParams_.hasBias || biasDesc == nullptr || biasDesc->GetDataType() != ge::DT_FLOAT,
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi requires bias FLOAT with shape [E,N]."), return false);
+                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi requires FLOAT bias, got %s.",
+                        !inputParams_.hasBias || biasDesc == nullptr ?
+                            "missing" :
+                            ge::TypeUtils::DataTypeToAscendString(biasDesc->GetDataType()).GetString()),
+                return false);
     inputParams_.biasDtype = biasDesc->GetDataType();
 
     auto offsetShape = context_->GetDynamicInputShape(OFFSET_INDEX, 0);
@@ -2354,7 +2378,11 @@ bool GroupedS8S4BasicApiTiling::AnalyzeBiasAndOffset()
     if (hasOffset_) {
         auto offsetDesc = context_->GetDynamicInputDesc(OFFSET_INDEX, 0);
         OP_CHECK_IF(offsetDesc == nullptr || offsetDesc->GetDataType() != ge::DT_FLOAT,
-                    OP_LOGE(context_->GetNodeName(), "Asymmetric S8S4 BasicApi expects offset FLOAT."), return false);
+                    OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi requires FLOAT offset, got %s.",
+                            offsetDesc == nullptr ?
+                                "missing" :
+                                ge::TypeUtils::DataTypeToAscendString(offsetDesc->GetDataType()).GetString()),
+                    return false);
     }
     dequantMode_ = hasOffset_ ? DequantMode::PER_CHANNEL : DequantMode::SYMMETRIC_PER_GROUP;
     OP_CHECK_IF(hasOffset_ && inputParams_.cDtype == ge::DT_BF16,
@@ -2398,19 +2426,30 @@ bool GroupedS8S4BasicApiTiling::AnalyzeAttrs()
     inputParams_.groupListType =
         groupListTypePtr != nullptr ? static_cast<int8_t>(*groupListTypePtr) : GROUP_LIST_COUNT;
     OP_CHECK_IF(inputParams_.groupListType != GROUP_LIST_COUNT,
-                OP_LOGE(context_->GetNodeName(), "groupListType must be 1(count)."), return false);
+                OP_LOGE(context_->GetNodeName(), "groupListType must be 1 (count), but got %d.",
+                        static_cast<int>(inputParams_.groupListType)),
+                return false);
     OP_CHECK_IF(inputParams_.splitItem != X_SEPARATED && inputParams_.splitItem != NO_SEPARATED,
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects splitItem to be 2 or 3."), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "S8S4 BasicApi requires X_SEPARATED (2) or NO_SEPARATED (3), but splitItem=%ld.",
+                        static_cast<long>(inputParams_.splitItem)),
+                return false);
     if (tuningConfigPtr != nullptr && tuningConfigPtr->GetSize() > 0) {
         const auto tuningConfig = tuningConfigPtr->GetData();
         OP_CHECK_IF(tuningConfig[TUNING_CONFIG_EXPECTED_TOKEN_INDEX] < 0 ||
                         static_cast<uint64_t>(tuningConfig[TUNING_CONFIG_EXPECTED_TOKEN_INDEX]) > UINT32_MAX,
-                    OP_LOGE(context_->GetNodeName(), "tuningConfig[0] must be in [0, UINT32_MAX]."), return false);
+                    OP_LOGE(context_->GetNodeName(), "tuningConfig[0] must be in [0, %u], but got %ld.", UINT32_MAX,
+                            static_cast<long>(tuningConfig[TUNING_CONFIG_EXPECTED_TOKEN_INDEX])),
+                    return false);
         expectedTokenNum_ = static_cast<uint32_t>(tuningConfig[TUNING_CONFIG_EXPECTED_TOKEN_INDEX]);
         if (tuningConfigPtr->GetSize() > TUNING_CONFIG_WEIGHT_FORMAT_INDEX) {
-            OP_CHECK_IF(tuningConfig[TUNING_CONFIG_WEIGHT_FORMAT_INDEX] != 0 &&
-                            tuningConfig[TUNING_CONFIG_WEIGHT_FORMAT_INDEX] != TUNING_CONFIG_SPECIAL_WEIGHT_FORMAT,
-                        OP_LOGE(context_->GetNodeName(), "tuningConfig[1] must be 0 or 1."), return false);
+            OP_CHECK_IF(
+                tuningConfig[TUNING_CONFIG_WEIGHT_FORMAT_INDEX] != 0 &&
+                    tuningConfig[TUNING_CONFIG_WEIGHT_FORMAT_INDEX] != TUNING_CONFIG_SPECIAL_WEIGHT_FORMAT,
+                OP_LOGE(context_->GetNodeName(),
+                        "tuningConfig[1] must be normal weight format (0) or special ENK-NZ format (1), but is %ld.",
+                        static_cast<long>(tuningConfig[TUNING_CONFIG_WEIGHT_FORMAT_INDEX])),
+                return false);
             specialWeightFormat_ =
                 tuningConfig[TUNING_CONFIG_WEIGHT_FORMAT_INDEX] == TUNING_CONFIG_SPECIAL_WEIGHT_FORMAT;
         }
@@ -2423,10 +2462,16 @@ bool GroupedS8S4BasicApiTiling::AnalyzeAttrs()
 
     OP_CHECK_IF(
         inputParams_.groupType != SPLIT_M || inputParams_.actType != 0 || inputParams_.transA || inputParams_.transB,
-        OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects groupType=0, actType=0 and no transpose."),
+        OP_LOGE(context_->GetNodeName(),
+                "S8S4 BasicApi requires groupType=0 (split M), actType=0 (none), transposeX=0, transposeWeight=0. "
+                "Actual values: %ld, %ld, %d, %d.",
+                static_cast<long>(inputParams_.groupType), static_cast<long>(inputParams_.actType), inputParams_.transA,
+                inputParams_.transB),
         return false);
     OP_CHECK_IF(specialWeightFormat_ && inputParams_.bFormat != ge::FORMAT_FRACTAL_NZ,
-                OP_LOGE(context_->GetNodeName(), "tuningConfig[1]=1 expects [E,N,K] weight converted to FRACTAL_NZ."),
+                OP_LOGE(context_->GetNodeName(),
+                        "tuningConfig[1]=1 expects [E,N,K] weight converted to FRACTAL_NZ, but got %s.",
+                        ge::TypeUtils::FormatToSerialString(inputParams_.bFormat).c_str()),
                 return false);
     OP_CHECK_IF(
         specialWeightFormat_ && hasOffset_,
@@ -2455,20 +2500,27 @@ bool GroupedS8S4BasicApiTiling::CheckTensorLists() const
 bool GroupedS8S4BasicApiTiling::CheckCommonShapes(const gert::Shape& xShape, const gert::Shape& wShape) const
 {
     OP_CHECK_IF(xShape.GetDimNum() != SPLIT_K_W_DIMS || wShape.GetDimNum() != SPLIT_M_W_DIMS,
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects 2D x and 3D weight."), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "S8S4 BasicApi expects 2D x and 3D weight, but got x rank=%zu, weight rank=%zu.",
+                        xShape.GetDimNum(), wShape.GetDimNum()),
+                return false);
     OP_CHECK_IF(
         inputParams_.mSize > INT32_MAX || inputParams_.kSize > INT32_MAX || inputParams_.nSize > INT32_MAX,
         OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
             OP_NAME, "x.M, x.K, y.N", ShapeDimsToString(inputParams_.mSize, inputParams_.kSize, inputParams_.nSize),
             BuildErrorMsgStr("M, K and N must each be in [1, ", INT32_MAX, "]")),
         return false);
-    OP_CHECK_IF(inputParams_.mSize == 0 || inputParams_.groupNum == 0,
-                OP_LOGE(context_->GetNodeName(), "M and groupNum must be positive."), return false);
+    OP_CHECK_IF(
+        inputParams_.mSize == 0 || inputParams_.groupNum == 0,
+        OP_LOGE(context_->GetNodeName(), "M and groupNum must be positive. M=%lu, groupNum=%lu.",
+                static_cast<unsigned long>(inputParams_.mSize), static_cast<unsigned long>(inputParams_.groupNum)),
+        return false);
     OP_CHECK_IF(static_cast<uint64_t>(wShape.GetDim(0)) != inputParams_.groupNum,
                 OP_LOGE(context_->GetNodeName(), "weight axis 0 must equal groupNum, actual axis0=%ld, groupNum=%lu.",
                         wShape.GetDim(0), inputParams_.groupNum),
                 return false);
-    OP_CHECK_IF(inputParams_.kSize == 0, OP_LOGE(context_->GetNodeName(), "K must be positive."), return false);
+    OP_CHECK_IF(inputParams_.kSize == 0, OP_LOGE(context_->GetNodeName(), "K must be positive, but is 0."),
+                return false);
     if (dequantMode_ == DequantMode::SYMMETRIC_PER_GROUP) {
         OP_CHECK_IF(inputParams_.kSize > MAX_K_PER_GROUP || inputParams_.kSize % QUANT_GROUP_SIZE != 0,
                     OP_LOGE(context_->GetNodeName(),
@@ -2476,7 +2528,8 @@ bool GroupedS8S4BasicApiTiling::CheckCommonShapes(const gert::Shape& xShape, con
                             inputParams_.kSize),
                     return false);
     }
-    OP_CHECK_IF(inputParams_.nSize == 0, OP_LOGE(context_->GetNodeName(), "N must be positive."), return false);
+    OP_CHECK_IF(inputParams_.nSize == 0, OP_LOGE(context_->GetNodeName(), "N must be positive, but is 0."),
+                return false);
     return true;
 }
 
@@ -2485,10 +2538,16 @@ bool GroupedS8S4BasicApiTiling::SetLogicalMKN(const gert::Shape& xShape, const g
     auto outStorageShape = context_->GetOutputShape(Y_INDEX);
     OP_CHECK_IF(
         outStorageShape == nullptr || xShape.GetDimNum() != SPLIT_K_W_DIMS || wShape.GetDimNum() != SPLIT_M_W_DIMS,
-        OP_LOGE(context_->GetNodeName(), "Invalid x/weight/out shape."), return false);
+        OP_LOGE(context_->GetNodeName(),
+                "Invalid x/weight/out shape (expected non-null out, x rank=2, weight rank=3; "
+                "got outIsNull=%d, x rank=%zu, weight rank=%zu).",
+                outStorageShape == nullptr, xShape.GetDimNum(), wShape.GetDimNum()),
+        return false);
     const gert::Shape& outShape = outStorageShape->GetOriginShape();
-    OP_CHECK_IF(outShape.GetDimNum() != SPLIT_K_W_DIMS,
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects out [M,N]."), return false);
+    OP_CHECK_IF(
+        outShape.GetDimNum() != SPLIT_K_W_DIMS,
+        OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects 2D out [M,N], but got rank=%zu.", outShape.GetDimNum()),
+        return false);
 
     inputParams_.mSize = static_cast<uint64_t>(xShape.GetDim(0));
     inputParams_.kSize = static_cast<uint64_t>(xShape.GetDim(1));
@@ -2519,7 +2578,10 @@ bool GroupedS8S4BasicApiTiling::CheckBiasShape() const
     OP_CHECK_IF(shape.GetDimNum() != SPLIT_K_W_DIMS ||
                     static_cast<uint64_t>(shape.GetDim(0)) != inputParams_.groupNum ||
                     static_cast<uint64_t>(shape.GetDim(1)) != inputParams_.nSize,
-                OP_LOGE(context_->GetNodeName(), "bias shape must be [groupNum, N]."), return false);
+                OP_LOGE(context_->GetNodeName(), "bias shape must be [%lu, %lu] (groupNum, N), but is %s.",
+                        static_cast<unsigned long>(inputParams_.groupNum), inputParams_.nSize,
+                        Ops::Base::ToString(shape).c_str()),
+                return false);
     return true;
 }
 
@@ -2530,7 +2592,9 @@ bool GroupedS8S4BasicApiTiling::CheckPerTokenScaleShape() const
                 return false);
     const gert::Shape& shape = perTokenScaleShape->GetOriginShape();
     OP_CHECK_IF(shape.GetDimNum() != 1 || static_cast<uint64_t>(shape.GetDim(0)) != inputParams_.mSize,
-                OP_LOGE(context_->GetNodeName(), "perTokenScale shape must be [M]."), return false);
+                OP_LOGE(context_->GetNodeName(), "perTokenScale shape must be [%lu] (M), but is %s.",
+                        static_cast<unsigned long>(inputParams_.mSize), Ops::Base::ToString(shape).c_str()),
+                return false);
     return true;
 }
 
@@ -2571,14 +2635,16 @@ bool GroupedS8S4BasicApiTiling::CheckWeightNzStorageShape(const gert::Shape& sto
                               static_cast<uint64_t>(storageShape.GetDim(2)) == expectedOuter1 &&
                               static_cast<uint64_t>(storageShape.GetDim(3)) == NZ_BASE_K_ALIGN &&
                               static_cast<uint64_t>(storageShape.GetDim(4)) == expectedC0;
-    OP_CHECK_IF(!shapeMatches,
-                OP_LOGE(context_->GetNodeName(),
-                        "A5 INT4 %s weight storage shape must be "
-                        "[E,%s,%s,16,%lu].",
-                        specialWeightFormat_ ? "special ENK-NZ" : "normal KN-NZ",
-                        specialWeightFormat_ ? "ceil(K/32)" : "ceil(N/32)",
-                        specialWeightFormat_ ? "ceil(N/16)" : "ceil(K/16)", expectedC0),
-                return false);
+    OP_CHECK_IF(
+        !shapeMatches,
+        OP_LOGE(context_->GetNodeName(),
+                "A5 INT4 %s weight storage shape must be "
+                "[%lu,%s,%s,16,%lu], but is %s.",
+                specialWeightFormat_ ? "special ENK-NZ" : "normal KN-NZ",
+                static_cast<unsigned long>(inputParams_.groupNum), specialWeightFormat_ ? "ceil(K/32)" : "ceil(N/32)",
+                specialWeightFormat_ ? "ceil(N/16)" : "ceil(K/16)", expectedC0,
+                Ops::Base::ToString(storageShape).c_str()),
+        return false);
     return true;
 }
 
@@ -2606,8 +2672,10 @@ bool GroupedS8S4BasicApiTiling::CheckWeightStorageShape(const gert::StorageShape
         weightPackedInt32_ = true;
     }
     OP_CHECK_IF(weightPackedInt32_ && scalarSlotNum % PACKED_INT32_RATIO != 0,
-                OP_LOGE(context_->GetNodeName(), "Packed INT32 weight requires the physical INT4 slot count "
-                                                 "to be divisible by 8."),
+                OP_LOGE(context_->GetNodeName(),
+                        "Packed INT32 weight requires the physical INT4 slot count (%lu) "
+                        "to be divisible by %lu.",
+                        scalarSlotNum, static_cast<unsigned long>(PACKED_INT32_RATIO)),
                 return false);
     const uint64_t expectedStorageElements = weightPackedInt32_ ? scalarSlotNum / PACKED_INT32_RATIO : scalarSlotNum;
     OP_CHECK_IF(actualStorageElements != expectedStorageElements,
@@ -2625,10 +2693,14 @@ bool GroupedS8S4BasicApiTiling::CheckScaleAndOffsetShapes()
     const gert::Shape& shape = scaleShape->GetOriginShape();
     const uint64_t expectedScaleGroups =
         dequantMode_ == DequantMode::SYMMETRIC_PER_GROUP ? inputParams_.kSize / QUANT_GROUP_SIZE : 1UL;
-    OP_CHECK_IF(shape.GetDimNum() != 3 || static_cast<uint64_t>(shape.GetDim(0)) != inputParams_.groupNum ||
-                    static_cast<uint64_t>(shape.GetDim(1)) != expectedScaleGroups ||
-                    static_cast<uint64_t>(shape.GetDim(2)) != inputParams_.nSize,
-                OP_LOGE(context_->GetNodeName(), "scale shape must be [groupNum, quantGroupNum, N]."), return false);
+    OP_CHECK_IF(
+        shape.GetDimNum() != 3 || static_cast<uint64_t>(shape.GetDim(0)) != inputParams_.groupNum ||
+            static_cast<uint64_t>(shape.GetDim(1)) != expectedScaleGroups ||
+            static_cast<uint64_t>(shape.GetDim(2)) != inputParams_.nSize,
+        OP_LOGE(context_->GetNodeName(), "scale shape must be [%lu, %lu, %lu] (groupNum, quantGroupNum, N), but is %s.",
+                static_cast<unsigned long>(inputParams_.groupNum), expectedScaleGroups, inputParams_.nSize,
+                Ops::Base::ToString(shape).c_str()),
+        return false);
 
     if (!hasOffset_) {
         return true;
@@ -2638,7 +2710,10 @@ bool GroupedS8S4BasicApiTiling::CheckScaleAndOffsetShapes()
     const gert::Shape& offset = offsetShape->GetOriginShape();
     OP_CHECK_IF(offset.GetDimNum() != 3 || static_cast<uint64_t>(offset.GetDim(0)) != inputParams_.groupNum ||
                     offset.GetDim(1) != 1 || static_cast<uint64_t>(offset.GetDim(2)) != inputParams_.nSize,
-                OP_LOGE(context_->GetNodeName(), "offset shape must be [groupNum, 1, N]."), return false);
+                OP_LOGE(context_->GetNodeName(), "offset shape must be [%lu, 1, %lu] (groupNum, 1, N), but is %s.",
+                        static_cast<unsigned long>(inputParams_.groupNum), inputParams_.nSize,
+                        Ops::Base::ToString(offset).c_str()),
+                return false);
     return true;
 }
 
@@ -2656,7 +2731,9 @@ bool GroupedS8S4BasicApiTiling::AnalyzeInputs()
     OP_CHECK_IF(!SetLogicalMKN(xShape, weightShape), OP_LOGE(context_->GetNodeName(), "SetLogicalMKN failed."),
                 return false);
     OP_CHECK_IF(expectedTokenNum_ > inputParams_.mSize,
-                OP_LOGE(context_->GetNodeName(), "tuningConfig[0] must not exceed M."), return false);
+                OP_LOGE(context_->GetNodeName(), "tuningConfig[0] (%u) must not exceed M (%lu).", expectedTokenNum_,
+                        static_cast<unsigned long>(inputParams_.mSize)),
+                return false);
     OP_CHECK_IF(!CheckCommonShapes(xShape, weightShape) || !CheckWeightStorageShape(*weightStorageShape) ||
                     !CheckBiasShape() || !CheckPerTokenScaleShape() || !CheckAntiquantInputsEmpty() ||
                     !CheckScaleAndOffsetShapes(),
@@ -2734,18 +2811,19 @@ ge::graphStatus GroupedS8S4BasicApiTiling::ValidateFixedTileResources(uint64_t k
     const uint64_t rowSumBytes = CeilAlign(vectorBaseM * sizeof(float), GmmConstant::UB_ALIGN_SIZE);
     const uint64_t offsetBytes = CeilAlign(basicTiling_.baseN * sizeof(float), GmmConstant::UB_ALIGN_SIZE);
     const uint64_t ubBytes = GmmConstant::NUM_HALF * (dataTileBytes + rowSumBytes) + offsetBytes;
-    OP_CHECK_IF(l1StageBytes > l1HalfBytes || l0aBytes > aicoreParams_.l0aSize || l0bBytes > aicoreParams_.l0bSize ||
-                    l0cBytes > aicoreParams_.l0cSize || ubBytes > aicoreParams_.ubSize,
-                OP_LOGE(context_->GetNodeName(),
-                        "S8S4 fixed tile resource overflow: baseM=%lu, baseN=%lu, baseK=%lu, kL1=%lu, "
-                        "L1 stage=%lu/%lu, L0A=%lu/%lu, L0B=%lu/%lu, L0C=%lu/%lu, UB=%lu/%lu.",
-                        basicTiling_.baseM, basicTiling_.baseN, basicTiling_.baseK, kL1, l1StageBytes, l1HalfBytes,
-                        l0aBytes, aicoreParams_.l0aSize, l0bBytes, aicoreParams_.l0bSize, l0cBytes,
-                        aicoreParams_.l0cSize, ubBytes, aicoreParams_.ubSize),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        l1StageBytes > l1HalfBytes || l0aBytes > aicoreParams_.l0aSize || l0bBytes > aicoreParams_.l0bSize ||
+            l0cBytes > aicoreParams_.l0cSize || ubBytes > aicoreParams_.ubSize,
+        OP_LOGE(context_->GetNodeName(),
+                "S8S4 fixed tile resource overflow: baseM=%lu, baseN=%lu, baseK=%lu, kL1=%lu, "
+                "Memory used/available in bytes: L1 stage=%lu/%lu, L0A=%lu/%lu, L0B=%lu/%lu, L0C=%lu/%lu, UB=%lu/%lu.",
+                basicTiling_.baseM, basicTiling_.baseN, basicTiling_.baseK, kL1, l1StageBytes, l1HalfBytes, l0aBytes,
+                aicoreParams_.l0aSize, l0bBytes, aicoreParams_.l0bSize, l0cBytes, aicoreParams_.l0cSize, ubBytes,
+                aicoreParams_.ubSize),
+        return ge::GRAPH_FAILED);
     OP_LOGD(context_->GetNodeName(),
             "S8S4 fixed tile resources: baseM=%lu, baseN=%lu, baseK=%lu, kL1=%lu, "
-            "L1 stage=%lu/%lu, L0A=%lu/%lu, L0B=%lu/%lu, L0C=%lu/%lu, UB=%lu/%lu.",
+            "Memory used/available in bytes: L1 stage=%lu/%lu, L0A=%lu/%lu, L0B=%lu/%lu, L0C=%lu/%lu, UB=%lu/%lu.",
             basicTiling_.baseM, basicTiling_.baseN, basicTiling_.baseK, kL1, l1StageBytes, l1HalfBytes, l0aBytes,
             aicoreParams_.l0aSize, l0bBytes, aicoreParams_.l0bSize, l0cBytes, aicoreParams_.l0cSize, ubBytes,
             aicoreParams_.ubSize);
@@ -2818,7 +2896,11 @@ ge::graphStatus GroupedS8S4BasicApiTiling::ComputeWorkspaceLayout()
         if (inputParams_.bFormat == ge::FORMAT_FRACTAL_NZ) {
             OP_CHECK_IF(
                 expandedK > UINT64_MAX_VALUE - (NZ_K_ALIGN - 1UL) || expandedN > UINT64_MAX_VALUE - (NZ_N_ALIGN - 1UL),
-                OP_LOGE(context_->GetNodeName(), "S8S4 expanded NZ alignment overflow."), return ge::GRAPH_FAILED);
+                OP_LOGE(context_->GetNodeName(), "S8S4 NZ alignment requires K <= %lu and N <= %lu, got K=%lu, N=%lu.",
+                        static_cast<unsigned long>(UINT64_MAX_VALUE - (NZ_K_ALIGN - 1UL)),
+                        static_cast<unsigned long>(UINT64_MAX_VALUE - (NZ_N_ALIGN - 1UL)),
+                        static_cast<unsigned long>(expandedK), static_cast<unsigned long>(expandedN)),
+                return ge::GRAPH_FAILED);
             expandedK = CeilAlign(expandedK, NZ_K_ALIGN);
             expandedN = CeilAlign(expandedN, NZ_N_ALIGN);
         }
@@ -2837,18 +2919,32 @@ ge::graphStatus GroupedS8S4BasicApiTiling::ComputeWorkspaceLayout()
         OP_CHECK_IF(!checkedMul(expandedK, expandedN, expertStride) ||
                         !checkedMul(expertStride, inputParams_.groupNum, expandedBytes) ||
                         !checkedAlign(expandedBytes, expandedSize),
-                    OP_LOGE(context_->GetNodeName(), "S8S4 expanded weight workspace overflow."),
+                    OP_LOGE(context_->GetNodeName(),
+                            "S8S4 expanded weight workspace calculation exceeds the uint64 limit of %lu bytes. K=%lu, "
+                            "N=%lu, groups=%lu.",
+                            static_cast<unsigned long>(UINT64_MAX_VALUE), static_cast<unsigned long>(expandedK),
+                            static_cast<unsigned long>(expandedN), static_cast<unsigned long>(inputParams_.groupNum)),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(!checkedMul(basicTiling_.baseM, basicTiling_.baseN, tileElements) ||
-                        !checkedMul(tileElements, sizeof(uint16_t), tileBytes) ||
-                        !checkedAlign(tileBytes, tileStride) || !checkedMul(tileStride, aicoreParams_.aicNum, tileSize),
-                    OP_LOGE(context_->GetNodeName(), "S8S4 per-core tile workspace overflow."),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            !checkedMul(basicTiling_.baseM, basicTiling_.baseN, tileElements) ||
+                !checkedMul(tileElements, sizeof(uint16_t), tileBytes) || !checkedAlign(tileBytes, tileStride) ||
+                !checkedMul(tileStride, aicoreParams_.aicNum, tileSize),
+            OP_LOGE(context_->GetNodeName(),
+                    "S8S4 tile workspace calculation exceeds the uint64 limit of %lu bytes. baseM=%lu, baseN=%lu, "
+                    "cores=%lu.",
+                    static_cast<unsigned long>(UINT64_MAX_VALUE), static_cast<unsigned long>(basicTiling_.baseM),
+                    static_cast<unsigned long>(basicTiling_.baseN), static_cast<unsigned long>(aicoreParams_.aicNum)),
+            return ge::GRAPH_FAILED);
         const uint64_t rowSumElements = dequantMode_ == DequantMode::PER_CHANNEL ? inputParams_.mSize : 0UL;
         OP_CHECK_IF(!checkedMul(rowSumElements, sizeof(float), rowSumBytes) || !checkedAlign(rowSumBytes, rowSumSize) ||
                         !checkedAdd(expandedSize, tileSize, rowSumOffset) ||
                         !checkedAdd(rowSumOffset, rowSumSize, totalSize),
-                    OP_LOGE(context_->GetNodeName(), "S8S4 row-sum workspace overflow."), return ge::GRAPH_FAILED);
+                    OP_LOGE(context_->GetNodeName(),
+                            "S8S4 row sum workspace calculation exceeds the uint64 limit of %lu bytes. expanded=%lu "
+                            "bytes, tiles=%lu bytes, row sum elements=%lu.",
+                            static_cast<unsigned long>(UINT64_MAX_VALUE), static_cast<unsigned long>(expandedSize),
+                            static_cast<unsigned long>(tileSize), static_cast<unsigned long>(rowSumElements)),
+                    return ge::GRAPH_FAILED);
         tileOffset = expandedSize;
         userWorkspaceSize_ = totalSize;
         tilingData_.s8s4Params.expandedWeightOffsetBytes = 0UL;

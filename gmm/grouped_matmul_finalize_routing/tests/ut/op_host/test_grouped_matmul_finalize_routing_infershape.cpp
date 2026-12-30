@@ -289,6 +289,29 @@ TEST_F(TestInferdtype, MXWrongScaleDtype)
     EXPECT_EQ(RunInferDtype(d, true), ge::GRAPH_FAILED);
 }
 
+TEST_F(TestInferdtype, W4A8WrongScaleDtype)
+{
+    ge::DataType d[] = {ge::DT_INT8,  ge::DT_INT4,      ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_UNDEFINED,
+                        ge::DT_INT64, ge::DT_UNDEFINED, ge::DT_FLOAT, ge::DT_INT64};
+    EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_FAILED);
+}
+
+TEST_F(TestInferdtype, MXWrongGroupListRowIndexAndPerTokenScaleDtypes)
+{
+    ge::DataType d[] = {ge::DT_FLOAT8_E5M2, ge::DT_FLOAT8_E5M2, ge::DT_FLOAT8_E8M0,
+                        ge::DT_UNDEFINED,   ge::DT_FLOAT8_E8M0, ge::DT_INT64,
+                        ge::DT_UNDEFINED,   ge::DT_FLOAT,       ge::DT_INT64};
+    EXPECT_EQ(RunInferDtype(d, true), ge::GRAPH_SUCCESS);
+    d[5] = ge::DT_INT32;
+    EXPECT_EQ(RunInferDtype(d, true), ge::GRAPH_FAILED);
+    d[5] = ge::DT_INT64;
+    d[8] = ge::DT_FLOAT;
+    EXPECT_EQ(RunInferDtype(d, true), ge::GRAPH_FAILED);
+    d[8] = ge::DT_INT64;
+    d[4] = ge::DT_FLOAT;
+    EXPECT_EQ(RunInferDtype(d, true), ge::GRAPH_FAILED);
+}
+
 TEST_F(TestInferdtype, W4A8WithOffset)
 {
     ge::DataType d[] = {ge::DT_INT8,  ge::DT_INT4,      ge::DT_INT64, ge::DT_FLOAT, ge::DT_UNDEFINED,

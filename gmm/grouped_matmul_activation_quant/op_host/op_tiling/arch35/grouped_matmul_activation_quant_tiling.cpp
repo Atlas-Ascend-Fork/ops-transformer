@@ -197,13 +197,15 @@ bool GroupedMatmulActivationQuantTiling950::AnalyzeAttrs()
         return false);
     OP_CHECK_IF(
         *scaleAlgPtr == SCALE_ALG_CUBLAS && !IsFp8(yDtype),
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "scale_alg", std::to_string(*scaleAlgPtr),
-                                              "scale_alg 1 only supports FLOAT8 output"),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            context_->GetNodeName(), "scale_alg", std::to_string(*scaleAlgPtr),
+            "scale_alg 1 only supports FLOAT8 output, but y dtype is " + ge::TypeUtils::DataTypeToSerialString(yDtype)),
         return false);
     OP_CHECK_IF(
         *scaleAlgPtr == SCALE_ALG_DYNAMIC_DTYPE_RANGE && yDtype != ge::DT_FLOAT4_E2M1,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "scale_alg", std::to_string(*scaleAlgPtr),
-                                              "scale_alg 2 only supports FLOAT4_E2M1 output"),
+                                              "scale_alg 2 only supports FLOAT4_E2M1 output, but y dtype is " +
+                                                  ge::TypeUtils::DataTypeToSerialString(yDtype)),
         return false);
     const bool isDefaultDstTypeMax = Ops::Base::IsFloatEqual(*dstTypeMaxPtr, DEFAULT_DST_TYPE_MAX);
     if (*scaleAlgPtr == SCALE_ALG_DYNAMIC_DTYPE_RANGE) {
@@ -289,7 +291,12 @@ bool GroupedMatmulActivationQuantTiling950::AnalyzeDtype()
     auto yScaleDesc = context_->GetOutputDesc(Y_SCALE_INDEX);
     OP_CHECK_IF(xDesc == nullptr || wDesc == nullptr || xScaleDesc == nullptr || wScaleDesc == nullptr ||
                     yDesc == nullptr || yScaleDesc == nullptr,
-                OP_LOGE(context_->GetNodeName(), "input or output desc is nullptr."), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "Missing descriptor (1 means missing): x=%d, weight=%d, x_scale=%d, weight_scale=%d, "
+                        "y=%d, y_scale=%d.",
+                        xDesc == nullptr, wDesc == nullptr, xScaleDesc == nullptr, wScaleDesc == nullptr,
+                        yDesc == nullptr, yScaleDesc == nullptr),
+                return false);
     auto attrs = context_->GetAttrs();
     OP_CHECK_IF(attrs == nullptr, OP_LOGE(context_->GetNodeName(), "attrs is nullptr."), return false);
     const int64_t* yDtypePtr = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_Y_DTYPE);
@@ -407,7 +414,11 @@ bool GroupedMatmulActivationQuantTiling950::AnalyzeInputs()
     auto wScaleStorageShape = context_->GetDynamicInputShape(WEIGHT_SCALE_INDEX, 0);
     OP_CHECK_IF(xStorageShape == nullptr || wStorageShape == nullptr || xScaleStorageShape == nullptr ||
                     wScaleStorageShape == nullptr,
-                OP_LOGE(context_->GetNodeName(), "input shape is nullptr."), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "Missing shape (1 means missing): x=%d, weight=%d, x_scale=%d, weight_scale=%d.",
+                        xStorageShape == nullptr, wStorageShape == nullptr, xScaleStorageShape == nullptr,
+                        wScaleStorageShape == nullptr),
+                return false);
     OP_CHECK_IF(!SetGroupNum(GROUP_LIST_INDEX), OP_LOGE(inputParams_.opName, "SetGroupNum failed."), return false);
     const auto& xShape = xStorageShape->GetOriginShape();
     const auto& wShape = wStorageShape->GetOriginShape();
@@ -507,7 +518,8 @@ ge::graphStatus GroupedMatmulActivationQuantTiling950::DoLibApiTiling()
     }
     GroupedQmmTiling::CalBasicBlock();
     const uint64_t alignedBaseM = GroupedMatmul::CeilAlign(basicTiling_.baseM, GmmConstant::CUBE_BLOCK);
-    OP_CHECK_IF(basicTiling_.baseN == 0, OP_LOGE(context_->GetNodeName(), "baseN must be greater than zero."),
+    OP_CHECK_IF(basicTiling_.baseN == 0,
+                OP_LOGE(context_->GetNodeName(), "baseN is 0, expected a positive tile width."),
                 return ge::GRAPH_FAILED);
     const uint64_t maxBaseMByUb =
         (MX_EPILOGUE_AIV_COUNT * MX_EPILOGUE_MAX_ELEMENTS_PER_AIV / basicTiling_.baseN / GmmConstant::CUBE_BLOCK) *
