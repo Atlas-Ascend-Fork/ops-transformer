@@ -442,6 +442,9 @@ __aicore__ inline bool BSAVecPoolService<BSAT>::FastPoolingKRange(uint32_t batch
     if (tilingData->baseParams.useActualBlockLenK || tilingData->baseParams.useActualSeqLenK) {
         return false;
     }
+    if (constInfo.blockShapeY > constInfo.blockShapeX) {
+        return false;
+    }
     if ((constInfo.blockShapeY & (constInfo.blockShapeY - 1)) != 0) {
         return false;
     }

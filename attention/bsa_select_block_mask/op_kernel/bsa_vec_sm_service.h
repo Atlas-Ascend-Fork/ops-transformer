@@ -952,12 +952,12 @@ __aicore__ inline void BSAVecSmService<BSAT>::FinalizeBatchWriteOut(const PostRo
                 AscendC::Add(unitRes[u * k * 32], unitRes[u * k * 32], pendingUb_[0], 32);
                 AscendC::Duplicate(pendingUb_[0], float(0.0f), 32);
                 AscendC::PipeBarrier<PIPE_V>();
-                SetFlag<HardEvent::V_MTE3>(eventSft_);
-                WaitFlag<HardEvent::V_MTE3>(eventSft_);
-                AscendC::Cast(fp16Row, unitRes, AscendC::RoundMode::CAST_ROUND, nUnitsFx * k * 32);
-                AscendC::PipeBarrier<PIPE_V>();
                 SetFlag<HardEvent::MTE3_V>(eventSft_);
                 WaitFlag<HardEvent::MTE3_V>(eventSft_);
+                AscendC::Cast(fp16Row, unitRes, AscendC::RoundMode::CAST_ROUND, nUnitsFx * k * 32);
+                AscendC::PipeBarrier<PIPE_V>();
+                SetFlag<HardEvent::V_MTE3>(eventSft_);
+                WaitFlag<HardEvent::V_MTE3>(eventSft_);
             }
             DataCopyPad(attnScoreGmTensor[gmCol], fp16Row[u * k * 32],
                         {1, static_cast<uint16_t>(groupsValid * k * sizeof(OUT_T)), 0, 0});

@@ -90,6 +90,7 @@ private:
     __aicore__ inline void SubTopKAndWriteMaskEQTnd(LocalTensor<half>& xLocal, half boundaryHalf, uint64_t curTileLen,
                                                     uint64_t compactTileOffset, uint64_t outputHeadOffset,
                                                     int32_t& curTileK);
+    __aicore__ inline void FillMaskPlaneZero(uint64_t outputOffset, uint64_t planeBytes);
     __aicore__ inline void ProcessSingleElementMask(uint32_t batchIdx, uint32_t headIdx);
     __aicore__ inline void TileTopK(uint32_t batchIdx, uint32_t headIdx);
     __aicore__ inline void VToSSync();
@@ -243,6 +244,26 @@ __aicore__ inline void BSARadixTopKService<BSAT>::ConfigureTopKParams(uint64_t s
 }
 
 template <typename BSAT>
+__aicore__ inline void BSARadixTopKService<BSAT>::FillMaskPlaneZero(uint64_t outputOffset, uint64_t planeBytes)
+{
+    LocalTensor<uint8_t> maskLocal = maskLocalBuf_.Get<uint8_t>();
+    GlobalTensor<uint8_t> maskOutPlaneGm;
+    maskOutPlaneGm.SetGlobalBuffer((__gm__ uint8_t*)(maskOutGmU8Local.GetPhyAddr() + outputOffset));
+    const uint64_t fillChunkMax = static_cast<uint64_t>(maxTileLen_) * 7;
+    uint64_t filled = 0;
+    while (filled < planeBytes) {
+        uint64_t chunk = BSAMin(planeBytes - filled, fillChunkMax);
+        uint64_t dupLen = BSAAlignTo((chunk + 1) / 2, static_cast<uint64_t>(8));
+        Duplicate<uint16_t>(maskLocal.ReinterpretCast<uint16_t>(), 0, dupLen);
+        PipeBarrier<PIPE_V>();
+        VToMTE3Sync();
+        DataCopyPad(maskOutPlaneGm[filled], maskLocal, DataCopyExtParams(1, static_cast<uint32_t>(chunk), 0, 0, 0));
+        MTE3ToVSync();
+        filled += chunk;
+    }
+}
+
+template <typename BSAT>
 __aicore__ inline void BSARadixTopKService<BSAT>::UpdateRuntimeParams(uint32_t validXBlocks, uint32_t validYBlocks)
 {
     uint64_t sortLen;
@@ -332,6 +353,43 @@ __aicore__ inline void BSARadixTopKService<BSAT>::FreeEventID()
 template <typename BSAT>
 __aicore__ inline void BSARadixTopKService<BSAT>::ProcessRadixTopKAndWriteMask(uint32_t batchIdx, uint32_t headIdx)
 {
+    if (useCompactTopKMapping_) {
+        uint64_t rowStride = constInfo.usePostBlockShape ? constInfo.postYBlocks : constInfo.yBlocks;
+        uint64_t totalRows = constInfo.usePostBlockShape ? constInfo.postXBlocks : constInfo.xBlocks;
+        uint64_t outputOffset =
+            (static_cast<uint64_t>(batchIdx) * constInfo.numHeads + headIdx) * (totalRows * rowStride);
+        uint64_t vRows = validXBlocks_;
+        uint64_t vCols = validYBlocks_;
+
+        uint64_t bottomPadLen = (totalRows > vRows) ? (totalRows - vRows) * rowStride : 0;
+        if (bottomPadLen > 0) {
+            uint64_t activeCores = BSAMin(static_cast<uint64_t>(constInfo.aivNum), bottomPadLen);
+            uint64_t coreIdx = static_cast<uint64_t>(GetBlockIdx());
+            if (coreIdx < activeCores) {
+                uint64_t share = (bottomPadLen + activeCores - 1) / activeCores;
+                uint64_t fillStart = coreIdx * share;
+                uint64_t fillEnd = BSAMin(fillStart + share, bottomPadLen);
+                if (fillStart < fillEnd) {
+                    FillMaskPlaneZero(outputOffset + vRows * rowStride + fillStart, fillEnd - fillStart);
+                }
+            }
+        }
+
+        uint64_t rightPadLen = (rowStride > vCols) ? (rowStride - vCols) : 0;
+        if (rightPadLen > 0 && vRows > 0) {
+            uint64_t activeCores = BSAMin(static_cast<uint64_t>(constInfo.aivNum), vRows);
+            uint64_t coreIdx = static_cast<uint64_t>(GetBlockIdx());
+            if (coreIdx < activeCores) {
+                uint64_t share = (vRows + activeCores - 1) / activeCores;
+                uint64_t rowStart = coreIdx * share;
+                uint64_t rowEnd = BSAMin(rowStart + share, vRows);
+                for (uint64_t r = rowStart; r < rowEnd; r++) {
+                    FillMaskPlaneZero(outputOffset + r * rowStride + vCols, rightPadLen);
+                }
+            }
+        }
+        SyncAll();
+    }
     if (sortLen_ == 1) {
         ProcessSingleElementMask(batchIdx, headIdx);
         return;

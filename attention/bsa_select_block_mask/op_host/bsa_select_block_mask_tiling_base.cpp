@@ -470,15 +470,9 @@ void BSASelectBlockMaskTilingBase::CalcOutputParams()
     uint64_t topkTileDataSize = totalTileNum * (1 + RADIX_NUM_BINS) * sizeof(int32_t);
     uint64_t topkWorkspaceSize = topkHeaderSize + topkTileDataSize;
 
-    uint64_t totalWorkspaceSize = qCmpSize + kCmpSize + attnScoreFp16Size + scoreFp32Size + topkWorkspaceSize;
-    uint64_t postStagingOffset = 0;
-    if (usePostBlockShape) {
-        postStagingOffset = (qCmpSize + kCmpSize + attnScoreFp16Size + 511) / 512 * 512;
-        const uint64_t softmaxTmpPad =
-            (postStagingOffset + postStagingSize + 511) / 512 * 512 - (postStagingOffset + postStagingSize);
-        totalWorkspaceSize +=
-            postStagingOffset - (qCmpSize + kCmpSize + attnScoreFp16Size) + postStagingSize + softmaxTmpPad;
-    }
+    uint64_t postStagingOffset = (qCmpSize + kCmpSize + attnScoreFp16Size + 511) / 512 * 512;
+    uint64_t softmaxTmpOffset = (postStagingOffset + postStagingSize + 511) / 512 * 512;
+    uint64_t totalWorkspaceSize = softmaxTmpOffset + scoreFp32Size + topkWorkspaceSize;
 
     constexpr uint32_t KTILE_COLS = 4 * 128;
     const uint32_t foldW = (usePostBlockShape && postBlockShapeY % 16 != 0) ? 8u : 16u;

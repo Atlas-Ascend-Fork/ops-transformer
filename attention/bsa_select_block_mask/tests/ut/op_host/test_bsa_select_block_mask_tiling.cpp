@@ -658,3 +658,61 @@ TEST_F(BSASelectBlockMaskTilingTest, rejects_short_actual_block_len_query_bnsd)
 
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
+
+// ============================================================================
+// workspace 布局一致性: host 计算的 totalWorkspaceSize 必须覆盖 kernel 侧
+// (postStagingOffset/softmaxTmpOffset 无条件 512 对齐) 的布局末端，
+// 否则 topk 区域越界 (issue #9253)。
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, workspace_covers_kernel_aligned_layout)
+{
+    for (int64_t s : {384L, 640L, 768L, 896L, 1152L, 2048L}) {
+        optiling::BSASelectBlockMaskCompileInfo compileInfo;
+        int64_t b = 1, n = 1, d = 128;
+        int64_t blockX = 128, blockY = 128;
+        int64_t ceilQ = (s + blockX - 1) / blockX;
+        int64_t ceilKv = (s + blockY - 1) / blockY;
+        int64_t blockShapeData[2] = {blockX, blockY};
+        int64_t actualSeqData[1] = {s};
+
+        gert::TilingContextPara tilingContextPara(
+            "BSASelectBlockMask",
+            {// 0: query
+             {{{b, n, s, d}, {b, n, s, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+             // 1: key
+             {{{b, n, s, d}, {b, n, s, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+             // 2: block_shape
+             {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+             // 3: post_block_shape
+             {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+             // 4: actual_seq_lengths
+             {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqData},
+             // 5: actual_seq_lengths_kv
+             {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqData},
+             // 6: actual_block_len_query
+             {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+             // 7: actual_block_len_key
+             {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+            {// 0: block_sparse_mask_out
+             {{{b, n, ceilQ, ceilKv}, {b, n, ceilQ, ceilKv}}, ge::DT_INT8, ge::FORMAT_ND}},
+            {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+             {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+             {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+             {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+             {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.5f)}},
+            &compileInfo);
+
+        TilingInfo tilingInfo;
+        ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo)) << "s=" << s;
+        auto* tilingData = reinterpret_cast<optiling::BSASelectBlockMaskTilingData*>(tilingInfo.tilingData.get());
+        auto& out = tilingData->outputParams;
+        uint64_t base = out.get_qCmpSize() + out.get_kCmpSize() + out.get_attnScoreSize();
+        uint64_t postStagingOffset = (base + 511) / 512 * 512;
+        uint64_t softmaxTmpOffset = (postStagingOffset + out.get_postStagingSize() + 511) / 512 * 512;
+        uint64_t kernelLayoutEnd = softmaxTmpOffset + out.get_softmaxTmpSize() + out.get_topkWorkspaceSize() +
+                                   out.get_partSumSize() + out.get_partMaxSize();
+        EXPECT_EQ(out.get_totalWorkspaceSize(), kernelLayoutEnd) << "s=" << s;
+        ASSERT_FALSE(tilingInfo.workspaceSizes.empty());
+        EXPECT_GE(tilingInfo.workspaceSizes[0], kernelLayoutEnd) << "s=" << s;
+    }
+}
