@@ -89,7 +89,9 @@ public:
             .NeedCheckSupportFlag(false)
             .ExtendCfgInfo("softsync.flag", "true");
         this->AICore().AddConfig("ascend910b", aicConfig);
-        this->AICore().AddConfig("ascend910_93", aicConfig);
+        OpAICoreConfig aicConfig93 = aicConfig;
+        aicConfig93.ExtendCfgInfo("opFile.value", "recurrent_gated_delta_rule_a3");
+        this->AICore().AddConfig("ascend910_93", aicConfig93);
 
         OpAICoreConfig config_950;
         config_950.DynamicCompileStaticFlag(true)

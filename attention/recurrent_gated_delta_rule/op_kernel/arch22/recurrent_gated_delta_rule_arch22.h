@@ -49,7 +49,8 @@ struct RGDRInitParams {
 template <typename inType, typename outType, typename stateType = inType>
 class RGDR {
 public:
-    __aicore__ inline RGDR(const RecurrentGatedDeltaRuleTilingData* tilingData)
+    template <typename TilingDataT>
+    __aicore__ inline RGDR(const TilingDataT* tilingData)
     {
         B_ = tilingData->b;
         T_ = tilingData->t;
@@ -65,8 +66,8 @@ public:
         restUbSize_ = tilingData->ubRestBytes;
         alignK_ = Ceil(tilingData->dk, BF16_NUM_PER_BLOCK) * BF16_NUM_PER_BLOCK;
         alignV_ = Ceil(tilingData->dv, BF16_NUM_PER_BLOCK) * BF16_NUM_PER_BLOCK;
-        load = 0;
-        usedblk = 0;
+        nChunks_ = (realV_ + vStep_ - 1) / vStep_;
+        totalLoad_ = 0;
         stateStride0_ = tilingData->stateStride0;
         stateStride1_ = tilingData->stateStride1;
     }
@@ -81,6 +82,12 @@ public:
         pipe_ = pipe;
         SetGlobalTensors(initParams);
         InitLocalBuffers();
+        // Fixed output-buffer events replace per-token TQue Alloc/EnQue/DeQue/Free overhead; the
+        // MTE3->V event is primed once and consumed at the end of Process.
+        evtVtoMte3_ = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
+        evtMte3ToV_ = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
+        SetFlag<HardEvent::MTE3_V>(evtMte3ToV_);
+        initialized_ = true;
     }
 
     __aicore__ inline void SetGlobalTensors(const RGDRInitParams& initParams)
@@ -118,8 +125,10 @@ public:
             pipe_->InitBuffer(gamaKInQueue_, BUFFER_NUM, MAX_MTP * alignK_ * sizeof(float));
         }
         pipe_->InitBuffer(betaInQueue_, BUFFER_NUM, MAX_MTP * NV_ * sizeof(inType));
-        pipe_->InitBuffer(stateOutQueue_, BUFFER_NUM, alignK_ * vStep_ * sizeof(stateType));
-        pipe_->InitBuffer(attnOutQueue_, BUFFER_NUM, vStep_ * sizeof(outType));
+        pipe_->InitBuffer(stateOutBuf_, alignK_ * vStep_ * sizeof(stateType));
+        pipe_->InitBuffer(attnOutBuf_, vStep_ * sizeof(outType));
+        stateOutLocal_ = stateOutBuf_.Get<stateType>();
+        attnOutLocal_ = attnOutBuf_.Get<outType>();
         pipe_->InitBuffer(tmpBuff, restUbSize_);
         uint32_t buffOffset = 0;
         deltaInUb = tmpBuff.GetWithOffset<float>(static_cast<uint32_t>(vStep_), buffOffset);
@@ -142,37 +151,244 @@ public:
     __aicore__ inline void ComputeAvgload()
     {
         uint64_t realT = 0;
+        uniformLen_ = true;
+        firstLen_ = 0;
         for (uint64_t batch_i = 0; batch_i < B_; batch_i++) {
-            realT += cuSeqlensGm_.GetValue(batch_i);
+            uint32_t len = static_cast<uint32_t>(cuSeqlensGm_.GetValue(batch_i));
+            if (batch_i == 0) {
+                firstLen_ = len;
+            } else if (len != firstLen_) {
+                uniformLen_ = false;
+            }
+            realT += len;
         }
-        avgload = Ceil(realT * NV_, GetBlockNum());
+        // One task is one (batch, head, v-chunk) with weight seqLen * curSingleV token-rows.
+        totalLoad_ = realT * static_cast<uint64_t>(NV_) * static_cast<uint64_t>(realV_);
     }
 
     __aicore__ inline void Process()
     {
         ComputeAvgload();
-        int32_t seq1 = 0;
-        for (uint64_t batch_i = 0; batch_i < B_; batch_i++) {
-            int32_t seq0 = seq1;
-            seq1 += cuSeqlensGm_.GetValue(batch_i);
-            uint32_t copyFlag = 0;
-            uint64_t stateOffset;
-            for (uint64_t head_i = 0; head_i < NV_; head_i++) {
-                if (!IsCurrentBlock(seq1 - seq0)) {
-                    continue;
-                }
-                copyFlag++;
-                if (copyFlag == 1) {
-                    stateOffset = hasAcceptedTokens_ ?
-                                      ssmStateIndicesGm_.GetValue(seq0 + numAcceptedTokensGm_.GetValue(batch_i) - 1) :
-                                      ssmStateIndicesGm_.GetValue(seq0);
-                    CopyInGamaBeta(seq0, seq1);
-                }
-                ProcessHead(seq0, seq1, head_i, stateOffset);
+        uint64_t blockDim = static_cast<uint64_t>(GetBlockNum());
+        if (blockDim != 0 && totalLoad_ != 0) {
+            if (uniformLen_ && (nChunks_ == 1 || (realV_ % vStep_) == 0)) {
+                ProcessUniform(blockDim);
+            } else {
+                ProcessProportional(blockDim);
             }
-            if (hasGama_ && copyFlag != 0) {
-                gamaInQueue_.FreeTensor(gamaInUb);
+        }
+        if (initialized_) {
+            WaitFlag<HardEvent::MTE3_V>(evtMte3ToV_);
+            GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE3>(evtVtoMte3_);
+            GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_V>(evtMte3ToV_);
+        }
+    }
+
+    __aicore__ inline void ProcessUniform(uint64_t blockDim)
+    {
+        uint64_t seqLen = firstLen_;
+        uint64_t curVAll = (nChunks_ == 1) ? static_cast<uint64_t>(realV_) : static_cast<uint64_t>(vStep_);
+        uint64_t taskWeight = seqLen * curVAll;
+        uint64_t avgload = (totalLoad_ + blockDim - 1) / blockDim;
+        uint64_t tasksPerBlock = (avgload + taskWeight - 1) / taskWeight;
+        if (tasksPerBlock == 0) {
+            tasksPerBlock = 1;
+        }
+        uint64_t totalTasks = static_cast<uint64_t>(B_) * NV_ * nChunks_;
+        uint64_t tStart = blockIdx * tasksPerBlock;
+        if (tStart >= totalTasks) {
+            return;
+        }
+        uint64_t tEnd = tStart + tasksPerBlock;
+        if (tEnd > totalTasks) {
+            tEnd = totalTasks;
+        }
+        uint64_t perBatch = static_cast<uint64_t>(NV_) * nChunks_;
+        uint64_t b = tStart / perBatch;
+        uint64_t rem = tStart % perBatch;
+        uint64_t h = rem / nChunks_;
+        uint64_t c = rem % nChunks_;
+        int32_t seqLen32 = static_cast<int32_t>(seqLen);
+        int32_t seq0 = static_cast<int32_t>(b * seqLen);
+        int32_t seq1 = seq0 + seqLen32;
+        bool gamaLoaded = false;
+        bool headLoaded = false;
+        uint64_t loadedBatch = 0;
+        uint64_t loadedHead = 0;
+        uint64_t stateOffset = 0;
+        for (uint64_t t = tStart; t < tEnd; ++t) {
+            uint64_t v_i = c * vStep_;
+            uint32_t curSingleV =
+                (v_i + vStep_ > realV_) ? static_cast<uint32_t>(realV_ - v_i) : static_cast<uint32_t>(vStep_);
+            if (!gamaLoaded) {
+                stateOffset = hasAcceptedTokens_ ?
+                                  ssmStateIndicesGm_.GetValue(seq0 + numAcceptedTokensGm_.GetValue(b) - 1) :
+                                  ssmStateIndicesGm_.GetValue(seq0);
+                CopyInGamaBeta(seq0, seq1);
+                gamaLoaded = true;
             }
+            if (!headLoaded || loadedBatch != b || loadedHead != h) {
+                if (headLoaded && hasGamaK_) {
+                    gamaKInQueue_.FreeTensor(gamaKInUb);
+                }
+                LoadHead(seq0, seq1, h);
+                headLoaded = true;
+                loadedBatch = b;
+                loadedHead = h;
+            }
+            ProcessChunk(seq0, seq1, h, v_i, curSingleV, stateOffset);
+            c++;
+            if (c >= nChunks_) {
+                c = 0;
+                h++;
+                if (h >= NV_) {
+                    h = 0;
+                    b++;
+                    if (t + 1 < tEnd) {
+                        if (gamaLoaded) {
+                            if (hasGama_) {
+                                gamaInQueue_.FreeTensor(gamaInUb);
+                            }
+                            gamaLoaded = false;
+                        }
+                        seq0 = static_cast<int32_t>(b * seqLen);
+                        seq1 = seq0 + seqLen32;
+                    }
+                }
+            }
+        }
+        if (headLoaded && hasGamaK_) {
+            gamaKInQueue_.FreeTensor(gamaKInUb);
+        }
+        if (hasGama_ && gamaLoaded) {
+            gamaInQueue_.FreeTensor(gamaInUb);
+        }
+    }
+
+    __aicore__ inline void ProcessProportional(uint64_t blockDim)
+    {
+        // Partition the ordered (batch, head, v-chunk) task list by cumulative weight so each
+        // block directly locates its own contiguous task range in O(B + tasksPerBlock) instead of
+        // scanning every task of every block.
+        uint64_t startTarget = (totalLoad_ * blockIdx) / blockDim;
+        uint64_t endTarget = (totalLoad_ * (blockIdx + 1)) / blockDim;
+        if (startTarget >= endTarget) {
+            return;
+        }
+        uint64_t batchPrefix = 0;
+        int32_t seq0 = 0;
+        uint64_t b = 0;
+        uint32_t seqLen = 0;
+        for (; b < B_; ++b) {
+            seqLen = static_cast<uint32_t>(cuSeqlensGm_.GetValue(b));
+            uint64_t batchTotal = static_cast<uint64_t>(seqLen) * NV_ * realV_;
+            if (startTarget < batchPrefix + batchTotal) {
+                break;
+            }
+            batchPrefix += batchTotal;
+            seq0 += static_cast<int32_t>(seqLen);
+        }
+        if (b >= B_) {
+            return;
+        }
+        uint64_t rem = startTarget - batchPrefix;
+        uint64_t headWeight = static_cast<uint64_t>(seqLen) * realV_;
+        uint64_t h = rem / headWeight;
+        uint64_t rem2 = rem % headWeight;
+        uint64_t unitWeight = static_cast<uint64_t>(seqLen) * vStep_;
+        // Tasks are assigned to the block whose [startTarget, endTarget) interval contains the
+        // task's start weight. Chunk c starts at weight c * unitWeight; the last chunk may be
+        // narrower than vStep_, but its start is still (nChunks_ - 1) * unitWeight.
+        uint64_t lastChunkStart = static_cast<uint64_t>(nChunks_ - 1) * unitWeight;
+        uint64_t c = 0;
+        if (rem2 > lastChunkStart) {
+            // startTarget is inside the last (possibly partial) chunk: that chunk starts before
+            // rem2 and is owned by the previous block (whose endTarget == startTarget), so this
+            // block starts at chunk 0 of the next head (or the next batch after the last head).
+            c = 0;
+            h++;
+            if (h >= NV_) {
+                h = 0;
+                batchPrefix += static_cast<uint64_t>(seqLen) * NV_ * realV_;
+                seq0 += static_cast<int32_t>(seqLen);
+                b++;
+                while (b < B_) {
+                    seqLen = static_cast<uint32_t>(cuSeqlensGm_.GetValue(b));
+                    if (seqLen > 0) {
+                        break;
+                    }
+                    b++;
+                }
+            }
+        } else if (rem2 != 0) {
+            c = (rem2 + unitWeight - 1) / unitWeight;
+            if (c >= nChunks_) {
+                c = nChunks_ - 1; // Defensive clamp; unreachable because rem2 <= lastChunkStart.
+            }
+        }
+        if (b >= B_) {
+            return;
+        }
+        int32_t seq1 = seq0 + static_cast<int32_t>(seqLen);
+        uint64_t curLoad =
+            batchPrefix + h * (static_cast<uint64_t>(seqLen) * realV_) + static_cast<uint64_t>(seqLen) * (c * vStep_);
+        bool gamaLoaded = false;
+        bool headLoaded = false;
+        uint64_t loadedBatch = 0;
+        uint64_t loadedHead = 0;
+        uint64_t stateOffset = 0;
+        while (b < B_ && curLoad < endTarget) {
+            uint64_t v_i = c * vStep_;
+            uint32_t curSingleV =
+                (v_i + vStep_ > realV_) ? static_cast<uint32_t>(realV_ - v_i) : static_cast<uint32_t>(vStep_);
+            if (!gamaLoaded) {
+                stateOffset = hasAcceptedTokens_ ?
+                                  ssmStateIndicesGm_.GetValue(seq0 + numAcceptedTokensGm_.GetValue(b) - 1) :
+                                  ssmStateIndicesGm_.GetValue(seq0);
+                CopyInGamaBeta(seq0, seq1);
+                gamaLoaded = true;
+            }
+            if (!headLoaded || loadedBatch != b || loadedHead != h) {
+                if (headLoaded && hasGamaK_) {
+                    gamaKInQueue_.FreeTensor(gamaKInUb);
+                }
+                LoadHead(seq0, seq1, h);
+                headLoaded = true;
+                loadedBatch = b;
+                loadedHead = h;
+            }
+            ProcessChunk(seq0, seq1, h, v_i, curSingleV, stateOffset);
+            curLoad += static_cast<uint64_t>(seqLen) * curSingleV;
+            c++;
+            if (c >= nChunks_) {
+                c = 0;
+                h++;
+                if (h >= NV_) {
+                    h = 0;
+                    if (gamaLoaded) {
+                        if (hasGama_) {
+                            gamaInQueue_.FreeTensor(gamaInUb);
+                        }
+                        gamaLoaded = false;
+                    }
+                    b++;
+                    while (b < B_) {
+                        seq0 = seq1;
+                        seqLen = static_cast<uint32_t>(cuSeqlensGm_.GetValue(b));
+                        seq1 = seq0 + static_cast<int32_t>(seqLen);
+                        if (seqLen > 0) {
+                            break;
+                        }
+                        b++;
+                    }
+                }
+            }
+        }
+        if (headLoaded && hasGamaK_) {
+            gamaKInQueue_.FreeTensor(gamaKInUb);
+        }
+        if (hasGama_ && gamaLoaded) {
+            gamaInQueue_.FreeTensor(gamaInUb);
         }
     }
 
@@ -259,6 +475,27 @@ private:
     __aicore__ inline void MatVecMul(const LocalTensor<float>& cubeTensor, const LocalTensor<float>& vecTensor,
                                      LocalTensor<float>& dstTensor, uint32_t cols, bool isAdd)
     {
+        if (cols <= MAX_REPEAT_TIME) {
+            uint8_t rt = static_cast<uint8_t>(cols);
+            if (alignK_ == 128) {
+                if (isAdd) {
+                    MulAddDst(dstTensor, cubeTensor, vecTensor, 64, rt, {1, 1, 1, 16, 16, 0});
+                    MulAddDst(dstTensor[64], cubeTensor[64], vecTensor[64], 64, rt, {1, 1, 1, 16, 16, 0});
+                } else {
+                    Mul(dstTensor, cubeTensor, vecTensor, 64, rt, {1, 1, 1, 16, 16, 0});
+                    Mul(dstTensor[64], cubeTensor[64], vecTensor[64], 64, rt, {1, 1, 1, 16, 16, 0});
+                }
+                return;
+            }
+            if (alignK_ == 64) {
+                if (isAdd) {
+                    MulAddDst(dstTensor, cubeTensor, vecTensor, 64, rt, {1, 1, 1, 8, 8, 0});
+                } else {
+                    Mul(dstTensor, cubeTensor, vecTensor, 64, rt, {1, 1, 1, 8, 8, 0});
+                }
+                return;
+            }
+        }
         uint8_t repeatStride = alignK_ / FP32_NUM_PER_BLOCK;
         for (uint32_t i = 0; i < alignK_; i += REPEAT_LENTH) {
             uint64_t mask = Std::min(REPEAT_LENTH, alignK_ - i);
@@ -275,12 +512,58 @@ private:
         }
     }
 
+    // Fast row reduction for the decode model shape (alignK=128): 128 cols -> 16 block sums
+    // (vcgadd), pair-sum -> 8 sums (vcpadd), block-sum -> 1 sum per row (vcgadd). This replaces the
+    // generic ReduceSum path (Add + DataCopy pack + 2 BlockReduceSum) for the hot path.
+    __aicore__ inline void RowSum(const LocalTensor<float>& dst, const LocalTensor<float>& src, uint32_t rows)
+    {
+        if (alignK_ == 128 && rows <= MAX_REPEAT_TIME) {
+            SetMaskCount();
+            SetVectorMask<float, MaskMode::COUNTER>(static_cast<int32_t>(rows * 128));
+            BlockReduceSum<float, false>(src, src, 1, MASK_PLACEHOLDER, 1, 1, DEFAULT_REPEAT_STRIDE);
+            AscendC::PipeBarrier<PIPE_V>();
+            SetVectorMask<float, MaskMode::COUNTER>(static_cast<int32_t>(rows * 16));
+            PairReduceSum<float, false>(src, src, 1, MASK_PLACEHOLDER, 1, 1, DEFAULT_REPEAT_STRIDE);
+            AscendC::PipeBarrier<PIPE_V>();
+            SetVectorMask<float, MaskMode::COUNTER>(static_cast<int32_t>(rows * 8));
+            BlockReduceSum<float, false>(dst, src, 1, MASK_PLACEHOLDER, 1, 1, DEFAULT_REPEAT_STRIDE);
+            AscendC::PipeBarrier<PIPE_V>();
+            SetMaskNorm();
+            return;
+        }
+        uint32_t shape[2] = {rows, alignK_};
+        ReduceSum<float, Pattern::Reduce::AR, true>(dst, src, shape, true);
+    }
+
+    // state += delta * kVec^T without materializing the broadcasted delta matrix: Brcb expands each
+    // delta element into one 32B block, then MulAddDst broadcasts one block per row via
+    // src1BlkStride=0 / src1RepStride=1 (dst=state, src0=kVec, src1=delta blocks).
+    __aicore__ inline void OuterAdd(const LocalTensor<float>& state, const LocalTensor<float>& kVec,
+                                    const LocalTensor<float>& delta, uint32_t rows)
+    {
+        uint32_t repBrcb = (rows + 7) / 8;
+        Brcb(broadTmpInUb, delta, static_cast<uint8_t>(repBrcb), BrcbRepeatParams(1, 8));
+        AscendC::PipeBarrier<PIPE_V>();
+        if (alignK_ == 128 && rows <= MAX_REPEAT_TIME) {
+            uint8_t rt = static_cast<uint8_t>(rows);
+            MulAddDst(state, kVec, broadTmpInUb, 64, rt, {1, 1, 0, 16, 0, 1});
+            MulAddDst(state[64], kVec[64], broadTmpInUb, 64, rt, {1, 1, 0, 16, 0, 1});
+            return;
+        }
+        uint8_t repeatStride = alignK_ / FP32_NUM_PER_BLOCK;
+        for (uint32_t i = 0; i < alignK_; i += REPEAT_LENTH) {
+            uint64_t mask = Std::min(REPEAT_LENTH, alignK_ - i);
+            for (uint32_t j = 0; j < rows; j += MAX_REPEAT_TIME) {
+                uint64_t repeatTime = Std::min(MAX_REPEAT_TIME, rows - j);
+                MulAddDst(state[j * alignK_ + i], kVec[i], broadTmpInUb[j * 8], mask, repeatTime,
+                          {1, 1, 0, repeatStride, 0, 1});
+            }
+        }
+    }
+
     __aicore__ inline void Compute(uint32_t curSingleV, uint64_t curQKOffset, uint64_t curVOffset)
     {
-        uint32_t stateShape[2] = {curSingleV, alignK_};
-        uint32_t ktShape[2] = {1, alignK_};
-        uint32_t deltaShape[2] = {curSingleV, 1};
-        if (hasGama_) {
+        if (hasGama_ && !hasGamaK_) {
             AscendC::PipeBarrier<PIPE_V>();
             Muls(stateInUb, stateInUb, gama_, alignK_ * curSingleV);
         }
@@ -290,52 +573,38 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         MatVecMul(stateInUb, kInUb[curQKOffset], broadTmpInUb, curSingleV, false);
         AscendC::PipeBarrier<PIPE_V>();
-        ReduceSum<float, Pattern::Reduce::AR, true>(deltaInUb, broadTmpInUb, stateShape, true);
+        RowSum(deltaInUb, broadTmpInUb, curSingleV);
         AscendC::PipeBarrier<PIPE_V>();
         deltaInUb = vInUb[curVOffset] - deltaInUb;
         AscendC::PipeBarrier<PIPE_V>();
         Muls(deltaInUb, deltaInUb, beta_, curSingleV);
         AscendC::PipeBarrier<PIPE_V>();
-        Broadcast<float, 2, 1>(broadTmpInUb, deltaInUb, stateShape, deltaShape); //  2: Dim Number 1: Second Dim
-        AscendC::PipeBarrier<PIPE_V>();
-        MatVecMul(broadTmpInUb, kInUb[curQKOffset], stateInUb, curSingleV, true);
+        OuterAdd(stateInUb, kInUb[curQKOffset], deltaInUb, curSingleV);
         AscendC::PipeBarrier<PIPE_V>();
         MatVecMul(stateInUb, qInUb[curQKOffset], broadTmpInUb, curSingleV, false);
         AscendC::PipeBarrier<PIPE_V>();
-        ReduceSum<float, Pattern::Reduce::AR, true>(attnInUb, broadTmpInUb, stateShape, true);
-        LocalTensor<stateType> stateOutLocal = stateOutQueue_.AllocTensor<stateType>();
-        LocalTensor<outType> attnOutLocal = attnOutQueue_.AllocTensor<outType>();
+        RowSum(attnInUb, broadTmpInUb, curSingleV);
+        WaitFlag<HardEvent::MTE3_V>(evtMte3ToV_);
         if constexpr (!std::is_same_v<stateType, float>) {
-            Cast(stateOutLocal, stateInUb, AscendC::RoundMode::CAST_RINT, alignK_ * curSingleV);
+            Cast(stateOutLocal_, stateInUb, AscendC::RoundMode::CAST_RINT, alignK_ * curSingleV);
         } else {
-            DataCopy(stateOutLocal, stateInUb, alignK_ * curSingleV);
+            DataCopy(stateOutLocal_, stateInUb, alignK_ * curSingleV);
         }
-        stateOutQueue_.EnQue<stateType>(stateOutLocal);
-        AscendC::PipeBarrier<PIPE_V>();
-        Cast(attnOutLocal, attnInUb, AscendC::RoundMode::CAST_RINT, curSingleV);
-        attnOutQueue_.EnQue<outType>(attnOutLocal);
+        Cast(attnOutLocal_, attnInUb, AscendC::RoundMode::CAST_RINT, curSingleV);
+        SetFlag<HardEvent::V_MTE3>(evtVtoMte3_);
     }
 
-    __aicore__ inline void CopyOutAttn(uint64_t attnOffset, uint32_t curSingleV)
+    __aicore__ inline void CopyOutToken(uint64_t attnOffset, uint64_t stateOffset, uint32_t curSingleV)
     {
-        LocalTensor<outType> attnLocal = attnOutQueue_.DeQue<outType>();
-        DataCopyParams attnOutParams{1, static_cast<uint16_t>(curSingleV * sizeof(outType)), 0, 0};
-        DataCopyPad(attnOutGm_[attnOffset], attnLocal, attnOutParams);
-        attnOutQueue_.FreeTensor(attnLocal);
-    }
-
-    __aicore__ inline void CopyOutState(uint64_t stateOffset, uint32_t curSingleV)
-    {
-        LocalTensor<stateType> stateOutLocal = stateOutQueue_.DeQue<stateType>();
-        // UB rows are alignK_-strided while GM is dense realK_-strided. DataCopyExtParams splits the
-        // strides (src/UB in 32B datablocks, dst/GM in bytes), so srcStride bridges the gap per row
-        // for both dtypes in one MTE op (mirrors arch35). blockElems = 32B / sizeof(stateType).
         constexpr uint32_t blockElems = std::is_same_v<stateType, float> ? FP32_NUM_PER_BLOCK : BF16_NUM_PER_BLOCK;
+        WaitFlag<HardEvent::V_MTE3>(evtVtoMte3_);
+        DataCopyParams attnOutParams{1, static_cast<uint16_t>(curSingleV * sizeof(outType)), 0, 0};
+        DataCopyPad(attnOutGm_[attnOffset], attnOutLocal_, attnOutParams);
         DataCopyExtParams stateOutParams{static_cast<uint16_t>(curSingleV),
                                          static_cast<uint32_t>(realK_ * sizeof(stateType)),
                                          static_cast<uint32_t>((alignK_ - realK_) / blockElems), 0, 0};
-        DataCopyPad(finalStateGm_[stateOffset], stateOutLocal, stateOutParams);
-        stateOutQueue_.FreeTensor(stateOutLocal);
+        DataCopyPad(finalStateGm_[stateOffset], stateOutLocal_, stateOutParams);
+        SetFlag<HardEvent::MTE3_V>(evtMte3ToV_);
     }
 
     __aicore__ inline void CopyInGamaBeta(int32_t seq0, int32_t seq1)
@@ -361,43 +630,44 @@ private:
         }
     }
 
-    __aicore__ inline void ProcessHead(int32_t seq0, int32_t seq1, uint64_t head_i, uint64_t blockIdx)
+    __aicore__ inline void LoadHead(int32_t seq0, int32_t seq1, uint64_t head_i)
     {
-        uint64_t vOffset = (seq0 * NV_ + head_i) * realV_;
-        uint64_t qkOffset = (seq0 * NK_ + head_i / (NV_ / NK_)) * realK_;
-        CopyInQKV(vOffset, qkOffset, seq1 - seq0);
-        for (uint64_t v_i = 0; v_i < realV_; v_i += vStep_) {
-            uint32_t curSingleV = v_i + vStep_ > realV_ ? realV_ - v_i : vStep_;
-            uint64_t curStateOffset = blockIdx * stateStride0_ + head_i * stateStride1_ + v_i * realK_;
-            CopyInState(curStateOffset, curSingleV);
-            for (uint64_t seq_i = seq0; seq_i < seq1; seq_i++) {
-                uint64_t gbOffset = head_i + (seq_i - seq0) * NV_;
-                uint64_t curQKOffset = (seq_i - seq0) * alignK_;
-                uint64_t curVOffset = (seq_i - seq0) * alignV_ + v_i;
-                uint64_t attnOffset = (seq_i * NV_ + head_i) * realV_ + v_i;
-                uint64_t offsetDim0 = static_cast<uint64_t>(ssmStateIndicesGm_.GetValue(seq_i)) * stateStride0_;
-                uint64_t curStateOutOffset = offsetDim0 + head_i * stateStride1_ + v_i * realK_;
-                gama_ = hasGama_ ? gamaInUb.GetValue(gbOffset) : 1;
-                beta_ = betaInUb.GetValue(gbOffset);
-                Compute(curSingleV, curQKOffset, curVOffset);
-                CopyOutAttn(attnOffset, curSingleV);
-                CopyOutState(curStateOutOffset, curSingleV);
-            }
+        int32_t seqLen = seq1 - seq0;
+        uint64_t vOffset = (static_cast<uint64_t>(seq0) * NV_ + head_i) * realV_;
+        uint64_t qkOffset = (static_cast<uint64_t>(seq0) * NK_ + head_i / (NV_ / NK_)) * realK_;
+        CopyInQKV(vOffset, qkOffset, seqLen);
+        for (int32_t t = 0; t < seqLen; ++t) {
+            uint64_t gbOffset = head_i + static_cast<uint64_t>(t) * NV_;
+            stateOutBase_[t] =
+                static_cast<uint64_t>(ssmStateIndicesGm_.GetValue(seq0 + t)) * stateStride0_ + head_i * stateStride1_;
+            gamaArr_[t] = hasGama_ ? gamaInUb.GetValue(static_cast<uint32_t>(gbOffset)) : 1.0f;
+            betaArr_[t] = betaInUb.GetValue(static_cast<uint32_t>(gbOffset));
         }
-        if (hasGamaK_) {
-            gamaKInQueue_.FreeTensor(gamaKInUb);
+        if (hasGama_ && hasGamaK_) {
+            for (int32_t t = 0; t < seqLen; ++t) {
+                uint32_t off = static_cast<uint32_t>(t) * alignK_;
+                Muls(gamaKInUb[off], gamaKInUb[off], gamaArr_[t], alignK_);
+            }
+            AscendC::PipeBarrier<PIPE_V>();
         }
     }
 
-    __aicore__ inline bool IsCurrentBlock(int32_t seqlen)
+    __aicore__ inline void ProcessChunk(int32_t seq0, int32_t seq1, uint64_t head_i, uint64_t v_i, uint32_t curSingleV,
+                                        uint64_t stateOffset)
     {
-        load += seqlen;
-        bool ret = (blockIdx == usedblk && seqlen > 0);
-        if (load >= avgload) {
-            load = 0;
-            usedblk++;
+        uint64_t curStateOffset = stateOffset * stateStride0_ + head_i * stateStride1_ + v_i * realK_;
+        CopyInState(curStateOffset, curSingleV);
+        for (int32_t seq_i = seq0; seq_i < seq1; seq_i++) {
+            int32_t t = seq_i - seq0;
+            uint64_t curQKOffset = static_cast<uint64_t>(t) * alignK_;
+            uint64_t curVOffset = static_cast<uint64_t>(t) * alignV_ + v_i;
+            uint64_t attnOffset = (static_cast<uint64_t>(seq_i) * NV_ + head_i) * realV_ + v_i;
+            uint64_t curStateOutOffset = stateOutBase_[t] + v_i * realK_;
+            gama_ = gamaArr_[t];
+            beta_ = betaArr_[t];
+            Compute(curSingleV, curQKOffset, curVOffset);
+            CopyOutToken(attnOffset, curStateOutOffset, curSingleV);
         }
-        return ret;
     }
 
 private:
@@ -421,8 +691,13 @@ private:
     TQue<QuePosition::VECIN, 1> gamaKInQueue_;
     TQue<QuePosition::VECIN, 1> betaInQueue_;
     TQue<QuePosition::VECIN, 1> stateInQueue_;
-    TQue<QuePosition::VECOUT, 1> attnOutQueue_;
-    TQue<QuePosition::VECOUT, 1> stateOutQueue_;
+    TBuf<TPosition::VECCALC> attnOutBuf_;
+    TBuf<TPosition::VECCALC> stateOutBuf_;
+    LocalTensor<outType> attnOutLocal_;
+    LocalTensor<stateType> stateOutLocal_;
+    TEventID evtVtoMte3_;
+    TEventID evtMte3ToV_;
+    bool initialized_ = false;
     TBuf<TPosition::VECCALC> tmpBuff;
     LocalTensor<float> qInUb;
     LocalTensor<float> kInUb;
@@ -444,14 +719,18 @@ private:
     uint32_t realV_;
     uint32_t vStep_;
     uint32_t restUbSize_;
-    uint32_t load;
-    uint32_t usedblk;
-    uint32_t avgload;
+    uint32_t nChunks_;
+    uint64_t totalLoad_;
     uint64_t stateStride0_;
     uint64_t stateStride1_;
     bool hasAcceptedTokens_;
     bool hasGama_;
     bool hasGamaK_;
+    bool uniformLen_;
+    uint32_t firstLen_;
+    uint64_t stateOutBase_[MAX_MTP];
+    float gamaArr_[MAX_MTP];
+    float betaArr_[MAX_MTP];
     float gama_;
     float beta_;
     float scale_;

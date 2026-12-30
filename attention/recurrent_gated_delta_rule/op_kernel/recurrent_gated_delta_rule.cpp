@@ -13,6 +13,7 @@
  * \brief
  */
 #include "arch22/recurrent_gated_delta_rule_arch22.h"
+#include "arch22/recurrent_gated_delta_rule_arch22_cube.h"
 #include "recurrent_gated_delta_rule_tiling_data.h"
 #include "recurrent_gated_delta_rule_tiling_key.h"
 
@@ -30,10 +31,22 @@ extern "C" __global__ __aicore__ void recurrent_gated_delta_rule(GM_ADDR query, 
     REGISTER_TILING_DEFAULT(RecurrentGatedDeltaRuleTilingData);
     GET_TILING_DATA(tilingData, tilingGM);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    KERNEL_TASK_TYPE(2, KERNEL_TYPE_MIX_AIC_1_2);
+    KERNEL_TASK_TYPE(3, KERNEL_TYPE_MIX_AIC_1_2);
     TPipe pipe;
     RGDRInitParams initParams{query, key,     value, g, gk, beta, state, cuSeqlens, ssmStateIndices, numAcceptedTokens,
                               out,   stateOut};
-    if (TILING_KEY_IS(TILING_KEY_RGDR_FP32_STATE)) {
+    if (TILING_KEY_IS(TILING_KEY_RGDR_CUBE_FP32_STATE)) {
+        __gm__ uint8_t* userWs = GetUserWorkspace(workspaceGM);
+        RGDRCube<bfloat16_t, bfloat16_t, float> op(&tilingData, userWs);
+        op.Init(initParams, &pipe);
+        op.Process();
+    } else if (TILING_KEY_IS(TILING_KEY_RGDR_CUBE_BF16_STATE)) {
+        __gm__ uint8_t* userWs = GetUserWorkspace(workspaceGM);
+        RGDRCube<bfloat16_t, bfloat16_t, bfloat16_t> op(&tilingData, userWs);
+        op.Init(initParams, &pipe);
+        op.Process();
+    } else if (TILING_KEY_IS(TILING_KEY_RGDR_FP32_STATE)) {
         RGDR<bfloat16_t, bfloat16_t, float> op(&tilingData);
         op.Init(initParams, &pipe);
         op.Process();
