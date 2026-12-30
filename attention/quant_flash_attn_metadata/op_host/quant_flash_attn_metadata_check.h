@@ -17,6 +17,7 @@
 #include <cstring>
 #include <unordered_set>
 #include <string>
+#include "log/log.h"
 #include "opdev/format_utils.h"
 #include "opdev/platform.h"
 #include "opdev/op_log.h"
@@ -38,8 +39,10 @@ public:
                                           bool isGradEnabled, const aclTensor* metadata);
 
 private:
+    static constexpr int64_t NONE_VALUE = -1;
     static constexpr int64_t A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 = 1;
     static constexpr int64_t INT8_QUANT_MODE = 12;
+    static constexpr const char* QUANT_FLASH_ATTN_METADATA_OP_NAME = "aclnnQuantFlashAttnMetadata";
 
     static inline aclnnStatus CheckInt8Params(const aclTensor* cuSeqlensQOptional, const aclTensor* cuSeqlensKvOptional,
                                               const aclTensor* sequsedQOptional, const aclTensor* sequsedKvOptional,
@@ -49,12 +52,20 @@ private:
                                               const char* layoutQDescale, const char* layoutKv, const char* layoutOut,
                                               bool isGradEnabled, const aclTensor* metadata);
 
+    static inline aclnnStatus CheckInt8MetadataAndLengths(bool paged, const aclTensor* cuSeqlensQOptional,
+                                                          const aclTensor* cuSeqlensKvOptional,
+                                                          const aclTensor* sequsedQOptional,
+                                                          const aclTensor* sequsedKvOptional, int64_t maxSeqlenQ,
+                                                          int64_t maxSeqlenKv, const char* layoutQ,
+                                                          const char* layoutKv, const aclTensor* metadata);
+
     static inline bool IsTensorExist(const aclTensor* tensor);
 
-    static inline aclnnStatus CheckSeqLens(bool isCu, int64_t batchSize, const aclTensor* seqLens);
+    static inline aclnnStatus CheckRequiredSeqLens(const aclTensor* tensor, const char* name, const char* requirement);
+
+    static inline aclnnStatus CheckSeqLens(bool isCu, int64_t batchSize, const aclTensor* seqLens, const char* name);
 
     // 校验基础属性：batchSize / maxSeqlen / numHeads / headDim / quantMode / layout
-    // 文档约束: headDim 仅支持 64/128; quantMode 当前仅支持 1（A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32）
     static inline aclnnStatus CheckBaseAttr(int64_t batchSize, int64_t maxSeqlenQ, int64_t maxSeqlenKv,
                                             int64_t numHeadsQ, int64_t numHeadsKv, int64_t headDim, int64_t headDimV,
                                             int64_t quantMode, const char* layoutQ, const char* layoutQDescale,
@@ -113,86 +124,282 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckInt8Params(
     constexpr int64_t MAX_HEAD_DIM = 256;
     constexpr int64_t NO_MASK = 0;
     constexpr int64_t CAUSAL_MASK = 3;
+    const bool paged = layoutKv != nullptr && (strcmp(layoutKv, "PA_BNBD") == 0 || strcmp(layoutKv, "PA_BBND") == 0 ||
+                                               strcmp(layoutKv, "PA_NZ") == 0);
+    if (numHeadsQ <= 0 || numHeadsKv <= 0 || numHeadsQ % numHeadsKv != 0 || headDim <= 0 || headDim > MAX_HEAD_DIM ||
+        headDimV != headDim || isGradEnabled) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            QUANT_FLASH_ATTN_METADATA_OP_NAME, "numHeadsQ, numHeadsKv, headDim, headDimV and isGradEnabled",
+            std::to_string(numHeadsQ) + ", " + std::to_string(numHeadsKv) + ", " + std::to_string(headDim) + ", " +
+                std::to_string(headDimV) + ", " + std::to_string(isGradEnabled),
+            "Invalid INT8 metadata head count, head dimension or gradient mode");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (maskMode != NO_MASK && maskMode != CAUSAL_MASK) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "maskMode", std::to_string(maskMode),
+                                              "INT8 metadata only supports mask modes 0 and 3");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (paged) {
+        const auto socVersion = op::GetCurrentPlatformInfo().GetSocVersion();
+        if (socVersion != op::SocVersion::ASCEND910B && socVersion != op::SocVersion::ASCEND910_93) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "socVersion",
+                                                  std::to_string(static_cast<uint32_t>(socVersion)),
+                                                  "Paged INT8 metadata is only supported on A2/A3");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (batchSize <= 0 || maxSeqlenQ < NONE_VALUE || (maxSeqlenKv != NONE_VALUE && maxSeqlenKv <= 0)) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "batchSize, maxSeqlenQ and maxSeqlenKv",
+                std::to_string(batchSize) + ", " + std::to_string(maxSeqlenQ) + ", " + std::to_string(maxSeqlenKv),
+                "Paged INT8 metadata requires positive batch and valid sequence bounds");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (layoutQ == nullptr) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ",
+                                                     "layoutQ must not be null");
+            return ACLNN_ERR_PARAM_NULLPTR;
+        }
+        if (layoutQDescale == nullptr) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQDescale",
+                                                     "layoutQDescale must not be null");
+            return ACLNN_ERR_PARAM_NULLPTR;
+        }
+        if (layoutOut == nullptr) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutOut",
+                                                     "layoutOut must not be null");
+            return ACLNN_ERR_PARAM_NULLPTR;
+        }
+        if (strcmp(layoutQ, "TND") != 0 || strcmp(layoutQDescale, "NT") != 0 || strcmp(layoutOut, "TND") != 0) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ, layoutQDescale and layoutOut",
+                std::string(layoutQ) + ", " + std::string(layoutQDescale) + ", " + std::string(layoutOut),
+                "Paged INT8 metadata requires TND query/output and NT query descale layouts");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    } else {
+        if (numHeadsQ > INT32_MAX || numHeadsKv > INT32_MAX || maxSeqlenQ < NONE_VALUE || maxSeqlenQ > INT32_MAX ||
+            maxSeqlenKv < NONE_VALUE || maxSeqlenKv > INT32_MAX) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "numHeadsQ, numHeadsKv, maxSeqlenQ and maxSeqlenKv",
+                std::to_string(numHeadsQ) + ", " + std::to_string(numHeadsKv) + ", " + std::to_string(maxSeqlenQ) +
+                    ", " + std::to_string(maxSeqlenKv),
+                "Invalid full INT8 metadata attributes");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (winLeft < NONE_VALUE || winLeft > INT32_MAX || winRight < NONE_VALUE || winRight > INT32_MAX) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "winLeft and winRight",
+                                                   std::to_string(winLeft) + ", " + std::to_string(winRight),
+                                                   "INT8 metadata window distances must be in [-1, INT32_MAX]");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (layoutQ == nullptr) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ",
+                                                     "layoutQ must not be null");
+            return ACLNN_ERR_PARAM_NULLPTR;
+        }
+        if (layoutQDescale == nullptr) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQDescale",
+                                                     "layoutQDescale must not be null");
+            return ACLNN_ERR_PARAM_NULLPTR;
+        }
+        if (layoutKv == nullptr) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutKv",
+                                                     "layoutKv must not be null");
+            return ACLNN_ERR_PARAM_NULLPTR;
+        }
+        if (layoutOut == nullptr) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutOut",
+                                                     "layoutOut must not be null");
+            return ACLNN_ERR_PARAM_NULLPTR;
+        }
+        const auto denseLayout = [](const char* layout) {
+            return strcmp(layout, "BNSD") == 0 || strcmp(layout, "BSND") == 0 || strcmp(layout, "TND") == 0;
+        };
+        if (!denseLayout(layoutQ) || !denseLayout(layoutKv) || !denseLayout(layoutOut)) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ, layoutKv and layoutOut",
+                std::string(layoutQ) + ", " + std::string(layoutKv) + ", " + std::string(layoutOut),
+                "INT8 metadata requires BNSD/BSND or TND layouts");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        const bool packed = strcmp(layoutQ, "TND") == 0;
+        if (packed != (strcmp(layoutKv, "TND") == 0) || packed != (strcmp(layoutOut, "TND") == 0)) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ, layoutKv and layoutOut",
+                std::string(layoutQ) + ", " + std::string(layoutKv) + ", " + std::string(layoutOut),
+                "INT8 metadata cannot mix TND and dense layouts");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (packed) {
+            constexpr const char* requirement = "INT8 TND metadata requires cumulative lengths [B+1]";
+            auto ret = CheckRequiredSeqLens(cuSeqlensQOptional, "cuSeqlensQOptional", requirement);
+            if (ret != ACLNN_SUCCESS) {
+                return ret;
+            }
+            ret = CheckRequiredSeqLens(cuSeqlensKvOptional, "cuSeqlensKvOptional", requirement);
+            if (ret != ACLNN_SUCCESS) {
+                return ret;
+            }
+            if (cuSeqlensQOptional->GetViewShape().GetDimNum() != 1) {
+                OP_LOGE_FOR_INVALID_SHAPEDIM(QUANT_FLASH_ATTN_METADATA_OP_NAME, "cuSeqlensQOptional",
+                                             std::to_string(cuSeqlensQOptional->GetViewShape().GetDimNum()), "1");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
+            if (cuSeqlensQOptional->GetViewShape().GetDim(0) < 2) {
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "cuSeqlensQOptional",
+                                                          std::to_string(cuSeqlensQOptional->GetViewShape().GetDim(0)),
+                                                          "INT8 TND metadata requires cumulative lengths [B+1]");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
+            const int64_t inferredBatch = cuSeqlensQOptional->GetViewShape().GetDim(0) - 1;
+            if (batchSize != NONE_VALUE && batchSize != inferredBatch) {
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    QUANT_FLASH_ATTN_METADATA_OP_NAME, "batchSize", std::to_string(batchSize),
+                    "INT8 metadata batch must match the batch inferred from cuSeqlensQOptional: " +
+                        std::to_string(inferredBatch));
+                return ACLNN_ERR_PARAM_INVALID;
+            }
+            batchSize = inferredBatch;
+        } else {
+            if (IsTensorExist(cuSeqlensQOptional) || IsTensorExist(cuSeqlensKvOptional)) {
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    QUANT_FLASH_ATTN_METADATA_OP_NAME, "cuSeqlensQOptional and cuSeqlensKvOptional",
+                    "INT8 dense metadata does not accept cuSeqlensQOptional or cuSeqlensKvOptional");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
+            if ((!IsTensorExist(sequsedQOptional) && maxSeqlenQ <= 0) ||
+                (!IsTensorExist(sequsedKvOptional) && maxSeqlenKv <= 0)) {
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    QUANT_FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenQ and maxSeqlenKv",
+                    std::to_string(maxSeqlenQ) + ", " + std::to_string(maxSeqlenKv),
+                    "INT8 dense metadata requires max_seqlen or seqused on each side");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
+        }
+        if (batchSize <= 0 || batchSize >= INT32_MAX) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "batchSize",
+                                                  std::to_string(batchSize),
+                                                  "INT8 metadata requires a positive INT32 batch size");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    }
+    auto ret = CheckInt8MetadataAndLengths(paged, cuSeqlensQOptional, cuSeqlensKvOptional, sequsedQOptional,
+                                           sequsedKvOptional, maxSeqlenQ, maxSeqlenKv, layoutQ, layoutKv, metadata);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    return CheckConsistency(batchSize, numHeadsQ, numHeadsKv, cuSeqlensQOptional, cuSeqlensKvOptional, sequsedQOptional,
+                            sequsedKvOptional);
+}
+
+inline aclnnStatus QuantFlashAttnMetadataCheck::CheckInt8MetadataAndLengths(
+    bool paged, const aclTensor* cuSeqlensQOptional, const aclTensor* cuSeqlensKvOptional,
+    const aclTensor* sequsedQOptional, const aclTensor* sequsedKvOptional, int64_t maxSeqlenQ, int64_t maxSeqlenKv,
+    const char* layoutQ, const char* layoutKv, const aclTensor* metadata)
+{
     constexpr int64_t METADATA_RANK = 2;
     constexpr int64_t METADATA_ROWS = 2;
     constexpr uint32_t PAGED_METADATA_WORDS = 4096U;
-    const bool paged = layoutKv != nullptr && (strcmp(layoutKv, "PA_BNBD") == 0 || strcmp(layoutKv, "PA_BBND") == 0 ||
-                                               strcmp(layoutKv, "PA_NZ") == 0);
-    CHECK_COND(numHeadsQ > 0 && numHeadsKv > 0 && numHeadsQ % numHeadsKv == 0 && headDim > 0 &&
-                   headDim <= MAX_HEAD_DIM && headDimV == headDim && !isGradEnabled,
-               ACLNN_ERR_PARAM_INVALID, "Invalid INT8 metadata head count, head dimension or gradient mode");
-    CHECK_COND(maskMode == NO_MASK || maskMode == CAUSAL_MASK, ACLNN_ERR_PARAM_INVALID,
-               "INT8 metadata only supports mask modes 0 and 3");
-    if (paged) {
-        const auto socVersion = op::GetCurrentPlatformInfo().GetSocVersion();
-        CHECK_COND(socVersion == op::SocVersion::ASCEND910B || socVersion == op::SocVersion::ASCEND910_93,
-                   ACLNN_ERR_PARAM_INVALID, "Paged INT8 metadata is only supported on A2/A3");
-        CHECK_COND(batchSize > 0 && maxSeqlenQ >= -1 && (maxSeqlenKv == -1 || maxSeqlenKv > 0), ACLNN_ERR_PARAM_INVALID,
-                   "Paged INT8 metadata requires positive batch and valid sequence bounds");
-        CHECK_COND(
-            layoutQ != nullptr && layoutQDescale != nullptr && layoutOut != nullptr && strcmp(layoutQ, "TND") == 0 &&
-                strcmp(layoutQDescale, "NT") == 0 && strcmp(layoutOut, "TND") == 0,
-            ACLNN_ERR_PARAM_INVALID, "Paged INT8 metadata requires TND query/output and NT query descale layouts");
-    } else {
-        CHECK_COND(numHeadsQ <= INT32_MAX && numHeadsKv <= INT32_MAX && maxSeqlenQ >= -1 && maxSeqlenQ <= INT32_MAX &&
-                       maxSeqlenKv >= -1 && maxSeqlenKv <= INT32_MAX,
-                   ACLNN_ERR_PARAM_INVALID, "Invalid full INT8 metadata attributes");
-        CHECK_COND(winLeft >= -1 && winLeft <= INT32_MAX && winRight >= -1 && winRight <= INT32_MAX,
-                   ACLNN_ERR_PARAM_INVALID, "INT8 metadata window distances must be in [-1, INT32_MAX]");
-        const auto denseLayout = [](const char* layout) {
-            return layout != nullptr &&
-                   (strcmp(layout, "BNSD") == 0 || strcmp(layout, "BSND") == 0 || strcmp(layout, "TND") == 0);
-        };
-        CHECK_COND(denseLayout(layoutQ) && denseLayout(layoutKv) && denseLayout(layoutOut), ACLNN_ERR_PARAM_INVALID,
-                   "INT8 metadata requires BNSD/BSND or TND layouts");
-        const bool packed = strcmp(layoutQ, "TND") == 0;
-        CHECK_COND(packed == (strcmp(layoutKv, "TND") == 0) && packed == (strcmp(layoutOut, "TND") == 0),
-                   ACLNN_ERR_PARAM_INVALID, "INT8 metadata cannot mix TND and dense layouts");
-        if (packed) {
-            CHECK_COND(IsTensorExist(cuSeqlensQOptional) && IsTensorExist(cuSeqlensKvOptional) &&
-                           cuSeqlensQOptional->GetViewShape().GetDimNum() == 1 &&
-                           cuSeqlensQOptional->GetViewShape().GetDim(0) >= 2,
-                       ACLNN_ERR_PARAM_INVALID, "INT8 TND metadata requires cumulative lengths [B+1]");
-            const int64_t inferredBatch = cuSeqlensQOptional->GetViewShape().GetDim(0) - 1;
-            CHECK_COND(batchSize == -1 || batchSize == inferredBatch, ACLNN_ERR_PARAM_INVALID,
-                       "INT8 metadata batch does not match cumulative lengths");
-            batchSize = inferredBatch;
-        } else {
-            CHECK_COND(!IsTensorExist(cuSeqlensQOptional) && !IsTensorExist(cuSeqlensKvOptional) &&
-                           (IsTensorExist(sequsedQOptional) || maxSeqlenQ > 0) &&
-                           (IsTensorExist(sequsedKvOptional) || maxSeqlenKv > 0),
-                       ACLNN_ERR_PARAM_INVALID, "INT8 dense metadata requires max_seqlen or seqused on each side");
-        }
-        CHECK_COND(batchSize > 0 && batchSize < INT32_MAX, ACLNN_ERR_PARAM_INVALID,
-                   "INT8 metadata requires a positive INT32 batch size");
+
+    if (metadata == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "metadata",
+                                                 "metadata should be provided, but got null");
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
-    CHECK_COND(metadata != nullptr && metadata->GetDataType() == op::DataType::DT_INT32 &&
-                   (paged || metadata->GetStorageFormat() == ge::FORMAT_ND) && op::IsContiguous(metadata) &&
-                   metadata->GetViewShape().GetDimNum() == METADATA_RANK &&
-                   metadata->GetViewShape().GetDim(0) == METADATA_ROWS && metadata->GetViewShape().GetDim(1) > 0,
-               ACLNN_ERR_PARAM_INVALID, "INT8 metadata requires a contiguous INT32 buffer with shape (2, L)");
+    if (metadata->GetDataType() != op::DataType::DT_INT32) {
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "metadata",
+                                              op::ToString(metadata->GetDataType()).GetString(),
+                                              "INT8 metadata dtype must be INT32");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (!paged && metadata->GetStorageFormat() != ge::FORMAT_ND) {
+        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "metadata",
+                                               std::to_string(static_cast<int32_t>(metadata->GetStorageFormat())),
+                                               "INT8 metadata storage format must be ND");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (!op::IsContiguous(metadata)) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "metadata",
+                                                 "INT8 metadata must be contiguous");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (metadata->GetViewShape().GetDimNum() != METADATA_RANK) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM(QUANT_FLASH_ATTN_METADATA_OP_NAME, "metadata",
+                                     std::to_string(metadata->GetViewShape().GetDimNum()),
+                                     std::to_string(METADATA_RANK));
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (metadata->GetViewShape().GetDim(0) != METADATA_ROWS || metadata->GetViewShape().GetDim(1) <= 0) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "metadata",
+                                                  "(" + std::to_string(metadata->GetViewShape().GetDim(0)) + ", " +
+                                                      std::to_string(metadata->GetViewShape().GetDim(1)) + ")",
+                                                  "INT8 metadata requires a contiguous INT32 buffer with shape (2, L)");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     if (paged) {
-        CHECK_COND(metadata->GetViewShape().GetDim(1) >= PAGED_METADATA_WORDS, ACLNN_ERR_PARAM_INVALID,
-                   "Paged INT8 metadata requires at least %u words per row", PAGED_METADATA_WORDS);
+        if (metadata->GetViewShape().GetDim(1) < PAGED_METADATA_WORDS) {
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "metadata", std::to_string(metadata->GetViewShape().GetDim(1)),
+                "Paged INT8 metadata requires at least " + std::to_string(PAGED_METADATA_WORDS) + " words per row");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
         auto ret = CheckExistency(maxSeqlenQ, maxSeqlenKv, layoutQ, layoutKv, cuSeqlensQOptional, cuSeqlensKvOptional,
                                   sequsedQOptional, sequsedKvOptional, metadata);
         CHECK_RET(ret == ACLNN_SUCCESS, ret);
     }
-    for (const auto* lengths : {cuSeqlensQOptional, cuSeqlensKvOptional, sequsedQOptional, sequsedKvOptional}) {
-        CHECK_COND(!IsTensorExist(lengths) ||
-                       (lengths->GetDataType() == op::DataType::DT_INT32 &&
-                        (paged || (lengths->GetStorageFormat() == ge::FORMAT_ND && op::IsContiguous(lengths)))),
-                   ACLNN_ERR_PARAM_INVALID,
-                   "INT8 length tensors must be INT32 and contiguous ND for non-paged layouts");
+    struct LengthInput {
+        const aclTensor* tensor;
+        const char* name;
+    };
+    const LengthInput inputs[] = {{cuSeqlensQOptional, "cuSeqlensQOptional"},
+                                  {cuSeqlensKvOptional, "cuSeqlensKvOptional"},
+                                  {sequsedQOptional, "sequsedQOptional"},
+                                  {sequsedKvOptional, "sequsedKvOptional"}};
+    for (const auto& input : inputs) {
+        const auto* lengths = input.tensor;
+        if (!IsTensorExist(lengths)) {
+            continue;
+        }
+        if (lengths->GetDataType() != op::DataType::DT_INT32) {
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, input.name,
+                                                  op::ToString(lengths->GetDataType()).GetString(),
+                                                  "INT8 length tensors must be INT32");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (!paged && lengths->GetStorageFormat() != ge::FORMAT_ND) {
+            OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, input.name,
+                                                   std::to_string(static_cast<int32_t>(lengths->GetStorageFormat())),
+                                                   "INT8 length tensors must be ND for non-paged layouts");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (!paged && !op::IsContiguous(lengths)) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, input.name,
+                                                     "INT8 length tensors must be contiguous for non-paged layouts");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
-    return CheckConsistency(batchSize, numHeadsQ, numHeadsKv, cuSeqlensQOptional, cuSeqlensKvOptional, sequsedQOptional,
-                            sequsedKvOptional);
+    return ACLNN_SUCCESS;
 }
 
 inline bool QuantFlashAttnMetadataCheck::IsTensorExist(const aclTensor* tensor)
 {
     return (tensor != nullptr) && (tensor->GetViewShape().GetDimNum() > 0) && (tensor->GetViewShape().GetDim(0) > 0) &&
            (tensor->GetData() != nullptr);
+}
+
+inline aclnnStatus QuantFlashAttnMetadataCheck::CheckRequiredSeqLens(const aclTensor* tensor, const char* name,
+                                                                     const char* requirement)
+{
+    if (tensor == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, name,
+                                                 std::string(requirement) + ", but got null");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    if (!IsTensorExist(tensor)) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, name,
+                                                 std::string(requirement) + ", but the tensor is empty or has no data");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    return ACLNN_SUCCESS;
 }
 
 inline aclnnStatus QuantFlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize, int64_t maxSeqlenQ,
@@ -202,14 +409,34 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize,
                                                               const char* layoutQDescale, const char* layoutKv,
                                                               const char* layoutOut, bool isGradEnabled)
 {
+    (void)isGradEnabled;
     // layout 为必选属性字符串, 判空需先于任何字符串构造/集合查询, 避免 std::string 构造 nullptr 抛出未捕获异常
-    CHECK_COND(layoutQ != nullptr, ACLNN_ERR_PARAM_NULLPTR, "layoutQ must not be null");
-    CHECK_COND(layoutQDescale != nullptr, ACLNN_ERR_PARAM_NULLPTR, "layoutQDescale must not be null");
-    CHECK_COND(layoutKv != nullptr, ACLNN_ERR_PARAM_NULLPTR, "layoutKv must not be null");
-    CHECK_COND(layoutOut != nullptr, ACLNN_ERR_PARAM_NULLPTR, "layoutOut must not be null");
+    if (layoutQ == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ",
+                                                 "layoutQ must not be null");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    if (layoutQDescale == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQDescale",
+                                                 "layoutQDescale must not be null");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    if (layoutKv == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutKv",
+                                                 "layoutKv must not be null");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    if (layoutOut == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutOut",
+                                                 "layoutOut must not be null");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
 
-    CHECK_COND((batchSize == -1 || batchSize > 0), ACLNN_ERR_PARAM_INVALID,
-               "batchSize must be -1 or greater than 0, but got %ld", batchSize);
+    if (batchSize != NONE_VALUE && batchSize <= 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "batchSize", std::to_string(batchSize),
+                                              "batchSize must be -1 or greater than 0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     constexpr int64_t A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32 = 0;
     constexpr int64_t A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 = 6;
@@ -219,24 +446,42 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize,
         A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32, A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32,
         A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32,
         A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16, A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16};
-    CHECK_COND(quantModeSet.count(quantMode) > 0, ACLNN_ERR_PARAM_INVALID,
-               "quantMode only supports 0 (A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32), "
-               "1 (A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) "
-               "6 (A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) "
-               "7 (A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16) "
-               "and 10 (A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) "
-               "but got %ld",
-               quantMode);
+    if (quantModeSet.count(quantMode) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            QUANT_FLASH_ATTN_METADATA_OP_NAME, "quantMode", std::to_string(quantMode),
+            "quantMode only supports 0 (A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32), "
+            "1 (A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32), "
+            "6 (A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32), "
+            "7 (A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16), 10 (A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) "
+            "and 12 (INT8)");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     // 文档约束(单参数校验): max_seqlen_q / max_seqlen_kv 值域为 -1(默认,表示未传) 或 >=0(有效值)
     // 场景相关的存在性约束由 CheckExistency(特性交叉校验)负责: 非TND时与seqused_q/kv至少传1个
-    CHECK_COND((maxSeqlenQ == -1 || maxSeqlenQ >= 0), ACLNN_ERR_PARAM_INVALID,
-               "maxSeqlenQ must be -1 or greater than 0, but got %ld", maxSeqlenQ);
-    CHECK_COND((maxSeqlenKv == -1 || maxSeqlenKv >= 0), ACLNN_ERR_PARAM_INVALID,
-               "maxSeqlenKv must be -1 or greater than 0, but got %ld", maxSeqlenKv);
+    if (maxSeqlenQ != NONE_VALUE && maxSeqlenQ < 0) {
+        OP_LOGE_FOR_INVALID_VALUE(
+            QUANT_FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenQ", std::to_string(maxSeqlenQ),
+            "maxSeqlenQ must be " + std::to_string(NONE_VALUE) + " or greater than or equal to 0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (maxSeqlenKv != NONE_VALUE && maxSeqlenKv < 0) {
+        OP_LOGE_FOR_INVALID_VALUE(
+            QUANT_FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenKv", std::to_string(maxSeqlenKv),
+            "maxSeqlenKv must be " + std::to_string(NONE_VALUE) + " or greater than or equal to 0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
-    CHECK_COND(numHeadsQ > 0, ACLNN_ERR_PARAM_INVALID, "numHeadsQ must be greater than 0, but got %ld", numHeadsQ);
-    CHECK_COND(numHeadsKv > 0, ACLNN_ERR_PARAM_INVALID, "numHeadsKv must be greater than 0, but got %ld", numHeadsKv);
+    if (numHeadsQ <= 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "numHeadsQ", std::to_string(numHeadsQ),
+                                              "numHeadsQ must be greater than 0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (numHeadsKv <= 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "numHeadsKv",
+                                              std::to_string(numHeadsKv), "numHeadsKv must be greater than 0");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     constexpr int64_t HEAD_DIM_64 = 64;
     constexpr int64_t HEAD_DIM_72 = 72;
@@ -246,78 +491,130 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckBaseAttr(int64_t batchSize,
     constexpr int64_t HEAD_DIM_512 = 512;
     static const std::unordered_set<int64_t> headDimSet = {HEAD_DIM_64,  HEAD_DIM_72,  HEAD_DIM_128,
                                                            HEAD_DIM_192, HEAD_DIM_256, HEAD_DIM_512};
-    CHECK_COND(headDimSet.count(headDim) > 0, ACLNN_ERR_PARAM_INVALID,
-               "headDim only supports %ld, %ld, %ld, %ld, %ld, %ld, but got %ld", HEAD_DIM_64, HEAD_DIM_72,
-               HEAD_DIM_128, HEAD_DIM_192, HEAD_DIM_256, HEAD_DIM_512, headDim);
+    if (headDimSet.count(headDim) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "headDim", std::to_string(headDim),
+                                              "headDim only supports 64, 72, 128, 192, 256, 512");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     // 校验 headDimV: 仅 (headDim=192, headDimV=128) 允许异值, 其余仍要求 headDimV == headDim
-    CHECK_COND((headDim == HEAD_DIM_192 && headDimV == 128) || headDimV == headDim, ACLNN_ERR_PARAM_INVALID,
-               "headDimV must be equal to headDim, or be 128 when headDim is 192; got headDimV=%ld, headDim=%ld",
-               headDimV, headDim);
+    if (!(headDim == HEAD_DIM_192 && headDimV == HEAD_DIM_128) && headDimV != headDim) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "headDim and headDimV",
+                                               std::to_string(headDim) + ", " + std::to_string(headDimV),
+                                               "headDimV must be equal to headDim, or be 128 when headDim is 192");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     static const std::unordered_set<std::string> layoutQSet = {"BSND", "TND", "BNSD", "NTD"};
-    CHECK_COND(layoutQSet.count(layoutQ) > 0, ACLNN_ERR_PARAM_INVALID,
-               "layoutQ only supports BSND, TND, BNSD, NTD, but got %s", layoutQ);
+    if (layoutQSet.count(layoutQ) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ", layoutQ,
+                                              "layoutQ only supports BSND, TND, BNSD, NTD");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     static const std::unordered_set<std::string> layoutQDescaleSet = {"BSND", "TND", "BNSD", "N2TGD", "NT", "BN2SGD"};
-    CHECK_COND(layoutQDescaleSet.count(layoutQDescale) > 0, ACLNN_ERR_PARAM_INVALID,
-               "layoutQDescale only supports BSND, TND, BNSD, N2TGD, NT, BN2SGD, but got %s", layoutQDescale);
+    if (layoutQDescaleSet.count(layoutQDescale) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQDescale", layoutQDescale,
+                                              "layoutQDescale only supports BSND, TND, BNSD, N2TGD, NT, BN2SGD");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     // 仅 arch35 MxFP8 的 layout_q=TND 时支持 headDim=512
     if (headDim == HEAD_DIM_512) {
         const auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
-        CHECK_COND(npuArch == NpuArch::DAV_3510, ACLNN_ERR_PARAM_INVALID,
-                   "D=512 requires arch35 (DAV_3510), got NPU arch %u", static_cast<uint32_t>(npuArch));
-        CHECK_COND(quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32, ACLNN_ERR_PARAM_INVALID,
-                   "D=512 requires MxFP8 quant mode, got %ld", quantMode);
-        CHECK_COND(strcmp(layoutQ, "TND") == 0 && strcmp(layoutOut, "TND") == 0, ACLNN_ERR_PARAM_INVALID,
-                   "MxFP8 D=512 requires TND query and output layouts, got %s and %s", layoutQ, layoutOut);
-        CHECK_COND(strcmp(layoutKv, "TND") == 0 || strcmp(layoutKv, "PA_BBND") == 0 ||
-                       strcmp(layoutKv, "PA_BNBD") == 0 || strcmp(layoutKv, "PA_NZ") == 0,
-                   ACLNN_ERR_PARAM_INVALID, "MxFP8 D=512 requires TND, PA_BBND, PA_BNBD or PA_NZ KV, got %s", layoutKv);
+        if (npuArch != NpuArch::DAV_3510) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "npuArch",
+                                                  std::to_string(static_cast<uint32_t>(npuArch)),
+                                                  "D=512 requires arch35 (DAV_3510)");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (quantMode != A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "quantMode",
+                                                  std::to_string(quantMode), "D=512 requires MxFP8 quant mode");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (strcmp(layoutQ, "TND") != 0 || strcmp(layoutOut, "TND") != 0) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ and layoutOut",
+                                                   std::string(layoutQ) + ", " + std::string(layoutOut),
+                                                   "MxFP8 D=512 requires TND query and output layouts");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (strcmp(layoutKv, "TND") != 0 && strcmp(layoutKv, "PA_BBND") != 0 && strcmp(layoutKv, "PA_BNBD") != 0 &&
+            strcmp(layoutKv, "PA_NZ") != 0) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutKv", layoutKv,
+                                                  "MxFP8 D=512 requires TND, PA_BBND, PA_BNBD or PA_NZ KV");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     // 一致性校验: MxFP8 场景下 layout_q_descale 与 layout_q 必须一一匹配, 否则 kernel 会按错误排布解析 scale
     if (quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) {
         if (strcmp(layoutQDescale, "TND") == 0 || strcmp(layoutQDescale, "N2TGD") == 0) {
-            CHECK_COND(strcmp(layoutQ, "TND") == 0, ACLNN_ERR_PARAM_INVALID,
-                       "When quantMode is %ld (MxFP8) and layoutQDescale is %s, layoutQ must be TND, but got %s",
-                       quantMode, layoutQDescale, layoutQ);
+            if (strcmp(layoutQ, "TND") != 0) {
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ", layoutQ,
+                                                      "When quantMode is " + std::to_string(quantMode) +
+                                                          " (MxFP8) and layoutQDescale is " +
+                                                          std::string(layoutQDescale) + ", layoutQ must be TND");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
         } else if (strcmp(layoutQDescale, "BNSD") == 0) {
-            CHECK_COND(strcmp(layoutQ, "BNSD") == 0, ACLNN_ERR_PARAM_INVALID,
-                       "When quantMode is %ld (MxFP8) and layoutQDescale is %s, layoutQ must be BNSD, but got %s",
-                       quantMode, layoutQDescale, layoutQ);
+            if (strcmp(layoutQ, "BNSD") != 0) {
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ", layoutQ,
+                                                      "When quantMode is " + std::to_string(quantMode) +
+                                                          " (MxFP8) and layoutQDescale is " +
+                                                          std::string(layoutQDescale) + ", layoutQ must be BNSD");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
         } else if (strcmp(layoutQDescale, "BSND") == 0 || strcmp(layoutQDescale, "BN2SGD") == 0) {
-            CHECK_COND(strcmp(layoutQ, "BSND") == 0, ACLNN_ERR_PARAM_INVALID,
-                       "When quantMode is %ld (MxFP8) and layoutQDescale is %s, layoutQ must be BSND, but got %s",
-                       quantMode, layoutQDescale, layoutQ);
+            if (strcmp(layoutQ, "BSND") != 0) {
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ", layoutQ,
+                                                      "When quantMode is " + std::to_string(quantMode) +
+                                                          " (MxFP8) and layoutQDescale is " +
+                                                          std::string(layoutQDescale) + ", layoutQ must be BSND");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
         } else {
-            CHECK_COND(strcmp(layoutQDescale, "NT") != 0, ACLNN_ERR_PARAM_INVALID,
-                       "When quantMode is %ld (MxFP8), layoutQDescale %s is not supported", quantMode, layoutQDescale);
+            if (strcmp(layoutQDescale, "NT") == 0) {
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQDescale", layoutQDescale,
+                    "When quantMode is " + std::to_string(quantMode) + " (MxFP8), layoutQDescale " +
+                        std::string(layoutQDescale) + " is not supported");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
         }
     }
 
     static const std::unordered_set<std::string> layoutKvSet = {"BSND", "TND", "BNSD", "PA_BNBD", "PA_BBND", "PA_NZ"};
-    CHECK_COND(layoutKvSet.count(layoutKv) > 0, ACLNN_ERR_PARAM_INVALID,
-               "layoutKv only supports BSND, TND, BNSD, PA_BNBD, PA_BBND, PA_NZ, but got %s", layoutKv);
+    if (layoutKvSet.count(layoutKv) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutKv", layoutKv,
+                                              "layoutKv only supports BSND, TND, BNSD, PA_BNBD, PA_BBND, PA_NZ");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     static const std::unordered_set<std::string> layoutOutSet = {"BSND", "TND", "BNSD"};
-    CHECK_COND(layoutOutSet.count(layoutOut) > 0, ACLNN_ERR_PARAM_INVALID,
-               "layoutOut only supports BSND, TND, BNSD, but got %s", layoutOut);
+    if (layoutOutSet.count(layoutOut) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutOut", layoutOut,
+                                              "layoutOut only supports BSND, TND, BNSD");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     // 一致性校验: MxFP8 (quantMode=1) 场景下 layout_out 支持 TND/BNSD/BSND
-    CHECK_COND(!(quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 && strcmp(layoutOut, "TND") != 0 &&
-                 strcmp(layoutOut, "BNSD") != 0 && strcmp(layoutOut, "BSND") != 0),
-               ACLNN_ERR_PARAM_INVALID,
-               "When quantMode is %ld (MxFP8), layoutOut only supports TND, BNSD and BSND, but got %s", quantMode,
-               layoutOut);
+    if (quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 && strcmp(layoutOut, "TND") != 0 &&
+        strcmp(layoutOut, "BNSD") != 0 && strcmp(layoutOut, "BSND") != 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutOut", layoutOut,
+            "When quantMode is " + std::to_string(quantMode) + " (MxFP8), layoutOut only supports TND, BNSD and BSND");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     // 一致性校验: MxFP8 (quantMode=1) 场景下 layout_q 支持 TND/BNSD/BSND
-    CHECK_COND(!(quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 && strcmp(layoutQ, "TND") != 0 &&
-                 strcmp(layoutQ, "BNSD") != 0 && strcmp(layoutQ, "BSND") != 0),
-               ACLNN_ERR_PARAM_INVALID,
-               "When quantMode is %ld (MxFP8), layoutQ only supports TND, BNSD and BSND, but got %s", quantMode,
-               layoutQ);
+    if (quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 && strcmp(layoutQ, "TND") != 0 &&
+        strcmp(layoutQ, "BNSD") != 0 && strcmp(layoutQ, "BSND") != 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            QUANT_FLASH_ATTN_METADATA_OP_NAME, "layoutQ", layoutQ,
+            "When quantMode is " + std::to_string(quantMode) + " (MxFP8), layoutQ only supports TND, BNSD and BSND");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     return ACLNN_SUCCESS;
 }
@@ -330,24 +627,45 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckMask(int64_t maskMode, int6
     constexpr int64_t SLIDING_WINDOW = 4;
 
     static const std::unordered_set<int64_t> maskSet = {NO_MASK, CAUSAL_MASK, SLIDING_WINDOW};
-    CHECK_COND(maskSet.count(maskMode) > 0, ACLNN_ERR_PARAM_INVALID,
-               "maskMode only supports %ld, %ld, %ld, but got %ld", NO_MASK, CAUSAL_MASK, SLIDING_WINDOW, maskMode);
-    CHECK_COND(winLeft >= -1 && winLeft <= INT32_MAX, ACLNN_ERR_PARAM_INVALID,
-               "winLeft must be in [-1, INT32_MAX], but got %ld", winLeft);
-    CHECK_COND(winRight >= -1 && winRight <= INT32_MAX, ACLNN_ERR_PARAM_INVALID,
-               "winRight must be in [-1, INT32_MAX], but got %ld", winRight);
+    if (maskSet.count(maskMode) == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "maskMode", std::to_string(maskMode),
+                                              "maskMode only supports 0, 3, 4");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (winLeft < NONE_VALUE || winLeft > INT32_MAX) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "winLeft", std::to_string(winLeft),
+                                              "winLeft must be in [-1, INT32_MAX]");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (winRight < NONE_VALUE || winRight > INT32_MAX) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "winRight", std::to_string(winRight),
+                                              "winRight must be in [-1, INT32_MAX]");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     // 非maskMode = 4 (SLIDING_WINDOW) 场景下 winLeft 和 winRight 必须为 -1
     if (maskMode != SLIDING_WINDOW) {
-        CHECK_COND(winLeft == -1 && winRight == -1, ACLNN_ERR_PARAM_INVALID,
-                   "When maskMode is not 4 (SLIDING_WINDOW), winLeft and winRight must be -1, "
-                   "but got winLeft=%ld, winRight=%ld",
-                   winLeft, winRight);
+        if (winLeft != NONE_VALUE || winRight != NONE_VALUE) {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "winLeft and winRight",
+                std::to_string(winLeft) + ", " + std::to_string(winRight),
+                "When maskMode is not 4 (SLIDING_WINDOW), winLeft and winRight must be -1");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     } else if (!isGradEnabled) {
-        CHECK_COND(quantMode == A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32, ACLNN_ERR_PARAM_INVALID,
-                   "Forward maskMode 4 requires MXFP8 (quantMode 1), but got %ld", quantMode);
-        CHECK_COND(op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510, ACLNN_ERR_PARAM_INVALID,
-                   "Forward MXFP8 maskMode 4 is only supported on DAV_3510");
+        if (quantMode != A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "quantMode",
+                                                  std::to_string(quantMode),
+                                                  "Forward maskMode 4 requires MXFP8 (quantMode 1)");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        const auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+        if (npuArch != NpuArch::DAV_3510) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "npuArch",
+                                                  std::to_string(static_cast<uint32_t>(npuArch)),
+                                                  "Forward MXFP8 maskMode 4 is only supported on DAV_3510");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     return ACLNN_SUCCESS;
@@ -358,43 +676,72 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckExistency(
     const aclTensor* cuSeqlensQOptional, const aclTensor* cuSeqlensKvOptional, const aclTensor* sequsedQOptional,
     const aclTensor* sequsedKvOptional, const aclTensor* metadata)
 {
-    CHECK_COND(metadata != nullptr, ACLNN_ERR_PARAM_NULLPTR, "metadata should be provided, but got null");
+    if (metadata == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "metadata",
+                                                 "metadata should be provided, but got null");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
 
     if (strcmp(layoutQ, "TND") == 0 || strcmp(layoutQ, "NTD") == 0) {
         // 文档约束: layout_q为TND或NTD时, cu_seqlens_q必须传入, seqused_q与max_seqlen_q可选
-        CHECK_COND(IsTensorExist(cuSeqlensQOptional), ACLNN_ERR_PARAM_INVALID,
-                   "When layoutQ is TND or NTD, cuSeqlensQOptional should be provided, but got null");
+        auto ret = CheckRequiredSeqLens(cuSeqlensQOptional, "cuSeqlensQOptional",
+                                        "When layoutQ is TND or NTD, cuSeqlensQOptional must be provided");
+        if (ret != ACLNN_SUCCESS) {
+            return ret;
+        }
     } else {
         // 文档约束: layout_q不为TND/NTD时, cu_seqlens_q不支持传入
-        CHECK_COND(!IsTensorExist(cuSeqlensQOptional), ACLNN_ERR_PARAM_INVALID,
-                   "When layoutQ is not TND or NTD, cuSeqlensQOptional should not be provided, but got non-null");
+        if (IsTensorExist(cuSeqlensQOptional)) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "cuSeqlensQOptional",
+                "When layoutQ is not TND or NTD, cuSeqlensQOptional should not be provided, but got non-null");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
         // 文档约束: layout_q不为TND/NTD时, seqused_q与max_seqlen_q至少传入其中一个 (-1表示max_seqlen_q未传)
-        CHECK_COND(((maxSeqlenQ >= 0) || IsTensorExist(sequsedQOptional)), ACLNN_ERR_PARAM_INVALID,
-                   "When layoutQ is not TND or NTD, at least one of maxSeqlenQ or sequsedQOptional must be provided");
+        if (maxSeqlenQ < 0 && !IsTensorExist(sequsedQOptional)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenQ", std::to_string(maxSeqlenQ),
+                "When layoutQ is not TND or NTD, at least one of maxSeqlenQ or sequsedQOptional must be provided");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     if (strcmp(layoutKv, "TND") == 0) {
         // 文档约束: layout_kv为TND时, cu_seqlens_kv必须传入, seqused_kv与max_seqlen_kv可选
-        CHECK_COND(IsTensorExist(cuSeqlensKvOptional), ACLNN_ERR_PARAM_INVALID,
-                   "When layoutKv is TND, cuSeqlensKvOptional should be provided, but got null");
+        auto ret = CheckRequiredSeqLens(cuSeqlensKvOptional, "cuSeqlensKvOptional",
+                                        "When layoutKv is TND, cuSeqlensKvOptional must be provided");
+        if (ret != ACLNN_SUCCESS) {
+            return ret;
+        }
     } else {
         // 文档约束: layout_kv不为TND时, cu_seqlens_kv不支持传入
-        CHECK_COND(!IsTensorExist(cuSeqlensKvOptional), ACLNN_ERR_PARAM_INVALID,
-                   "When layoutKv is not TND, cuSeqlensKvOptional should not be provided, but got non-null");
+        if (IsTensorExist(cuSeqlensKvOptional)) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                QUANT_FLASH_ATTN_METADATA_OP_NAME, "cuSeqlensKvOptional",
+                "When layoutKv is not TND, cuSeqlensKvOptional should not be provided, but got non-null");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
 
         // 判断是否为PA场景 (PA_BBND/PA_BNBD/PA_NZ)
         bool isPaLayout =
             (strcmp(layoutKv, "PA_BBND") == 0 || strcmp(layoutKv, "PA_BNBD") == 0 || strcmp(layoutKv, "PA_NZ") == 0);
         if (isPaLayout) {
             // 文档约束: layout_kv为PA场景时, seqused_kv必须传入
-            CHECK_COND(IsTensorExist(sequsedKvOptional), ACLNN_ERR_PARAM_INVALID,
-                       "When layoutKv is PA (PA_BBND/PA_BNBD/PA_NZ), sequsedKv must be provided, but got null");
+            auto ret =
+                CheckRequiredSeqLens(sequsedKvOptional, "sequsedKvOptional",
+                                     "When layoutKv is PA (PA_BBND/PA_BNBD/PA_NZ), sequsedKvOptional must be provided");
+            if (ret != ACLNN_SUCCESS) {
+                return ret;
+            }
         } else {
             // 文档约束: layout_kv不为TND且不为PA场景时, seqused_kv与max_seqlen_kv至少传入其中一个
             // (-1表示max_seqlen_kv未传)
-            CHECK_COND(((maxSeqlenKv >= 0) || IsTensorExist(sequsedKvOptional)), ACLNN_ERR_PARAM_INVALID,
-                       "When layoutKv is not TND and not PA, at least one of maxSeqlenKv or "
-                       "sequsedKv must be provided");
+            if (maxSeqlenKv < 0 && !IsTensorExist(sequsedKvOptional)) {
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    QUANT_FLASH_ATTN_METADATA_OP_NAME, "maxSeqlenKv", std::to_string(maxSeqlenKv),
+                    "When layoutKv is not TND and not PA, at least one of maxSeqlenKv or sequsedKv must be provided");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
         }
     }
     return ACLNN_SUCCESS;
@@ -409,37 +756,56 @@ inline aclnnStatus QuantFlashAttnMetadataCheck::CheckConsistency(
     }
 
     bool isCu = true;
-    CHECK_COND(CheckSeqLens(isCu, batchSize, cuSeqlensQOptional) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
-               "cuSeqlensQOptional is not valid!");
-    CHECK_COND(CheckSeqLens(isCu, batchSize, cuSeqlensKvOptional) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
-               "cuSeqlensKvOptional is not valid!");
-    CHECK_COND(CheckSeqLens(!isCu, batchSize, sequsedQOptional) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
-               "sequsedQOptional is not valid!");
-    CHECK_COND(CheckSeqLens(!isCu, batchSize, sequsedKvOptional) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
-               "sequsedKvOptional is not valid!");
+    if (CheckSeqLens(isCu, batchSize, cuSeqlensQOptional, "cuSeqlensQOptional") != ACLNN_SUCCESS) {
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (CheckSeqLens(isCu, batchSize, cuSeqlensKvOptional, "cuSeqlensKvOptional") != ACLNN_SUCCESS) {
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (CheckSeqLens(!isCu, batchSize, sequsedQOptional, "sequsedQOptional") != ACLNN_SUCCESS) {
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (CheckSeqLens(!isCu, batchSize, sequsedKvOptional, "sequsedKvOptional") != ACLNN_SUCCESS) {
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
-    CHECK_COND((numHeadsQ % numHeadsKv == 0), ACLNN_ERR_PARAM_INVALID,
-               "numHeadsQ must be divisible by numHeadsKv, but got numHeadsQ=%ld, numHeadsKv=%ld", numHeadsQ,
-               numHeadsKv);
+    if (numHeadsQ % numHeadsKv != 0) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, "numHeadsQ and numHeadsKv",
+                                               std::to_string(numHeadsQ) + ", " + std::to_string(numHeadsKv),
+                                               "numHeadsQ must be divisible by numHeadsKv");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     return ACLNN_SUCCESS;
 }
 
-inline aclnnStatus QuantFlashAttnMetadataCheck::CheckSeqLens(bool isCu, int64_t batchSize, const aclTensor* seqLens)
+inline aclnnStatus QuantFlashAttnMetadataCheck::CheckSeqLens(bool isCu, int64_t batchSize, const aclTensor* seqLens,
+                                                             const char* name)
 {
     if (seqLens == nullptr) {
         return ACLNN_SUCCESS;
     }
 
-    CHECK_COND(seqLens->GetViewShape().GetDimNum() == 1, ACLNN_ERR_PARAM_INVALID,
-               "seqLens must be 1D tensor, but got %ld dims", seqLens->GetViewShape().GetDimNum());
+    if (seqLens->GetViewShape().GetDimNum() != 1) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM(QUANT_FLASH_ATTN_METADATA_OP_NAME, name,
+                                     std::to_string(seqLens->GetViewShape().GetDimNum()), "1");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     if (isCu) {
-        CHECK_COND(seqLens->GetViewShape().GetDim(0) == batchSize + 1, ACLNN_ERR_PARAM_INVALID,
-                   "cuSeqLens shape must be (batchSize+1,), but got %ld", seqLens->GetViewShape().GetDim(0));
+        if (seqLens->GetViewShape().GetDim(0) != batchSize + 1) {
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, name,
+                                                      std::to_string(seqLens->GetViewShape().GetDim(0)),
+                                                      "cuSeqLens shape must be (batchSize+1,)");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     } else {
-        CHECK_COND(seqLens->GetViewShape().GetDim(0) == batchSize, ACLNN_ERR_PARAM_INVALID,
-                   "seqLens shape must be (batchSize,), but got %ld", seqLens->GetViewShape().GetDim(0));
+        if (seqLens->GetViewShape().GetDim(0) != batchSize) {
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(QUANT_FLASH_ATTN_METADATA_OP_NAME, name,
+                                                      std::to_string(seqLens->GetViewShape().GetDim(0)),
+                                                      "seqLens shape must be (batchSize,)");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     return ACLNN_SUCCESS;
