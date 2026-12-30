@@ -17,6 +17,19 @@ from ml_dtypes import float8_e4m3fn as np_float8_e4m3fn
 __golden__ = {
     "kernel": {"stem_oam_prep_paged_kv": "stem_oam_prep_paged_kv_golden"},
     "aclnn": {"aclnnStemOamPrepPagedKv": "aclnn_stem_oam_prep_paged_kv_golden"},
+    "e2e": {
+        "cann_ops_transformer.ops.stem_oam_prep_paged_kv": "stem_oam_prep_paged_kv_e2e_golden"
+    },
+}
+
+# __spec__ 仅注册 e2e 通路的 API 名（TTK e2e worker 通过 get_spec_attr →
+# TestSpecManager 查找 golden，不走 __golden__ 的 CustomPluginManager 通道）。
+# 刻意不放 kernel("stem_oam_prep_paged_kv") 和 aclnn("aclnnStemOamPrepPagedKv")：
+# TestSpec 优先级高于 __golden__，若在此注册会导致 aclnn 模式拿到 e2e 签名的
+# golden（4 位置参 + * 关键字参），与 AclnnParamPlan 按头文件传 10 个位置参不匹配。
+__spec__ = {
+    "cann_ops_transformer.ops.stem_oam_prep_paged_kv": "StemOamPrepPagedKvE2ETestSpec",
+    "torch.ops.cann_ops_transformer.stem_oam_prep_paged_kv": "StemOamPrepPagedKvE2ETestSpec",
 }
 
 
@@ -241,6 +254,60 @@ def aclnn_stem_oam_prep_paged_kv_golden(
     )
 
     return (kflat_out, v_bias_out)
+
+
+def stem_oam_prep_paged_kv_e2e_golden(
+    k_cache,
+    v_cache,
+    kv_indices,
+    kv_seq_lens,
+    *,
+    k_scale_cache=None,
+    v_scale=None,
+    lambda_mag=0.3,
+    kv_layout="BNBD",
+    stem_block_size=128,
+    stem_stride=16,
+    **kwargs,
+):
+    """E2E 层 golden（cann_ops_transformer.ops.stem_oam_prep_paged_kv）。
+
+    参数按 torch 扩展注册签名（snake_case，* 后为关键字参数）；
+    输入为 torch.Tensor / List[int]，直接进入核心计算。
+    """
+    if not isinstance(kv_seq_lens, torch.Tensor):
+        kv_seq_lens = torch.tensor(kv_seq_lens, dtype=torch.int32)
+    kv_block_size = k_cache.shape[1]
+    cache_layout = 0
+    if kv_layout == "BNBD":
+        cache_layout = 1
+        kv_block_size = k_cache.shape[2]
+
+    kflat_out, v_bias_out = stem_oam_prep_paged_kv(
+        k_cache,
+        v_cache,
+        k_scale_cache,
+        v_scale,
+        kv_indices,
+        kv_seq_lens,
+        kv_block_size,
+        lambda_mag,
+        cache_layout,
+        stem_block_size,
+        stem_stride,
+    )
+    return (kflat_out, v_bias_out)
+
+
+class StemOamPrepPagedKvE2ETestSpec:
+    """E2E 通路 test spec（cann_ops_transformer.ops.stem_oam_prep_paged_kv）。
+
+    golden 按 torch 扩展注册签名（4 位置参 + * 关键字参）。
+    kernel/aclnn 通路的 golden 走 __golden__ 函数注册，不在此注册
+    （签名不同：aclnn 为 10 个 C 接口位置参）。
+    """
+
+    golden = staticmethod(stem_oam_prep_paged_kv_e2e_golden)
 
 
 def stem_oam_prep_paged_kv_golden(
