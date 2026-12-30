@@ -712,7 +712,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, int8_lse_power_of_two_block_y)
 
 TEST_F(generic_block_sparse_attention_tiling_ut, int8_generalized_head_dimension)
 {
-    for (int64_t dim : {128, 256}) {
+    for (int64_t dim : {128, 192, 256}) {
         for (bool paged : {false, true}) {
             for (int64_t residual : {0, 1}) {
                 auto scales = MakeInt8Inputs(ge::DT_FLOAT, dim);
@@ -3792,6 +3792,73 @@ auto MakeInt8UnionPagedInputs(int64_t groupSize, int64_t dim = kInt8UnionDim, in
 }
 } // namespace
 
+TEST_F(generic_block_sparse_attention_tiling_ut, int8_union_layout_dispatch)
+{
+    struct LayoutCase {
+        std::string q;
+        std::string kv;
+        uint64_t fp16Key;
+    };
+    const LayoutCase layouts[] = {
+        {"TND", "TND", 9200002030000032ULL},      {"TND", "PA_BBND", 9200002071000032ULL},
+        {"TND", "PA_BNBD", 9200002081000032ULL},  {"BNSD", "BNSD", 9200002010000033ULL},
+        {"BNSD", "PA_BBND", 9200002071000033ULL}, {"BNSD", "PA_BNBD", 9200002081000033ULL},
+        {"BSND", "BSND", 9200002020000034ULL},    {"BSND", "PA_BBND", 9200002071000034ULL},
+        {"BSND", "PA_BNBD", 9200002081000034ULL},
+    };
+    constexpr int64_t heads = kN1 * kInt8UnionKvHeads;
+    for (const auto& layout : layouts) {
+        const bool tnd = layout.q == "TND";
+        const bool bnsd = layout.q == "BNSD";
+        auto inputs = MakeInt8PagedInputs(layout.kv, kD, kInt8UnionKvHeads);
+        const auto qShape = tnd  ? gert::Shape({kT, heads, kD}) :
+                            bnsd ? gert::Shape({kBatch, heads, kS1, kD}) :
+                                   gert::Shape({kBatch, kS1, heads, kD});
+        inputs[0] = MakeTensorDescription(qShape, ge::DT_INT8);
+        inputs[3] = MakeTensorDescription({kInt8UnionKvHeads, 1, kInt8UnionTopK}, ge::DT_INT32);
+        inputs[4] = MakeTensorDescription({kInt8UnionKvHeads, 1}, ge::DT_INT32);
+        inputs[6] = MakeTensorDescription({kInt8UnionKvHeads, 1, kInt8UnionTopK * kInt8UnionBlockY}, ge::DT_INT32);
+        if (!tnd) {
+            inputs[7] = MakeTensorDescription(
+                bnsd ? gert::Shape({kBatch, heads, kS1}) : gert::Shape({kBatch, kS1, heads}), ge::DT_FLOAT);
+            inputs[11] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+            inputs[13] = MakeTensorDescription({kBatch}, ge::DT_INT32);
+        }
+        if (layout.kv == layout.q) {
+            const auto kvShape = tnd  ? gert::Shape({kS2, kInt8UnionKvHeads, kD}) :
+                                 bnsd ? gert::Shape({kBatch, kInt8UnionKvHeads, kS2, kD}) :
+                                        gert::Shape({kBatch, kS2, kInt8UnionKvHeads, kD});
+            inputs[1] = inputs[2] = MakeTensorDescription(kvShape, ge::DT_INT8);
+            inputs[8] = MakeTensorDescription(
+                tnd ? gert::Shape({kInt8UnionKvHeads, kS2}) : gert::Shape({kBatch, kInt8UnionKvHeads, kS2}),
+                ge::DT_FLOAT);
+            inputs[15] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+            if (tnd) {
+                inputs[12] = inputs[11];
+            }
+        }
+        for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+            for (bool lse : {false, true}) {
+                SCOPED_TRACE(testing::Message()
+                             << layout.q << "/" << layout.kv << " dtype=" << dtype << " LSE=" << lse);
+                auto outputs = MakeOutputs(dtype, lse, kD, heads);
+                outputs[0] = MakeTensorDescription(qShape, dtype);
+                if (lse && !tnd) {
+                    outputs[1] = MakeTensorDescription({kBatch, heads, kS1, 1}, ge::DT_FLOAT);
+                }
+                GenericBlockSparseAttentionCompileInfo compileInfo;
+                gert::TilingContextPara context("GenericBlockSparseAttention", inputs, outputs,
+                                                MakeAttrs(3, 7, 0, lse, 0.0f, -1, -1, 4, layout.q, layout.kv, 0, false,
+                                                          {kUnionBlockShapeX, kInt8UnionBlockY}),
+                                                &compileInfo, "Ascend910B", 40, 196608);
+                const uint64_t expected =
+                    layout.fp16Key + (dtype == ge::DT_BF16 ? 10ULL : 0ULL) + (lse ? kUnionLseKeyOffset : 0ULL);
+                ExecuteTestCase(context, ge::GRAPH_SUCCESS, expected);
+            }
+        }
+    }
+}
+
 TEST_F(generic_block_sparse_attention_tiling_ut, int8_union_keys_and_workspace)
 {
     constexpr size_t qTileOffset = 176U;
@@ -3814,7 +3881,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, int8_union_keys_and_workspace)
                         &compileInfo, "Ascend910B", 40, 196608);
                     TilingInfo info;
                     ASSERT_TRUE(ExecuteTiling(context, info));
-                    const int64_t key = dtype == ge::DT_FLOAT16 ? 9200002071001032LL : 9200002071001042LL;
+                    const int64_t key = dtype == ge::DT_FLOAT16 ? 9200002081000032LL : 9200002081000042LL;
                     EXPECT_EQ(info.tilingKey, key + (lse ? kUnionLseKeyOffset : 0U));
                     EXPECT_EQ(ReadTilingU32(info, qTileOffset), rows);
                     EXPECT_EQ(ReadTilingU32(info, kvTileOffset), 512U);

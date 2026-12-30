@@ -16,7 +16,19 @@
 
 namespace GbsaKernelArch22::Int8 {
 
-template <class ElementO, bool outputLse, bool isPaged>
+struct UnionTaskInfo {
+    UnionRowAddress rows;
+    uint64_t sparseRow;
+    uint64_t sparseIdxBase;
+    uint64_t exactMaskBase;
+    uint64_t kvStorageStart;
+    uint32_t kvLength;
+    uint32_t batch;
+    uint32_t kvHead;
+    uint32_t taskRows;
+};
+
+template <class ElementO, bool outputLse, bool isPaged, uint32_t qLayout, uint32_t kvLayout>
 class GbsaFullQuantUnionKernelArch22 {
     using Tiling = GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData;
     using Cube = GbsaFullQuantCubeArch22<false>;
@@ -36,7 +48,7 @@ public:
           hasUsedQ_(params.sequsedQ != nullptr),
           hasUsedKv_(params.sequsedKv != nullptr)
     {
-        const bool tnd = tiling_.qLayout == 0U;
+        constexpr bool tnd = qLayout == 0U;
         qStorage_.Init(params.cuSeqLengths, tnd ? 0U : tiling_.qSeqCapacity);
         if constexpr (!isPaged) {
             kvStorage_.Init(params.cuSeqLengthsKv, tnd ? 0U : tiling_.kvSeqCapacity);
@@ -85,7 +97,7 @@ public:
             reinterpret_cast<__gm__ int32_t*>(params.workSpace + tiling_.mm1OutSize + tiling_.smOnlineOutSize) +
             firstStage * oElems);
 
-        const bool headMajorKv = tiling_.kvLayout == LAYOUT_BNSD || tiling_.kvLayout == LAYOUT_PA_BNBD;
+        constexpr bool headMajorKv = kvLayout == LAYOUT_BNSD || kvLayout == LAYOUT_PA_BNBD;
         const uint64_t kvTokenStride =
             headMajorKv ? tiling_.embeddingSize : static_cast<uint64_t>(tiling_.kvHeads) * tiling_.embeddingSize;
         const uint64_t kvHeadStride =
@@ -163,12 +175,10 @@ public:
             auto taskKScale = kScale;
             uint64_t scaleKvStart = task.kvStorageStart;
             uint64_t scaleKvTokens = tiling_.totalKvTokens;
-            if constexpr (!isPaged) {
-                if (tiling_.qLayout != 0U) {
-                    taskKScale = kScale[static_cast<uint64_t>(task.batch) * tiling_.kvHeads * tiling_.kvSeqCapacity];
-                    scaleKvStart = 0U;
-                    scaleKvTokens = tiling_.kvSeqCapacity;
-                }
+            if constexpr (!isPaged && qLayout != 0U) {
+                taskKScale = kScale[static_cast<uint64_t>(task.batch) * tiling_.kvHeads * tiling_.kvSeqCapacity];
+                scaleKvStart = 0U;
+                scaleKvTokens = tiling_.kvSeqCapacity;
             }
 #else
             const uint32_t taskRowsRound = (task.taskRows + 15U) / 16U * 16U;
@@ -468,8 +478,8 @@ private:
 
     __aicore__ inline UnionRowAddress MakeRows(uint32_t batch, uint64_t start, uint32_t token, uint32_t head) const
     {
-        return MakeUnionRowAddress(tiling_.qLayout, tiling_.numHeads, tiling_.qSeqCapacity, tiling_.groupSize, batch,
-                                   start, token, head);
+        return MakeUnionRowAddress(qLayout, tiling_.numHeads, tiling_.qSeqCapacity, tiling_.groupSize, batch, start,
+                                   token, head);
     }
 
     const Tiling& tiling_;

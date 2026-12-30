@@ -19,6 +19,7 @@
 #if (__CCE_AICORE__ == 220)
 #include "arch22/generic_block_sparse_attention_kernel_arch22.h"
 #include "arch22/generic_block_sparse_attention_kernel_arch22_union.h"
+#include "arch22/generic_block_sparse_attention_kernel_arch22_full_quant_union.h"
 #endif
 #if (__CCE_AICORE__ == 310)
 #include "arch35/generic_block_sparse_attention_kernel_arch35.h"
@@ -224,6 +225,25 @@ __global__ __aicore__ void GbsaInferIntfUnionArch22(GM_ADDR q, GM_ADDR k, GM_ADD
         sequsedKv, blockTable, o, softmaxLse,     workspace,        tiling,   attenMask};
     GbsaKernel gbsaKernel;
     gbsaKernel(params);
+}
+
+template <class ElementO, bool outputLse, bool isPaged, uint32_t qLayout, uint32_t kvLayout>
+__global__ __aicore__ void GbsaInferIntfInt8UnionArch22(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR sparseBlockIdx,
+                                                        GM_ADDR sparseBlockCount, GM_ADDR metaData,
+                                                        GM_ADDR cuSeqLengths, GM_ADDR cuSeqLengthsKv, GM_ADDR sequsedQ,
+                                                        GM_ADDR sequsedKv, GM_ADDR blockTable, GM_ADDR o,
+                                                        GM_ADDR softmaxLse, GM_ADDR workspace, GM_ADDR tiling,
+                                                        GM_ADDR attenMask, GM_ADDR qDequantScale, GM_ADDR kDequantScale,
+                                                        GM_ADDR vDequantScale, GM_ADDR pQuantScale)
+{
+    GbsaKernelParamsArch22 params{
+        q,         k,          v, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
+        sequsedKv, blockTable, o, softmaxLse,     workspace,        tiling,   attenMask};
+    const GbsaKernelArch22::Int8::FullQuantScales scales{qDequantScale, kDequantScale, vDequantScale, pQuantScale};
+    GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData, int8Tiling, tiling);
+    GbsaKernelArch22::Int8::GbsaFullQuantUnionKernelArch22<ElementO, outputLse, isPaged, qLayout, kvLayout> kernel(
+        params, int8Tiling);
+    kernel(params, scales);
 }
 
 #endif

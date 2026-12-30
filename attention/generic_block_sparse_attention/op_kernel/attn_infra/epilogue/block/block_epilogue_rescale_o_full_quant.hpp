@@ -10,7 +10,7 @@
 #ifndef BLOCK_EPILOGUE_RESCALE_O_FULL_QUANT_HPP
 #define BLOCK_EPILOGUE_RESCALE_O_FULL_QUANT_HPP
 
-#include "block_epilogue_full_quant.hpp"
+#include "block_epilogue_full_quant_common.hpp"
 
 namespace GbsaKernelArch22::Int8 {
 

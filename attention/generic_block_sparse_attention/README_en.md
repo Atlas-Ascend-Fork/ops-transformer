@@ -298,7 +298,7 @@ For INT8 shapes, qHeadNum denotes the Q head count, kvHeadNum the KV head count,
 
 ## Constraints
 
-- INT8 quantization on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> (quantType=7): D is 1..256 and the GQA group size is 1..128. Q supports TND, BSND, and BNSD; KV uses the same nonpaged layout as Q or PA_BBND/PA_BNBD with 128-token pages. blockShape=[1,Y], with Y in {1,2,4,8,16,32,64,128}; maskType=0/1, residualBlockMode=0/1, and softmaxPrecision=0. For TND Q, optional sequsedQ specifies the valid token count in each storage segment. Metadata and attention must use matching inputs and attributes.
+- non-Union INT8 quantization on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> (quantType=7): D is 128, 192, or 256 and the GQA group size is 1 to 16. Q supports TND, BSND, and BNSD; KV uses the same nonpaged layout as Q or PA_BBND/PA_BNBD with 128-token pages. blockShape=[1,Y], with Y in {4,8,16,32,64,128}; maskType=0/1, residualBlockMode=0/1, and softmaxPrecision=0. For TND Q, optional sequsedQ specifies the valid token count in each storage segment. Metadata and attention must use matching inputs and attributes.
 
 - For INT8 quantization, all four scale tensors are required. They must be FLOAT32, contiguous, finite, and positive; their shapes are specified in the parameter table.
 

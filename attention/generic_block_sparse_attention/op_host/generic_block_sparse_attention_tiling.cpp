@@ -56,6 +56,8 @@ constexpr auto KV_LAYOUT_DIVISOR = 10000000ULL;
 constexpr auto BF16_DTYPE_FIELD = 22220ULL;
 constexpr auto FP8_OUT_FP16_FIELD = 10ULL;
 constexpr auto FP8_OUT_BF16_FIELD = 20ULL;
+constexpr auto INT8_OUT_FP16_FIELD = 30ULL;
+constexpr auto INT8_OUT_BF16_FIELD = 40ULL;
 constexpr auto KV_PA_BBND_FIELD = 70000000ULL;
 constexpr auto KV_PA_BNBD_FIELD = 80000000ULL;
 constexpr auto KV_BNSD_FIELD = 10000000ULL;
@@ -1596,15 +1598,10 @@ ge::graphStatus GBSATiling::CheckInt8Config(gert::TilingContext* context)
         return ge::GRAPH_FAILED;
     }
     const bool isUnion = maskType_ == GBSA_MASK_TYPE_UNION;
-    const bool validUnionDim = embeddingSize_ == 128U || embeddingSize_ == 192U || embeddingSize_ == 256U;
-    if (isUnion && !validUnionDim) {
+    if (embeddingSize_ != GBSA_TILE_SIZE_128 && embeddingSize_ != GBSA_TILE_SIZE_192 &&
+        embeddingSize_ != GBSA_TILE_SIZE_256) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "headDim", std::to_string(embeddingSize_).c_str(),
-                                              "INT8 union requires headDim in {128,192,256}");
-        return ge::GRAPH_FAILED;
-    }
-    if (!isUnion && embeddingSize_ != 128U && embeddingSize_ != 256U) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "headDim", std::to_string(embeddingSize_).c_str(),
-                                              "INT8 quantization requires headDim=128 or 256");
+                                              "INT8 quantization requires headDim in {128,192,256}");
         return ge::GRAPH_FAILED;
     }
     if (groupSize_ > 16U) {
@@ -1643,14 +1640,6 @@ ge::graphStatus GBSATiling::CheckInt8Config(gert::TilingContext* context)
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "softmaxPrecision",
                                               std::to_string(softmaxPrecision_).c_str(),
                                               "INT8 quantization requires softmaxPrecision=0 (FP32 Softmax)");
-        return ge::GRAPH_FAILED;
-    }
-    if (isUnion && (residualBlockMode_ != 0U || isConsistentTopk_)) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "residualBlockMode and isConsistentTopk",
-                                              ("residualBlockMode=" + std::to_string(residualBlockMode_) +
-                                               ", isConsistentTopk=" + std::to_string(isConsistentTopk_))
-                                                  .c_str(),
-                                              "INT8 union requires residualBlockMode=0 and isConsistentTopk=false");
         return ge::GRAPH_FAILED;
     }
     // Regular INT8 keeps its existing split-K schedule; union tasks are never split.
@@ -1805,17 +1794,6 @@ ge::graphStatus GBSATiling::CheckMxfp4Config(gert::TilingContext* context)
                                               "MXFP4 requires softmaxPrecision=0 (FP32 softmax)");
         return ge::GRAPH_FAILED;
     }
-    if (maskType_ == GBSA_MASK_TYPE_UNION && isConsistentTopk_) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "isConsistentTopk", "true",
-                                              "MXFP4 Union requires isConsistentTopk=false");
-        return ge::GRAPH_FAILED;
-    }
-    if (maskType_ == GBSA_MASK_TYPE_UNION && residualBlockMode_ != GBSA_RESIDUAL_BLOCK_MODE_NONE) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "residualBlockMode",
-                                              std::to_string(residualBlockMode_).c_str(),
-                                              "MXFP4 Union requires residualBlockMode=0");
-        return ge::GRAPH_FAILED;
-    }
     if (CheckMxfp4Shape(context) != ge::GRAPH_SUCCESS || CheckMxfp4Scales(context) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
@@ -1870,6 +1848,15 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
         OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
                                     "Ascend960DT/Ascend960PR supports D128 E4M3FN causal or high-precision Union with "
                                     "residualBlockMode=0, or FP16/BF16 with headDim <=256.");
+        return ge::GRAPH_FAILED;
+    }
+    if (maskType_ == GBSA_MASK_TYPE_UNION &&
+        (residualBlockMode_ != GBSA_RESIDUAL_BLOCK_MODE_NONE || isConsistentTopk_)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "residualBlockMode and isConsistentTopk",
+                                              ("residualBlockMode=" + std::to_string(residualBlockMode_) +
+                                               ", isConsistentTopk=" + std::to_string(isConsistentTopk_))
+                                                  .c_str(),
+                                              "Union mode requires residualBlockMode=0 and isConsistentTopk=false");
         return ge::GRAPH_FAILED;
     }
     if (quantType_ == GBSA_QUANT_TYPE_A4C4 || dataType_ == ge::DT_FLOAT4_E2M1) {
@@ -2025,14 +2012,6 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
         return ge::GRAPH_FAILED;
     }
     if (maskType_ == GBSA_MASK_TYPE_UNION) {
-        if (residualBlockMode_ != GBSA_RESIDUAL_BLOCK_MODE_NONE || isConsistentTopk_) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "residualBlockMode and isConsistentTopk",
-                                                  ("residualBlockMode=" + std::to_string(residualBlockMode_) +
-                                                   ", isConsistentTopk=" + std::to_string(isConsistentTopk_))
-                                                      .c_str(),
-                                                  "Union mode requires residualBlockMode=0 and isConsistentTopk=false");
-            return ge::GRAPH_FAILED;
-        }
         if (quantType_ == GBSA_QUANT_TYPE_NONE) {
             if (socVer_ != SOC_VER_950_CODE && !isArch92_ &&
                 (softmaxPrecision_ != 0U || (dataType_ != ge::DT_FLOAT16 && dataType_ != ge::DT_BF16))) {
@@ -2283,10 +2262,10 @@ void GBSATiling::LogMxfp8ConfigError(gert::TilingContext* context, Mxfp8ConfigEr
 
 uint64_t GBSATiling::GenerateTilingKey()
 {
-    if (dataType_ == ge::DT_INT8) {
+    // Keep the legacy layout-independent keys for regular INT8.
+    if (dataType_ == ge::DT_INT8 && maskType_ != GBSA_MASK_TYPE_UNION) {
         const uint64_t base = attentionOutDtype_ == ge::DT_FLOAT16 ? 9200000071001032ULL : 9200000071001042ULL;
-        return base + (returnSoftmaxlse_ ? GBSA_LSE_OUT_OFFSET : 0ULL) +
-               (maskType_ == GBSA_MASK_TYPE_UNION ? GBSA_UNION_MODE_TILING_OFFSET : 0ULL);
+        return base + (returnSoftmaxlse_ ? GBSA_LSE_OUT_OFFSET : 0ULL);
     }
     /**
      * BSA-style decimal bitfields (must match op_kernel tilingkey.h):
@@ -2295,7 +2274,7 @@ uint64_t GBSATiling::GenerateTilingKey()
      * - [5-7]   Softmax Precision  0=Float, 1=Half/BF16 (*100000)
      * - [8-10]  PagedCache         0=Dense, 1=WithCache (*1000000)
      * - [11-13] KV Layout          10=BNSD, 20=BSND, 30=TND, 70=PA_BBND, 80=PA_BNBD (*1000000)
-     * - dtype                    FP16=+0, BF16=+22220, FP8 out FP16=+10 / BF16=+20
+     * - dtype                    FP16=+0, BF16=+22220, FP8 out FP16=+10 / BF16=+20, INT8 Union out FP16=+30 / BF16=+40
      * - LSE                      +100000000
      * - op+arch                  920=aicore220, 925=arch35, 926=arch92
      */
@@ -2314,6 +2293,9 @@ uint64_t GBSATiling::GenerateTilingKey()
         // +0
     } else if (dataType_ == ge::DT_BF16) {
         tilingKey += GbsaTilingKeyEncoding::BF16_DTYPE_FIELD;
+    } else if (dataType_ == ge::DT_INT8) {
+        tilingKey += attentionOutDtype_ == ge::DT_FLOAT16 ? GbsaTilingKeyEncoding::INT8_OUT_FP16_FIELD :
+                                                            GbsaTilingKeyEncoding::INT8_OUT_BF16_FIELD;
     } else if (dataType_ == ge::DT_FLOAT8_E4M3FN || dataType_ == ge::DT_FLOAT4_E2M1) {
         if (attentionOutDtype_ == ge::DT_FLOAT16) {
             tilingKey += GbsaTilingKeyEncoding::FP8_OUT_FP16_FIELD;

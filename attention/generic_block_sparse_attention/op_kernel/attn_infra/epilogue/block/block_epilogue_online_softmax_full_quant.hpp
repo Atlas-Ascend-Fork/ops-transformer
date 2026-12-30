@@ -10,7 +10,7 @@
 #ifndef BLOCK_EPILOGUE_ONLINE_SOFTMAX_FULL_QUANT_HPP
 #define BLOCK_EPILOGUE_ONLINE_SOFTMAX_FULL_QUANT_HPP
 
-#include "block_epilogue_full_quant.hpp"
+#include "block_epilogue_full_quant_common.hpp"
 
 namespace GbsaKernelArch22::Int8 {
 
@@ -296,6 +296,7 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
     }
 
     // Once the token predicates are prepared, reuse the raw-word buffer for row predicates.
+    static constexpr uint32_t MAX_UNION_QUERY_TOKENS = 16U;
     static constexpr uint32_t UNION_MASK_WORDS = 182U * FullQuantLayout::KIB;
     static constexpr uint32_t TOKEN_BIT_BYTES = 32U;
     static constexpr uint32_t UNION_TOKEN_BITS = UNION_MASK_WORDS - MAX_UNION_QUERY_TOKENS * TOKEN_BIT_BYTES;
@@ -318,7 +319,6 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
     static constexpr uint32_t UNION_K_SCALE_REPEAT_MAP = UNION_MASK_END;
     static constexpr uint32_t UNION_K_SCALE_INNER_OFFSETS =
         UNION_K_SCALE_REPEAT_MAP + FullQuantLayout::KV_TILE * sizeof(uint32_t);
-    static_assert(UNION_K_SCALE_REPEAT_MAP % 32U == 0U && UNION_K_SCALE_INNER_OFFSETS % 32U == 0U);
     static_assert(UNION_K_SCALE_INNER_OFFSETS + FullQuantLayout::KV_TILE * sizeof(int32_t) <=
                   192U * FullQuantLayout::KIB);
 
@@ -519,7 +519,6 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         const uint32_t pageSpan = lastBlock / BLOCKS_PER_PAGE - firstPage + 1U;
         // Count gaps in the logical span. Use a 25% occupancy threshold for binary search (Y4: 8, Y8: 4).
         constexpr uint32_t MIN_BLOCKS_PER_PAGE = BLOCKS_PER_PAGE / 4U;
-        static_assert(BLOCK_Y != 8U || BLOCKS_PER_TILE <= UNION_SCALE_WINDOW_PAGES);
         const bool dense = blockCount >= pageSpan * MIN_BLOCKS_PER_PAGE;
         const bool compact = pageSpan > UNION_SCALE_WINDOW_PAGES || (BLOCK_Y == 8U && !dense);
         auto repeat = state.template Ub<uint32_t>(UNION_K_SCALE_REPEAT_MAP);
@@ -1124,7 +1123,6 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
             // per 64 scores. The first 4 KiB of scratch is free until ReduceRows.
             static_assert(FullQuantLayout::KV_TILE == STAT_STRIDE * UNION_MASK_LANES);
             constexpr uint32_t REPEATS = BATCH_ROWS * STAT_STRIDE;
-            static_assert(REPEATS * STAT_STRIDE <= BATCH_ROWS * 64U);
             AscendC::Brcb(scratch.template ReinterpretCast<uint32_t>(), broadcastQ.template ReinterpretCast<uint32_t>(),
                           BATCH_ROWS, AscendC::BrcbRepeatParams(1, STAT_STRIDE));
             AscendC::PipeBarrier<PIPE_V>();

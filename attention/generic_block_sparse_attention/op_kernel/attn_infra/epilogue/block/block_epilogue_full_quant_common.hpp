@@ -7,10 +7,10 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
-#ifndef GBSA_BLOCK_EPILOGUE_FULL_QUANT_HPP
-#define GBSA_BLOCK_EPILOGUE_FULL_QUANT_HPP
+#ifndef GBSA_BLOCK_EPILOGUE_FULL_QUANT_COMMON_HPP
+#define GBSA_BLOCK_EPILOGUE_FULL_QUANT_COMMON_HPP
 
-#include "../../../arch22/gbsa_full_quant_union_task.hpp"
+#include "../../../arch22/gbsa_arch22_layout_utils.hpp"
 #include "../../arch/gbsa_resource.hpp"
 #include "../../../arch22/gbsa_full_quant_utils.hpp"
 #include "../../../arch22/kernel_utils.hpp"

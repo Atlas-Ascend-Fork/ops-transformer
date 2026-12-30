@@ -11,7 +11,7 @@
 #define BLOCK_MMAD_QK_FULL_QUANT_HPP
 
 #include "block_mmad_full_quant.hpp"
-#include "../../../arch22/gbsa_full_quant_union_task.hpp"
+#include "../../../arch22/gbsa_arch22_layout_utils.hpp"
 #include "../../../gbsa_sparse_pair_copy.hpp"
 
 namespace GbsaKernelArch22::Int8 {

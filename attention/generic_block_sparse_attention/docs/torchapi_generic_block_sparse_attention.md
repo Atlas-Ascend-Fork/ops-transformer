@@ -300,7 +300,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 - <term>Ascend 950PR&950DT系列产品</term> 常规 FP8 量化：`head_dim`仅支持128，`mask_mode=1`、`residual_block_mode=0`、`block_shape=[1,Y]`（`1≤Y≤128`）。
 - <term>Ascend 950PR&950DT系列产品</term> 常规 FP8（`quant_mode=5`、`mask_mode=1`）高精模式（`softmax_precision=0`）仅支持 `head_dim=128` 和 `1≤groupSize≤16`。Q/KV 支持 `TND/TND`、`BSND/BSND`、`BNSD/BNSD`，以及上述三种 Q 布局分别搭配 `PA_BBND` 或 `PA_BNBD`。`return_softmax_lse` 支持 0 或 1。低精模式（`softmax_precision=1`）仅支持 `TND/PA_BBND`，且关闭 LSE。
 - <term>Ascend 950PR&950DT系列产品</term> 常规低精 FP8（quantType=5，softmax_precision=1）：`head_dim`仅支持128，`layout_q/layout_kv`仅支持`TND/PA_BBND`，`mask_mode=1`、`residual_block_mode=0`、`block_shape=[1,Y]`（`1≤Y≤128`）。FP8 Union 见上条 Union 约束；Union 不支持 `quantType=6`。
-- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8路径支持`residual_block_mode=0/1`；mode=1的尾块不写入`sparse_block_idx`，不计入`sparse_block_count`，metadata和计算接口必须使用同一模式。
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> 非Union INT8全量化场景要求lock_shape=[1,Y]、mask_mode=0/1，支持`residual_block_mode=0/1`；mode=1的尾块不写入`sparse_block_idx`，不计入`sparse_block_count`，metadata和计算接口必须使用同一模式。
 <!-- end id9 -->
 <!-- npu="950,A3,910b" id10 -->
 - 稀疏索引最后一维容量：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化和INT8全量化支持1～INT32_MAX，<term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16及常规 FP8（含 FP8 Union）支持1～INT32_MAX；容量均须不小于稀疏块有效计数的最大值。
@@ -562,7 +562,7 @@ cann_ops_transformer.generic_block_sparse_attention(
     </table>
 
     <!-- npu="A3,910b" id15 -->
-    - block_shape=[1,Y]：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的Y支持1、2、4、8、16、32、64、128。
+    - block_shape=[1,Y]：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化场景的Y支持1、2、4、8、16、32、64、128，INT8全量化场景的Y支持4、8、16、32、64、128。
     <!-- end id15 -->
     <!-- npu="950" id16 -->
     - <term>Ascend 950PR&950DT系列产品</term>非量化与常规FP8：`X=1`，`1≤Y≤128`；Union（mask_mode=3）使用`[X,Y]`，X为2至16的偶数，非量化和FP8支持`1≤Y≤128`，MXFP4支持`Y∈{4,8,16,32,64,128}`。
@@ -838,7 +838,7 @@ mask_mode参数解释见「mask_mode 枚举」。
 #### Quant参数组
 
 <!-- npu="A3,910b" id22 -->
-<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8全量化设置`quant_mode=7`、`softmax_precision=0`，Q/K/V均为INT8，GQA分组为1～128，D为1～256，Y为1/2/4/8/16/32/64/128。四个scale均必传，形状见上方参数表，要求FLOAT32、有限且大于0；PA 布局下 K/V scale 分别按物理页和KV head独立取首轴步长，其余scale须连续；`attention_out_dtype`必须指定为torch.float16或torch.bfloat16。TND Q可传入`seqused_q`指定每个batch的有效长度。量化公式和PA scale示例见[aclnn接口的量化相关说明](aclnnGenericBlockSparseAttention.md#量化相关说明)。
+<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8全量化设置`quant_mode=7`、`softmax_precision=0`，Q/K/V均为INT8，GQA分组为1～16，D为128、192或256，Y为4/8/16/32/64/128。四个scale均必传，形状见上方参数表，要求FLOAT32、有限且大于0；PA 布局下 K/V scale 分别按物理页和KV head独立取首轴步长，其余scale须连续；`attention_out_dtype`必须指定为torch.float16或torch.bfloat16。TND Q可传入`seqused_q`指定每个batch的有效长度。量化公式和PA scale示例见[aclnn接口的量化相关说明](aclnnGenericBlockSparseAttention.md#量化相关说明)。
 <!-- end id22 -->
 
 quant_mode参数解释见「quant_mode 枚举」。

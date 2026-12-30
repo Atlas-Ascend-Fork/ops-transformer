@@ -43,5 +43,51 @@ __aicore__ inline uint64_t LseOffset(uint32_t layout, uint32_t batch, uint32_t t
 {
     return TensorOffset(layout == 0U ? 0U : 2U, batch, token, storageToken, head, heads, 1U, capacity);
 }
+
+namespace Int8 {
+// Offsets are element counts. Q, Q scale and O share the same logical rows;
+// batched LSE always has head-major layout, including when Q is BSND.
+struct UnionRowAddress {
+    uint64_t qScaleBase;
+    uint64_t lseBase;
+    uint32_t groupSize;
+    uint32_t qTokenStride;
+    uint32_t qHeadStride;
+    uint32_t lseTokenStride;
+    uint32_t lseHeadStride;
+
+    __aicore__ inline bool HasContiguousQRows() const
+    {
+        return qHeadStride == 1U && qTokenStride == groupSize;
+    }
+
+    __aicore__ inline uint64_t QRowOffset(uint32_t row) const
+    {
+        return qScaleBase + static_cast<uint64_t>(row / groupSize) * qTokenStride +
+               static_cast<uint64_t>(row % groupSize) * qHeadStride;
+    }
+
+    __aicore__ inline uint64_t LseOffset(uint32_t row) const
+    {
+        return lseBase + static_cast<uint64_t>(row / groupSize) * lseTokenStride +
+               static_cast<uint64_t>(row % groupSize) * lseHeadStride;
+    }
+};
+
+__aicore__ inline UnionRowAddress MakeUnionRowAddress(uint32_t layout, uint32_t headCount, uint32_t capacity,
+                                                      uint32_t groupSize, uint32_t batch, uint64_t storageStart,
+                                                      uint32_t token, uint32_t kvHead)
+{
+    const uint32_t head = kvHead * groupSize;
+    const uint64_t storageToken = storageStart + token;
+    return {TensorOffset(layout, batch, token, storageToken, head, headCount, 1U, capacity),
+            GbsaKernelArch22::LseOffset(layout, batch, token, storageToken, head, headCount, capacity),
+            groupSize,
+            layout == 2U ? 1U : headCount,
+            layout == 2U ? capacity : 1U,
+            layout == 0U ? headCount : 1U,
+            layout == 0U ? 1U : capacity};
+}
+} // namespace Int8
 } // namespace GbsaKernelArch22
 #endif
