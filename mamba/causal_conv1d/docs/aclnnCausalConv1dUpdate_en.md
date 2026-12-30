@@ -241,7 +241,7 @@ aclnnStatus aclnnCausalConv1dUpdate(
       <td>nullBlockId (int64_t)</td>
       <td>Input</td>
       <td>Used to skip batches that do not need to participate in computation.</td>
-      <td>When cacheIndices[i]==nullBlockId, this batch is skipped and the corresponding output is filled with zeros. The user should set it to a value that does not appear in cacheIndices (such as -1) to avoid skipping valid batches by mistake.</td>
+      <td>When cacheIndices[i]==nullBlockId, this batch is skipped, convStatesRef is not updated, and the corresponding positions of y retain the input x values (aligned with vLLM causal_conv1d_update out=x semantics). The user should set nullBlockId to a value that does not appear in cacheIndices (such as -1) to avoid skipping valid batches by mistake.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>

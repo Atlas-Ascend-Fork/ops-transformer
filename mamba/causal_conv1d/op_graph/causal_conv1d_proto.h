@@ -46,7 +46,8 @@ namespace ge {
 * Required when x is 2D; None when x is 3D batch.
 * query_start_loc[0] must be 0, query_start_loc[-1] must equal cu_seq_len, values must be non-decreasing.
  * @li cache_indices: Optional. Maps each sequence to its cache slot in conv_states. shape [batch]. int32.
- * Value range [0, num_cache_lines). Sequences with cache_indices[i] == null_block_id are skipped.
+ * Value range [0, num_cache_lines). Sequences with cache_indices[i] == null_block_id are skipped
+* (in update mode, y retains the input x values for skipped sequences).
  * Values other than null_block_id should not be duplicated, otherwise multiple sequences reading/writing
  * the same cache slot will cause history state errors and write conflicts.
  * When None, cache slot i is used for sequence i.

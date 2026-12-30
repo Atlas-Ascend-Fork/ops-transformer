@@ -124,7 +124,7 @@
     <td>Optional attribute</td>
     <td>
       <ul>
-        <li>Marker ID of invalid cache slots, used to skip sequences that do not need computation.</li>
+        <li>Marker ID of invalid cache slots, used to skip sequences that do not need computation; in update mode, y retains the input x values for skipped sequences.</li>
         <li>The default value is 0.</li>
       </ul>
     </td>

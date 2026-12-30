@@ -17,6 +17,7 @@
  *
  * ProcessBlock 对每个 batch 组依次执行:
  *   1. InitRing  — 从 conv_states 加载历史状态（width-1 行）+ 当前 x 写入 ring buffer
+ *   (命中 nullBlockId 时跳过计算，并将输入 x 拷贝到 y，对齐 vLLM out=x 语义)
  *   2. RunSeq     — 时间步循环: x 预取 / conv1d 计算 / y 写出 / state 写出
  *   3. WriteBackState — 将 ring 中存活的 state 写回 GM
  *
@@ -141,6 +142,8 @@ protected:
             const int32_t batchBase = static_cast<int32_t>(batchIdx * coBatch);
             int32_t cacheIdx;
             if (!this->ResolveBatchCacheIndex(batchBase, this->tilingData_->hasCacheIndices, cacheIdx)) {
+                // Align with vLLM causal_conv1d_update (out = x): skipped batch keeps y = x.
+                this->template CopyXToYForSkipped<kWindowMode>(curSeqStart, len, dimStart, curBaseDim, dim, coBatch);
                 continue;
             }
 
@@ -175,6 +178,34 @@ protected:
             }
 
             // 保证 state 写出完成后再开始下一 batch 组的 InitRing state 读入
+            SetEvent<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
+        }
+    }
+
+    // ---- CopyXToYForSkipped: 跳过 batch (cacheIdx == nullBlockId) 时 y = x ----
+    // vLLM causal_conv1d_update 采用 out = x 的原地写策略，命中 null_block_id 时
+    // kernel 直接 return，输出保留输入 x 的值；这里在跳过分支把 x 拷贝到 y。
+    template <int32_t kWindowMode>
+    __aicore__ inline void CopyXToYForSkipped(int64_t tokenStart, int32_t len, int64_t dimStart, int32_t curBaseDim,
+                                              int64_t dim, int32_t coBatch)
+    {
+        const int32_t tokenCount = (kWindowMode == SEQ_PARTITION_MODE_BATCH) ? (coBatch * len) : len;
+        if (tokenCount <= 0 || curBaseDim <= 0) {
+            return;
+        }
+        const uint32_t blockBytes = static_cast<uint32_t>(curBaseDim) * sizeof(T);
+        const uint32_t gapBytes = static_cast<uint32_t>(dim - curBaseDim) * sizeof(T);
+        const int32_t ubElems = (static_cast<int32_t>(this->tilingData_->kernelWidth) + 1) * this->dimBufferSize_;
+        const int32_t maxRows = (ubElems / curBaseDim > 0) ? (ubElems / curBaseDim) : 1;
+        LocalTensor<T> ub = this->inTensor_;
+
+        for (int32_t offset = 0; offset < tokenCount; offset += maxRows) {
+            const int32_t rows = (offset + maxRows <= tokenCount) ? maxRows : (tokenCount - offset);
+            const int64_t gmOffset = (tokenStart + offset) * dim + dimStart;
+            DataCopyPad(ub[0], this->xGm_[gmOffset], {static_cast<uint16_t>(rows), blockBytes, gapBytes, 0, 0},
+                        {false, 0, 0, 0});
+            SetEvent<HardEvent::MTE2_MTE3>(HardEvent::MTE2_MTE3);
+            DataCopyPad(this->yGm_[gmOffset], ub[0], {static_cast<uint16_t>(rows), blockBytes, 0, gapBytes, 0});
             SetEvent<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
         }
     }

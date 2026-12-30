@@ -73,7 +73,7 @@ cann_ops_transformer.causal_conv1d_update(
 | num_accepted_tokens | Tensor | 可选 | 投机解码中每个batch已接受的token数，仅kW=4支持。默认None。 | int32 | [batch] |
 | query_start_loc | Tensor | 可选 | 变长序列起始位置索引。默认None。提供时，batch大小由query_start_loc.size(0)-1决定，而非由x的shape推导。 | int32 | [batch+1] |
 | max_query_len | int | 可选 | 最大查询长度，-1表示不限制。预留参数，当前版本不生效。默认值为-1。 | - | - |
-| null_block_id | int | 可选 | 无效缓存槽位标记ID，conv_state_indices[i]==null_block_id时跳过该序列，输出对应位置不被写入，取值未定义。默认值为0，建议设置为不会出现在conv_state_indices有效取值范围内的值（如-1）。 | - | - |
+| null_block_id | int | 可选 | 无效缓存槽位标记ID，conv_state_indices[i]==null_block_id时跳过该序列，不更新conv_state，输出对应位置保持输入x的值（与vLLM causal_conv1d_update语义一致）。默认值为0，建议设置为不会出现在conv_state_indices有效取值范围内的值（如-1）。 | - | - |
 | block_idx_last_scheduled_token | Tensor | 可选 | 最后调度token块索引。预留参数，当前版本不生效。默认None。 | int32 | [batch] |
 | initial_state_idx | Tensor | 可选 | 初始状态索引。预留参数，当前版本不生效。默认None。 | int32 | [batch] |
 

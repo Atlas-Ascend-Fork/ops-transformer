@@ -75,7 +75,7 @@ cann_ops_transformer.causal_conv1d_update(
 | num_accepted_tokens | Tensor | Optional | Number of accepted tokens per batch in speculative decoding. Supported only when kW=4. Default None. | int32 | [batch] |
 | query_start_loc | Tensor | Optional | Start position index of variable-length sequences. Default None. If provided, the batch size is determined by query_start_loc.size(0)-1 instead of being inferred from the shape of x. | int32 | [batch+1] |
 | max_query_len | int | Optional | Maximum query length. -1 means no limit. Reserved parameter, not effective in the current version. Default value is -1. | - | - |
-| null_block_id | int | Optional | ID marking an invalid cache slot. If conv_state_indices[i]==null_block_id, the sequence is skipped, and the corresponding output positions are not written (the values are undefined). Default value is 0. It is recommended to set this parameter to a value outside the valid value range of conv_state_indices (for example, -1). | - | - |
+| null_block_id | int | Optional | ID marking an invalid cache slot. If conv_state_indices[i]==null_block_id, the sequence is skipped, conv_state is not updated, and the corresponding output positions retain the input x values (aligned with vLLM causal_conv1d_update semantics). Default value is 0. It is recommended to set this parameter to a value outside the valid value range of conv_state_indices (for example, -1). | - | - |
 | block_idx_last_scheduled_token | Tensor | Optional | Block index of the last scheduled token. Reserved parameter, not effective in the current version. Default None. | int32 | [batch] |
 | initial_state_idx | Tensor | Optional | Initial state index. Reserved parameter, not effective in the current version. Default None. | int32 | [batch] |
 

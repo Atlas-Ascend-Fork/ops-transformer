@@ -239,7 +239,7 @@ aclnnStatus aclnnCausalConv1dUpdate(
       <td>nullBlockId（int64_t）</td>
       <td>输入</td>
       <td>用于跳过不需要参与计算的batch。</td>
-      <td>当cacheIndices[i]==nullBlockId时跳过该batch，y对应位置不被写入，取值未定义，调用方应自行初始化该区域或确保后续计算不依赖其取值。nullBlockId应设置为不会出现在cacheIndices中的值（如-1），以避免误跳过有效batch。</td>
+      <td>当cacheIndices[i]==nullBlockId时跳过该batch，不更新convStatesRef，y对应位置保持输入x的值（与vLLM causal_conv1d_update的out=x语义一致）。nullBlockId应设置为不会出现在cacheIndices中的值（如-1），以避免误跳过有效batch。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
