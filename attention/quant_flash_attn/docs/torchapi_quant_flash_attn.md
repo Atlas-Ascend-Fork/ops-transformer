@@ -299,7 +299,7 @@ MXFP8（`quant_mode=1`）支持的头维度组合`(D, D_v)`（对应`head_dim`�
 | layout_q_descale | string        | 可选    | 定义输入q_descale张量的布局格式                                                             | string | -    | -      | -         |
 | layout_kv         | string        | 可选    | 定义输入k和v张量的布局格式                                                                    | string | -    | -      | -         |
 | layout_out        | string        | 可选    | 定义输出张量的布局格式                                                                       | string | -    | -      | -         |
-| is_grad_enabled  | bool          | 可选    | 是否启用反向梯度场景的metadata生成。默认值为False。当为True时，metadata用于配套的反向算子quant_flash_attn_grad | BOOL   | -    | -      | -         |
+| is_grad_enabled  | bool          | 可选    | 是否启用反向梯度场景的metadata生成。默认值为False。仅HIF8场景（`quant_mode=0`）支持设置为`True`，此时metadata用于配套的反向算子quant_flash_attn_grad；其他量化模式仅支持`False` | BOOL   | -    | -      | -         |
 
 ### quant_flash_attn
 
@@ -475,7 +475,13 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
 <!-- npu="960,950" id23 -->
 #### 公共参数组
 
+- 仅HIF8场景（`quant_mode=0`）支持设置`is_grad_enabled=True`，此时`metadata`用于配套的反向算子`quant_flash_attn_grad`；其他量化模式均不支持设置为`True`，仅支持`False`（默认值）。
+
 - MXFP8场景下，须在目标设备上调用`quant_flash_attn_metadata`生成`metadata`，且`is_grad_enabled`仅支持`False`（默认值）。不同产品的分核策略可能不同，不得跨产品复用`metadata`。
+
+- FP8场景下，`is_grad_enabled`仅支持`False`（默认值）。
+
+- HiF4场景下，`is_grad_enabled`仅支持`False`（默认值）。
 
 - 入参为空的场景处理：
   - 空Tensor指必选输入和输出的shape size为0，即有任意轴为0。

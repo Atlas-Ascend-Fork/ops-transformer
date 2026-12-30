@@ -298,7 +298,7 @@ For supported combinations of `D` and `D_v` (`head_dim` and `head_dim_v`) and th
 | layout_q_descale | string        | Optional    | Defines the layout format of the input q_descale tensor.                                                             | string | -    | -      | -         |
 | layout_kv         | string        | Optional    | Defines the layout format of the input k and v tensors.                                                                    | string | -    | -      | -         |
 | layout_out        | string        | Optional    | Defines the layout format of the output tensor.                                                                       | string | -    | -      | -         |
-| is_grad_enabled  | bool          | Optional    | Whether to enable metadata generation for the backward gradient use case. The default value is False. When set to True, the metadata is used by the companion backward operator quant_flash_attn_grad. | BOOL   | -    | -      | -         |
+| is_grad_enabled  | bool          | Optional    | Whether to enable metadata generation for the backward gradient use case. The default value is False. Only the HIF8 use case (`quant_mode=0`) supports setting it to `True`; the metadata is then used by the companion backward operator quant_flash_attn_grad. Other quantization modes support only `False`. | BOOL   | -    | -      | -         |
 
 ### quant_flash_attn
 
@@ -474,7 +474,13 @@ For the quantization modes supported by each product, see [Function](#function).
 <!-- npu="960,950" id23 -->
 #### Common Parameter Group
 
+- Only the HIF8 use case (`quant_mode=0`) supports setting `is_grad_enabled=True`; the resulting `metadata` is used by the companion backward operator `quant_flash_attn_grad`. Other quantization modes do not support setting it to `True` and accept only `False` (the default).
+
 - For MXFP8, call `quant_flash_attn_metadata` on the target device to generate `metadata`; `is_grad_enabled` accepts only `False` (the default). Do not reuse `metadata` across products because their core scheduling policies can differ.
+
+- For FP8, `is_grad_enabled` accepts only `False` (the default).
+
+- For HiF4, `is_grad_enabled` accepts only `False` (the default).
 
 - Handling of empty input parameters:
   - An empty Tensor refers to a required input or output whose shape size is 0, i.e., any axis is 0.
