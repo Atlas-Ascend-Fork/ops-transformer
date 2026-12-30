@@ -34,7 +34,9 @@ Switch between them by uncommenting exactly one SELECTED_GOLDEN line below.
 TTK class-form specs (__spec__):
   StemOamPrepVarlenQAclnnSpec  - aclnn route (aclnnStemOamPrepVarlenQ).
   StemOamPrepVarlenQKernelSpec - kernel/geir route (stem_oam_prep_varlen_q).
-Both declare cross_check for the BF16 output; the cross_check third party is
+  StemOamPrepVarlenQTorchSpec  - torch/e2e route
+                                 (torch.ops.cann_ops_transformer.stem_oam_prep_varlen_q).
+All declare cross_check for the BF16 output; the cross_check third party is
 StemOamPrepVarlenQThirdParty, which runs golden_torch_vectorized so that golden
 and third party differ in formulation and code. cross_check needs a reachable
 third-party (XPU) provider; without one those outputs are GOLDEN_FAILURE.
@@ -69,10 +71,12 @@ __golden__ = {"kernel": {"stem_oam_prep_varlen_q": "stem_oam_prep_varlen_q_golde
 __input__ = {"kernel": {"stem_oam_prep_varlen_q": "StemOamPrepVarlenQ_input"}}
 
 # TTK class-form specs: the op has no torch same-name API, so these specs are what let
-# `ttk aclnn` / `ttk kernel` compare against this golden under cross_check.
+# `ttk aclnn` / `ttk kernel` / `ttk e2e` compare against this golden under cross_check.
 __spec__ = {
     "aclnnStemOamPrepVarlenQ": "StemOamPrepVarlenQAclnnSpec",
     "stem_oam_prep_varlen_q": "StemOamPrepVarlenQKernelSpec",
+    "torch.ops.cann_ops_transformer.stem_oam_prep_varlen_q": "StemOamPrepVarlenQTorchSpec",
+    "cann_ops_transformer.ops.stem_oam_prep_varlen_q": "StemOamPrepVarlenQTorchSpec",
 }
 
 
@@ -412,36 +416,39 @@ class StemOamPrepVarlenQThirdParty:
     Runs golden_torch_vectorized, the sequential sum composed from PyTorch basic ops, while
     the golden is the numpy backward reduce (golden_binary_reduce), so the two differ in
     formulation and code. Bound by API parameter names or positionally, with either the aclnn
-    signature (q, qSeqLens, cuSeqLensQ, qScale, stemBlockSize, stemStride) or the kernel op-def
-    signature (q, qSeqLens, cuSeqLensQ, qScale), the attributes then arriving through kwargs.
-    Returns BF16 like the operator output.
+    signature (q, qSeqLens, cuSeqLensQ, qScale, stemBlockSize, stemStride), the kernel op-def
+    signature (q, qSeqLens, cuSeqLensQ, qScale) or the torch/e2e signature
+    (q, q_seq_lens, cu_seq_lens_q, *, q_scale, stem_block_size, stem_stride).
+    Returns the BF16 qFlat numpy array; the TTK server wire-encodes bfloat16 itself.
     """
 
     def __init__(self, *args, **kwargs):
         """TTK binds the API inputs here; nothing needs to be kept between the two calls."""
 
-    def __call__(
-        self,
-        q,
-        qSeqLens,
-        cuSeqLensQ,
-        qScale,
-        stemBlockSize=None,
-        stemStride=None,
-        **kwargs,
-    ):
-        import torch
+    @staticmethod
+    def _pick(kwargs, *names):
+        for name in names:
+            if name in kwargs and kwargs[name] is not None:
+                return kwargs[name]
+        return None
 
-        qflat = golden_torch_vectorized(
-            _reference_context(
-                q,
-                qSeqLens,
-                cuSeqLensQ,
-                qScale,
-                {"stemBlockSize": stemBlockSize, "stemStride": stemStride},
+    def __call__(self, q, **kwargs):
+        q_seq_lens = self._pick(kwargs, "qSeqLens", "q_seq_lens")
+        cu_seq_lens_q = self._pick(kwargs, "cuSeqLensQ", "cu_seq_lens_q")
+        q_scale = self._pick(kwargs, "qScale", "q_scale")
+        stem_block_size = self._pick(kwargs, "stemBlockSize", "stem_block_size")
+        stem_stride = self._pick(kwargs, "stemStride", "stem_stride")
+        return [
+            golden_torch_vectorized(
+                _reference_context(
+                    q,
+                    q_seq_lens,
+                    cu_seq_lens_q,
+                    q_scale,
+                    {"stemBlockSize": stem_block_size, "stemStride": stem_stride},
+                )
             )
-        )
-        return [torch.from_numpy(qflat.view(np.uint16)).view(torch.bfloat16)]
+        ]
 
 
 def _reference_context(q, q_seq_lens, cu_seq_lens, q_scale, attrs):
@@ -503,6 +510,40 @@ class StemOamPrepVarlenQKernelSpec:
     def golden(q, qSeqLens, cuSeqLensQ, qScale, **kwargs):
         return SELECTED_GOLDEN(
             _reference_context(q, qSeqLens, cuSeqLensQ, qScale, kwargs)
+        )
+
+
+class StemOamPrepVarlenQTorchSpec:
+    """TTK class-form spec for the torch/e2e route.
+
+    Signature follows the torch op schema:
+    (q, q_seq_lens, cu_seq_lens_q, *, q_scale=None, stem_block_size=128, stem_stride=16).
+    q_seq_lens/cu_seq_lens_q arrive from CSV attributes as int lists; q/q_scale are
+    the logical torch views. Returns the BF16 qFlat numpy array.
+    """
+
+    third_party = {"torch": StemOamPrepVarlenQThirdParty}
+    tolerance = {"bfloat16": {"standard": "cross_check", "level": "L1"}}
+
+    @staticmethod
+    def golden(
+        q,
+        q_seq_lens,
+        cu_seq_lens_q,
+        *,
+        q_scale=None,
+        stem_block_size=128,
+        stem_stride=16,
+        **kwargs,
+    ):
+        return SELECTED_GOLDEN(
+            _reference_context(
+                q,
+                q_seq_lens,
+                cu_seq_lens_q,
+                q_scale,
+                {"stemBlockSize": stem_block_size, "stemStride": stem_stride},
+            )
         )
 
 
