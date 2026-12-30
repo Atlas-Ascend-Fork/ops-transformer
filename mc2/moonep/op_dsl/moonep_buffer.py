@@ -637,7 +637,7 @@ class Buffer:
             if topk_experts_sk is not None or tokens_per_expert is not None:
                 raise ValueError(
                     _moonep_error(
-                        "when passing plan (plan reuse), topk/tpe must not be passed",
+                        "when passing plan (plan reuse), topk_experts_sk and tokens_per_expert must not be passed",
                         "When reusing a plan pass only plan= (and optionally route_weights_sk); omit topk_experts_sk and tokens_per_expert",
                     ),
                 )
@@ -1002,7 +1002,10 @@ class Buffer:
             ):
                 raise ValueError(
                     _moonep_error(
-                        "route_weights_nvs must be a contiguous 1D float32 tensor",
+                        f"route_weights_nvs must be a contiguous 1D float32 tensor, "
+                        f"but got dim={route_weights_nvs.dim()}, "
+                        f"dtype={route_weights_nvs.dtype}, "
+                        f"contiguous={route_weights_nvs.is_contiguous()}",
                         "Pass a contiguous 1-D float32 routing-weight vector",
                     ),
                 )
@@ -1125,7 +1128,10 @@ class Buffer:
             ):
                 raise ValueError(
                     _moonep_error(
-                        "route_weights_nvs must be a contiguous 1D float32 tensor",
+                        f"route_weights_nvs must be a contiguous 1D float32 tensor, "
+                        f"but got dim={route_weights_nvs.dim()}, "
+                        f"dtype={route_weights_nvs.dtype}, "
+                        f"contiguous={route_weights_nvs.is_contiguous()}",
                         "Pass a contiguous 1-D float32 routing-weight vector",
                     ),
                 )
