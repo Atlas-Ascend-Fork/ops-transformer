@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
+#include <filesystem>
 #include <gtest/gtest.h>
 #include "../fused_infer_attention_score_param.h"
 #include "../../../../op_host/fused_infer_attention_score_tiling_compile_info.h"
@@ -156,6 +158,28 @@ INSTANTIATE_TEST_SUITE_P(
     FusedInferAttentionScoreArch319030, FusedInferAttentionScoreArch319030TilingTest,
     testing::ValuesIn(GetCasesFromCsv<FusedInferAttentionTilingUtParam>(ReplaceFileExtension2Csv(__FILE__))),
     PrintCaseInfoString<FusedInferAttentionTilingUtParam>);
+
+std::vector<FusedInferAttentionTilingUtParam> GetArch31PlatformCases(const std::string& prefix)
+{
+    const std::string csvPath =
+        (std::filesystem::path(__FILE__).parent_path() / "test_fused_infer_attention_score_arch31_platform_tiling.csv")
+            .string();
+    auto cases = GetCasesFromCsv<FusedInferAttentionTilingUtParam>(csvPath);
+    cases.erase(std::remove_if(cases.begin(), cases.end(),
+                               [&prefix](const FusedInferAttentionTilingUtParam& param) {
+                                   return param.case_name.rfind(prefix, 0) != 0;
+                               }),
+                cases.end());
+    return cases;
+}
+
+INSTANTIATE_TEST_SUITE_P(FusedInferAttentionScoreArch31X90Platform, FusedInferAttentionScoreArch31X90TilingTest,
+                         testing::ValuesIn(GetArch31PlatformCases("arch31_x90_")),
+                         PrintCaseInfoString<FusedInferAttentionTilingUtParam>);
+
+INSTANTIATE_TEST_SUITE_P(FusedInferAttentionScoreArch319030Platform, FusedInferAttentionScoreArch319030TilingTest,
+                         testing::ValuesIn(GetArch31PlatformCases("arch31_9030_")),
+                         PrintCaseInfoString<FusedInferAttentionTilingUtParam>);
 
 } // namespace
 } // namespace FusedInferAttentionScoreUT
