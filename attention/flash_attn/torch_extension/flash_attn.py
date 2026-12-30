@@ -119,11 +119,15 @@ def _flash_attn_out_sizes(
 
 
 def _get_npu_core_nums():
-    try:
-        properties = torch.npu.get_device_properties()
-        return properties.cube_core_num, properties.vector_core_num
-    except Exception:
-        return 128, 128
+    # Match the effective resources used by metadata and main-op tiling.
+    limits = torch.npu.get_stream_limit(torch.npu.current_stream())
+    aic_num, aiv_num = limits["cube_core_num"], limits["vector_core_num"]
+    if aic_num <= 0 or aiv_num <= 0:
+        raise ValueError(
+            "FlashAttn: available AIC and AIV core counts must both be greater than 0, "
+            f"got AIC={aic_num}, AIV={aiv_num}"
+        )
+    return aic_num, aiv_num
 
 
 def _calculate_metadata_size(

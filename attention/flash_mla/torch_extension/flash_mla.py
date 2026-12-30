@@ -53,12 +53,15 @@ def _validate_inputs(q, k_cache, layout_q, layout_kv, layout_out, head_dim_v):
 
 
 def _get_core_nums():
-    """从硬件获取 AIC/AIV 核数（与 aclnn host 侧 GetCurrentPlatformInfo 同源）。"""
-    try:
-        properties = torch.npu.get_device_properties()
-        return properties.cube_core_num, properties.vector_core_num
-    except Exception:
-        return 128, 128
+    # Match the effective resources used by metadata and main-op tiling.
+    limits = torch.npu.get_stream_limit(torch.npu.current_stream())
+    aic_num, aiv_num = limits["cube_core_num"], limits["vector_core_num"]
+    if aic_num <= 0 or aiv_num <= 0:
+        raise ValueError(
+            "FlashMla: available AIC and AIV core counts must both be greater than 0, "
+            f"got AIC={aic_num}, AIV={aiv_num}"
+        )
+    return aic_num, aiv_num
 
 
 def _calculate_batch_size(cache_seqlens: torch.Tensor):
