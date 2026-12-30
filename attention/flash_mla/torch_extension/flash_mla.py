@@ -191,8 +191,8 @@ class FlashMlaOpBuilder(OpBuilder):
                 attention_out_size = (b_size, n_size, s_size, d_size)
 
             return (
-                torch.empty(attention_out_size, dtype=q.dtype, device="meta"),
-                torch.empty(softmax_out_size, dtype=torch.float, device="meta"),
+                torch.empty(attention_out_size, dtype=q.dtype, device=q.device),
+                torch.empty(softmax_out_size, dtype=torch.float, device=q.device),
             )
 
 
