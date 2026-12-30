@@ -50,8 +50,6 @@ public:
                                                        uint32_t& oriRows, uint32_t& cmpRows);
     template <bool INT8_FAST = true>
     __aicore__ inline void ProcessInt8Kv(const RunInfo& info, uint32_t stageRowStart, bool wrapOutput);
-    __aicore__ inline void CopyInt8PairOrSingle(const GlobalTensor<int8_t>& gm, int64_t offset, int64_t nextOffset,
-                                                int64_t gap, bool usePair, LocalTensor<int8_t>& raw);
     __aicore__ inline void ConvertInt8Batch(uint32_t slot, uint32_t staged, uint64_t outOffset, bool wrapOutput);
     __aicore__ inline void SetInt8SelectionPrepared(bool prepared)
     {
@@ -148,6 +146,44 @@ public:
     static constexpr uint32_t REPEATE_STRIDE_UP_BOUND = 256;
 
 private:
+    struct Int8Stage {
+        uint32_t first;
+        uint32_t end;
+        uint32_t row;
+        uint32_t staged;
+        uint32_t loadSlot;
+        uint32_t wave;
+        uint64_t outOffset;
+    };
+
+    struct PendingInt8Batch {
+        uint32_t slot;
+        uint32_t rows;
+        uint64_t offset;
+        bool waveReady;
+    };
+
+    struct SparseIndexCache {
+        LocalTensor<int32_t> topk;
+        LocalTensor<int32_t> blockTable;
+        int64_t topkStart;
+        uint32_t topkSize;
+        uint32_t blockTableSize;
+    };
+
+    __aicore__ inline void StagePreparedCmpRows(const LocalTensor<uint32_t>& preparedRows, Int8Stage& stage,
+                                                int64_t& candidate);
+    __aicore__ inline bool StageInt8Row(const RunInfo& info, const LocalTensor<uint32_t>& preparedRows,
+                                        Int8Stage& stage, int64_t& candidate);
+    __aicore__ inline void ConvertPendingInt8Batch(const PendingInt8Batch& pending, bool wrapOutput);
+    __aicore__ inline void QueueInt8Batch(const RunInfo& info, Int8Stage& stage, PendingInt8Batch& pending,
+                                          int64_t& candidate, uint32_t split, uint32_t stageRowStart, bool wrapOutput);
+    __aicore__ inline void FinishInt8Kv(const RunInfo& info, uint32_t stageRowStart, bool twoSegments);
+    __aicore__ inline void PrefetchTq4Indices(const RunInfo& mqVecRunInfo, int64_t topkGmBaseOffset,
+                                              int64_t s2GmStartOffset, int64_t s2GmLimit, SparseIndexCache& cache);
+    __aicore__ inline void CopySparsePairs(const RunInfo& mqVecRunInfo, int64_t topkGmBaseOffset,
+                                           int64_t s2GmStartOffset, int64_t s2GmLimit, const SparseIndexCache& cache);
+
     Int8CsaInput<SAST> int8Input;
     bool preparedInt8 = false;
     uint32_t preparedOriRows = 0;
@@ -788,10 +824,11 @@ __aicore__ inline int64_t KvQuantSparseFlashMlaCsaBlockVector<SAST>::GetKeyGmOff
     if constexpr (KV_LAYOUT_T == SAS_LAYOUT::PA_BSND || KV_LAYOUT_T == SAS_LAYOUT::PA_BNSD) {
         int64_t blkTableIdx = realS2Idx / mqVecConstInfo.paCmpBlockSize;
         int64_t blkTableOffset = realS2Idx % mqVecConstInfo.paCmpBlockSize;
-        int64_t blockId =
-            blkTableIdx < static_cast<int64_t>(blockTableCacheSize) ?
-                blockTableCache.GetValue(static_cast<uint32_t>(blkTableIdx)) :
-                cmpBlockTableGm_.GetValue(mqVecRunInfo.bIdx * mqVecConstInfo.cmpMaxBlockNumPerBatch + blkTableIdx);
+        int64_t blockId = blkTableIdx < static_cast<int64_t>(blockTableCacheSize) ?
+                              blockTableCache.GetValue(static_cast<uint32_t>(blkTableIdx)) :
+                              cmpBlockTableGm_.GetValue(static_cast<uint64_t>(mqVecRunInfo.bIdx) *
+                                                            mqVecConstInfo.cmpMaxBlockNumPerBatch +
+                                                        static_cast<uint64_t>(blkTableIdx));
         if (mqVecConstInfo.kvQuantMode == 3) {
             realKeyGmOffset = blockId * static_cast<int64_t>(mqVecConstInfo.cmpKvStride0) +
                               blkTableOffset * static_cast<int64_t>(TQ4_SLOT_BYTES);
@@ -1087,17 +1124,26 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::InitInt8Output
     constexpr uint32_t OUTPUT_CHUNK_ELEMENTS = ZERO_BYTES / sizeof(OUT_T);
     constexpr uint32_t LSE_CHUNK_ELEMENTS = ZERO_BYTES / sizeof(float);
     static_assert(ZERO_BYTES == ConstInfo::MQ_BUFFER_BYTES_32K);
+    constexpr uint32_t DIM = Int8CsaInput<SAST>::HEAD_DIM;
+    static_assert(DIM * sizeof(OUT_T) >= sizeof(float));
+    const uint64_t rows = int8Input.params.qTokens * int8Input.params.heads;
+    const uint64_t outputElements = rows * DIM;
+    const uint64_t first = static_cast<uint64_t>(GetBlockIdx()) * OUTPUT_CHUNK_ELEMENTS;
+    // Both streams start at the same byte offset per AIV. The output is
+    // always at least as large as LSE, and the caller keeps the global sync.
+    if (first >= outputElements) {
+        return;
+    }
     auto zeros = inputBuff2.Get<OUT_T>();
-    Duplicate(zeros, static_cast<OUT_T>(0), OUTPUT_CHUNK_ELEMENTS);
+    const uint32_t chunk =
+        static_cast<uint32_t>(Min(static_cast<uint64_t>(OUTPUT_CHUNK_ELEMENTS), outputElements - first));
+    Duplicate(zeros, static_cast<OUT_T>(0), chunk);
     SetFlag<HardEvent::V_MTE3>(0);
     WaitFlag<HardEvent::V_MTE3>(0);
 
-    uint64_t rows = int8Input.params.qTokens * int8Input.params.heads;
-    uint64_t outputElements = rows * 512U;
     uint64_t aivCount = static_cast<uint64_t>(GetBlockNum()) * 2U;
     uint64_t outputStep = aivCount * OUTPUT_CHUNK_ELEMENTS;
-    for (uint64_t offset = static_cast<uint64_t>(GetBlockIdx()) * OUTPUT_CHUNK_ELEMENTS; offset < outputElements;
-         offset += outputStep) {
+    for (uint64_t offset = first; offset < outputElements; offset += outputStep) {
         uint32_t count =
             static_cast<uint32_t>(Min(static_cast<uint64_t>(OUTPUT_CHUNK_ELEMENTS), outputElements - offset));
         DataCopyExtParams copy{1U, count * static_cast<uint32_t>(sizeof(OUT_T)), 0U, 0U, 0U};
@@ -1286,133 +1332,133 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ConvertInt8Bat
 }
 
 template <typename SAST>
-template <bool INT8_FAST>
-__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ProcessInt8Kv(const RunInfo& info,
-                                                                                uint32_t stageRowStart, bool wrapOutput)
+__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::StagePreparedCmpRows(
+    const LocalTensor<uint32_t>& preparedRows, Int8Stage& stage, int64_t& candidate)
 {
-    constexpr uint32_t DIM = Int8CsaInput<SAST>::HEAD_DIM;
     constexpr uint32_t BATCH_ROWS = 16U;
     constexpr uint32_t RECORD_BYTES = Int8CsaInput<SAST>::RECORD_BYTES;
-    // A2/A3: unit2KiB; len6 is below the AIV16KiB cache limit.
-    // Start the hint before existing buffer-credit waits; no polling or new barrier.
-    AscendC::ICachePreLoad(6);
-    WaitFlag<HardEvent::MTE3_MTE2>(SYNC_INPUT_BUF2_FLAG);
-    WaitFlag<HardEvent::MTE3_MTE2>(SYNC_INPUT_BUF2_PONG_FLAG);
-    SetFlag<HardEvent::MTE3_V>(0);
-    SetFlag<HardEvent::MTE3_V>(1);
-    // Private cmp512 path: two256-row waves, each AIV produces128 rows.
-    const bool wave256 = INT8_FAST && !info.isOriOnly && info.actualSingleProcessSInnerSize == 512U;
-    uint32_t halfRows = wave256 ? 128U : (info.actualSingleProcessSInnerSize + 1U) / 2U;
-    uint32_t first = GetSubBlockIdx() == 0 ? 0 : halfRows;
-    uint32_t end = wave256 ? first + halfRows : (GetSubBlockIdx() == 0 ? halfRows : info.actualSingleProcessSInnerSize);
-    uint32_t wave = 0U;
-    bool pendingWaveReady = false;
-    uint32_t row = preparedInt8 ? first : 0U;
-    uint32_t staged = 0U, loadSlot = 0U, pendingSlot = 0U, pendingRows = 0U;
-    uint64_t outOffset = static_cast<uint64_t>(stageRowStart + first) * DIM;
-    uint64_t pendingOffset = outOffset;
-    LocalTensor<uint32_t> preparedRows;
-    if (preparedInt8) {
-        preparedRows = v0ValidSizeBuff.Get<uint32_t>();
+    // The plan contains only validated rows, including duplicate and descending indices.
+    // Issue a whole conversion batch in order, without a per-pair stride decision.
+    WaitFlag<HardEvent::V_MTE2>(stage.loadSlot + SYNC_INPUT_BUF1_FLAG);
+    auto dst = inputBuff1.Get<int8_t>()[stage.loadSlot * INPUT1_BUFFER_OFFSET];
+    stage.staged = Min(BATCH_ROWS, stage.end - stage.row);
+    const uint32_t base = 512U + static_cast<uint32_t>(candidate);
+    uint32_t i = 0U;
+    for (; i + 4U <= stage.staged; i += 4U) {
+#pragma unroll 4
+        for (uint32_t j = 0U; j < 4U; ++j) {
+            const uint64_t src = static_cast<uint64_t>(preparedRows.GetValue(base + i + j)) * RECORD_BYTES;
+            DataCopy(dst[(i + j) * RECORD_BYTES], int8Input.cmpGm[src], RECORD_BYTES);
+        }
     }
-    int64_t candidateStart = info.int8Start + (preparedInt8 ? first : 0U);
-    for (int64_t candidate = candidateStart; candidate < info.int8End && row < end; ++candidate) {
-        uint32_t physicalRow =
-            preparedInt8 ? preparedRows.GetValue(static_cast<uint32_t>((info.isOriOnly ? 0U : 512U) + candidate)) : 0U;
-        int64_t offset = preparedInt8 ? static_cast<int64_t>(physicalRow) * RECORD_BYTES :
-                                        int8Input.CandidateOffset(info, candidate);
-        if (offset < 0) {
-            continue;
-        }
-        if (row++ < first) {
-            continue;
-        }
-        if (staged == 0U) {
-            WaitFlag<HardEvent::V_MTE2>(loadSlot + SYNC_INPUT_BUF1_FLAG);
-        }
-        auto raw = inputBuff1.Get<int8_t>()[loadSlot * INPUT1_BUFFER_OFFSET + staged * RECORD_BYTES];
-        // Prepared original KV stays in logical token order. Coalesce complete
-        // pairs within one physical page; boundary pairs keep the existing order.
-        uint32_t oriRunRows = 0U;
-        if (preparedInt8 && info.isOriOnly) {
-            uint32_t blockSize = int8Input.params.oriBlockSize;
-            uint32_t pageRows = blockSize - (physicalRow & (blockSize - 1U));
-            oriRunRows = Min(BATCH_ROWS - staged, end - row + 1U);
-            oriRunRows = Min(oriRunRows, static_cast<uint32_t>(info.int8End - candidate));
-            oriRunRows = Min(oriRunRows, pageRows) & ~1U;
-        }
-        if (oriRunRows != 0U) {
-            DataCopyExtParams copy{1U, oriRunRows * RECORD_BYTES, 0U, 0U, 0U};
-            DataCopyPadExtParams<int8_t> pad{false, 0, 0, 0};
-            DataCopyPad(raw, int8Input.oriGm[offset], copy, pad);
-            candidate += oriRunRows - 1U;
-            row += oriRunRows - 1U;
-            staged += oriRunRows;
-        } else if (preparedInt8 && !info.isOriOnly && candidate + 1 < info.int8End && row < end &&
-                   staged + 1U < BATCH_ROWS) {
-            // ori cache rows must retain logical order, including descending physical-page transitions.
-            // Keep arch22 SMLA's paired transfer for compressed KV and original page boundaries.
-            int64_t nextOffset = static_cast<int64_t>(preparedRows.GetValue(
-                                     static_cast<uint32_t>((info.isOriOnly ? 0U : 512U) + candidate + 1))) *
-                                 RECORD_BYTES;
-            int64_t gap = (offset > nextOffset ? offset - nextOffset : nextOffset - offset) - RECORD_BYTES;
-            // The two-block forward copy writes rows in ascending source order,
-            // so it is only valid when the logical order (offset, nextOffset)
-            // matches ascending physical addresses. Descending transitions fall
-            // back to the ordered pair copy below.
-            CopyInt8PairOrSingle(info.isOriOnly ? int8Input.oriGm : int8Input.cmpGm, offset, nextOffset, gap,
-                                 gap >= 0 && gap < 0x7FFFFFFFLL && offset < nextOffset, raw);
-            ++candidate;
-            ++row;
-            staged += 2U;
+    for (; i < stage.staged; ++i) {
+        const uint64_t src = static_cast<uint64_t>(preparedRows.GetValue(base + i)) * RECORD_BYTES;
+        DataCopy(dst[i * RECORD_BYTES], int8Input.cmpGm[src], RECORD_BYTES);
+    }
+    stage.row += stage.staged;
+    candidate += stage.staged - 1U;
+}
+
+template <typename SAST>
+__aicore__ inline bool KvQuantSparseFlashMlaCsaBlockVector<SAST>::StageInt8Row(
+    const RunInfo& info, const LocalTensor<uint32_t>& preparedRows, Int8Stage& stage, int64_t& candidate)
+{
+    constexpr uint32_t BATCH_ROWS = 16U;
+    constexpr uint32_t RECORD_BYTES = Int8CsaInput<SAST>::RECORD_BYTES;
+    uint32_t physicalRow =
+        preparedInt8 ? preparedRows.GetValue(static_cast<uint32_t>((info.isOriOnly ? 0U : 512U) + candidate)) : 0U;
+    int64_t offset =
+        preparedInt8 ? static_cast<int64_t>(physicalRow) * RECORD_BYTES : int8Input.CandidateOffset(info, candidate);
+    if (offset < 0) {
+        return false;
+    }
+    if (stage.row++ < stage.first) {
+        return false;
+    }
+    if (stage.staged == 0U) {
+        WaitFlag<HardEvent::V_MTE2>(stage.loadSlot + SYNC_INPUT_BUF1_FLAG);
+    }
+    auto raw = inputBuff1.Get<int8_t>()[stage.loadSlot * INPUT1_BUFFER_OFFSET + stage.staged * RECORD_BYTES];
+    // Prepared original KV stays in logical token order. Coalesce complete
+    // pairs within one physical page; boundary pairs keep the existing order.
+    uint32_t oriRunRows = 0U;
+    if (preparedInt8 && info.isOriOnly) {
+        uint32_t blockSize = int8Input.params.oriBlockSize;
+        uint32_t pageRows = blockSize - (physicalRow & (blockSize - 1U));
+        oriRunRows = Min(BATCH_ROWS - stage.staged, stage.end - stage.row + 1U);
+        oriRunRows = Min(oriRunRows, static_cast<uint32_t>(info.int8End - candidate));
+        oriRunRows = Min(oriRunRows, pageRows) & ~1U;
+    }
+    if (oriRunRows != 0U) {
+        DataCopyExtParams copy{1U, oriRunRows * RECORD_BYTES, 0U, 0U, 0U};
+        DataCopyPadExtParams<int8_t> pad{false, 0, 0, 0};
+        DataCopyPad(raw, int8Input.oriGm[offset], copy, pad);
+        candidate += oriRunRows - 1U;
+        stage.row += oriRunRows - 1U;
+        stage.staged += oriRunRows;
+    } else {
+        if (info.isOriOnly) {
+            DataCopy(raw, int8Input.oriGm[offset], RECORD_BYTES);
         } else {
-            if (info.isOriOnly) {
-                DataCopy(raw, int8Input.oriGm[offset], RECORD_BYTES);
-            } else {
-                DataCopy(raw, int8Input.cmpGm[offset], RECORD_BYTES);
-            }
-            ++staged;
+            DataCopy(raw, int8Input.cmpGm[offset], RECORD_BYTES);
         }
-        if (staged != BATCH_ROWS && row != end) {
-            continue;
-        }
-        SetFlag<HardEvent::MTE2_V>(loadSlot);
-        if (pendingRows != 0U) {
-            ConvertInt8Batch(pendingSlot, pendingRows, pendingOffset, wrapOutput);
-            if (pendingWaveReady) {
-                // Ordered after the final16-row MTE3 write of this wave.
-                CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(6);
-            }
-        }
-        pendingWaveReady = wave256 && row == end;
-        pendingSlot = loadSlot;
-        pendingRows = staged;
-        pendingOffset = outOffset;
-        outOffset += staged * DIM;
-        staged = 0U;
-        loadSlot ^= 1U;
-        if (wave256 && wave == 0U && row == end) {
-            if constexpr (IsSameType<KV_T, half>::value) {
-                // Submit the first wave's tail and ready flag before prefetching the second wave.
-                ConvertInt8Batch(pendingSlot, pendingRows, pendingOffset, wrapOutput);
-                CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(6);
-                pendingRows = 0U;
-                pendingWaveReady = false;
-            }
-            wave = 1U;
-            first += 256U;
-            row = first;
-            end = first + 128U;
-            candidate = info.int8Start + first - 1;
-            outOffset = static_cast<uint64_t>(stageRowStart + first) * DIM;
-        }
+        ++stage.staged;
     }
-    if (pendingRows != 0U) {
-        ConvertInt8Batch(pendingSlot, pendingRows, pendingOffset, wrapOutput);
-        if (pendingWaveReady) {
+    return stage.staged == BATCH_ROWS || stage.row == stage.end;
+}
+
+template <typename SAST>
+__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ConvertPendingInt8Batch(
+    const PendingInt8Batch& pending, bool wrapOutput)
+{
+    if (pending.rows != 0U) {
+        ConvertInt8Batch(pending.slot, pending.rows, pending.offset, wrapOutput);
+        if (pending.waveReady) {
+            // Ordered after the final16-row MTE3 write of this wave.
             CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(6);
         }
     }
+}
+
+template <typename SAST>
+__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::QueueInt8Batch(const RunInfo& info, Int8Stage& stage,
+                                                                                 PendingInt8Batch& pending,
+                                                                                 int64_t& candidate, uint32_t split,
+                                                                                 uint32_t stageRowStart,
+                                                                                 bool wrapOutput)
+{
+    constexpr uint32_t DIM = Int8CsaInput<SAST>::HEAD_DIM;
+    const bool twoSegments = split != 0U;
+    pending.waveReady = twoSegments && stage.wave == 0U && stage.row == stage.end;
+    pending.slot = stage.loadSlot;
+    pending.rows = stage.staged;
+    pending.offset = stage.outOffset;
+    stage.outOffset += stage.staged * DIM;
+    stage.staged = 0U;
+    stage.loadSlot ^= 1U;
+    if (pending.waveReady) {
+        if constexpr (IsSameType<KV_T, half>::value) {
+            // Submit the first wave's tail and ready flag before prefetching the second wave.
+            ConvertInt8Batch(pending.slot, pending.rows, pending.offset, wrapOutput);
+            CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(6);
+            pending.rows = 0U;
+            pending.waveReady = false;
+        }
+        stage.wave = 1U;
+        const uint32_t mid = split + (info.actualSingleProcessSInnerSize - split + 1U) / 2U;
+        stage.first = GetSubBlockIdx() == 0U ? split : mid;
+        stage.row = stage.first;
+        stage.end = GetSubBlockIdx() == 0U ? mid : info.actualSingleProcessSInnerSize;
+        candidate = info.int8Start + stage.first - 1;
+        stage.outOffset = static_cast<uint64_t>(stageRowStart + stage.first) * DIM;
+    }
+}
+
+template <typename SAST>
+__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::FinishInt8Kv(const RunInfo& info,
+                                                                               uint32_t stageRowStart, bool twoSegments)
+{
+    constexpr uint32_t DIM = Int8CsaInput<SAST>::HEAD_DIM;
     WaitFlag<HardEvent::MTE3_V>(0);
     WaitFlag<HardEvent::MTE3_V>(1);
     if (GetSubBlockIdx() == 1 && info.actualSingleProcessSInnerSize < info.actualSingleProcessSInnerSizeAlign) {
@@ -1420,7 +1466,7 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ProcessInt8Kv(
         Duplicate(output, static_cast<KV_T>(0), 16U * DIM);
         SetFlag<HardEvent::V_MTE3>(0);
         WaitFlag<HardEvent::V_MTE3>(0);
-        uint64_t base = (info.cmpLoop % MERGE_CACHE_GM_BUF_NUM) * mqVecConstInfo.s2BaseSize * DIM;
+        const uint64_t base = static_cast<uint64_t>(stageRowStart) * DIM;
         for (uint32_t start = info.actualSingleProcessSInnerSize; start < info.actualSingleProcessSInnerSizeAlign;
              start += 16U) {
             uint32_t count = Min(16U, info.actualSingleProcessSInnerSizeAlign - start);
@@ -1429,30 +1475,141 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ProcessInt8Kv(
         SetFlag<HardEvent::MTE3_V>(0);
         WaitFlag<HardEvent::MTE3_V>(0);
     }
+    // Include aligned padding in the last fence. The second AIV also
+    // participates when the only trailing row belongs to the first AIV.
+    if (twoSegments) {
+        CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(6);
+    }
     SetFlag<HardEvent::MTE3_MTE2>(SYNC_INPUT_BUF2_FLAG);
     SetFlag<HardEvent::MTE3_MTE2>(SYNC_INPUT_BUF2_PONG_FLAG);
 }
 
 template <typename SAST>
-__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::CopyInt8PairOrSingle(const GlobalTensor<int8_t>& gm,
-                                                                                       int64_t offset,
-                                                                                       int64_t nextOffset, int64_t gap,
-                                                                                       bool usePair,
-                                                                                       LocalTensor<int8_t>& raw)
+template <bool INT8_FAST>
+__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ProcessInt8Kv(const RunInfo& info,
+                                                                                uint32_t stageRowStart, bool wrapOutput)
 {
-    constexpr uint32_t RECORD_BYTES = Int8CsaInput<SAST>::RECORD_BYTES;
-    if (usePair) {
-        DataCopyExtParams copy;
-        copy.blockCount = 2U;
-        copy.blockLen = RECORD_BYTES;
-        copy.srcStride = static_cast<uint32_t>(gap);
-        copy.dstStride = 0U;
-        DataCopyPadExtParams<int8_t> pad{false, 0, 0, 0};
-        int64_t begin = offset < nextOffset ? offset : nextOffset;
-        DataCopyPad(raw, gm[begin], copy, pad);
-    } else {
-        DataCopy(raw, gm[offset], RECORD_BYTES);
-        DataCopy(raw[RECORD_BYTES], gm[nextOffset], RECORD_BYTES);
+    constexpr uint32_t DIM = Int8CsaInput<SAST>::HEAD_DIM;
+    // A2/A3: unit2KiB; len6 is below the AIV16KiB cache limit.
+    // Start the hint before existing buffer-credit waits; no polling or new barrier.
+    AscendC::ICachePreLoad(6);
+    WaitFlag<HardEvent::MTE3_MTE2>(SYNC_INPUT_BUF2_FLAG);
+    WaitFlag<HardEvent::MTE3_MTE2>(SYNC_INPUT_BUF2_PONG_FLAG);
+    SetFlag<HardEvent::MTE3_V>(0);
+    SetFlag<HardEvent::MTE3_V>(1);
+    const uint32_t split = INT8_FAST && !info.isOriOnly ? Int8FirstSegmentRows(info.actualSingleProcessSInnerSize) : 0U;
+    const bool twoSegments = split != 0U;
+    uint32_t halfRows = twoSegments ? split / 2U : (info.actualSingleProcessSInnerSize + 1U) / 2U;
+    uint32_t first = GetSubBlockIdx() == 0 ? 0 : halfRows;
+    uint32_t end =
+        twoSegments ? first + halfRows : (GetSubBlockIdx() == 0 ? halfRows : info.actualSingleProcessSInnerSize);
+    Int8Stage stage{
+        first, end, preparedInt8 ? first : 0U, 0U, 0U, 0U, static_cast<uint64_t>(stageRowStart + first) * DIM};
+    PendingInt8Batch pending{0U, 0U, stage.outOffset, false};
+    LocalTensor<uint32_t> preparedRows;
+    if (preparedInt8) {
+        preparedRows = v0ValidSizeBuff.Get<uint32_t>();
+    }
+    int64_t candidateStart = info.int8Start + (preparedInt8 ? first : 0U);
+    for (int64_t candidate = candidateStart; candidate < info.int8End && stage.row < stage.end; ++candidate) {
+        if (preparedInt8 && !info.isOriOnly) {
+            StagePreparedCmpRows(preparedRows, stage, candidate);
+        } else if (!StageInt8Row(info, preparedRows, stage, candidate)) {
+            continue;
+        }
+        SetFlag<HardEvent::MTE2_V>(stage.loadSlot);
+        ConvertPendingInt8Batch(pending, wrapOutput);
+        QueueInt8Batch(info, stage, pending, candidate, split, stageRowStart, wrapOutput);
+    }
+    ConvertPendingInt8Batch(pending, wrapOutput);
+    FinishInt8Kv(info, stageRowStart, twoSegments);
+}
+
+template <typename SAST>
+__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::PrefetchTq4Indices(const RunInfo& mqVecRunInfo,
+                                                                                     int64_t topkGmBaseOffset,
+                                                                                     int64_t s2GmStartOffset,
+                                                                                     int64_t s2GmLimit,
+                                                                                     SparseIndexCache& cache)
+{
+    bool hasIndexPrefetch = false;
+    // Prefetch only a complete required range. A zero cache size keeps the original GM scalar fallback.
+    cache.topkStart = s2GmStartOffset / mqVecConstInfo.sparseBlockSize;
+    int64_t topkCacheEnd = CeilDiv(s2GmLimit, mqVecConstInfo.sparseBlockSize);
+    if (topkCacheEnd > static_cast<int64_t>(mqVecConstInfo.sparseBlockCount)) {
+        topkCacheEnd = mqVecConstInfo.sparseBlockCount;
+    }
+    int64_t requiredTopkCount = topkCacheEnd - cache.topkStart;
+    if (requiredTopkCount > 0 && requiredTopkCount <= TQ4_TOPK_CACHE_CAPACITY) {
+        DataCopyExtParams copyParams{1, static_cast<uint32_t>(requiredTopkCount * sizeof(int32_t)), 0, 0, 0};
+        DataCopyPadExtParams<int32_t> padParams;
+        DataCopyPad(cache.topk, topkGm_[topkGmBaseOffset + cache.topkStart], copyParams, padParams);
+        cache.topkSize = static_cast<uint32_t>(requiredTopkCount);
+        hasIndexPrefetch = true;
+    }
+    if constexpr (KV_LAYOUT_T == SAS_LAYOUT::PA_BSND || KV_LAYOUT_T == SAS_LAYOUT::PA_BNSD) {
+        int64_t requiredBlockTableCount =
+            mqVecRunInfo.cmpS2IdLimit > 0 ?
+                CeilDiv(mqVecRunInfo.cmpS2IdLimit, static_cast<int64_t>(mqVecConstInfo.paCmpBlockSize)) :
+                0;
+        if (requiredBlockTableCount > 0 &&
+            requiredBlockTableCount <= static_cast<int64_t>(mqVecConstInfo.cmpMaxBlockNumPerBatch) &&
+            requiredBlockTableCount <= TQ4_BLOCK_TABLE_CACHE_CAPACITY) {
+            DataCopyExtParams copyParams{1, static_cast<uint32_t>(requiredBlockTableCount * sizeof(int32_t)), 0, 0, 0};
+            DataCopyPadExtParams<int32_t> padParams;
+            DataCopyPad(
+                cache.blockTable,
+                cmpBlockTableGm_[static_cast<uint64_t>(mqVecRunInfo.bIdx) * mqVecConstInfo.cmpMaxBlockNumPerBatch],
+                copyParams, padParams);
+            cache.blockTableSize = static_cast<uint32_t>(requiredBlockTableCount);
+            hasIndexPrefetch = true;
+        }
+    }
+    if (hasIndexPrefetch) {
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+    }
+}
+
+template <typename SAST>
+__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::CopySparsePairs(const RunInfo& mqVecRunInfo,
+                                                                                  int64_t topkGmBaseOffset,
+                                                                                  int64_t s2GmStartOffset,
+                                                                                  int64_t s2GmLimit,
+                                                                                  const SparseIndexCache& cache)
+{
+    int64_t mte2Size = 0;
+    int64_t mte3Size = 0;
+    int64_t s2IdxArray0 = -1;
+    int64_t s2IdxArray1 = -1;
+    bool needWaitMte3ToMte2 = true;
+    // 处理两个基本块
+    for (int64_t s2GmOffsetArray = s2GmStartOffset; s2GmOffsetArray < s2GmLimit;
+         s2GmOffsetArray += 2 * mqVecConstInfo.sparseBlockSize) {
+        if (needWaitMte3ToMte2) {
+            WaitFlag<AscendC::HardEvent::MTE3_MTE2>(mergeMte3Idx % 2 + SYNC_INPUT_BUF2_FLAG);
+            needWaitMte3ToMte2 = false;
+        }
+        GetRealS2Idx(s2GmOffsetArray, s2IdxArray0, topkGmBaseOffset, mqVecRunInfo, cache.topk, cache.topkStart,
+                     cache.topkSize);
+        if (unlikely(s2IdxArray0 < 0)) {
+            CopyOutMrgeResult(mte2Size, mte3Size, s2GmStartOffset, mergeMte3Idx, mqVecRunInfo);
+            SetFlag<AscendC::HardEvent::MTE3_MTE2>(mergeMte3Idx % 2 + SYNC_INPUT_BUF2_FLAG);
+            mergeMte3Idx++;
+            break;
+        }
+        GetRealS2Idx(s2GmOffsetArray + mqVecConstInfo.sparseBlockSize, s2IdxArray1, topkGmBaseOffset, mqVecRunInfo,
+                     cache.topk, cache.topkStart, cache.topkSize);
+        CopyInKv(mte2Size, mte3Size, mergeMte3Idx, s2IdxArray0, s2IdxArray1, mqVecRunInfo, cache.blockTable,
+                 cache.blockTableSize);
+        if ((mte2Size - mte3Size + 2 * mqVecConstInfo.sparseBlockSize > TQ4_MAX_STAGED_ROWS) ||
+            s2GmOffsetArray + 2 * mqVecConstInfo.sparseBlockSize >= s2GmLimit) {
+            CopyOutMrgeResult(mte2Size, mte3Size, s2GmStartOffset, mergeMte3Idx, mqVecRunInfo);
+            mte3Size = mte2Size;
+            SetFlag<AscendC::HardEvent::MTE3_MTE2>(mergeMte3Idx % 2 + SYNC_INPUT_BUF2_FLAG);
+            mergeMte3Idx++;
+            needWaitMte3ToMte2 = true;
+        }
     }
 }
 
@@ -1475,9 +1632,11 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ProcessVec0L(c
             decodeInfo.actualSingleProcessSInnerSize -= mqVecRunInfo.oriReuseRows;
             stageRowStart = mqVecRunInfo.oriCacheWriteRow;
         }
-        // Contract: full ori128 and cmp512. Padding a 1-row append would
-        // destroy cached rows; leave all original RunInfo dimensions unchanged.
-        decodeInfo.actualSingleProcessSInnerSizeAlign = decodeInfo.actualSingleProcessSInnerSize;
+        // Only ori appends share live rows with previous windows. Compressed
+        // tails retain their aligned extent and publish padding before the final fence.
+        if (mqVecRunInfo.isOriOnly) {
+            decodeInfo.actualSingleProcessSInnerSizeAlign = decodeInfo.actualSingleProcessSInnerSize;
+        }
         ProcessInt8Kv<true>(decodeInfo, stageRowStart, mqVecRunInfo.isOriOnly);
         return;
     }
@@ -1485,91 +1644,18 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ProcessVec0L(c
     int64_t s2ProcessSize = mqVecRunInfo.v0S2DealSize;
     int64_t s2Pair = CeilDiv(s2ProcessSize, 2 * mqVecConstInfo.sparseBlockSize);
     int64_t topkGmBaseOffset = mqVecRunInfo.topKBaseOffset + mqVecRunInfo.v0S2Start;
-    int64_t mte2Size = 0;
-    int64_t mte3Size = 0;
-    int64_t s2IdxArray0 = -1;
-    int64_t s2IdxArray1 = -1;
-    bool needWaitMte3ToMte2 = true;
     int64_t s2SplitPoint = SASAlign(s2Pair, 2) * mqVecConstInfo.sparseBlockSize;
     int64_t s2GmStartOffset = GetSubBlockIdx() == 0 ? 0 : s2SplitPoint;
     int64_t s2GmLimit = GetSubBlockIdx() == 0 ? s2SplitPoint : s2ProcessSize;
     if (s2GmLimit > s2ProcessSize) {
         s2GmLimit = s2ProcessSize;
     }
-    LocalTensor<int32_t> topkCache = v0ValidSizeBuff.Get<int32_t>();
-    LocalTensor<int32_t> blockTableCache =
-        v0ValidSizeBuff.Get<int32_t>()[TQ4_BLOCK_TABLE_CACHE_OFFSET / sizeof(int32_t)];
-    int64_t topkCacheStart = 0;
-    uint32_t topkCacheSize = 0;
-    uint32_t blockTableCacheSize = 0;
-    bool hasIndexPrefetch = false;
+    SparseIndexCache cache{v0ValidSizeBuff.Get<int32_t>(),
+                           v0ValidSizeBuff.Get<int32_t>()[TQ4_BLOCK_TABLE_CACHE_OFFSET / sizeof(int32_t)], 0, 0, 0};
     if (mqVecConstInfo.kvQuantMode == 3) {
-        // Prefetch only a complete required range. A zero cache size keeps the original GM scalar fallback.
-        topkCacheStart = s2GmStartOffset / mqVecConstInfo.sparseBlockSize;
-        int64_t topkCacheEnd = CeilDiv(s2GmLimit, mqVecConstInfo.sparseBlockSize);
-        if (topkCacheEnd > static_cast<int64_t>(mqVecConstInfo.sparseBlockCount)) {
-            topkCacheEnd = mqVecConstInfo.sparseBlockCount;
-        }
-        int64_t requiredTopkCount = topkCacheEnd - topkCacheStart;
-        if (requiredTopkCount > 0 && requiredTopkCount <= TQ4_TOPK_CACHE_CAPACITY) {
-            DataCopyExtParams copyParams{1, static_cast<uint32_t>(requiredTopkCount * sizeof(int32_t)), 0, 0, 0};
-            DataCopyPadExtParams<int32_t> padParams;
-            DataCopyPad(topkCache, topkGm_[topkGmBaseOffset + topkCacheStart], copyParams, padParams);
-            topkCacheSize = static_cast<uint32_t>(requiredTopkCount);
-            hasIndexPrefetch = true;
-        }
-        if constexpr (KV_LAYOUT_T == SAS_LAYOUT::PA_BSND || KV_LAYOUT_T == SAS_LAYOUT::PA_BNSD) {
-            int64_t requiredBlockTableCount =
-                mqVecRunInfo.cmpS2IdLimit > 0 ?
-                    CeilDiv(mqVecRunInfo.cmpS2IdLimit, static_cast<int64_t>(mqVecConstInfo.paCmpBlockSize)) :
-                    0;
-            if (requiredBlockTableCount > 0 &&
-                requiredBlockTableCount <= static_cast<int64_t>(mqVecConstInfo.cmpMaxBlockNumPerBatch) &&
-                requiredBlockTableCount <= TQ4_BLOCK_TABLE_CACHE_CAPACITY) {
-                DataCopyExtParams copyParams{1, static_cast<uint32_t>(requiredBlockTableCount * sizeof(int32_t)), 0, 0,
-                                             0};
-                DataCopyPadExtParams<int32_t> padParams;
-                DataCopyPad(blockTableCache,
-                            cmpBlockTableGm_[mqVecRunInfo.bIdx * mqVecConstInfo.cmpMaxBlockNumPerBatch], copyParams,
-                            padParams);
-                blockTableCacheSize = static_cast<uint32_t>(requiredBlockTableCount);
-                hasIndexPrefetch = true;
-            }
-        }
-        if (hasIndexPrefetch) {
-            SetFlag<HardEvent::MTE2_S>(0);
-            WaitFlag<HardEvent::MTE2_S>(0);
-        }
+        PrefetchTq4Indices(mqVecRunInfo, topkGmBaseOffset, s2GmStartOffset, s2GmLimit, cache);
     }
-    // 处理两个基本块
-    for (int64_t s2GmOffsetArray = s2GmStartOffset; s2GmOffsetArray < s2GmLimit;
-         s2GmOffsetArray += 2 * mqVecConstInfo.sparseBlockSize) {
-        if (needWaitMte3ToMte2) {
-            WaitFlag<AscendC::HardEvent::MTE3_MTE2>(mergeMte3Idx % 2 + SYNC_INPUT_BUF2_FLAG);
-            needWaitMte3ToMte2 = false;
-        }
-        GetRealS2Idx(s2GmOffsetArray, s2IdxArray0, topkGmBaseOffset, mqVecRunInfo, topkCache, topkCacheStart,
-                     topkCacheSize);
-        if (unlikely(s2IdxArray0 < 0)) {
-            CopyOutMrgeResult(mte2Size, mte3Size, s2GmStartOffset, mergeMte3Idx, mqVecRunInfo);
-            SetFlag<AscendC::HardEvent::MTE3_MTE2>(mergeMte3Idx % 2 + SYNC_INPUT_BUF2_FLAG);
-            mergeMte3Idx++;
-            break;
-        }
-        GetRealS2Idx(s2GmOffsetArray + mqVecConstInfo.sparseBlockSize, s2IdxArray1, topkGmBaseOffset, mqVecRunInfo,
-                     topkCache, topkCacheStart, topkCacheSize);
-        CopyInKv(mte2Size, mte3Size, mergeMte3Idx, s2IdxArray0, s2IdxArray1, mqVecRunInfo, blockTableCache,
-                 blockTableCacheSize);
-        if ((mte2Size - mte3Size + 2 * mqVecConstInfo.sparseBlockSize > TQ4_MAX_STAGED_ROWS) ||
-            s2GmOffsetArray + 2 * mqVecConstInfo.sparseBlockSize >= s2GmLimit) {
-            CopyOutMrgeResult(mte2Size, mte3Size, s2GmStartOffset, mergeMte3Idx, mqVecRunInfo);
-            mte3Size = mte2Size;
-            SetFlag<AscendC::HardEvent::MTE3_MTE2>(mergeMte3Idx % 2 + SYNC_INPUT_BUF2_FLAG);
-            mergeMte3Idx++;
-            needWaitMte3ToMte2 = true;
-        }
-    }
-    return;
+    CopySparsePairs(mqVecRunInfo, topkGmBaseOffset, s2GmStartOffset, s2GmLimit, cache);
 }
 
 template <typename SAST>

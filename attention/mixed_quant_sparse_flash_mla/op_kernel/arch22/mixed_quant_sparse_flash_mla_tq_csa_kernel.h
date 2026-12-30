@@ -1090,15 +1090,7 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessOneInt8
         vectorBlock.SetInt8SelectionPrepared(false);
     }
     bool canPrepare = int8Input.CanPrepareQuery();
-    // CSA (cmp512 + ori128) emits two tiles per query, so its loop
-    // count is even and loop stays 2-aligned. Pure SWA — heads64
-    // included — emits one tile per query (window 128 rows < one
-    // 512-row tile), so loop parity alternates per query. The
-    // ping-pong plan slot (loop%2) stays exclusive either way:
-    // each query publishes exactly one plan before Cube reads it,
-    // and empty queries handshake before the slot is reused.
-    const bool loopAligned = int8Input.HasCmpKv() ? loop % 2U == 0U : true;
-    if (!canPrepare || !loopAligned) {
+    if (!canPrepare) {
         fallback = true;
         return;
     }
@@ -1108,9 +1100,11 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessOneInt8
     // slot0. Slot1's first128B hold two 64B plan slots, not QK data.
     uint64_t planOffset = constInfo.bmm2ResUbSize + static_cast<uint64_t>(loop % dbWorkspaceRatio) * 16U;
     bool spanOk = PrepareInt8FastDrainPlan(planOffset, memberRows, oriRows, cmpRows);
-    // CSA: full ori128+cmp512. Pure SWA: ori128 and no cmp rows.
+    // A single ori tile produces final output without intermediate accumulation.
+    // It can start on either parity. Two-tile CSA must still start on slot 0
+    // because slot 1 holds the plans shared with Cube.
     const bool countsOk =
-        int8Input.HasCmpKv() ? (oriRows == 128U && cmpRows == 512U) : (oriRows == 128U && cmpRows == 0U);
+        oriRows == 128U && (cmpRows == 0U || (int8Input.HasCmpKv() && cmpRows <= 512U && loop % 2U == 0U));
     if (!countsOk || (memberRows > 0U && !spanOk)) {
         fallback = true;
         return;
@@ -1377,9 +1371,9 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::PreloadPipelin
     CalcParams(loop, cmpLoop, s2Start, s2LoopIdx, extraInfo0);
     if (extraInfo0.isValid) {
         if ASCEND_IS_AIC {
-            const bool wave256 =
-                INT8_FAST && SAST::int8Kv && !extraInfo0.isOriOnly && extraInfo0.actualSingleProcessSInnerSize == 512U;
-            if ((!extraInfo0.isOriOnly || SAST::int8Kv) && !wave256) {
+            const bool twoSegments = INT8_FAST && SAST::int8Kv && !extraInfo0.isOriOnly &&
+                                     Int8FirstSegmentRows(extraInfo0.actualSingleProcessSInnerSize) != 0U;
+            if ((!extraInfo0.isOriOnly || SAST::int8Kv) && !twoSegments) {
                 CrossCoreWaitFlag(constInfo.syncV0C1);
             }
             ComputeMm1<INT8_FAST>(extraInfo0);
@@ -1388,9 +1382,9 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::PreloadPipelin
                 CrossCoreWaitFlag(3);
             }
             vectorBlock.template ProcessVec0L<INT8_FAST>(extraInfo0);
-            const bool wave256 =
-                INT8_FAST && SAST::int8Kv && !extraInfo0.isOriOnly && extraInfo0.actualSingleProcessSInnerSize == 512U;
-            if ((!extraInfo0.isOriOnly || SAST::int8Kv) && !wave256) {
+            const bool twoSegments = INT8_FAST && SAST::int8Kv && !extraInfo0.isOriOnly &&
+                                     Int8FirstSegmentRows(extraInfo0.actualSingleProcessSInnerSize) != 0U;
+            if ((!extraInfo0.isOriOnly || SAST::int8Kv) && !twoSegments) {
                 CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(constInfo.syncV0C1);
             }
         }

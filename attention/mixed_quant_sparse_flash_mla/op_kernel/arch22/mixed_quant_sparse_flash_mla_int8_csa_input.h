@@ -224,69 +224,29 @@ public:
             return 0U;
         }
         auto tokens = work.template ReinterpretCast<float>();
-        auto safe = work[1024];
-        auto gatherIndex = work[2048].template ReinterpretCast<uint32_t>();
-        auto physical = work[3072];
-        auto positions = work[4096].template ReinterpretCast<uint32_t>();
-        auto selected = work[5120].template ReinterpretCast<float>();
-        auto reduceTmp = work[6144].template ReinterpretCast<float>();
-        auto minimum = work[6400].template ReinterpretCast<float>();
-        auto maximum = work[6408].template ReinterpretCast<float>();
+        auto safe = work[RECORD_SAFE];
+        auto physical = work[RECORD_PHYSICAL];
+        auto reduceTmp = work[RECORD_REDUCE].template ReinterpretCast<float>();
+        auto minimum = work[RECORD_MIN].template ReinterpretCast<float>();
+        auto maximum = work[RECORD_MAX].template ReinterpretCast<float>();
         float minToken, maxToken;
         ResolveTokenRange(tokens, sparse, reduceTmp, minimum, maximum, count, tokenStart, cmp, minToken, maxToken);
+        // The empty span returned above, so the last sparse index is safe to read.
+        if (cmp && minToken < 0.0f && sparse.GetValue(count - 1U) == -1) {
+            if (sparse.GetValue(0U) == -1) {
+                return 0U;
+            }
+            count = FindPrefixEnd(sparse, count - 1U);
+            ResolveTokenRange(tokens, sparse, reduceTmp, minimum, maximum, count, tokenStart, true, minToken, maxToken);
+        }
         int32_t lower = static_cast<int32_t>(pageFirst * blockSize);
         int32_t upper = static_cast<int32_t>(Min(limit, static_cast<int64_t>(pageFirst + pages) * blockSize));
         if (minToken < static_cast<float>(lower) || maxToken >= static_cast<float>(upper)) {
             return 0xFFFFFFFFU;
         }
-        Cast(safe, tokens, RoundMode::CAST_RINT, count);
-        PipeBarrier<PIPE_V>();
-        uint32_t shift = 0;
-        for (uint32_t n = blockSize; n > 1U; n >>= 1U) {
-            ++shift;
-        }
-        ShiftRight(gatherIndex, safe.template ReinterpretCast<uint32_t>(), shift, count);
-        PipeBarrier<PIPE_V>();
-        ShiftLeft(positions, gatherIndex, shift, count);
-        PipeBarrier<PIPE_V>();
-        Sub(safe, safe, positions.template ReinterpretCast<int32_t>(), count);
-        if (pageFirst != 0U) {
-            Adds(gatherIndex.template ReinterpretCast<int32_t>(), gatherIndex.template ReinterpretCast<int32_t>(),
-                 -static_cast<int32_t>(pageFirst), count);
-            PipeBarrier<PIPE_V>();
-        }
-        ShiftLeft(gatherIndex, gatherIndex, 2U, count);
-        PipeBarrier<PIPE_V>();
-        Gather(physical, table, gatherIndex, 0U, count);
-        PipeBarrier<PIPE_V>();
-        const bool tableBounded = cacheTable && (cmp ? cmpPageBounded : oriPageBounded);
-        if (!tableBounded) {
-            // Prove unchanged cached page IDs once. If an unused page is invalid,
-            // this first query takes the existing ordered scalar fallback; later
-            // queries still validate their selected IDs exactly as before.
-            const bool checkTable = cacheTable && !(cmp ? cmpPageChecked : oriPageChecked);
-            const uint32_t checkCount = checkTable ? pages : count;
-            Cast(selected, checkTable ? table : physical, RoundMode::CAST_RINT, checkCount);
-            PipeBarrier<PIPE_V>();
-            ReduceMin(minimum, selected, reduceTmp, static_cast<int32_t>(checkCount), false);
-            PipeBarrier<PIPE_V>();
-            ReduceMax(maximum, selected, reduceTmp, static_cast<int32_t>(checkCount), false);
-            SetFlag<HardEvent::V_S>(0);
-            WaitFlag<HardEvent::V_S>(0);
-            const bool bounded =
-                minimum.GetValue(0) >= 0.0f && maximum.GetValue(0) < static_cast<float>(static_cast<int32_t>(blocks));
-            if (checkTable) {
-                if (cmp) {
-                    cmpPageChecked = true;
-                    cmpPageBounded = bounded;
-                } else {
-                    oriPageChecked = true;
-                    oriPageBounded = bounded;
-                }
-            }
-            if (!bounded) {
-                return 0xFFFFFFFFU;
-            }
+        GatherRecordPages(table, work, count, pageFirst, blockSize);
+        if (!CheckRecordPages(table, work, count, pages, blocks, cmp, cacheTable)) {
+            return 0xFFFFFFFFU;
         }
         Muls(physical, physical, static_cast<int32_t>(blockSize), count);
         PipeBarrier<PIPE_V>();
@@ -319,7 +279,9 @@ public:
             oriPageChecked = false;
             oriPageBounded = false;
         }
-        const bool cacheCmp = hasCmpKv && cmpEnd <= MAX_PREPARED_CMP_ROWS && cmpPages <= CMP_PAGE_CACHE_CAPACITY;
+        const bool skipCmpTable = hasCmpKv && cmpEnd == 0U && cmpPages > SHORT_TABLE_PAGES;
+        const bool cacheCmp =
+            !skipCmpTable && hasCmpKv && cmpEnd <= MAX_PREPARED_CMP_ROWS && cmpPages <= CMP_PAGE_CACHE_CAPACITY;
         if (cacheCmp) {
             cmpTable = addresses[CMP_PAGE_CACHE_OFFSET].template ReinterpretCast<int32_t>();
             if (!cmpPageCached || cmpPageBatch != query.bIdx || cmpPageCount != cmpPages) {
@@ -330,7 +292,7 @@ public:
                 cmpPageChecked = false;
                 cmpPageBounded = false;
             }
-        } else if (hasCmpKv) {
+        } else if (hasCmpKv && !skipCmpTable) {
             // More than512 prepared cmp rows overlap the cache range. Invalidate
             // before any such address write, and retain the original scratch path.
             cmpPageCached = false;
@@ -577,6 +539,7 @@ private:
     static constexpr uint32_t MAX_PREPARED_CMP_ROWS = 512U;
     static constexpr uint32_t ORI_PAGE_CACHE_CAPACITY = 128U;
     static constexpr uint32_t CMP_PAGE_SCRATCH_CAPACITY = 8192U;
+    static constexpr uint32_t SHORT_TABLE_PAGES = 4U;
 
     GlobalTensor<int32_t> indicesGm, oriTableGm, cmpTableGm, cuQGm, cuOriGm, cuCmpGm;
     GlobalTensor<int32_t> usedQGm, usedOriGm, usedCmpGm, residualGm, topkLengthGm;
@@ -594,6 +557,111 @@ private:
     bool oriPageBounded = false, cmpPageBounded = false;
     uint32_t oriPageBatch = 0, oriPageFirst = 0, oriPageCount = 0;
     uint32_t cmpPageBatch = 0, cmpPageCount = 0;
+
+    // INT32 word offsets within the existing address calculation scratch buffer.
+    static constexpr uint32_t RECORD_SAFE = 1024U;
+    static constexpr uint32_t RECORD_INDEX = 2048U;
+    static constexpr uint32_t RECORD_PHYSICAL = 3072U;
+    static constexpr uint32_t RECORD_POSITION = 4096U;
+    static constexpr uint32_t RECORD_SELECTED = 5120U;
+    static constexpr uint32_t RECORD_REDUCE = 6144U;
+    static constexpr uint32_t RECORD_MIN = 6400U;
+    static constexpr uint32_t RECORD_MAX = 6408U;
+
+    // hi points to the final sentinel. Scan for the first sentinel because
+    // valid entries may reappear after an earlier -1.
+    __aicore__ inline uint32_t FindPrefixEnd(const LocalTensor<int32_t>& sparse, uint32_t hi)
+    {
+        uint32_t index = 1U;
+        while (index < hi && sparse.GetValue(index) != -1) {
+            ++index;
+        }
+        return index;
+    }
+
+    __aicore__ inline void GatherRecordPages(const LocalTensor<int32_t>& table, const LocalTensor<int32_t>& work,
+                                             uint32_t count, uint32_t pageFirst, uint32_t blockSize)
+    {
+        auto tokens = work.template ReinterpretCast<float>();
+        auto safe = work[RECORD_SAFE];
+        auto gatherIndex = work[RECORD_INDEX].template ReinterpretCast<uint32_t>();
+        auto physical = work[RECORD_PHYSICAL];
+        auto positions = work[RECORD_POSITION].template ReinterpretCast<uint32_t>();
+        Cast(safe, tokens, RoundMode::CAST_RINT, count);
+        PipeBarrier<PIPE_V>();
+        uint32_t shift = 0;
+        for (uint32_t n = blockSize; n > 1U; n >>= 1U) {
+            ++shift;
+        }
+        ShiftRight(gatherIndex, safe.template ReinterpretCast<uint32_t>(), shift, count);
+        PipeBarrier<PIPE_V>();
+        ShiftLeft(positions, gatherIndex, shift, count);
+        PipeBarrier<PIPE_V>();
+        Sub(safe, safe, positions.template ReinterpretCast<int32_t>(), count);
+        if (pageFirst != 0U) {
+            Adds(gatherIndex.template ReinterpretCast<int32_t>(), gatherIndex.template ReinterpretCast<int32_t>(),
+                 -static_cast<int32_t>(pageFirst), count);
+            PipeBarrier<PIPE_V>();
+        }
+        ShiftLeft(gatherIndex, gatherIndex, 2U, count);
+        PipeBarrier<PIPE_V>();
+        Gather(physical, table, gatherIndex, 0U, count);
+        PipeBarrier<PIPE_V>();
+    }
+
+    __aicore__ inline void CachePageBounds(bool cmp, bool bounded)
+    {
+        if (cmp) {
+            cmpPageChecked = true;
+            cmpPageBounded = bounded;
+        } else {
+            oriPageChecked = true;
+            oriPageBounded = bounded;
+        }
+    }
+
+    __aicore__ inline bool CheckRecordPages(const LocalTensor<int32_t>& table, const LocalTensor<int32_t>& work,
+                                            uint32_t count, uint32_t pages, uint32_t blocks, bool cmp, bool cacheTable)
+    {
+        bool tableBounded = cacheTable && (cmp ? cmpPageBounded : oriPageBounded);
+        // Decode often needs just one or two window pages and three compressed pages.
+        // Cache only a successful check. An invalid ID still takes the original fallback.
+        if (cacheTable && !(cmp ? cmpPageChecked : oriPageChecked) && pages <= SHORT_TABLE_PAGES) {
+            tableBounded = true;
+            for (uint32_t page = 0U; page < pages; ++page) {
+                tableBounded &= static_cast<uint32_t>(table.GetValue(page)) < blocks;
+            }
+            if (tableBounded) {
+                CachePageBounds(cmp, true);
+            }
+        }
+        if (!tableBounded) {
+            // Prove unchanged cached page IDs once. If an unused page is invalid,
+            // this first query takes the existing ordered scalar fallback; later
+            // queries still validate their selected IDs exactly as before.
+            const bool checkTable = cacheTable && !(cmp ? cmpPageChecked : oriPageChecked);
+            const uint32_t checkCount = checkTable ? pages : count;
+            auto selected = work[RECORD_SELECTED].template ReinterpretCast<float>();
+            auto physical = work[RECORD_PHYSICAL];
+            auto reduceTmp = work[RECORD_REDUCE].template ReinterpretCast<float>();
+            auto minimum = work[RECORD_MIN].template ReinterpretCast<float>();
+            auto maximum = work[RECORD_MAX].template ReinterpretCast<float>();
+            Cast(selected, checkTable ? table : physical, RoundMode::CAST_RINT, checkCount);
+            PipeBarrier<PIPE_V>();
+            ReduceMin(minimum, selected, reduceTmp, static_cast<int32_t>(checkCount), false);
+            PipeBarrier<PIPE_V>();
+            ReduceMax(maximum, selected, reduceTmp, static_cast<int32_t>(checkCount), false);
+            SetFlag<HardEvent::V_S>(0);
+            WaitFlag<HardEvent::V_S>(0);
+            const bool bounded =
+                minimum.GetValue(0) >= 0.0f && maximum.GetValue(0) < static_cast<float>(static_cast<int32_t>(blocks));
+            if (checkTable) {
+                CachePageBounds(cmp, bounded);
+            }
+            return bounded;
+        }
+        return true;
+    }
 
     __aicore__ inline void CopyIndexSpan(LocalTensor<int32_t> dst, GlobalTensor<int32_t> src, uint64_t offset,
                                          uint32_t count)

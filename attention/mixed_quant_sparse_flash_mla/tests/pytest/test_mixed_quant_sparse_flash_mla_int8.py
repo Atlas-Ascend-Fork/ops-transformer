@@ -446,7 +446,7 @@ def test_int8_csa_device(dtype, layout_q, layout_kv, return_lse, tmp_path, monke
     params["return_softmax_lse"] = return_lse
     data = golden.gen_data(params)
     high_precision, high_precision_lse = dense_oracle(data, round_kv=False)
-    actual, expected, expected_lse, actual_lse = test_mqsmla_quant_process_ci(
+    actual, expected, actual_lse, expected_lse = test_mqsmla_quant_process_ci(
         data,
         device_id=int(os.environ.get("DEVICE_ID", "0")),
     )
@@ -497,13 +497,130 @@ def test_int8_csa_device_multiple_tiles(
     )
     data = golden.gen_data(params)
     high_precision, high_precision_lse = dense_oracle(data, round_kv=False)
-    actual, expected, expected_lse, actual_lse = test_mqsmla_quant_process_ci(
+    actual, expected, actual_lse, expected_lse = test_mqsmla_quant_process_ci(
         data,
         device_id=int(os.environ.get("DEVICE_ID", "0")),
     )
     assert_l0_dual_benchmark(actual, expected, high_precision, "multi-tile attention")
     assert_l0_dual_benchmark(
         actual_lse, expected_lse, high_precision_lse, "multi-tile softmax LSE"
+    )
+
+
+def _int8_csa_tile_inputs(dtype, cmp_kv_len=640, **overrides):
+    params = case_params("TND", "PA_BBND", dtype)
+    params.update(
+        N1=16,
+        S2=2560,
+        K=512,
+        seqused_q=[3, 3],
+        seqused_ori_kv=[2560, 2560],
+        seqused_cmp_kv=[cmp_kv_len, cmp_kv_len],
+        cu_seqlens_ori_kv=[0, 2560, 5120],
+        cu_seqlens_cmp_kv=[0, cmp_kv_len, 2 * cmp_kv_len],
+        cmp_residual_kv=[0, 0],
+        block_size1=128,
+        block_size2=128,
+        block_num1=40,
+        block_num2=2 * ((cmp_kv_len + 127) // 128),
+        ori_win_left=127,
+        cmp_kv_topk_mode="fullK",
+    )
+    params.update(overrides)
+    return golden.gen_data(params, generate_golden=False)
+
+
+def _int8_csa_partial_tiles(dtype):
+    data = _int8_csa_tile_inputs(dtype)
+    # At 129 and 257, only one AIV owns a row in the second segment.
+    indices = data["op_input"]["cmp_sparse_indices"]
+    for query, count in enumerate((129, 257, 511, 0, 128, 512)):
+        indices[query, 0, count:] = -1
+    golden.generate_cpu_golden(data)
+    return data
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_int8_csa_partial_tiles(dtype):
+    assert_independent_math(_int8_csa_partial_tiles(dtype))
+
+
+@pytest.mark.int8_npu
+@pytest.mark.skipif(
+    os.environ.get("MQSMLA_INT8_NPU") != "1",
+    reason="A2/A3 NPU execution requires MQSMLA_INT8_NPU=1",
+)
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_int8_csa_device_partial_tiles(dtype, tmp_path, monkeypatch):
+    from batch.mixed_quant_sparse_flash_mla_process import test_mqsmla_quant_process_ci
+
+    monkeypatch.setenv("ATK_TASK_OUTPUT_PATH", str(tmp_path))
+    data = _int8_csa_partial_tiles(dtype)
+    high_precision, high_precision_lse = dense_oracle(data, round_kv=False)
+    actual, expected, actual_lse, expected_lse = test_mqsmla_quant_process_ci(
+        data, device_id=int(os.environ.get("DEVICE_ID", "0"))
+    )
+    assert_l0_dual_benchmark(actual, expected, high_precision, "partial tile attention")
+    assert_l0_dual_benchmark(
+        actual_lse, expected_lse, high_precision_lse, "partial tile softmax LSE"
+    )
+
+
+@pytest.mark.int8_npu
+@pytest.mark.skipif(
+    os.environ.get("MQSMLA_INT8_NPU") != "1",
+    reason="A2/A3 NPU execution requires MQSMLA_INT8_NPU=1",
+)
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_int8_csa_device_first_sentinel_ends_prefix(dtype):
+    from batch.mixed_quant_sparse_flash_mla_process import test_mqsmla_quant_process_ci
+
+    device_id = int(os.environ.get("DEVICE_ID", "0"))
+    data = _int8_csa_tile_inputs(dtype)
+    indices = data["op_input"]["cmp_sparse_indices"]
+    indices[..., :128] = torch.arange(128, dtype=indices.dtype)
+    indices[..., 128:] = -1
+    golden.generate_cpu_golden(data)
+    truncated, _, truncated_lse, _ = test_mqsmla_quant_process_ci(
+        data, device_id=device_id
+    )
+
+    # The midpoint is valid, but the first sentinel still terminates the row at 128.
+    indices[..., 129:300] = torch.arange(129, 300, dtype=indices.dtype)
+    actual, _, actual_lse, _ = test_mqsmla_quant_process_ci(data, device_id=device_id)
+    torch.testing.assert_close(actual.cpu(), truncated.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(actual_lse.cpu(), truncated_lse.cpu(), rtol=0, atol=0)
+
+
+def _int8_csa_empty_cmp_topk(dtype, cmp_kv_len):
+    data = _int8_csa_tile_inputs(dtype, cmp_kv_len, cmp_topk_length=[0] * 6)
+    golden.generate_cpu_golden(data)
+    return data
+
+
+@pytest.mark.int8_npu
+@pytest.mark.skipif(
+    os.environ.get("MQSMLA_INT8_NPU") != "1",
+    reason="A2/A3 NPU execution requires MQSMLA_INT8_NPU=1",
+)
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize(
+    "cmp_kv_len",
+    [512, 640],
+    ids=["four_pages", "five_pages"],
+)
+def test_int8_csa_device_empty_cmp_topk(dtype, cmp_kv_len, tmp_path, monkeypatch):
+    from batch.mixed_quant_sparse_flash_mla_process import test_mqsmla_quant_process_ci
+
+    monkeypatch.setenv("ATK_TASK_OUTPUT_PATH", str(tmp_path))
+    data = _int8_csa_empty_cmp_topk(dtype, cmp_kv_len)
+    high_precision, high_precision_lse = dense_oracle(data, round_kv=False)
+    actual, expected, actual_lse, expected_lse = test_mqsmla_quant_process_ci(
+        data, device_id=int(os.environ.get("DEVICE_ID", "0"))
+    )
+    assert_l0_dual_benchmark(actual, expected, high_precision, "empty cmp topk")
+    assert_l0_dual_benchmark(
+        actual_lse, expected_lse, high_precision_lse, "empty cmp topk softmax LSE"
     )
 
 
@@ -570,7 +687,7 @@ def test_int8_pure_swa_device_fused_groups(dtype, layout_kv, tmp_path, monkeypat
     )
     data = golden.gen_data(params)
     high_precision, high_precision_lse = dense_oracle(data, round_kv=False)
-    actual, expected, expected_lse, actual_lse = test_mqsmla_quant_process_ci(
+    actual, expected, actual_lse, expected_lse = test_mqsmla_quant_process_ci(
         data,
         device_id=int(os.environ.get("DEVICE_ID", "0")),
     )
@@ -649,7 +766,7 @@ def test_int8_pure_swa_device_padded_page_stride(dtype, tmp_path, monkeypatch):
     )
     data = golden.gen_data(params)
     high_precision, high_precision_lse = dense_oracle(data, round_kv=False)
-    dense, expected, expected_lse, dense_lse = test_mqsmla_quant_process_ci(
+    dense, expected, dense_lse, expected_lse = test_mqsmla_quant_process_ci(
         data,
         device_id=int(os.environ.get("DEVICE_ID", "0")),
     )
@@ -685,7 +802,7 @@ def test_int8_pure_swa_device_padded_page_stride(dtype, tmp_path, monkeypatch):
         (block_num1, block_size1, n2, record),
         ((block_size1 + 1) * n2 * record, n2 * record, record, 1),
     )
-    padded, _, _, padded_lse = test_mqsmla_quant_process_ci(
+    padded, _, padded_lse, _ = test_mqsmla_quant_process_ci(
         data,
         device_id=int(os.environ.get("DEVICE_ID", "0")),
     )
@@ -728,7 +845,7 @@ def test_int8_csa_device_no_valid_kv_returns_zero(
         op["cmp_sparse_indices"].fill_(-1)
     golden.generate_cpu_golden(data)
 
-    actual, _, _, actual_lse = test_mqsmla_quant_process_ci(
+    actual, _, actual_lse, _ = test_mqsmla_quant_process_ci(
         data,
         device_id=int(os.environ.get("DEVICE_ID", "0")),
     )

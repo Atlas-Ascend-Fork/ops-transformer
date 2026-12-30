@@ -391,10 +391,10 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockCube<SAST>::ComputeMm1(const
     // L1 切n切k
     for (uint32_t nL1 = 0; nL1 < nL1Loops; nL1++) {
         if constexpr (SAST::int8Kv) {
-            static_assert(N_SPLIT_SIZE == 128U, "Wave256 requires two N128 blocks per wave");
-            if (INT8_FAST && !mqCubeRunInfo.isOriOnly && mqCubeRunInfo.actualSingleProcessSInnerSize == 512U &&
-                (nL1 == 0U || nL1 == 2U)) {
-                // Before the first MTE2 read of either complete256-row wave.
+            static_assert(N_SPLIT_SIZE == 128U, "INT8 segment boundaries require N128");
+            const uint32_t split = Int8FirstSegmentRows(mqCubeRunInfo.actualSingleProcessSInnerSize);
+            if (INT8_FAST && !mqCubeRunInfo.isOriOnly && split != 0U && (nL1 == 0U || nL1 * N_SPLIT_SIZE == split)) {
+                // Wait immediately before the first L1 load in each segment.
                 CrossCoreWaitFlag(6);
             }
         }

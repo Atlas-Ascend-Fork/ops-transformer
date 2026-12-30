@@ -179,6 +179,13 @@ __aicore__ inline void MqDataCopyPA(LocalTensor<T>& dstTensor, GlobalTensor<T>& 
     }
 }
 
+// First segment must end on a Cube N128 boundary. Zero selects the
+// original single fence. Both AIVs publish each segment, including empty tails.
+__aicore__ inline uint32_t Int8FirstSegmentRows(uint32_t rows)
+{
+    return rows > 256U ? 256U : (rows > 128U ? 128U : 0U);
+}
+
 struct RunInfo {
     uint32_t loop = 0;
     uint32_t cmpLoop = 0; // 用于判断取 用于merge的4块GM 中的哪一块
