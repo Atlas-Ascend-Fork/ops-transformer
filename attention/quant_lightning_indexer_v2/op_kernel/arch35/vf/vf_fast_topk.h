@@ -52,23 +52,24 @@ struct HighCdf {
             r.upper, src + (128));
         return r;
     }
-    __simd_callee__ inline void Add(Reg::RegTensor<uint16_t> a, Reg::RegTensor<uint16_t> b, Reg::MaskReg active)
+    static __simd_callee__ inline void Add(HighCdf& self, Reg::RegTensor<uint16_t> a, Reg::RegTensor<uint16_t> b,
+                                           Reg::MaskReg active)
     {
         Reg::RegTensor<uint8_t> low, high;
         Reg::DeInterleave(low, high, reinterpret_cast<Reg::RegTensor<uint8_t>&>(a),
                           reinterpret_cast<Reg::RegTensor<uint8_t>&>(b));
-        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN0, Reg::HistogramsType::ACCUMULATE>(lower, high,
-                                                                                                          active);
-        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN1, Reg::HistogramsType::ACCUMULATE>(upper, high,
-                                                                                                          active);
+        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN0, Reg::HistogramsType::ACCUMULATE>(self.lower,
+                                                                                                          high, active);
+        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN1, Reg::HistogramsType::ACCUMULATE>(self.upper,
+                                                                                                          high, active);
     }
-    __simd_callee__ inline void Store(__ubuf__ uint16_t* dst)
+    static __simd_callee__ inline void Store(HighCdf& self, __ubuf__ uint16_t* dst)
     {
         Reg::MaskReg all = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
-        Reg::StoreAlign<typename std::remove_reference_t<decltype(lower)>::ActualT, Reg::StoreDist::DIST_NORM>(
-            dst + (0), lower, all);
-        Reg::StoreAlign<typename std::remove_reference_t<decltype(upper)>::ActualT, Reg::StoreDist::DIST_NORM>(
-            dst + (128), upper, all);
+        Reg::StoreAlign<typename std::remove_reference_t<decltype(self.lower)>::ActualT, Reg::StoreDist::DIST_NORM>(
+            dst + (0), self.lower, all);
+        Reg::StoreAlign<typename std::remove_reference_t<decltype(self.upper)>::ActualT, Reg::StoreDist::DIST_NORM>(
+            dst + (128), self.upper, all);
     }
     template <bool BroadcastRank>
     __aicore__ inline static void Select(LocalTensor<uint16_t> cdf, LocalTensor<uint32_t> high,
@@ -210,7 +211,7 @@ __simd_vf__ inline void UnpackCandidates(__ubuf__ uint32_t* records, __ubuf__ ui
         Reg::MaskReg valid1 = Reg::UpdateMask<uint16_t>(validRemaining);
         Reg::Select(keys0, high0, zero, valid0);
         Reg::Select(keys1, high1, zero, valid1);
-        cdf.Add(keys0, keys1, Reg::UpdateMask<uint8_t>(dmaRemaining));
+        cdf.Add(cdf, keys0, keys1, Reg::UpdateMask<uint8_t>(dmaRemaining));
         Reg::Adds(low0, low0, static_cast<uint16_t>(keyTileStart), all);
         Reg::Adds(low1, low1, static_cast<uint16_t>(keyTileStart), all);
         Reg::StoreAlign<typename std::remove_reference_t<decltype(keys0)>::ActualT, Reg::StoreDist::DIST_NORM>(
@@ -222,7 +223,7 @@ __simd_vf__ inline void UnpackCandidates(__ubuf__ uint32_t* records, __ubuf__ ui
         Reg::StoreAlign<typename std::remove_reference_t<decltype(low1)>::ActualT, Reg::StoreDist::DIST_NORM>(
             lowIndices + (static_cast<int64_t>(begin + 128U)), low1, all);
     }
-    cdf.Store(highCdf);
+    cdf.Store(cdf, highCdf);
 }
 
 // 索引按高低16位恢复：8个64K分段对应7个边界；每轮128个候选输出两个64元素int32向量
@@ -428,8 +429,8 @@ __simd_vf__ inline void InitializeHistogramVF(__ubuf__ uint16_t* input, __ubuf__
     Reg::LoadAlign<typename std::remove_reference_t<decltype(c)>::ActualT, Reg::LoadDist::DIST_NORM>(c, input + (256));
     Reg::LoadAlign<typename std::remove_reference_t<decltype(d)>::ActualT, Reg::LoadDist::DIST_NORM>(d, input + (384));
     HighCdf cdf = HighCdf::Zero();
-    cdf.Add(a, b, byteMask);
-    cdf.Add(c, d, byteMask);
+    cdf.Add(cdf, a, b, byteMask);
+    cdf.Add(cdf, c, d, byteMask);
     for (uint16_t begin = 512; begin < TOPK_STATE_CAPACITY; begin += 512) {
         Reg::RegTensor<uint16_t> n0, n1, n2, n3;
         Reg::LoadAlign<typename std::remove_reference_t<decltype(n0)>::ActualT, Reg::LoadDist::DIST_NORM>(
@@ -440,14 +441,14 @@ __simd_vf__ inline void InitializeHistogramVF(__ubuf__ uint16_t* input, __ubuf__
             n2, input + (static_cast<int64_t>(begin + 256)));
         Reg::LoadAlign<typename std::remove_reference_t<decltype(n3)>::ActualT, Reg::LoadDist::DIST_NORM>(
             n3, input + (static_cast<int64_t>(begin + 384)));
-        cdf.Add(n0, n1, byteMask);
-        cdf.Add(n2, n3, byteMask);
+        cdf.Add(cdf, n0, n1, byteMask);
+        cdf.Add(cdf, n2, n3, byteMask);
         Reg::Min(a, a, n0, all);
         Reg::Min(b, b, n1, all);
         Reg::Min(c, c, n2, all);
         Reg::Min(d, d, n3, all);
     }
-    cdf.Store(highCdfOutput);
+    cdf.Store(cdf, highCdfOutput);
     Reg::Min(ab, a, b, all);
     Reg::Min(cd, c, d, all);
     Reg::Min(ab, ab, cd, all);
@@ -494,13 +495,13 @@ __simd_vf__ inline void GatherKeysVF(__ubuf__ int16_t* compactIndices, __ubuf__ 
             p1, positions + (static_cast<int64_t>(begin + 128)));
         Reg::Gather(k0, mergeKeys, p0, all);
         Reg::Gather(k1, mergeKeys, p1, all);
-        cdf.Add(k0, k1, byteMask);
+        cdf.Add(cdf, k0, k1, byteMask);
         Reg::StoreAlign<typename std::remove_reference_t<decltype(k0)>::ActualT, Reg::StoreDist::DIST_NORM>(
             intermediateKeyResults + (static_cast<int64_t>(begin)), k0, all);
         Reg::StoreAlign<typename std::remove_reference_t<decltype(k1)>::ActualT, Reg::StoreDist::DIST_NORM>(
             intermediateKeyResults + (static_cast<int64_t>(begin + 128)), k1, all);
     }
-    cdf.Store(highCdfOutput);
+    cdf.Store(cdf, highCdfOutput);
     Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
 }
 

@@ -213,9 +213,9 @@ private:
     uint32_t subBlockIdx_;
 
     template <KvBaseTileRegSplitStages kvBaseTileRegSplitStages>
-    __simd_vf__ inline void ComputeScaleAndMax(__ubuf__ ElementInput* srcUb, __ubuf__ ElementInput* newMaxUb,
-                                               uint16_t m, uint32_t tailN, uint32_t nPadding, ElementInput dScale,
-                                               uint16_t S2BaseSize)
+    static __simd_vf__ inline void ComputeScaleAndMax(__ubuf__ ElementInput* srcUb, __ubuf__ ElementInput* newMaxUb,
+                                                      uint16_t m, uint32_t tailN, uint32_t nPadding,
+                                                      ElementInput dScale, uint16_t S2BaseSize)
     {
         static_assert(kvBaseTileRegSplitStages == KvBaseTileRegSplitStages::ONE ||
                           kvBaseTileRegSplitStages == KvBaseTileRegSplitStages::TWO,
@@ -279,8 +279,8 @@ private:
         vstas(maxUreg, newMaxUb, 0, POST_UPDATE);
     }
 
-    __simd_vf__ inline void UpdateMax(__ubuf__ ElementInput* nowMaxUb, __ubuf__ float* lastMaxUb, uint16_t mLoops,
-                                      uint32_t tailM)
+    static __simd_vf__ inline void UpdateMax(__ubuf__ ElementInput* nowMaxUb, __ubuf__ float* lastMaxUb,
+                                             uint16_t mLoops, uint32_t tailM)
     {
         using namespace AscendC::Reg;
         constexpr static CastTrait castTraitZero = {
@@ -340,9 +340,10 @@ private:
     }
 
     template <KvBaseTileRegSplitStages kvBaseTileRegSplitStages>
-    __simd_vf__ inline void ComputeExpSubSum16(__ubuf__ ElementOutput* expUb, __ubuf__ ElementInput* srcUb,
-                                               __ubuf__ ElementInput* nowMaxUb, __ubuf__ ElementInput* expSumUb,
-                                               uint16_t m, uint32_t tailN, uint32_t blockStride, uint16_t S2BaseSize)
+    static __simd_vf__ inline void ComputeExpSubSum16(__ubuf__ ElementOutput* expUb, __ubuf__ ElementInput* srcUb,
+                                                      __ubuf__ ElementInput* nowMaxUb, __ubuf__ ElementInput* expSumUb,
+                                                      uint16_t m, uint32_t tailN, uint32_t blockStride,
+                                                      uint16_t S2BaseSize)
     {
         static_assert(kvBaseTileRegSplitStages == KvBaseTileRegSplitStages::ONE ||
                           kvBaseTileRegSplitStages == KvBaseTileRegSplitStages::TWO,
@@ -418,9 +419,10 @@ private:
     }
 
     template <KvBaseTileRegSplitStages kvBaseTileRegSplitStages>
-    __simd_vf__ inline void ComputeExpSubSum16FP8(__ubuf__ ElementOutput* expUb, __ubuf__ ElementInput* srcUb,
-                                                  __ubuf__ ElementInput* nowMaxUb, __ubuf__ ElementInput* expSumUb,
-                                                  uint16_t m, uint32_t tailN, uint32_t blockStride, uint16_t S2BaseSize)
+    static __simd_vf__ inline void ComputeExpSubSum16FP8(__ubuf__ ElementOutput* expUb, __ubuf__ ElementInput* srcUb,
+                                                         __ubuf__ ElementInput* nowMaxUb,
+                                                         __ubuf__ ElementInput* expSumUb, uint16_t m, uint32_t tailN,
+                                                         uint32_t blockStride, uint16_t S2BaseSize)
     {
         static_assert(kvBaseTileRegSplitStages == KvBaseTileRegSplitStages::ONE ||
                           kvBaseTileRegSplitStages == KvBaseTileRegSplitStages::TWO,
@@ -621,9 +623,9 @@ private:
     }
 
     template <typename ElementInput>
-    __simd_vf__ inline void CastExpSumAndExpMax(__ubuf__ float* sumUb, __ubuf__ float* maxUb,
-                                                __ubuf__ ElementInput* expSumUb, __ubuf__ ElementInput* nowMaxUb,
-                                                uint16_t mLoops, uint32_t tailM)
+    static __simd_vf__ inline void CastExpSumAndExpMax(__ubuf__ float* sumUb, __ubuf__ float* maxUb,
+                                                       __ubuf__ ElementInput* expSumUb, __ubuf__ ElementInput* nowMaxUb,
+                                                       uint16_t mLoops, uint32_t tailM)
     {
         using namespace AscendC::Reg;
 
@@ -668,9 +670,10 @@ private:
     }
 
     template <typename ElementInput>
-    __simd_vf__ inline void UpdateExpSumAndExpMax(__ubuf__ float* sumUb, __ubuf__ float* expMaxUb,
-                                                  __ubuf__ float* maxUb, __ubuf__ ElementInput* expSumUb,
-                                                  __ubuf__ ElementInput* nowMaxUb, uint16_t mLoops, uint32_t tailM)
+    static __simd_vf__ inline void UpdateExpSumAndExpMax(__ubuf__ float* sumUb, __ubuf__ float* expMaxUb,
+                                                         __ubuf__ float* maxUb, __ubuf__ ElementInput* expSumUb,
+                                                         __ubuf__ ElementInput* nowMaxUb, uint16_t mLoops,
+                                                         uint32_t tailM)
     {
         using namespace AscendC::Reg;
 

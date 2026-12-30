@@ -128,9 +128,11 @@ public:
                 AscendC::PipeBarrier<PIPE_V>();
             } else {
                 if (dStages == 1) {
-                    DivFuncLastAndFirst<DRegSplitStages::ONE>(goUb, loUb, glUb, rowNum, colStride, colTail, vlElemNum);
+                    DivFuncLastAndFirst<DRegSplitStages::ONE>(goUb, loUb, glUb, rowNum, colStride, colTail, vlElemNum,
+                                                              vScaleValue);
                 } else if (dStages == 2) {
-                    DivFuncLastAndFirst<DRegSplitStages::TWO>(goUb, loUb, glUb, rowNum, colStride, colTail, vlElemNum);
+                    DivFuncLastAndFirst<DRegSplitStages::TWO>(goUb, loUb, glUb, rowNum, colStride, colTail, vlElemNum,
+                                                              vScaleValue);
                 }
             }
         } else if (!isLastKvSTile) {
@@ -142,10 +144,10 @@ public:
         } else {
             if (dStages == 1) {
                 RescaleFuncLastNotFirst<DRegSplitStages::ONE>(goUb, loUb, dmUb, glUb, rowNum, colStride, colTail,
-                                                              vlElemNum);
+                                                              vlElemNum, vScaleValue);
             } else if (dStages == 2) {
                 RescaleFuncLastNotFirst<DRegSplitStages::TWO>(goUb, loUb, dmUb, glUb, rowNum, colStride, colTail,
-                                                              vlElemNum);
+                                                              vlElemNum, vScaleValue);
             }
         }
         // release lo buf
@@ -156,11 +158,11 @@ public:
                 uint32_t colStrideLseUb = 0;
                 if constexpr ((DispatchPolicy::LSE_FORMAT == LseFormat::TN1) ||
                               (DispatchPolicy::LSE_FORMAT == LseFormat::BSN1)) {
-                    LogSumExpFuncQSAxisIncontinuous(gmUb, glUb, lseUb, rowNum);
+                    LogSumExpFuncQSAxisIncontinuous(gmUb, glUb, lseUb, rowNum, pScaleValue);
                     colNumLseUb = 8;
                     colStrideLseUb = 8;
                 } else if constexpr (DispatchPolicy::LSE_FORMAT == LseFormat::BNS1) {
-                    LogSumExpFuncQSAxisContinuous(gmUb, glUb, lseUb, rowNum);
+                    LogSumExpFuncQSAxisContinuous(gmUb, glUb, lseUb, rowNum, pScaleValue);
                     colNumLseUb = 1;
                     colStrideLseUb = 1;
                 }
@@ -188,9 +190,9 @@ public:
     }
 
     template <DRegSplitStages dRegSplitStages>
-    __simd_vf__ inline void RescaleFunc(__ubuf__ ElementOTmp* goUb, __ubuf__ ElementOTmp* loUb,
-                                        __ubuf__ ElementOTmp* dmUb, uint32_t row, uint32_t colStride, uint32_t colTail,
-                                        uint32_t vlElemNum)
+    static __simd_vf__ inline void RescaleFunc(__ubuf__ ElementOTmp* goUb, __ubuf__ ElementOTmp* loUb,
+                                               __ubuf__ ElementOTmp* dmUb, uint32_t row, uint32_t colStride,
+                                               uint32_t colTail, uint32_t vlElemNum)
     {}
 
     template <>
@@ -248,16 +250,16 @@ public:
     }
 
     template <DRegSplitStages dRegSplitStages>
-    __simd_vf__ inline void RescaleFuncLastNotFirst(__ubuf__ ElementOTmp* goUb, __ubuf__ ElementOTmp* loUb,
-                                                    __ubuf__ ElementOTmp* dmUb, __ubuf__ ElementOTmp* glUb,
-                                                    uint32_t row, uint32_t colStride, uint32_t colTail,
-                                                    uint32_t vlElemNum)
+    static __simd_vf__ inline void RescaleFuncLastNotFirst(__ubuf__ ElementOTmp* goUb, __ubuf__ ElementOTmp* loUb,
+                                                           __ubuf__ ElementOTmp* dmUb, __ubuf__ ElementOTmp* glUb,
+                                                           uint32_t row, uint32_t colStride, uint32_t colTail,
+                                                           uint32_t vlElemNum, float vScaleValue)
     {}
 
     template <>
     __simd_vf__ inline void RescaleFuncLastNotFirst<DRegSplitStages::ONE>(
         __ubuf__ ElementOTmp* goUb, __ubuf__ ElementOTmp* loUb, __ubuf__ ElementOTmp* dmUb, __ubuf__ ElementOTmp* glUb,
-        uint32_t row, uint32_t colStride, uint32_t colTail, uint32_t vlElemNum)
+        uint32_t row, uint32_t colStride, uint32_t colTail, uint32_t vlElemNum, float vScaleValue)
     {
         using namespace AscendC::Reg;
         RegTensor<float> dmVreg;
@@ -289,7 +291,7 @@ public:
     template <>
     __simd_vf__ inline void RescaleFuncLastNotFirst<DRegSplitStages::TWO>(
         __ubuf__ ElementOTmp* goUb, __ubuf__ ElementOTmp* loUb, __ubuf__ ElementOTmp* dmUb, __ubuf__ ElementOTmp* glUb,
-        uint32_t row, uint32_t colStride, uint32_t colTail, uint32_t vlElemNum)
+        uint32_t row, uint32_t colStride, uint32_t colTail, uint32_t vlElemNum, float vScaleValue)
     {
         using namespace AscendC::Reg;
         RegTensor<float> dmVreg;
@@ -333,9 +335,9 @@ public:
     }
 
     template <DRegSplitStages dRegSplitStages>
-    __simd_vf__ inline void DivFuncLastAndFirst(__ubuf__ ElementOTmp* goUb, __ubuf__ ElementOTmp* loUb,
-                                                __ubuf__ ElementOTmp* glUb, uint32_t row, uint32_t colStride,
-                                                uint32_t colTail, uint32_t vlElemNum)
+    static __simd_vf__ inline void DivFuncLastAndFirst(__ubuf__ ElementOTmp* goUb, __ubuf__ ElementOTmp* loUb,
+                                                       __ubuf__ ElementOTmp* glUb, uint32_t row, uint32_t colStride,
+                                                       uint32_t colTail, uint32_t vlElemNum, float vScaleValue)
     {}
 
     template <>
@@ -343,7 +345,7 @@ public:
                                                                       __ubuf__ ElementOTmp* loUb,
                                                                       __ubuf__ ElementOTmp* glUb, uint32_t row,
                                                                       uint32_t colStride, uint32_t colTail,
-                                                                      uint32_t vlElemNum)
+                                                                      uint32_t vlElemNum, float vScaleValue)
     {
         using namespace AscendC::Reg;
         RegTensor<float> goCurVreg;
@@ -369,7 +371,7 @@ public:
                                                                       __ubuf__ ElementOTmp* loUb,
                                                                       __ubuf__ ElementOTmp* glUb, uint32_t row,
                                                                       uint32_t colStride, uint32_t colTail,
-                                                                      uint32_t vlElemNum)
+                                                                      uint32_t vlElemNum, float vScaleValue)
     {
         using namespace AscendC::Reg;
         RegTensor<float> goCurVreg0;
@@ -400,8 +402,8 @@ public:
 
     // When qS can be copied from UB to GM continuously,
     // qS would be stored from reg to UB continuously.
-    __simd_vf__ inline void LogSumExpFuncQSAxisContinuous(__ubuf__ float* gmUb, __ubuf__ float* glUb,
-                                                          __ubuf__ float* lseUb, uint32_t row)
+    static __simd_vf__ inline void LogSumExpFuncQSAxisContinuous(__ubuf__ float* gmUb, __ubuf__ float* glUb,
+                                                                 __ubuf__ float* lseUb, uint32_t row, float pScaleValue)
     {
         // This vf works only when the rowNum in each AIV does not exceed 64
         using namespace AscendC::Reg;
@@ -429,8 +431,9 @@ public:
 
     // When qS cannot be copied from UB to GM continuously,
     // lse would be broadcasted and then stored from reg to UB continuously.
-    __simd_vf__ inline void LogSumExpFuncQSAxisIncontinuous(__ubuf__ float* gmUb, __ubuf__ float* glUb,
-                                                            __ubuf__ float* lseUb, uint32_t row)
+    static __simd_vf__ inline void LogSumExpFuncQSAxisIncontinuous(__ubuf__ float* gmUb, __ubuf__ float* glUb,
+                                                                   __ubuf__ float* lseUb, uint32_t row,
+                                                                   float pScaleValue)
     {
         using namespace AscendC::Reg;
         RegTensor<float> gmRowwiseVreg;

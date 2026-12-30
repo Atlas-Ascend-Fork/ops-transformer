@@ -518,8 +518,8 @@ public:
     // Error-free pair additions retain the low part of each partial sum.
     // Six butterfly stages sum all 128 FP32 products without losing small
     // terms next to a large outlier; the result is rounded once to FP32.
-    __simd_callee__ inline void CompensatedSum128(Reg::RegTensor<float>& a, Reg::RegTensor<float>& b,
-                                                  Reg::RegTensor<float>& total)
+    static __simd_callee__ inline void CompensatedSum128(Reg::RegTensor<float>& a, Reg::RegTensor<float>& b,
+                                                         Reg::RegTensor<float>& total)
     {
         Reg::RegTensor<float> hi, lo, bv, tmp, err, peer, peerLo;
         Reg::RegTensor<uint32_t> lane, step, index;
@@ -549,7 +549,7 @@ public:
         Add(total, hi, lo, all);
     }
 
-    __simd_vf__ inline void RefineDot128(__ubuf__ float* a, __ubuf__ float* b, __ubuf__ float* out)
+    static __simd_vf__ inline void RefineDot128(__ubuf__ float* a, __ubuf__ float* b, __ubuf__ float* out)
     {
         Reg::RegTensor<float> a0, a1, b0, b1, total;
         auto all = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
@@ -643,7 +643,7 @@ public:
                     FusedStaticPNZ(p_ub_tensor, half_s1_process_align_);
                 } else {
                     StaticSoftmaxP((__ubuf__ float*)p_ub_tensor.GetPhyAddr(), (__ubuf__ float*)lse_tensor_.GetPhyAddr(),
-                                   half_s1_process_real_, s2_process_align_);
+                                   half_s1_process_real_, s2_process_align_, score_scale_, p_scale_);
                     CastND2NZ<INPUT_TYPE>(softmax_res_nz_tensor_, p_ub_tensor, hif8_gather_indexes_,
                                           half_s1_process_align_, s2_process_align_);
                 }
@@ -653,16 +653,17 @@ public:
                 if (dsAlreadyNz) {
                     FusedStaticDsNZ(p_ub_tensor, dp_ub_tensor, half_s1_process_align_);
                 } else {
-                    StaticSoftmaxDs(
-                        (__ubuf__ float*)p_ub_tensor.GetPhyAddr(), (__ubuf__ float*)dp_ub_tensor.GetPhyAddr(),
-                        (__ubuf__ float*)sftg_front_tensor_.GetPhyAddr(), half_s1_process_real_, s2_process_align_);
+                    StaticSoftmaxDs((__ubuf__ float*)p_ub_tensor.GetPhyAddr(),
+                                    (__ubuf__ float*)dp_ub_tensor.GetPhyAddr(),
+                                    (__ubuf__ float*)sftg_front_tensor_.GetPhyAddr(), half_s1_process_real_,
+                                    s2_process_align_, dp_scale_, p_scale_, ds_scale_);
                 }
             } else {
                 RefineHif8DotProducts(dp_ub_tensor, runTimeInfo, false);
                 SimpleSoftmax((__ubuf__ float*)p_ub_tensor.GetPhyAddr(), (__ubuf__ float*)dp_ub_tensor.GetPhyAddr(),
                               (__ubuf__ float*)lse_tensor_.GetPhyAddr(),
                               (__ubuf__ float*)sftg_front_tensor_.GetPhyAddr(), half_s1_process_real_,
-                              s2_process_align_);
+                              s2_process_align_, score_scale_, dp_scale_, p_scale_);
                 Hif8ScaleHandshake(runTimeInfo, dp_ub_tensor, half_s1_process_real_ * s2_process_align_);
                 CastND2NZ<INPUT_TYPE>(softmax_res_nz_tensor_, p_ub_tensor, hif8_gather_indexes_, half_s1_process_align_,
                                       s2_process_align_);
@@ -670,7 +671,7 @@ public:
         } else {
             SimpleSoftmax((__ubuf__ float*)p_ub_tensor.GetPhyAddr(), (__ubuf__ float*)dp_ub_tensor.GetPhyAddr(),
                           (__ubuf__ float*)lse_tensor_.GetPhyAddr(), (__ubuf__ float*)sftg_front_tensor_.GetPhyAddr(),
-                          half_s1_process_align_, s2_process_align_);
+                          half_s1_process_align_, s2_process_align_, score_scale_, dp_scale_, p_scale_);
             CastND2NZ<INPUT_TYPE>(softmax_res_nz_tensor_, p_ub_tensor, hif8_gather_indexes_, half_s1_process_align_,
                                   s2_process_align_);
         }
@@ -1081,12 +1082,13 @@ private:
         }
     }
 
-    __simd_vf__ inline void StaticSoftmaxP(__ubuf__ float* p, __ubuf__ float* lse, uint32_t rows, uint32_t cols)
+    static __simd_vf__ inline void StaticSoftmaxP(__ubuf__ float* p, __ubuf__ float* lse, uint32_t rows, uint32_t cols,
+                                                  float scoreScale, float pScaleValue)
     {
         Reg::RegTensor<float> value, rowLse, scale, pScale;
         Reg::MaskReg all = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Duplicate(scale, score_scale_);
-        Duplicate(pScale, p_scale_);
+        Duplicate(scale, scoreScale);
+        Duplicate(pScale, pScaleValue);
         for (uint16_t i = 0; i < rows; ++i) {
             LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(rowLse, lse + i * 8);
             uint32_t count = cols;
@@ -1102,13 +1104,14 @@ private:
         }
     }
 
-    __simd_vf__ inline void StaticSoftmaxDs(__ubuf__ float* p, __ubuf__ float* dp, __ubuf__ float* front, uint32_t rows,
-                                            uint32_t cols)
+    static __simd_vf__ inline void StaticSoftmaxDs(__ubuf__ float* p, __ubuf__ float* dp, __ubuf__ float* front,
+                                                   uint32_t rows, uint32_t cols, float dpScale, float pScaleValue,
+                                                   float dsScale)
     {
         Reg::RegTensor<float> prob, grad, delta, scale, postScale;
         Reg::MaskReg all = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Duplicate(scale, dp_scale_);
-        Duplicate(postScale, (1.0f / p_scale_) * ds_scale_);
+        Duplicate(scale, dpScale);
+        Duplicate(postScale, (1.0f / pScaleValue) * dsScale);
         for (uint16_t i = 0; i < rows; ++i) {
             LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(delta, front + i * 8);
             uint32_t count = cols;
@@ -1127,9 +1130,10 @@ private:
 
     // Two-float arithmetic keeps polynomial rounding error below an FP32 ULP.
     // This matters when dynamic dS scaling lands on a HiF8 rounding midpoint.
-    __simd_callee__ inline void ExpPairAdd(Reg::RegTensor<float>& oh, Reg::RegTensor<float>& ol,
-                                           Reg::RegTensor<float>& ah, Reg::RegTensor<float>& al,
-                                           Reg::RegTensor<float>& bh, Reg::RegTensor<float>& bl, Reg::MaskReg& mask)
+    static __simd_callee__ inline void ExpPairAdd(Reg::RegTensor<float>& oh, Reg::RegTensor<float>& ol,
+                                                  Reg::RegTensor<float>& ah, Reg::RegTensor<float>& al,
+                                                  Reg::RegTensor<float>& bh, Reg::RegTensor<float>& bl,
+                                                  Reg::MaskReg& mask)
     {
         Reg::RegTensor<float> s, v, t, e;
         Add(s, ah, bh, mask);
@@ -1145,9 +1149,10 @@ private:
         Sub(ol, e, t, mask);
     }
 
-    __simd_callee__ inline void ExpPairMul(Reg::RegTensor<float>& oh, Reg::RegTensor<float>& ol,
-                                           Reg::RegTensor<float>& ah, Reg::RegTensor<float>& al,
-                                           Reg::RegTensor<float>& bh, Reg::RegTensor<float>& bl, Reg::MaskReg& mask)
+    static __simd_callee__ inline void ExpPairMul(Reg::RegTensor<float>& oh, Reg::RegTensor<float>& ol,
+                                                  Reg::RegTensor<float>& ah, Reg::RegTensor<float>& al,
+                                                  Reg::RegTensor<float>& bh, Reg::RegTensor<float>& bl,
+                                                  Reg::MaskReg& mask)
     {
         Reg::RegTensor<float> a, b, ar, br, p, e, t;
         Reg::RegTensor<uint32_t> split;
@@ -1174,7 +1179,7 @@ private:
         Sub(ol, e, t, mask);
     }
 
-    __simd_callee__ inline void AccurateHif8Exp(Reg::RegTensor<float>& value, Reg::MaskReg& mask)
+    static __simd_callee__ inline void AccurateHif8Exp(Reg::RegTensor<float>& value, Reg::MaskReg& mask)
     {
         // exp(x) = 2^n * exp(r), |r| <= log(2)/2. A degree-10 Taylor
         // polynomial evaluated as two floats avoids the instruction's 1-ULP
@@ -1255,8 +1260,10 @@ private:
         Reg::Select(value, result, value, normalMask);
     }
 
-    __simd_vf__ inline void SimpleSoftmax(__ubuf__ float* pTensor, __ubuf__ float* dpTensor, __ubuf__ float* lseTensor,
-                                          __ubuf__ float* sftFrontTensor, const uint32_t row, const uint32_t col)
+    static __simd_vf__ inline void SimpleSoftmax(__ubuf__ float* pTensor, __ubuf__ float* dpTensor,
+                                                 __ubuf__ float* lseTensor, __ubuf__ float* sftFrontTensor,
+                                                 const uint32_t row, const uint32_t col, float scoreScale,
+                                                 float dpScale, float pScaleValue)
     {
         AscendC::Reg::RegTensor<float> p_reg;
         AscendC::Reg::RegTensor<float> p_quant_reg;
@@ -1270,10 +1277,10 @@ private:
         constexpr static uint16_t repeat_size = 256 / sizeof(float);
         uint16_t repeat_times = (col + repeat_size - 1) / repeat_size;
         uint32_t ub_offset = 0;
-        Duplicate(scale_reg, score_scale_);
+        Duplicate(scale_reg, scoreScale);
         if constexpr (HIF8_ENABLE) {
-            Duplicate(dp_scale_reg, dp_scale_);
-            Duplicate(p_scale_reg, p_scale_);
+            Duplicate(dp_scale_reg, dpScale);
+            Duplicate(p_scale_reg, pScaleValue);
         }
 
         for (int32_t i = 0; i < row; i++) {
@@ -1313,8 +1320,8 @@ private:
         }
     }
 
-    __simd_vf__ inline void AbsReduceMax(__ubuf__ float* srcTensor, __ubuf__ float* dstTensor, uint32_t rows,
-                                         uint32_t stride, uint32_t validCols)
+    static __simd_vf__ inline void AbsReduceMax(__ubuf__ float* srcTensor, __ubuf__ float* dstTensor, uint32_t rows,
+                                                uint32_t stride, uint32_t validCols)
     {
         AscendC::Reg::RegTensor<float> inputReg;
         AscendC::Reg::RegTensor<float> absReg;

@@ -148,10 +148,10 @@ public:
         uint32_t kvBaseTileRegStages = CeilDiv(n, SM_VREG_SIZE);
         if (kvBaseTileRegStages == 1) {
             ComputeScaleAndMax<KvBaseTileRegSplitStagesBf16::ONE>(sAddr, nowMaxFloatAddr, m, tailN, nPadding,
-                                                                  scaleValue, nRound);
+                                                                  scaleValue, nRound, MIN_VALUE);
         } else if (kvBaseTileRegStages == 2) {
             ComputeScaleAndMax<KvBaseTileRegSplitStagesBf16::TWO>(sAddr, nowMaxFloatAddr, m, tailN, nPadding,
-                                                                  scaleValue, nRound);
+                                                                  scaleValue, nRound, MIN_VALUE);
         }
 
         if (!isFirstKvSTile) {
@@ -214,9 +214,9 @@ private:
     ElementInput MIN_VALUE;
 
     template <KvBaseTileRegSplitStagesBf16 kvBaseTileRegSplitStages>
-    __simd_vf__ inline void ComputeScaleAndMax(__ubuf__ ElementInput* srcUb, __ubuf__ float* newMaxUb, uint16_t m,
-                                               uint32_t tailN, uint32_t nPadding, ElementInput dScale,
-                                               uint16_t S2BaseSize)
+    static __simd_vf__ inline void ComputeScaleAndMax(__ubuf__ ElementInput* srcUb, __ubuf__ float* newMaxUb,
+                                                      uint16_t m, uint32_t tailN, uint32_t nPadding,
+                                                      ElementInput dScale, uint16_t S2BaseSize, ElementInput minValue)
     {
         static_assert(kvBaseTileRegSplitStages == KvBaseTileRegSplitStagesBf16::ONE ||
                           kvBaseTileRegSplitStages == KvBaseTileRegSplitStagesBf16::TWO,
@@ -224,11 +224,9 @@ private:
     }
 
     template <>
-    __simd_vf__ inline void ComputeScaleAndMax<KvBaseTileRegSplitStagesBf16::ONE>(__ubuf__ ElementInput* srcUb,
-                                                                                  __ubuf__ float* newMaxUb, uint16_t m,
-                                                                                  uint32_t tailN, uint32_t nPadding,
-                                                                                  ElementInput dScale,
-                                                                                  uint16_t S2BaseSize)
+    __simd_vf__ inline void ComputeScaleAndMax<KvBaseTileRegSplitStagesBf16::ONE>(
+        __ubuf__ ElementInput* srcUb, __ubuf__ float* newMaxUb, uint16_t m, uint32_t tailN, uint32_t nPadding,
+        ElementInput dScale, uint16_t S2BaseSize, ElementInput minValue)
     {
         using namespace AscendC::Reg;
 
@@ -256,7 +254,7 @@ private:
         MaskReg pregFloatFull = CreateMask<float, MaskPattern::ALL>();
         MaskReg pregTailN = UpdateMask<ElementInput>(tailN);
 
-        Duplicate(minVreg, MIN_VALUE);
+        Duplicate(minVreg, minValue);
         Duplicate(scaleVreg, dScale);
         for (uint16_t i = 0; i < m; ++i) {
             LoadAlign(srcVreg, srcUb + i * S2BaseSize);
@@ -273,11 +271,9 @@ private:
     }
 
     template <>
-    __simd_vf__ inline void ComputeScaleAndMax<KvBaseTileRegSplitStagesBf16::TWO>(__ubuf__ ElementInput* srcUb,
-                                                                                  __ubuf__ float* newMaxUb, uint16_t m,
-                                                                                  uint32_t tailN, uint32_t nPadding,
-                                                                                  ElementInput dScale,
-                                                                                  uint16_t S2BaseSize)
+    __simd_vf__ inline void ComputeScaleAndMax<KvBaseTileRegSplitStagesBf16::TWO>(
+        __ubuf__ ElementInput* srcUb, __ubuf__ float* newMaxUb, uint16_t m, uint32_t tailN, uint32_t nPadding,
+        ElementInput dScale, uint16_t S2BaseSize, ElementInput minValue)
     {
         using namespace AscendC::Reg;
         constexpr static CastTrait castTraitZero = {
@@ -325,8 +321,8 @@ private:
     }
 
     template <typename ElementS>
-    __simd_vf__ inline void CastMax(__ubuf__ ElementS* nowMaxUb, __ubuf__ float* nowMaxFloatUb, uint16_t mLoops,
-                                    uint32_t tailM)
+    static __simd_vf__ inline void CastMax(__ubuf__ ElementS* nowMaxUb, __ubuf__ float* nowMaxFloatUb, uint16_t mLoops,
+                                           uint32_t tailM)
     {
         using namespace AscendC::Reg;
         constexpr static CastTrait castTraitZero = {
@@ -356,8 +352,8 @@ private:
                                                     pregFloatTailM);
     }
 
-    __simd_vf__ inline void UpdateMax(__ubuf__ float* nowMaxUb, __ubuf__ float* lastMaxUb, uint16_t mLoops,
-                                      uint32_t tailM)
+    static __simd_vf__ inline void UpdateMax(__ubuf__ float* nowMaxUb, __ubuf__ float* lastMaxUb, uint16_t mLoops,
+                                             uint32_t tailM)
     {
         using namespace AscendC::Reg;
 
@@ -380,10 +376,10 @@ private:
     }
 
     template <KvBaseTileRegSplitStagesBf16 kvBaseTileRegSplitStages>
-    __simd_vf__ inline void ComputeExpSubSum16(__ubuf__ ElementOutput* expUb, __ubuf__ ElementInput* srcUb,
-                                               __ubuf__ float* nowMaxUb, __ubuf__ float* expSumUb, uint16_t m,
-                                               uint32_t tailN, uint32_t blockStride, uint16_t S2BaseSize,
-                                               uint32_t tailNOdd, uint32_t tailNEven)
+    static __simd_vf__ inline void ComputeExpSubSum16(__ubuf__ ElementOutput* expUb, __ubuf__ ElementInput* srcUb,
+                                                      __ubuf__ float* nowMaxUb, __ubuf__ float* expSumUb, uint16_t m,
+                                                      uint32_t tailN, uint32_t blockStride, uint16_t S2BaseSize,
+                                                      uint32_t tailNOdd, uint32_t tailNEven)
     {
         static_assert(kvBaseTileRegSplitStages == KvBaseTileRegSplitStagesBf16::ONE ||
                           kvBaseTileRegSplitStages == KvBaseTileRegSplitStagesBf16::TWO,
@@ -562,10 +558,10 @@ private:
     }
 
     template <KvBaseTileRegSplitStagesBf16 kvBaseTileRegSplitStages>
-    __simd_vf__ inline void ComputeExpSubSum16FP8(__ubuf__ ElementOutput* expUb, __ubuf__ ElementInput* srcUb,
-                                                  __ubuf__ float* nowMaxUb, __ubuf__ float* expSumUb, uint16_t m,
-                                                  uint32_t tailN, uint32_t blockStride, uint16_t S2BaseSize,
-                                                  uint32_t tailNOdd, uint32_t tailNEven)
+    static __simd_vf__ inline void ComputeExpSubSum16FP8(__ubuf__ ElementOutput* expUb, __ubuf__ ElementInput* srcUb,
+                                                         __ubuf__ float* nowMaxUb, __ubuf__ float* expSumUb, uint16_t m,
+                                                         uint32_t tailN, uint32_t blockStride, uint16_t S2BaseSize,
+                                                         uint32_t tailNOdd, uint32_t tailNEven)
     {
         static_assert(kvBaseTileRegSplitStages == KvBaseTileRegSplitStagesBf16::ONE ||
                           kvBaseTileRegSplitStages == KvBaseTileRegSplitStagesBf16::TWO,
@@ -777,9 +773,9 @@ private:
         vstas(expSumUreg, expSumUb, 0, POST_UPDATE);
     }
 
-    __simd_vf__ inline void UpdateExpSumAndExpMax(__ubuf__ float* sumUb, __ubuf__ float* expMaxUb,
-                                                  __ubuf__ float* maxUb, __ubuf__ float* expSumUb,
-                                                  __ubuf__ float* nowMaxUb, uint16_t mLoops, uint32_t tailM)
+    static __simd_vf__ inline void UpdateExpSumAndExpMax(__ubuf__ float* sumUb, __ubuf__ float* expMaxUb,
+                                                         __ubuf__ float* maxUb, __ubuf__ float* expSumUb,
+                                                         __ubuf__ float* nowMaxUb, uint16_t mLoops, uint32_t tailM)
     {
         using namespace AscendC::Reg;
 

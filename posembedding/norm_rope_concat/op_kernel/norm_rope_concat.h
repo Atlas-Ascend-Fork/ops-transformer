@@ -77,8 +77,8 @@ private:
 
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
     __aicore__ inline void DoMulAddVfCall(const LocalTensor<float>& x, uint32_t heads);
-    __simd_vf__ inline void DoMulAddVf(__ubuf__ float* xBuf, __ubuf__ float* weightBuf, __ubuf__ float* biasBuf,
-                                       uint32_t heads);
+    static __simd_vf__ inline void DoMulAddVf(__ubuf__ float* xBuf, __ubuf__ float* weightBuf, __ubuf__ float* biasBuf,
+                                              uint32_t heads, uint32_t alignedNormDim);
 #endif
 private:
     TQue<QuePosition::VECIN, DOUBLE_BUFFER> inQue_;
@@ -129,16 +129,17 @@ __aicore__ inline void NormOperationForward<isTraining>::DoMulAdd(const LocalTen
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
 template <bool isTraining>
 __simd_vf__ inline void NormOperationForward<isTraining>::DoMulAddVf(__ubuf__ float* xBuf, __ubuf__ float* weightBuf,
-                                                                     __ubuf__ float* biasBuf, uint32_t heads)
+                                                                     __ubuf__ float* biasBuf, uint32_t heads,
+                                                                     uint32_t alignedNormDim)
 {
     RegTensor<float> xRegTensor;
     RegTensor<float> weightRegTensor;
     RegTensor<float> biasRegTensor;
 
     uint32_t oneRepeatSize = AscendC::GetVecLen() / sizeof(float);
-    uint32_t repeatTimes = (this->alignedNormDim_ + oneRepeatSize - 1) / oneRepeatSize;
+    uint32_t repeatTimes = (alignedNormDim + oneRepeatSize - 1) / oneRepeatSize;
     for (uint32_t i = 0; i < heads; ++i) {
-        uint32_t len = this->alignedNormDim_;
+        uint32_t len = alignedNormDim;
         __ubuf__ float* tempXBuf = xBuf + i * len;
         __ubuf__ float* tempWeightBuf = weightBuf;
         __ubuf__ float* tempBiasBuf = biasBuf;
@@ -159,7 +160,7 @@ __aicore__ inline void NormOperationForward<isTraining>::DoMulAddVfCall(const Lo
     __ubuf__ float* xBuf = (__ubuf__ float*)x.GetPhyAddr();
     __ubuf__ float* weightBuf = (__ubuf__ float*)weight_.GetPhyAddr();
     __ubuf__ float* biasBuf = (__ubuf__ float*)bias_.GetPhyAddr();
-    DoMulAddVf(xBuf, weightBuf, biasBuf, heads);
+    DoMulAddVf(xBuf, weightBuf, biasBuf, heads, alignedNormDim_);
 }
 #endif
 

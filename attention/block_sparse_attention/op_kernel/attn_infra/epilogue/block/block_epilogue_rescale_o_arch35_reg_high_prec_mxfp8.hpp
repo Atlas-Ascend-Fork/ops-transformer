@@ -90,8 +90,8 @@ public:
     // softmaxMax 是 128-half even/odd pack；SPLIT_CONSEC64 后 AIV0=qs[0:64)、AIV1=qs[64:128)。
     // lse = K_g·ln2 + ln(ℓ) - Δ·ln2，Δ=7.8046875-8；ℓ=0 → -inf。TN1/BSN1 再 Expand。
     template <uint16_t coreIndex>
-    __simd_vf__ inline void ComputeMxfp8LseVF(__ubuf__ half* kgHalf, __ubuf__ float* rowsum, __ubuf__ float* lseUb,
-                                              uint32_t row)
+    static __simd_vf__ inline void ComputeMxfp8LseVF(__ubuf__ half* kgHalf, __ubuf__ float* rowsum,
+                                                     __ubuf__ float* lseUb, uint32_t row)
     {
         using namespace AscendC::Reg;
         using namespace AscendC::MicroAPI;
@@ -152,7 +152,7 @@ public:
     // 连续 lse → 每行 32B 槽。单流写出，奇数行不再读 row 后面的未初始化元素。
     // 双 UnalignReg 从同一地址起写时，两条 unalign 引擎的提交顺序不保证，BSND/TND
     // 的 LSE 会随运行变化。
-    __simd_vf__ inline void ExpandLseToUnalignVF(__ubuf__ float* lseUb, uint32_t row)
+    static __simd_vf__ inline void ExpandLseToUnalignVF(__ubuf__ float* lseUb, uint32_t row)
     {
         using namespace AscendC::Reg;
         UnalignReg ureg;

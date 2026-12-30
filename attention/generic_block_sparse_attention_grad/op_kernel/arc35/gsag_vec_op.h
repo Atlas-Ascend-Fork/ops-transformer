@@ -518,11 +518,11 @@ public:
         if (scaleBeforeMask) {
             SimpleSoftmax<true>((__ubuf__ float*)src_ub_tensor.GetPhyAddr(),
                                 (__ubuf__ float*)src_ub_tensor.GetPhyAddr(), (__ubuf__ float*)lse_tensor_.GetPhyAddr(),
-                                half_s1_process_real_, s2_process_align_);
+                                half_s1_process_real_, s2_process_align_, softmax_scale_);
         } else {
             SimpleSoftmax<false>((__ubuf__ float*)src_ub_tensor.GetPhyAddr(),
                                  (__ubuf__ float*)src_ub_tensor.GetPhyAddr(), (__ubuf__ float*)lse_tensor_.GetPhyAddr(),
-                                 half_s1_process_real_, s2_process_align_);
+                                 half_s1_process_real_, s2_process_align_, softmax_scale_);
         }
         if (half_s1_process_real_ < half_s1_process_align_) {
             const int32_t padElems = (half_s1_process_align_ - half_s1_process_real_) * s2_process_align_;
@@ -1169,8 +1169,8 @@ private:
     }
 
     // Fill rowBuf[colStart, colEnd) with -inf via Reg (Arange + Compare + Select).
-    __simd_vf__ inline void FillNegInfRange(__ubuf__ float* rowBuf, const uint32_t colStart, const uint32_t colEnd,
-                                            const uint32_t colAlign)
+    static __simd_vf__ inline void FillNegInfRange(__ubuf__ float* rowBuf, const uint32_t colStart,
+                                                   const uint32_t colEnd, const uint32_t colAlign)
     {
         if (colStart >= colEnd || colStart >= colAlign) {
             return;
@@ -1211,8 +1211,9 @@ private:
     }
 
     template <bool SCORES_SCALED>
-    __simd_vf__ inline void SimpleSoftmax(__ubuf__ float* dstTensor, __ubuf__ float* src0Tensor,
-                                          __ubuf__ float* src1Tensor, const uint32_t row, const uint32_t col)
+    static __simd_vf__ inline void SimpleSoftmax(__ubuf__ float* dstTensor, __ubuf__ float* src0Tensor,
+                                                 __ubuf__ float* src1Tensor, const uint32_t row, const uint32_t col,
+                                                 float softmaxScale)
     {
         AscendC::Reg::RegTensor<float> src_reg;
         AscendC::Reg::RegTensor<float> lse_reg;
@@ -1222,7 +1223,7 @@ private:
         uint16_t repeat_times = (col + repeat_size - 1) / repeat_size;
         uint32_t ub_offset = 0;
         if constexpr (!SCORES_SCALED) {
-            Duplicate(scale_reg, softmax_scale_);
+            Duplicate(scale_reg, softmaxScale);
         }
 
         for (int32_t i = 0; i < row; i++) {
@@ -1245,9 +1246,9 @@ private:
         }
     }
 
-    __simd_vf__ inline void ComputeSoftmaxGrad(__ubuf__ float* dstTensor, __ubuf__ float* src0Tensor,
-                                               __ubuf__ float* src1Tensor, __ubuf__ float* sftFrontTensor,
-                                               const uint32_t row, const uint32_t col)
+    static __simd_vf__ inline void ComputeSoftmaxGrad(__ubuf__ float* dstTensor, __ubuf__ float* src0Tensor,
+                                                      __ubuf__ float* src1Tensor, __ubuf__ float* sftFrontTensor,
+                                                      const uint32_t row, const uint32_t col)
     {
         AscendC::Reg::RegTensor<float> src_reg;
         AscendC::Reg::RegTensor<float> sft_front_reg;

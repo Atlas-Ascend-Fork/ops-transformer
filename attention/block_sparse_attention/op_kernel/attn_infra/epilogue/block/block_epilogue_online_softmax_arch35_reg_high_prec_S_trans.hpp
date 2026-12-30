@@ -205,12 +205,13 @@ private:
     };
 
     template <typename ElementS, typename ElementP, bool isUpdate, MAlignedTileNum mTileNum>
-    __simd_vf__ inline void ComputeOnlineSoftmaxDN(__ubuf__ ElementS* srcUb, __ubuf__ ElementS* newMaxUb,
-                                                   __ubuf__ ElementS* LastMaxUbStart, __ubuf__ ElementP* expUb,
-                                                   __ubuf__ ElementS* expSumUb, uint16_t mRound, uint16_t m,
-                                                   uint32_t tailN, uint32_t mFirstTile, ElementInput dScale,
-                                                   uint16_t s2BaseSize, uint32_t blockStride, uint32_t repeatStride,
-                                                   __ubuf__ float* expMaxUb, __ubuf__ ElementS* lastExpSumUb)
+    static __simd_vf__ inline void ComputeOnlineSoftmaxDN(__ubuf__ ElementS* srcUb, __ubuf__ ElementS* newMaxUb,
+                                                          __ubuf__ ElementS* LastMaxUbStart, __ubuf__ ElementP* expUb,
+                                                          __ubuf__ ElementS* expSumUb, uint16_t mRound, uint16_t m,
+                                                          uint32_t tailN, uint32_t mFirstTile, ElementInput dScale,
+                                                          uint16_t s2BaseSize, uint32_t blockStride,
+                                                          uint32_t repeatStride, __ubuf__ float* expMaxUb,
+                                                          __ubuf__ ElementS* lastExpSumUb)
     {
         using namespace AscendC::Reg;
         RegTensor<float> src0Vreg;

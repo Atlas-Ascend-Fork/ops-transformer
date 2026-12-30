@@ -244,7 +244,7 @@ private:
         GT_16_LT_32,
     };
 
-    __simd_vf__ inline void GenB16zNTailMask(__ubuf__ int32_t* tailMaskUb, uint32_t tailSizePerB16Fractal)
+    static __simd_vf__ inline void GenB16zNTailMask(__ubuf__ int32_t* tailMaskUb, uint32_t tailSizePerB16Fractal)
     {
         using namespace AscendC::Reg;
         RegTensor<int32_t> tailMaskElemVreg;
@@ -257,10 +257,10 @@ private:
     }
 
     template <bool NeedUpdate>
-    __simd_vf__ inline void RowmaxImplzNAligned(__ubuf__ ElementInput* sUbAddr, __ubuf__ float* gmUbAddr,
-                                                __ubuf__ float* lmUbAddr, __ubuf__ float* dmUbAddr, uint32_t row,
-                                                uint32_t rowAligned16, uint32_t colAligned16, ElementInput minValue,
-                                                float pScale)
+    static __simd_vf__ inline void RowmaxImplzNAligned(__ubuf__ ElementInput* sUbAddr, __ubuf__ float* gmUbAddr,
+                                                       __ubuf__ float* lmUbAddr, __ubuf__ float* dmUbAddr, uint32_t row,
+                                                       uint32_t rowAligned16, uint32_t colAligned16,
+                                                       ElementInput minValue, float pScale)
     {
         using namespace AscendC::Reg;
         RegTensor<float> vreg_p_scale;
@@ -328,11 +328,11 @@ private:
     }
 
     template <bool NeedUpdate>
-    __simd_vf__ inline void PAndRowSumImplzNAligned(__ubuf__ ElementOutput* pUbAddr, __ubuf__ ElementInput* sUbAddr,
-                                                    __ubuf__ float* gmUbAddr, __ubuf__ float* lmUbAddr,
-                                                    __ubuf__ float* glUbAddr, __ubuf__ float* llUbAddr,
-                                                    __ubuf__ uint8_t* gatherPIdxUbAddr, uint32_t row,
-                                                    uint32_t rowAligned16, uint32_t colAligned32)
+    static __simd_vf__ inline void PAndRowSumImplzNAligned(__ubuf__ ElementOutput* pUbAddr,
+                                                           __ubuf__ ElementInput* sUbAddr, __ubuf__ float* gmUbAddr,
+                                                           __ubuf__ float* lmUbAddr, __ubuf__ float* glUbAddr,
+                                                           __ubuf__ float* llUbAddr, __ubuf__ uint8_t* gatherPIdxUbAddr,
+                                                           uint32_t row, uint32_t rowAligned16, uint32_t colAligned32)
     {
         using namespace AscendC::Reg;
         RegTensor<ElementInput> vreg_input_x_1;
@@ -485,10 +485,11 @@ private:
     }
 
     template <bool NeedUpdate, ColzNFractalTailSizeStatus TailSizeStatus>
-    __simd_vf__ inline void RowmaxImplzNUnAligned(__ubuf__ ElementInput* sUbAddr, __ubuf__ float* gmUbAddr,
-                                                  __ubuf__ float* lmUbAddr, __ubuf__ float* dmUbAddr,
-                                                  __ubuf__ int16_t* tailMaskUbAddr, uint32_t row, uint32_t rowAligned16,
-                                                  uint32_t colMainLoopNum16, ElementInput minValue, float pScale)
+    static __simd_vf__ inline void RowmaxImplzNUnAligned(__ubuf__ ElementInput* sUbAddr, __ubuf__ float* gmUbAddr,
+                                                         __ubuf__ float* lmUbAddr, __ubuf__ float* dmUbAddr,
+                                                         __ubuf__ int16_t* tailMaskUbAddr, uint32_t row,
+                                                         uint32_t rowAligned16, uint32_t colMainLoopNum16,
+                                                         ElementInput minValue, float pScale)
     {
         using namespace AscendC::Reg;
         RegTensor<float> vreg_p_scale;
@@ -577,13 +578,11 @@ private:
     }
 
     template <bool NeedUpdate, ColzNFractalTailSizeStatus TailSizeStatus>
-    __simd_vf__ inline void PAndRowSumImplzNUnAligned(__ubuf__ ElementOutput* pUbAddr, __ubuf__ ElementInput* sUbAddr,
-                                                      __ubuf__ float* gmUbAddr, __ubuf__ float* lmUbAddr,
-                                                      __ubuf__ float* glUbAddr, __ubuf__ float* llUbAddr,
-                                                      __ubuf__ uint8_t* gatherPIdxUbAddr,
-                                                      __ubuf__ int16_t* tailMaskUbAddr, uint32_t row,
-                                                      uint32_t rowAligned16, uint32_t colMainLoopNum32,
-                                                      ElementInput minValue)
+    static __simd_vf__ inline void PAndRowSumImplzNUnAligned(
+        __ubuf__ ElementOutput* pUbAddr, __ubuf__ ElementInput* sUbAddr, __ubuf__ float* gmUbAddr,
+        __ubuf__ float* lmUbAddr, __ubuf__ float* glUbAddr, __ubuf__ float* llUbAddr,
+        __ubuf__ uint8_t* gatherPIdxUbAddr, __ubuf__ int16_t* tailMaskUbAddr, uint32_t row, uint32_t rowAligned16,
+        uint32_t colMainLoopNum32, ElementInput minValue)
     {
         using namespace AscendC::Reg;
         RegTensor<ElementInput> vreg_input_x_1;
@@ -835,8 +834,8 @@ private:
         }
     }
 
-    __simd_vf__ inline void UpdateRowMaxImpl(__ubuf__ float* dmUbAddr, __ubuf__ float* gmUbAddr,
-                                             __ubuf__ float* lmUbAddr, uint32_t row)
+    static __simd_vf__ inline void UpdateRowMaxImpl(__ubuf__ float* dmUbAddr, __ubuf__ float* gmUbAddr,
+                                                    __ubuf__ float* lmUbAddr, uint32_t row)
     {
         using namespace AscendC::Reg;
         RegTensor<float> vreg_in_max;
@@ -850,9 +849,9 @@ private:
         StoreAlign<float, StoreDist::DIST_NORM_B32>(lmUbAddr, vreg_max_new, preg_all_b32); // hm
     }
 
-    __simd_vf__ inline void UpdateExpSumImpl(__ubuf__ float* dmUbAddr, __ubuf__ float* gmUbAddr,
-                                             __ubuf__ float* lmUbAddr, __ubuf__ float* glUbAddr,
-                                             __ubuf__ float* llUbAddr)
+    static __simd_vf__ inline void UpdateExpSumImpl(__ubuf__ float* dmUbAddr, __ubuf__ float* gmUbAddr,
+                                                    __ubuf__ float* lmUbAddr, __ubuf__ float* glUbAddr,
+                                                    __ubuf__ float* llUbAddr)
     {
         using namespace AscendC::Reg;
         RegTensor<float> vreg_in_exp_sum;
