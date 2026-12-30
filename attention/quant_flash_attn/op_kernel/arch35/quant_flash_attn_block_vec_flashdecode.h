@@ -116,12 +116,27 @@ private:
     // lse系buffer(sum/max/exp)字节尺寸; mm2系buffer 8行*dAlign*fp32
     static constexpr uint32_t FD_LSE_BUF_BYTES = BUFFER_SIZE_BYTE_4K + BUFFER_SIZE_BYTE_2K; // 6144
     static constexpr uint32_t FD_MM2_BUF_BYTES = FD_BALANCE_M_BASE * FD_DV_ALIGN64 * sizeof(float);
+    // mm2结果预取槽位数(fdMm2ResBuf1_/fdMm2ResBuf2_双缓冲)
+    static constexpr uint32_t FD_PRELOAD_BUF_NUM = 2U;
+
+    static __aicore__ inline constexpr uint32_t GetFdBatchRows(uint32_t splits)
+    {
+        if (splits == 0U) {
+            return 0U;
+        }
+        if (splits <= FD_LSE_BUF_BYTES / REPEAT_BLOCK_BYTE) {
+            return FD_BALANCE_M_BASE;
+        }
+        // The VF loads a full 256 bytes from the last split, even for a partial batch.
+        constexpr uint32_t availableBlocks = (FD_LSE_BUF_BYTES - REPEAT_BLOCK_BYTE) / BYTE_BLOCK;
+        return availableBlocks / (splits - 1U);
+    }
 
     static constexpr float FLOAT_INF = 3e+99;
     static constexpr bool HAS_MASK = hasAtten;
     static constexpr uint32_t mBaseSize = (uint32_t)s1TemplateType;
 
-    uint32_t preLoadNum_ = 2U;
+    uint32_t preLoadNum_ = FD_PRELOAD_BUF_NUM;
     uint32_t dSizeV_Align_;
     using ConstInfoX = ConstInfo_t;
 
@@ -555,19 +570,18 @@ protected:
 public:
     __aicore__ inline void FlashDecode(FDparamsX& fd)
     {
-        if (!fd.fdCoreEnable) {
+        if (!fd.fdCoreEnable || fd.mLen == 0U) {
             return;
         }
-        uint32_t fdBalanceMBaseSize = FD_BALANCE_M_BASE;
-        uint32_t fdBalanceMSplitNum = (fd.mLen + fdBalanceMBaseSize - 1) / fdBalanceMBaseSize;
-        uint32_t fdBalanceMTailSize =
-            (fd.mLen % fdBalanceMBaseSize == 0) ? fdBalanceMBaseSize : fd.mLen % fdBalanceMBaseSize;
+        const uint32_t rowsPerBatch = GetFdBatchRows(fd.fdS2SplitNum);
+        if (rowsPerBatch == 0U) {
+            return;
+        }
 
+        const uint32_t preLoadCount = AttentionCommon::Min(preLoadNum_, fd.fdS2SplitNum);
         uint32_t reduceGlobaLoop = 0;
         uint32_t reduceMLoop = 0;
 
-        uint32_t tmpFdS1gOuterMStart = 0;
-        uint32_t tmpFdS1gOuterMEnd = fdBalanceMSplitNum - 1;
         taskInfo_.bIdx = fd.fdBN2Idx / constInfo_.realN2Size;
         taskInfo_.n2Idx = fd.fdBN2Idx % constInfo_.realN2Size;
         taskInfo_.gS1Idx = fd.fdMIdx * mBaseSize;
@@ -575,20 +589,16 @@ public:
         uint64_t combineTaskPrefixSum = fd.fdWorkspaceIdx;
         uint64_t taskOffset = combineTaskPrefixSum * mBaseSize;
 
-        for (uint32_t fdS1gOuterMIdx = tmpFdS1gOuterMStart; fdS1gOuterMIdx <= tmpFdS1gOuterMEnd;
-             ++fdS1gOuterMIdx) { // 左闭右闭
-            uint32_t actualGSplitSize = fdBalanceMBaseSize;
-            if (fdS1gOuterMIdx == fdBalanceMSplitNum - 1) {
-                actualGSplitSize = fdBalanceMTailSize;
-            }
-            uint32_t startRow = fd.mStart + fdS1gOuterMIdx * fdBalanceMBaseSize;
+        for (uint32_t rowOffset = 0; rowOffset < fd.mLen; rowOffset += rowsPerBatch) {
+            const uint32_t actualGSplitSize = AttentionCommon::Min(rowsPerBatch, fd.mLen - rowOffset);
+            const uint32_t startRow = fd.mStart + rowOffset;
 
             LocalTensor<T> lseExp = fdLseExpBuf_;
             LocalTensor<T> reduceOut = fdReduceBuf_;
             Mutex::Lock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
             CopyLseIn(startRow, actualGSplitSize, taskOffset, reduceMLoop);
             Mutex::Unlock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
-            for (uint32_t preLoadIdx = 0; preLoadIdx < preLoadNum_; ++preLoadIdx) {
+            for (uint32_t preLoadIdx = 0; preLoadIdx < preLoadCount; ++preLoadIdx) {
                 LocalTensor<T> mm2Res = ((reduceGlobaLoop + preLoadIdx) & 1) == 0 ? fdMm2ResBuf1_ : fdMm2ResBuf2_;
                 Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + ((reduceGlobaLoop + preLoadIdx) & 1));
                 CopyAccumOutIn(mm2Res, preLoadIdx, taskOffset + startRow, actualGSplitSize);
@@ -630,7 +640,7 @@ public:
 
             for (uint32_t i = 0; i < taskInfo_.actualCombineLoopSize; ++i) {
                 LocalTensor<T> mm2Res = (reduceGlobaLoop & 1) == 0 ? fdMm2ResBuf1_ : fdMm2ResBuf2_;
-                if (i >= preLoadNum_) {
+                if (i >= preLoadCount) {
                     Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));
                     CopyAccumOutIn(mm2Res, i, taskOffset + startRow, actualGSplitSize);
                     Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));
