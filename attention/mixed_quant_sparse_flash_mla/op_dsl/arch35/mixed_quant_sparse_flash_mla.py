@@ -1695,7 +1695,20 @@ class SlotMajorDelayLineGroup:
         self.state.clock[0] = (self.state.clock[0] + 1) % 8
 
 
-@kernel(profile=ProfileSpec(name="mixed_quant_sparse_flash_mla"))
+@jit
+def _profile_tensors(*tensors):
+    # ProfileSpec requires Tensor arguments. Omit absent slots before lowering.
+    return tuple(tensor for tensor in tensors if tensor is not None)
+
+
+@kernel(
+    profile=ProfileSpec(
+        name="mixed_quant_sparse_flash_mla",
+        op_type="MixedQuantSparseFlashMla",
+        inputs=("profile_inputs",),
+        outputs=("profile_outputs",),
+    )
+)
 class MqsmlaKernel:
     """Device attention pipeline; tensor views and launch live in _run_mqsmla."""
 
@@ -1735,6 +1748,8 @@ class MqsmlaKernel:
 
     def __call__(
         self,
+        profile_inputs,
+        profile_outputs,
         out_gm: Tensor,
         q_gm: Tensor,
         sinks_gm: Tensor,
@@ -2145,6 +2160,7 @@ class MqsmlaKernel:
     # CMP tile coordinates subtract the ORI tile count.
     # S2 start values are sparse-index column offsets, not token values.
 
+    @jit
     def _m_idx(self, m_seq: int):
         # Map the local query index with the preloaded metadata start.
         return self._m_start + m_seq
@@ -2194,6 +2210,7 @@ class MqsmlaKernel:
         v = self._query_start(nxt)
         return v if batch < b_last else dtypes.int64(_ADDR_M_INF)
 
+    @jit
     def _cmp_tiles_rt(self, m_idx: int):
         w = self._csa_valid_w(m_idx)
         return (w + self.tile_n - 1) // self.tile_n
@@ -2222,6 +2239,7 @@ class MqsmlaKernel:
             cmp_length = self._cmp_topk_len(m_idx)
         return self._ori_valid_w(m_idx), cmp_length
 
+    @jit
     def _ori_tiles_rt(self, m_idx: int):
         w = self._ori_valid_w(m_idx)
         return (w + self.tile_n - 1) // self.tile_n
@@ -2262,6 +2280,7 @@ class MqsmlaKernel:
         w = self._ori_valid_w(m_idx)
         return min(self.tile_n, w - n * self.tile_n)
 
+    @jit
     def _csa_valid_w(self, m_idx: int):
         return self._cmp_topk_len(m_idx)
 
@@ -2375,6 +2394,7 @@ class MqsmlaKernel:
                     packed = rr.vmul(vals, scales, mask=m16)
                     self._v0_store(out, i, dst_p, packed, m16)
 
+    @jit
     def _v0_store(self, out, i, col, val, mask):
         # i is the token row and col the D column; offsets use BF16 elements.
         # NZ17 address = (col//16)*(17*16) + i*16 + col%16.
@@ -3739,6 +3759,7 @@ class MqsmlaKernel:
         if is_last == 1:
             self.vector.finalize_softmax_state(job, self._scale)
 
+    @jit
     def next_kv(self, write):
         return (
             (
@@ -3752,6 +3773,7 @@ class MqsmlaKernel:
             )
         )
 
+    @jit
     def next_result(self, write):
         lo = (
             self.result_channels[0].next_write()
@@ -3838,10 +3860,12 @@ class MqsmlaKernel:
             m_seq = m_seq if end > begin else m_seq + 1
         return m_seq
 
+    @jit
     def num_heads(self):
         # Preserve the established shape-read sites for sink specializations.
         return self._sinks.shape[1] if self._sinks is not None else self._num_heads
 
+    @jit
     def query_view(self, m_seq):
         if const_expr(self.full_heads):
             return self._q.view(
@@ -3851,6 +3875,7 @@ class MqsmlaKernel:
             self._m_idx(m_seq), None, None
         ]
 
+    @jit
     def output_view(self, m_idx):
         if const_expr(self.full_heads):
             return tile_slice(self._out, (self.tile_cube_m, self.tile_d), (m_idx, 0))
@@ -4669,6 +4694,24 @@ def _run_mqsmla(
     )
     blocks = workspace_gm.shape[0] // _workspace_bytes_per_core(batch_consistency)
     op[blocks](
+        _profile_tensors(
+            q_gm,
+            ori_kv_gm,
+            cmp_kv_gm,
+            ori_idx_gm,
+            cmp_idx_gm,
+            ori_bt_gm,
+            cmp_bt_gm,
+            cu_seqlens_q,
+            cu_ori_kv,
+            cu_cmp_kv,
+            seqused_q,
+            ori_len_gm,
+            cmp_len_gm,
+            sinks_gm,
+            metadata_gm,
+        ),
+        _profile_tensors(out_gm, lse_gm),
         out_flat,
         q_flat,
         sinks_k,

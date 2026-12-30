@@ -1700,7 +1700,20 @@ class _KernelSchedule(NamedTuple):
     hca_prefetch: bool = False
 
 
-@kernel(profile=ProfileSpec(name="mixed_quant_sparse_flash_mla_ascend960"))
+@jit
+def _profile_tensors(*tensors):
+    # ProfileSpec requires Tensor arguments. Omit absent slots before lowering.
+    return tuple(tensor for tensor in tensors if tensor is not None)
+
+
+@kernel(
+    profile=ProfileSpec(
+        name="mixed_quant_sparse_flash_mla_ascend960",
+        op_type="MixedQuantSparseFlashMla",
+        inputs=("profile_inputs",),
+        outputs=("profile_outputs",),
+    )
+)
 class MqsmlaKernel:
     """Shared attention pipeline for grouped FP8 and packed FP8/FP4 KV."""
 
@@ -1749,6 +1762,8 @@ class MqsmlaKernel:
     # DSL lowering needs flat, individually typed arguments at the kernel boundary.
     def __call__(
         self,
+        profile_inputs,
+        profile_outputs,
         out_gm: Tensor,
         q_gm: Tensor,
         sinks_gm: Tensor,
@@ -1922,6 +1937,7 @@ class MqsmlaKernel:
             return
         self._run_fa_schedule(metadata_gm)
 
+    @jit
     def _uses_row_grid(self):
         return self._split_csa or self.swa_window or self.dense_ori_page_bits == _DENSE_DECODE_PAGE_BITS
 
@@ -2192,10 +2208,12 @@ class MqsmlaKernel:
         parts = ori_parts + (cmp_tiles + span - 1) // span
         return span, ori_tiles, ori_parts, ori_tiles + cmp_tiles, parts
 
+    @jit
     def _cmp_tiles_rt(self, m_idx: int):
         w = self._csa_valid_w(m_idx)
         return (w + self.tile_n - 1) // self.tile_n
 
+    @jit
     def _ori_tiles_rt(self, m_idx: int):
         w = self._kv_valid_width(m_idx)
         return (w + self.tile_n - 1) // self.tile_n
@@ -2210,6 +2228,7 @@ class MqsmlaKernel:
             tiles = tiles if self._query_valid(m_idx) else dtypes.int64(0)
         return tiles
 
+    @jit
     def _csa_valid_w(self, m_idx: int):
         return self._kv_valid_width(m_idx, True)
 
@@ -2531,6 +2550,7 @@ class MqsmlaKernel:
         self.swa_window = True
         self._cache_dense_window = True
 
+    @jit
     def _init_pipeline(self):
         self.matmul = Matmul(
             self.tile_cube_m,
@@ -2551,6 +2571,7 @@ class MqsmlaKernel:
         last = dtypes.int64(1) if n + 1 == end else dtypes.int64(0)
         return valid, last
 
+    @jit
     def _cached_task(self, begin, end, i, ori, cmp):
         n = begin + i
         ori_tiles = (ori + self.tile_n - 1) // self.tile_n
@@ -2588,6 +2609,7 @@ class MqsmlaKernel:
                 handed_off = self.qk_ub.next_read()
             self.vector.prefix_peak_dn(0, handed_off, score_cache, self._scale, task.valid)
 
+    @jit
     def _cached_tile_kv(self):
         if const_expr(self._shared_v0):
             return self.matmul.shared_cached_kv[0], self.matmul.shared_cached_kv[1]
@@ -3040,6 +3062,7 @@ class MqsmlaKernel:
             length = min(length, _i64(prefix, batch + 1) - _i64(prefix, batch))
         return length
 
+    @jit
     def _compact_side(self, is_cmp):
         if const_expr(self.packed):
             return False
@@ -3251,6 +3274,7 @@ class MqsmlaKernel:
                     for group in range_constexpr(features // GROUP_SIZE):
                         self._v0_store(out, row, group * GROUP_SIZE, zero, mask, rows)
 
+    @jit
     def _v0_store(self, out, i, col, val, mask, rows=_TILE_ROWS):
         panel_stride = rows + 1
         rr.vstore_strided(
@@ -3785,11 +3809,13 @@ class MqsmlaKernel:
         else:
             self._gather_side(row, start, raw, False, first_half, task.first != 0, geometry, replacement_row, rows)
 
+    @jit
     def lse_base(self, row):
         if const_expr(self._lse is None):
             return None
         return self.output_head_base(row)
 
+    @jit
     def output_head_base(self, row):
         if const_expr(self.split_heads or self.serial_heads):
             return row * self._total_heads + self._head_start
@@ -4035,6 +4061,7 @@ class MqsmlaKernel:
             source = from_tensor(nz, layout=make_layout(shape, stride=stride))
             mem_copy(tile_slice(rows, shape, (0, half * chunks + chunk)), source)
 
+    @jit
     def _shared_v0_cube_barrier(self, retired=False):
         if const_expr(retired):
             flag = _HSCB_KV_RELEASE_FLAG
@@ -4045,10 +4072,12 @@ class MqsmlaKernel:
             flag = _HSCB_KV_READY_FLAG
         cube_sync_block_wait(PIPE.MTE2, flag, mode=0)
 
+    @jit
     def _use_swa_geometry(self):
         dense_swa = self.quant_mode == GROUP_QUANT_MODE_1 and self._dense_ori and not self.has_cmp
         return dense_swa and (self.swa_window or self.split_heads or self.direct_swa)
 
+    @jit
     def _rolling_l1(self):
         return self._shared_v0 and self._cache_dense_window and (self.swa_window or self.whole_decode)
 
@@ -4095,14 +4124,17 @@ class MqsmlaKernel:
                 cube_sync_intra_arrive(PIPE.MTE2, sync)
         self._shared_kv_clock.clock[0] = tick + 1
 
+    @jit
     def _prime_shared_kv_cube(self):
         for slot in range_constexpr(_SHARED_V0_CREDITS):
             cube_sync_intra_arrive(PIPE.MTE2, _SHARED_V0_CREDIT_EVENT + slot)
 
+    @jit
     def _wait_shared_v0_credits(self):
         for slot in range_constexpr(_SHARED_V0_CREDITS):
             vec_sync_intra_wait(PIPE.MTE3, _SHARED_V0_CREDIT_EVENT + slot)
 
+    @jit
     def next_kv(self, write, short_tile=False, replacement=-1):
         if const_expr(self._shared_v0):
             if const_expr(write):
@@ -4222,6 +4254,7 @@ class MqsmlaKernel:
             tiles = tiles if row < query_end else dtypes.int64(0)
         return _KvWindow(batch, batch_end, ori_first, ori_width, cmp_width), tiles, stop
 
+    @jit
     def _first_batch(self):
         if const_expr(self.packed or self.consistent):
             return dtypes.int64(0)
@@ -4256,17 +4289,20 @@ class MqsmlaKernel:
         task = SimpleNamespace(n=n, t=self._shared_kv_clock.clock[0], valid=valid, ori_tiles=ori_tiles)
         return self._dense_kv_replacement(window, task, (batch, first, ori_width, cmp_width))
 
+    @jit
     def _read_cube_kv(self, window, n, batch, first, ori_width, cmp_width):
         short = self._short_kv_tile(n, ori_width, cmp_width) if const_expr(self._grouped_schedule) else False
         replacement = self._cube_window_row(window, n, batch, first, ori_width, cmp_width)
         return self.next_kv(False, short, replacement), short
 
+    @jit
     def num_heads(self):
         # Preserve the established shape-read sites for sink specializations.
         if const_expr(self.split_heads or self.serial_heads):
             return N1 if const_expr(self.full_heads) else self._group_heads
         return self._sinks.shape[1] if self._sinks is not None else self._num_heads
 
+    @jit
     def query_view(self, m_seq):
         if const_expr(self.split_heads or self.serial_heads):
             row = self._m_idx(m_seq)
@@ -4281,6 +4317,7 @@ class MqsmlaKernel:
         return self._q.view(self._query_rows, self.num_heads(), self.tile_d)[
             self._m_idx(m_seq), None, None]
 
+    @jit
     def output_view(self, m_idx):
         if const_expr(self.split_heads or self.serial_heads):
             if const_expr(self.full_heads):
@@ -5178,6 +5215,11 @@ def _run_grouped_mqsmla(
             (cmp_kv_gm, cmp_idx_gm, cmp_lengths, cmp_bt_gm, cmp_offsets, cmp_gather_aligned),
             cu_q, metadata_gm, workspace_gm, softmax_scale, seqused_q, has_seqused_q)
         args.update(
+            profile_inputs=_profile_tensors(
+                q_gm, ori_kv_gm, cmp_kv_gm, ori_idx_gm, cmp_idx_gm, ori_bt_gm, cmp_bt_gm,
+                cu_seqlens_q, seqused_q, ori_used, cmp_used, cmp_residual, ori_len_gm, cmp_len_gm,
+                sinks_gm, metadata_gm),
+            profile_outputs=_profile_tensors(out_gm, lse_gm),
             wave_start=wave_start, query_rows=q_gm.shape[0], ori_used=ori_used, cmp_used=cmp_used,
             cmp_residual=cmp_residual, win_left=win_left, win_right=win_right, cmp_ratio=cmp_ratio,
             has_ori_used=has_ori_used, has_cmp_used=has_cmp_used)
@@ -6010,6 +6052,11 @@ def _run_mqsmla(
         (ori_pool, ori_idx_gm, ori_len_gm, ori_bt_gm, ori_offsets, ori_gather_aligned),
         (cmp_pool, cmp_idx_gm, cmp_len_gm, cmp_bt_gm, cmp_offsets, cmp_gather_aligned),
         cu_seqlens_q, metadata_gm, workspace_gm, softmax_scale, seqused_q, has_seqused_q)
+    args.update(
+        profile_inputs=_profile_tensors(
+            q_gm, ori_kv_gm, cmp_kv_gm, ori_idx_gm, cmp_idx_gm, ori_bt_gm, cmp_bt_gm,
+            cu_seqlens_q, seqused_q, ori_len_gm, cmp_len_gm, sinks_gm, metadata_gm),
+        profile_outputs=_profile_tensors(out_gm, lse_gm))
     op[blocks](**args, seq=seq)
 
 
