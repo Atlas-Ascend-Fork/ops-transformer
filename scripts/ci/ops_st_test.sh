@@ -905,6 +905,61 @@ find_test_cases() {
 # 'test_type:csv' form as find_test_cases, with type 'e2e_assets'.
 ASSETS_CASE_SUBDIRS=("" "testcase" "cases")
 
+# Short SoC series names used by TTK's CSV soc_series column.
+soc_short_series() {
+    case "${1,,}" in
+        ascend910b) echo "Ascend910B" ;;
+        ascend910_93) echo "Ascend910_93" ;;
+        ascend950) echo "Ascend950" ;;
+        ascend350) echo "Ascend350" ;;
+        *) echo "" ;;
+    esac
+}
+
+# Return 0 when an assets table has at least one row applicable to the current
+# SoC. Tables without a soc_series column (or with empty values) apply to all
+# SoCs; tables whose soc_series excludes the current SoC are skipped whole so
+# TTK never receives an all-filtered table.
+assets_table_supports_soc() {
+    local csv_file="$1"
+    local short_soc
+    short_soc=$(soc_short_series "${soc_version}")
+    [[ -n "${short_soc}" ]] || return 0
+    python3 - "${csv_file}" "${short_soc}" <<'PY'
+import ast
+import csv
+import sys
+
+path, short_soc = sys.argv[1], sys.argv[2]
+try:
+    with open(path, newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        if "soc_series" not in (reader.fieldnames or []):
+            sys.exit(0)
+        restricted = False
+        for row in reader:
+            raw = (row.get("soc_series") or "").strip()
+            if not raw:
+                sys.exit(0)
+            try:
+                value = ast.literal_eval(raw)
+            except (SyntaxError, ValueError):
+                value = [p.strip(" '") for p in raw.strip("()").split(",") if p.strip()]
+            values = [value] if isinstance(value, str) else list(value)
+            enabled = [str(v) for v in values if not str(v).startswith("-")]
+            disabled = [str(v)[1:] for v in values if str(v).startswith("-")]
+            if enabled:
+                if short_soc in enabled and short_soc not in disabled:
+                    sys.exit(0)
+            elif short_soc not in disabled:
+                sys.exit(0)
+            restricted = True
+        sys.exit(1 if restricted else 0)
+except Exception:
+    sys.exit(0)
+PY
+}
+
 find_assets_cases() {
     local ops_test_path="$1"
     local case_files=()
@@ -936,6 +991,10 @@ find_assets_cases() {
             fi
             if is_invalid_case_table "${csv_file}"; then
                 print_msg "Skipping invalid/exception case table: ${csv_file}"
+                continue
+            fi
+            if ! assets_table_supports_soc "${csv_file}"; then
+                print_msg "Skipping asset case table for ${soc_version}: ${csv_file}"
                 continue
             fi
             case_files+=("e2e_assets:${csv_file}")
@@ -1587,11 +1646,11 @@ run_assets_test() {
     if [[ -n "${testcase_filter}" ]]; then
         testcase_arg="-t ${testcase_filter}"
     fi
-    # The CPU golden for chunk_gated_delta_rule runs one process per case; cap
-    # BLAS/OpenMP threads so 26 parallel cases do not oversubscribe CI hosts
+    # The CPU golden for chunk/recurrent runs one process per case; cap
+    # BLAS/OpenMP threads so parallel cases do not oversubscribe CI hosts
     # (matches the validated local OMP_NUM_THREADS=1 run).
     local thread_env=""
-    if [[ "${op_name}" == "chunk_gated_delta_rule" ]]; then
+    if [[ "${op_name}" == "chunk_gated_delta_rule" || "${op_name}" == "recurrent_gated_delta_rule" ]]; then
         thread_env="OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1"
     fi
     local cmd="env PYTHONPATH=${plugin_dir}${PYTHONPATH:+:${PYTHONPATH}} ${thread_env} $(case_timeout_prefix)python3 -m ttk e2e -i ${test_csv} -o ${log_op_dir}/${testcase_name}_result.csv --plugin ${plugin_dir} --pc=16 --run 1 --task-prof false --no-memory-check ${testcase_arg}"

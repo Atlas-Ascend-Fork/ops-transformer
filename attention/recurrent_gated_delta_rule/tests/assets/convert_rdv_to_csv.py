@@ -16,7 +16,11 @@
 
 用法:
     cd attention/recurrent_gated_delta_rule/tests/assets
-    python3 convert_rdv_to_csv.py [--rdv-file PATH] [--output-dir DIR]
+    python3 convert_rdv_to_csv.py [--suite {rdv,stc}] [--rdv-file PATH] [--output-dir DIR]
+
+    --suite rdv (默认): 生成 recurrent_gated_delta_rule_rdv.csv / aclnn_recurrent_gated_delta_rule_rdv.csv
+    --suite stc:        按 STC_CASE_NAMES 生成 A2/A3 上卡 CI 用例表 recurrent_gated_delta_rule_stc.csv
+                        （仅 bfloat16 state，soc_series 限定 Ascend910B/Ascend910_93）
 """
 
 import logging
@@ -45,6 +49,47 @@ DTYPE_MAP = {
     torch.float32: "float32",
     torch.float16: "float16",
 }
+
+# CI 上卡用例表（recurrent_gated_delta_rule_stc.csv）从 RDV 用例中挑选，名称与
+# build_e2e_rows() 按全量 RDV 顺序生成的 testcase_name 一致。只使用 bfloat16 state
+# 的用例，覆盖特殊形状、batch/mtp、GQA 的 nk/nv 比例、不同 Dk/Dv、小 Dk/Dv 以及
+# 非连续 state；大 state 用例只保留必要边界，控制单表 CPU golden 与执行耗时在 CI
+# 预算内（A2/A3 单表总预算 1500s）。
+STC_CASE_NAMES = (
+    # 特殊形状 / 小 Dk、Dv
+    "rdv_1_b1_m1_nk65_nv65_dk1_dv1",
+    "rdv_2_b1_m1_nk128_nv128_dk4_dv8",
+    "rdv_11_b16_m2_nk128_nv128_dk4_dv8",
+    "rdv_15_b64_m2_nk128_nv128_dk4_dv8",
+    "rdv_16_b1_m1_nk128_nv128_dk16_dv32",
+    "rdv_21_b4_m2_nk128_nv128_dk16_dv32",
+    "rdv_25_b16_m2_nk128_nv128_dk16_dv32",
+    "rdv_34_b32_m1_nk128_nv128_dk8_dv16",
+    # GQA nk/nv 比例与不同 mtp / batch
+    "rdv_37_b1_m2_nk4_nv8_dk128_dv128",
+    "rdv_40_b32_m2_nk4_nv8_dk128_dv128",
+    "rdv_43_b64_m1_nk4_nv8_dk128_dv128",
+    "rdv_45_b64_m4_nk4_nv8_dk128_dv128",
+    "rdv_47_b64_m2_nk1_nv1_dk128_dv128",
+    "rdv_49_b64_m2_nk1_nv4_dk128_dv128",
+    "rdv_52_b64_m2_nk2_nv8_dk128_dv128",
+    "rdv_54_b64_m2_nk4_nv8_dk128_dv128",
+    "rdv_55_b64_m2_nk4_nv16_dk128_dv128",
+    "rdv_56_b64_m2_nk8_nv8_dk128_dv128",
+    # Dk/Dv 变化
+    "rdv_65_b64_m2_nk4_nv8_dk32_dv32",
+    "rdv_66_b64_m2_nk4_nv8_dk64_dv64",
+    "rdv_67_b64_m2_nk4_nv8_dk256_dv256",
+    # 非连续 state（bf16）
+    "rdv_139_b1_m1_nk65_nv65_dk1_dv1_nc",
+    "rdv_140_b1_m1_nk128_nv128_dk4_dv8_nc",
+    "rdv_175_b1_m2_nk4_nv8_dk128_dv128_nc",
+    "rdv_185_b64_m2_nk1_nv1_dk128_dv128_nc",
+    "rdv_192_b64_m2_nk4_nv8_dk128_dv128_nc",
+)
+
+# 仅 A2/A3 上卡，A5 暂不启用该用例表；TTK 按 short_soc_version 过滤。
+STC_SOC_SERIES = "('Ascend910B','Ascend910_93')"
 
 
 def dtype_str(dt):
@@ -294,6 +339,7 @@ def build_aclnn_rows(cases):
 
 def write_csv(path, rows, is_aclnn):
     has_nc = any("tensor_storage_shapes" in r for r in rows)
+    has_soc_series = any(r.get("soc_series") for r in rows)
     if is_aclnn:
         cols = [
             "testcase_name",
@@ -318,6 +364,8 @@ def write_csv(path, rows, is_aclnn):
     if has_nc:
         cols += ["tensor_storage_shapes", "tensor_view_offsets", "tensor_view_strides"]
     cols.append("is_enabled")
+    if has_soc_series:
+        cols.append("soc_series")
 
     with open(path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=cols)
@@ -344,6 +392,12 @@ def main():
         default=str(Path(__file__).resolve().parent),
         help="Output directory for CSV files",
     )
+    parser.add_argument(
+        "--suite",
+        choices=("rdv", "stc"),
+        default="rdv",
+        help="rdv: full RDV e2e+aclnn tables; stc: A2/A3 CI e2e table selected by STC_CASE_NAMES",
+    )
     args = parser.parse_args()
 
     rdv_path = Path(args.rdv_file).resolve()
@@ -356,6 +410,26 @@ def main():
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.suite == "stc":
+        all_rows = build_e2e_rows(cases)
+        by_name = {row["testcase_name"]: row for row in all_rows}
+        missing = [name for name in STC_CASE_NAMES if name not in by_name]
+        if missing:
+            logger.error(f"ERROR: cases not found in RDV paramset: {missing}")
+            sys.exit(1)
+        stc_rows = []
+        for name in STC_CASE_NAMES:
+            if "_sfloat32" in name:
+                logger.error(f"ERROR: {name} is not a bfloat16-state case")
+                sys.exit(1)
+            row = dict(by_name[name])
+            row["soc_series"] = STC_SOC_SERIES
+            stc_rows.append(row)
+        stc_path = output_dir / "recurrent_gated_delta_rule_stc.csv"
+        write_csv(stc_path, stc_rows, is_aclnn=False)
+        logger.info(f"STC E2E CSV: {stc_path} ({len(stc_rows)} cases)")
+        return
 
     e2e_rows = build_e2e_rows(cases)
     e2e_path = output_dir / "recurrent_gated_delta_rule_rdv.csv"

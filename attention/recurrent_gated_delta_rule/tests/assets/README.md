@@ -36,8 +36,10 @@
 ```
 attention/recurrent_gated_delta_rule/tests/
 └── assets/
-    ├── convert_rdv_to_csv.py                            # RDV全量用例转TTK CSV脚本（E2E + ACLNN）
+    ├── convert_rdv_to_csv.py                            # RDV全量用例转TTK CSV脚本（E2E + ACLNN），--suite stc 生成CI用例表
     ├── spec.py                                          # TestSpec：注册API + golden/inputs/tolerance/compare/torch_graph（e2e + aclnn）
+    ├── testcase/
+    │   └── recurrent_gated_delta_rule_stc.csv           # A2/A3上卡CI用例表（E2E，bfloat16 state），由 convert_rdv_to_csv.py 生成
     └── impl/
         ├── golden.py                                    # golden适配器（e2e + aclnn），复用pytest的CPU golden
         ├── inputs.py                                    # inputs适配器（e2e + aclnn），填充index/length类张量
@@ -80,13 +82,16 @@ attention/recurrent_gated_delta_rule/tests/
 
 ### convert_rdv_to_csv.py
 
-- 将[tests/pytest/test_recurrent_gated_delta_rule_paramset_rdv.py](../pytest/test_recurrent_gated_delta_rule_paramset_rdv.py)中的全量RDV用例（148条）转换为TTK CSV。
+- 将[tests/pytest/test_recurrent_gated_delta_rule_paramset_rdv.py](../pytest/test_recurrent_gated_delta_rule_paramset_rdv.py)中的全量RDV用例转换为TTK CSV。
 - 覆盖连续/非连续state、bf16/fp32 state dtype组合，非连续state通过`tensor_storage_shapes`/`tensor_view_strides`/`tensor_view_offsets`描述。
-- 生成两份CSV：E2E模式（`recurrent_gated_delta_rule_rdv.csv`）与ACLNN模式（`aclnn_recurrent_gated_delta_rule_rdv.csv`）。
+- 默认 `--suite rdv` 生成两份CSV：E2E模式（`recurrent_gated_delta_rule_rdv.csv`）与ACLNN模式（`aclnn_recurrent_gated_delta_rule_rdv.csv`）。
+- `--suite stc` 按 `STC_CASE_NAMES` 从RDV中筛选26条bfloat16 state用例，生成入库的 `testcase/recurrent_gated_delta_rule_stc.csv`；表中 `soc_series` 限定为 `Ascend910B` / `Ascend910_93`（仅 A2/A3 上卡，A5 暂不启用）。
 
 ```bash
 cd attention/recurrent_gated_delta_rule/tests/assets
 python3 convert_rdv_to_csv.py
+# 重新生成 A2/A3 CI 用例表
+python3 convert_rdv_to_csv.py --suite stc --output-dir testcase
 ```
 
 ## 使用方法
