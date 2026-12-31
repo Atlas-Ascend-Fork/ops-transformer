@@ -135,7 +135,7 @@ public:
         uint64_t cossinBlockOffset = sCoreOffset * this->hiddenSize;
         uint64_t kvCacheBlockOffset = bOffset * this->cacheSeqlen * this->kvHeadNum * this->hiddenSize;
         uint64_t indiceOffset = bOffset;
-        this->indiceUbNum = ((onceB + FP32_ONE_BLOCK_NUM - 1) / FP32_ONE_BLOCK_NUM) * FP32_ONE_BLOCK_NUM;
+        this->indiceUbNum = ((onceB + 1 + FP32_ONE_BLOCK_NUM - 1) / FP32_ONE_BLOCK_NUM) * FP32_ONE_BLOCK_NUM;
         uint64_t qDataNum = OnceUBMaxS * this->qHeadNum * this->hiddenSize;
         uint64_t qBlockOffset = blockIdx * qDataNum;
         inputGm.SetGlobalBuffer((__gm__ XTYPE*)qkv + qkvBlockOffset);
@@ -232,6 +232,7 @@ public:
         pipe.InitBuffer(vCacheOutQueue, BUFFER_NUM, cacheBufNum * sizeof(int8_t));
 
         eventIdMTE2ToS = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE2_S>());
+        eventIdSToMTE2 = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::S_MTE2>());
         eventIdVToMTE3V = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>());
         eventIdVToMTE3K = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>());
         eventIdMTE3ToMTE2K = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>());
@@ -326,6 +327,7 @@ public:
             WaitFlag<HardEvent::MTE3_MTE2>(eventIdMTE3ToMTE2V);
         }
         GetTPipePtr()->ReleaseEventID<HardEvent::MTE2_S>(eventIdMTE2ToS);
+        GetTPipePtr()->ReleaseEventID<HardEvent::S_MTE2>(eventIdSToMTE2);
         GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE3>(eventIdVToMTE3V);
         GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE3>(eventIdVToMTE3K);
         GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_MTE2>(eventIdMTE3ToMTE2K);
@@ -437,11 +439,14 @@ private:
         cosInUb = cosQueue.DeQue<COSTYPE>();
 
         indiceUb = indiceQueue.AllocTensor<int32_t>();
-        bOffset = GetDiv(sCoreOffset, seqlen);
-        dataCopyParamsIndice_ = {
-            1, static_cast<uint32_t>(AscendC::Std::min(onceS, this->batch - this->bOffset) * sizeof(int32_t)), 0, 0, 0};
+        this->bOffset = GetDiv(sCoreOffset, seqlen);
+        int64_t actualOnceB = GetDiv(sCoreOffset + onceS - 1, seqlen) - this->bOffset + 1;
+        int64_t batchRemain = this->batch - this->bOffset;
+        int64_t indiceCopyNum = AscendC::Std::min(actualOnceB, AscendC::Std::min(batchRemain, this->indiceUbNum));
+        dataCopyParamsIndice_ = {1, static_cast<uint32_t>(indiceCopyNum * static_cast<int64_t>(sizeof(int32_t))), 0, 0,
+                                 0};
 
-        DataCopyPad(indiceUb, indiceGm[bOffset], dataCopyParamsIndice_, padParamsIndice_);
+        DataCopyPad(indiceUb, indiceGm[this->bOffset], dataCopyParamsIndice_, padParamsIndice_);
         SetFlag<HardEvent::MTE2_S>(eventIdMTE2ToS);
 
         if (IsSameType<XTYPE, int32_t>::value && this->hasAS == true) {
@@ -904,6 +909,8 @@ private:
             copyOutcache(seqLoop + 1, lastStepSeq, 0, sIndexUb, vOut, kOut);
         }
 
+        SetFlag<HardEvent::S_MTE2>(eventIdSToMTE2);
+        WaitFlag<HardEvent::S_MTE2>(eventIdSToMTE2);
         indiceQueue.FreeTensor(indiceUb);
         kCacheOutQueue.FreeTensor(kOut);
         vCacheOutQueue.FreeTensor(vOut);
@@ -1087,6 +1094,7 @@ private:
     int64_t indicesArray[INDICES_MAX__NUM];
 
     event_t eventIdMTE2ToS;
+    event_t eventIdSToMTE2;
     event_t eventIdVToMTE3K;
     event_t eventIdMTE3ToMTE2K;
     event_t eventIdMTE2ToMTE3V;

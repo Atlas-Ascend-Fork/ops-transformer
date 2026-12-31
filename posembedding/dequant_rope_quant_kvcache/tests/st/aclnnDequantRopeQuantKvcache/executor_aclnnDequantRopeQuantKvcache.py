@@ -207,6 +207,9 @@ class FunctionApi(BaseApi):
             input_data.kwargs["cacheModeOptional"],
         )
 
+        qout = qout.contiguous()
+        kout = kout.contiguous()
+        vout = vout.contiguous()
         return qout, kout, vout
 
     def init_by_input_data(self, input_data: InputDataset):
