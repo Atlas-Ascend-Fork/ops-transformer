@@ -962,6 +962,11 @@ def _recompute_staged_states(
         batch, state_batch, state_base = 0, 0, origin // C + sequence
         if padded:
             batch, origin, state_batch, state_base = sequence, 0, sequence, 0
+        # round_u_pre encoding: 0=none, 1=all heads, 1+split_v=heads >= split_v.
+        head_round_u_pre = dtypes.int64(0)
+        if round_u_pre != 0:
+            if dtypes.int64(head) >= round_u_pre - 1:
+                head_round_u_pre = dtypes.int64(1)
         if chunks > 0:
             if has_initial_state:
                 mem_copy(
@@ -1041,7 +1046,7 @@ def _recompute_staged_states(
                     (C, recurrence.value_rows),
                     (0, value_part),
                 )
-                recurrence.correct_values(destination, rows, part, round_u_pre)
+                recurrence.correct_values(destination, rows, part, head_round_u_pre)
                 mem_copy(
                     recurrence.new_l0a,
                     from_tensor(

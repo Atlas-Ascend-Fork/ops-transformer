@@ -13,6 +13,8 @@ The forward runs through ``flash_kda`` and the backward dispatches to the
 call exercises both directions end to end.
 """
 
+from importlib import import_module
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -125,3 +127,161 @@ def test_autograd_grad_reaches_every_input(disable_recompute):
         assert grad.shape == tensor.shape, f"{name} gradient shape mismatch"
         assert torch.isfinite(grad.float()).all(), f"{name} gradient is not finite"
         assert (grad.float() != 0).any(), f"{name} gradient is all zero"
+
+
+def test_autograd_hybrid_recompute_matches_saved_cache():
+    """Verify hybrid prefix (persistent) and tail (staged) recompute grad parity."""
+    _require_npu()
+    import attention.flash_kda_grad.torch_extension  # noqa: F401
+
+    kda_ext = import_module("attention.flash_kda.torch_extension.flash_kda")
+    if kda_ext._architecture() != "arch92":
+        pytest.skip("TEMPLATE_HYBRID autograd parity test applies to arch92")
+
+    flash_kda = torch.ops.cann_ops_transformer.flash_kda
+    flash_kda_metadata = torch.ops.cann_ops_transformer.flash_kda_metadata
+    meta_mod = kda_ext._dsl_module("flash_kda_metadata", architecture="arch92")
+
+    device = "npu:0"
+    torch.npu.set_device(0)
+    batch, heads, seq_len = 1, 80, 8192
+
+    with torch.no_grad():
+        metadata = flash_kda_metadata(
+            batch_size=batch,
+            nheads_qk=heads,
+            nheads_v=heads,
+            seqlens=seq_len,
+            enable_grad=True,
+            layout="BNSD",
+        )
+    if int(metadata[meta_mod.HEADER_TEMPLATE].item()) != meta_mod.TEMPLATE_HYBRID:
+        pytest.skip("Current device core count did not route B=1,N=80,S=8192 to hybrid")
+
+    split_v = int(metadata[meta_mod.HYBRID_SPLIT_V].item())
+    assert 0 < split_v < heads
+    assert kda_ext._round_recomputed_u_pre(metadata) == 1 + split_v
+
+    gen = torch.Generator(device=device).manual_seed(2026)
+    base_inputs = {
+        "q": torch.randn(
+            batch,
+            heads,
+            seq_len,
+            HEAD_DIM,
+            device=device,
+            dtype=torch.bfloat16,
+            generator=gen,
+        ),
+        "k": torch.randn(
+            batch,
+            heads,
+            seq_len,
+            HEAD_DIM,
+            device=device,
+            dtype=torch.bfloat16,
+            generator=gen,
+        ),
+        "v": torch.randn(
+            batch,
+            heads,
+            seq_len,
+            HEAD_DIM,
+            device=device,
+            dtype=torch.bfloat16,
+            generator=gen,
+        ),
+        "g": torch.randn(
+            batch,
+            seq_len,
+            heads,
+            HEAD_DIM,
+            device=device,
+            dtype=torch.bfloat16,
+            generator=gen,
+        ),
+        "beta": torch.randn(
+            batch, seq_len, heads, device=device, dtype=torch.bfloat16, generator=gen
+        ),
+        "h0": torch.randn(
+            batch,
+            heads,
+            HEAD_DIM,
+            HEAD_DIM,
+            device=device,
+            dtype=torch.float32,
+            generator=gen,
+        )
+        * 0.1,
+        "A_log": torch.zeros(heads, device=device, dtype=torch.float32),
+        "dt_bias": torch.zeros(heads, HEAD_DIM, device=device, dtype=torch.float32),
+    }
+    grad_out = torch.randn(
+        batch,
+        seq_len,
+        heads,
+        HEAD_DIM,
+        device=device,
+        dtype=torch.bfloat16,
+        generator=gen,
+    )
+    grad_ht = torch.randn(
+        batch,
+        heads,
+        HEAD_DIM,
+        HEAD_DIM,
+        device=device,
+        dtype=torch.float32,
+        generator=gen,
+    )
+
+    def _run(disable_recompute):
+        inputs = {
+            name: tensor.detach().clone().requires_grad_(True)
+            for name, tensor in base_inputs.items()
+        }
+        out, final_state, _ = flash_kda(
+            inputs["q"],
+            inputs["k"],
+            inputs["v"],
+            inputs["g"],
+            inputs["beta"],
+            metadata,
+            inputs["h0"],
+            inputs["A_log"],
+            inputs["dt_bias"],
+            lower_bound=-0.06,
+            layout="BNSD",
+            output_final_state=True,
+            disable_recompute=disable_recompute,
+        )
+        grads = torch.autograd.grad(
+            outputs=(out, final_state),
+            inputs=tuple(inputs.values()),
+            grad_outputs=(grad_out, grad_ht),
+            retain_graph=False,
+            allow_unused=False,
+        )
+        return dict(zip(inputs.keys(), grads))
+
+    recompute_grads = _run(disable_recompute=False)
+    saved_grads = _run(disable_recompute=True)
+
+    head_axes = {"A_log": 0, "dt_bias": 0, "g": 2, "beta": 2}
+    for name in base_inputs:
+        head_axis = head_axes.get(name, 1)
+        rec = recompute_grads[name].float()
+        sav = saved_grads[name].float()
+        for label, slc in (
+            ("prefix_persistent", slice(0, split_v)),
+            ("tail_staged", slice(split_v, heads)),
+        ):
+            idx = [slice(None)] * rec.ndim
+            idx[head_axis] = slc
+            torch.testing.assert_close(
+                rec[tuple(idx)],
+                sav[tuple(idx)],
+                rtol=1e-2,
+                atol=1e-2,
+                msg=f"{name} mismatch on hybrid {label} heads",
+            )

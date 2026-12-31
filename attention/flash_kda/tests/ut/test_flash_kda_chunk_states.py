@@ -71,3 +71,21 @@ def test_chunk_states(monkeypatch, arch, returned, disable):
     with torch.inference_mode():
         check(model(q), returned)
         check(torch.compile(model, backend="eager", fullgraph=True)(q), returned)
+
+
+def test_arch92_capture_owns_identity(monkeypatch):
+    from attention.flash_kda.op_dsl.arch92.flash_kda import staged
+
+    cache = {}
+    monkeypatch.setattr(staged, "_STAGE1_CONSTANTS_CACHE", cache)
+    ref = torch.empty(1)
+    eye = torch.eye(16, dtype=torch.float16)
+    cold = staged._stage1_constants_for(ref, capture=True).identity16
+    assert not cache
+    torch.testing.assert_close(cold, eye)
+    warm = staged._stage1_constants_for(ref).identity16
+    warm.zero_()
+    captured = staged._stage1_constants_for(ref, capture=True).identity16
+    torch.testing.assert_close(captured, eye)
+    assert captured is not cold
+    assert staged._stage1_constants_for(ref).identity16 is warm

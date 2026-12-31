@@ -11,6 +11,7 @@
 
 """Host 选择 A6 计算模板，AICPU 生成 FlashKDA 前向调度元数据。"""
 
+import math
 import os
 import tempfile
 import threading
@@ -47,6 +48,13 @@ __all__ = [
     "TEMPLATE_AUTO",
     "TEMPLATE_STAGED",
     "TEMPLATE_PERSISTENT",
+    "TEMPLATE_HYBRID",
+    "HYBRID_DIR_WORDS",
+    "HYBRID_SPLIT_V",
+    "HYBRID_WAVE0_OFFSET",
+    "HYBRID_WAVE0_WORDS",
+    "HYBRID_WAVE1_OFFSET",
+    "HYBRID_WAVE1_WORDS",
     "CHUNK_TASK_WORDS",
     "CHUNK_TASK_BATCH",
     "CHUNK_TASK_STORAGE_BATCH",
@@ -104,6 +112,15 @@ HEADER_CHUNK_TASK_NUM = 10
 TEMPLATE_AUTO = 0
 TEMPLATE_STAGED = 1
 TEMPLATE_PERSISTENT = 2
+TEMPLATE_HYBRID = 3
+HYBRID_DIR_WORDS = 5
+HYBRID_SPLIT_V = HEADER_WORDS + 0
+HYBRID_WAVE0_OFFSET = HEADER_WORDS + 1
+HYBRID_WAVE0_WORDS = HEADER_WORDS + 2
+HYBRID_WAVE1_OFFSET = HEADER_WORDS + 3
+HYBRID_WAVE1_WORDS = HEADER_WORDS + 4
+_HYBRID_ALIGN_WORDS = 16  # 16 int32 words = 64 bytes
+_HYBRID_MIN_SEQ_LEN = 8192
 CHUNK_TASK_BATCH = 0
 CHUNK_TASK_STORAGE_BATCH = 1
 CHUNK_TASK_TOKEN_START = 2
@@ -179,17 +196,20 @@ def _stage1_task_cost(valid_row_num):
 
 
 def _stage2_task_cost(candidate_idx, chunk_num):
-    item_init = 352
-    chunk_cost = 1839
+    # A6 (Ascend960DT, 1800 MHz locked, post-L2-fix) Stage 2 per-chunk ns model:
+    # fitted from P11(DV8)/P15(DV4)/P19(DV2)/P22(DV2) locked-freq benchmarks
+    # (S1=8.79 us/c -> DV1~3.00, DV2=1.82, DV4=1.24, DV8=1.10 us/chunk).
+    item_init = 570
+    chunk_cost = 2997
     if candidate_idx == 1:
-        item_init = 133
-        chunk_cost = 1186
+        item_init = 205
+        chunk_cost = 1824
     elif candidate_idx == 2:
-        item_init = 19
-        chunk_cost = 884
+        item_init = 27
+        chunk_cost = 1238
     elif candidate_idx == 3:
-        item_init = 65
-        chunk_cost = 729
+        item_init = 98
+        chunk_cost = 1096
     return item_init + chunk_num * chunk_cost
 
 
@@ -597,9 +617,22 @@ def _select_template_on_host(schedule_args: SimpleNamespace) -> tuple[int, int]:
     selected_template = schedule_args.template_kind
     if selected_template == TEMPLATE_AUTO:
         selected_template = TEMPLATE_STAGED
-        # Uncalibrated A6 policy: keep sequence ownership when enough heads fill the grid.
-        if schedule_args.calibration_enabled == 0 and schedule_args.batch * schedule_args.value_heads >= schedule_args.core_num:
-            selected_template = TEMPLATE_PERSISTENT
+        # Uncalibrated A6 policy: keep sequence ownership when enough heads fill
+        # the grid without leaving a heavy tail wave idle on uniform long inputs
+        # (e.g. H=96 on 64 cores has 75% wave efficiency vs staged DV2 100%).
+        if schedule_args.calibration_enabled == 0:
+            total_heads = schedule_args.batch * schedule_args.value_heads
+            if total_heads >= schedule_args.core_num:
+                waves = (
+                    total_heads + schedule_args.core_num - 1
+                ) // schedule_args.core_num
+                balanced_waves = total_heads * 10 >= waves * schedule_args.core_num * 9
+                if (
+                    uniform_chunk_num == 0
+                    or route_max_chunk_num <= 2
+                    or balanced_waves
+                ):
+                    selected_template = TEMPLATE_PERSISTENT
         if evaluate_route == 1:
             for core_idx in range(0, schedule_args.core_num):
                 if route_core_costs[core_idx] > route_peak_chunk_num:
@@ -1193,7 +1226,11 @@ def decode_metadata(raw: Sequence[int]) -> dict[str, object]:
         "value_heads": words[HEADER_VALUE_HEADS],
         "has_cu": words[HEADER_HAS_CU],
         "workspace_slots": words[HEADER_WORKSPACE_SLOTS],
-        "template": {TEMPLATE_STAGED: "staged", TEMPLATE_PERSISTENT: "persistent"}.get(words[HEADER_TEMPLATE], "unknown"),
+        "template": {
+            TEMPLATE_STAGED: "staged",
+            TEMPLATE_PERSISTENT: "persistent",
+            TEMPLATE_HYBRID: "hybrid",
+        }.get(words[HEADER_TEMPLATE], "unknown"),
     }
     if status != STATUS_OK:
         header["used_words"] = HEADER_WORDS
@@ -1212,6 +1249,70 @@ def decode_metadata(raw: Sequence[int]) -> dict[str, object]:
         raise ValueError("metadata has_cu must be 0 or 1")
     if header["template"] == "unknown":
         raise ValueError("metadata template is invalid")
+    if header["template"] == "hybrid":
+        if len(words) < HEADER_WORDS + HYBRID_DIR_WORDS:
+            raise ValueError("hybrid metadata directory is truncated")
+        if header["batch"] != 1 or header["stage12_round_num"] != 0:
+            raise ValueError("hybrid metadata requires batch=1 and stage12_round_num=0")
+        split_v = words[HYBRID_SPLIT_V]
+        wave0_offset = words[HYBRID_WAVE0_OFFSET]
+        wave0_words = words[HYBRID_WAVE0_WORDS]
+        wave1_offset = words[HYBRID_WAVE1_OFFSET]
+        wave1_words = words[HYBRID_WAVE1_WORDS]
+        if (
+            split_v != words[HEADER_CHUNK_TASK_NUM]
+            or not 0 < split_v < header["value_heads"]
+            or split_v % 8 != 0
+        ):
+            raise ValueError("hybrid metadata split_v is invalid")
+        min_offset = _align_words(HEADER_WORDS + HYBRID_DIR_WORDS)
+        if (
+            wave0_offset < min_offset
+            or wave0_offset % _HYBRID_ALIGN_WORDS != 0
+            or wave0_words < HEADER_WORDS
+            or wave1_offset < wave0_offset + wave0_words
+            or wave1_offset % _HYBRID_ALIGN_WORDS != 0
+            or wave1_words < HEADER_WORDS
+            or wave1_offset + wave1_words > len(words)
+        ):
+            raise ValueError("hybrid metadata sub-wave offsets are out of bounds or unaligned")
+        wave0 = decode_metadata(words[wave0_offset : wave0_offset + wave0_words])
+        wave1 = decode_metadata(words[wave1_offset : wave1_offset + wave1_words])
+        rem_v = header["value_heads"] - split_v
+        if (
+            wave0["status"] != STATUS_OK
+            or wave0["template"] != "persistent"
+            or wave0["value_heads"] != split_v
+            or wave0["batch"] != header["batch"]
+            or wave0["core_num"] != header["core_num"]
+            or wave0["has_cu"] != header["has_cu"]
+        ):
+            raise ValueError("hybrid wave0 sub-metadata is invalid")
+        if (
+            wave1["status"] != STATUS_OK
+            or wave1["template"] != "staged"
+            or wave1["value_heads"] != rem_v
+            or wave1["batch"] != header["batch"]
+            or wave1["core_num"] != header["core_num"]
+            or wave1["has_cu"] != header["has_cu"]
+        ):
+            raise ValueError("hybrid wave1 sub-metadata is invalid")
+        header.update(
+            used_words=wave1_offset + wave1["used_words"],
+            stage12_rounds=[],
+            dv_splits=wave1["dv_splits"],
+            wave0=wave0,
+            wave1=wave1,
+            hybrid={
+                "split_v": split_v,
+                "wave0_offset": wave0_offset,
+                "wave0_words": wave0_words,
+                "wave1_offset": wave1_offset,
+                "wave1_words": wave1_words,
+                "dv_splits": wave1["dv_splits"],
+            },
+        )
+        return header
     if header["template"] == "persistent":
         task_num = words[HEADER_CHUNK_TASK_NUM]
         task_base = HEADER_WORDS + MAX_AIC_CORES
@@ -1407,7 +1508,100 @@ def _capture_schedule(metadata, spec, cu_seqlens, seqused, device, core_num):
             "capture requires the original length tensors used to generate metadata")
     require(_schedule_versions(metadata, cu_seqlens, seqused) == schedule["versions"],
             "capture metadata or lengths changed after metadata generation")
-    return schedule["lengths"], schedule["template"], schedule["dv_splits"]
+    return schedule["lengths"], schedule["template"], schedule["dv_splits"], schedule.get("hybrid")
+
+
+def _align_words(count: int, align: int = _HYBRID_ALIGN_WORDS) -> int:
+    return ((count + align - 1) // align) * align
+
+
+def _select_hybrid_split(
+    batch_size: int,
+    nheads_qk: int,
+    nheads_v: int,
+    seqlens: int,
+    lengths: Sequence[int],
+    core_num: int,
+    capacity: int,
+) -> Optional[tuple[int, int, int, int, int]]:
+    """Return (split_v, wave0_offset, wave0_words, wave1_offset, wave1_words) or None.
+
+    Activates only for auto-routed single-batch long sequences whose head count
+    exceeds core_num with an under-filled tail wave (<90% grid utilization), so
+    wave 0 runs full-grid persistent and wave 1 runs full-grid staged(DV2/4/8)
+    inside the existing ABI5 metadata capacity without adding device kernels.
+    """
+    if batch_size != 1:
+        return None
+    if seqlens < _HYBRID_MIN_SEQ_LEN or min(lengths) < _HYBRID_MIN_SEQ_LEN:
+        return None
+    if nheads_v <= core_num or nheads_v % core_num == 0:
+        return None
+    waves = (nheads_v + core_num - 1) // core_num
+    if nheads_v * 10 >= waves * core_num * 9:
+        return None
+    heads_per_key = nheads_v // nheads_qk
+    # Align split_v to both GQA group size and 8 heads (32B-aligned fp32 beta slice).
+    align_heads = (heads_per_key * 8) // math.gcd(heads_per_key, 8)
+    raw_split_v = (nheads_v // core_num) * core_num
+    split_v = (raw_split_v // align_heads) * align_heads
+    if split_v <= 0 or split_v >= nheads_v:
+        return None
+    split_waves = (split_v + core_num - 1) // core_num
+    if split_v * 10 < split_waves * core_num * 9:
+        return None
+    rem_v = nheads_v - split_v
+    if WORKSPACE_SLOTS < rem_v:
+        return None
+    wave0_offset = _align_words(HEADER_WORDS + HYBRID_DIR_WORDS)
+    wave0_min = HEADER_WORDS + MAX_AIC_CORES + CHUNK_TASK_WORDS * batch_size * split_v + batch_size
+    wave0_words = _align_words(wave0_min)
+    wave1_offset = wave0_offset + wave0_words
+    wave1_words = capacity - wave1_offset
+    per_set = WORKSPACE_SLOTS // rem_v
+    chunks = (seqlens + CHUNK_SIZE - 1) // CHUNK_SIZE
+    max_rounds = (chunks + per_set - 1) // per_set
+    wave1_min = HEADER_WORDS + 1 + max_rounds * (1 + round_record_words(1))
+    if wave1_words < wave1_min:
+        return None
+    return (split_v, wave0_offset, wave0_words, wave1_offset, wave1_words)
+
+
+def _select_forward_plan(
+    spec: SequenceSpec, lengths: Sequence[int], *, core_num: int, capacity: int,
+    has_cu: bool, enable_grad: bool, template_id: int = TEMPLATE_AUTO, device=None,
+):
+    """Select both waves from validated host inputs, including for a remote CPU reference."""
+    batch_size, nheads_qk, nheads_v, seqlens, layout = spec
+    is_packed = layout == "TND"
+    require(1 <= core_num <= MAX_AIC_CORES, "invalid A6 Cube core count")
+    use_short_group = (enable_grad and layout == "BNSD" and batch_size == 1
+                       and nheads_qk == nheads_v == SHORT_TRAIN_HEADS and seqlens >= SHORT_TRAIN_MIN_LENGTH
+                       and seqlens % CHUNK_SIZE == 0 and not has_cu and core_num == MAX_AIC_CORES)
+    max_chunk_group = SHORT_TRAIN_CHUNK_GROUP if use_short_group else MAX_CHUNK_GROUP
+    route_parameters, calibration_enabled = _get_route_parameters(device)
+    host_prefix = [0]
+    for size in lengths:
+        host_prefix.append(host_prefix[-1] + size)
+    requested_template_id = template_id
+    template_id, max_chunk_group = _select_template_on_host(SimpleNamespace(
+        cu_seqlens=host_prefix, route_coefficients=route_parameters,
+        calibration_enabled=calibration_enabled, layout_kind=0 if layout == "BNSD" else 1,
+        metadata={}, metadata_word_capacity=capacity, batch=batch_size,
+        storage_length=seqlens, value_heads=nheads_v, query_heads=nheads_qk,
+        has_cu=int(has_cu), is_packed=int(is_packed), core_num=core_num,
+        workspace_slots=WORKSPACE_SLOTS, max_chunk_group=max_chunk_group,
+        template_kind=template_id, layout=layout,
+    ))
+    hybrid_plan = None
+    if requested_template_id == TEMPLATE_AUTO:
+        hybrid_plan = _select_hybrid_split(
+            batch_size, nheads_qk, nheads_v, seqlens, lengths, core_num, capacity,
+        )
+        if hybrid_plan is not None:
+            template_id = TEMPLATE_HYBRID
+            max_chunk_group = MAX_CHUNK_GROUP
+    return template_id, max_chunk_group, hybrid_plan
 
 
 def _host_forward_route(
@@ -1454,11 +1648,6 @@ def _host_forward_route(
             "generate flash_kda metadata outside NPU Graph capture")
     lengths = read_lengths(cu_seqlens, seqused, spec)
     core_num = _device_block_num()
-    use_short_group = (enable_grad and layout == "BNSD" and batch_size == 1
-                       and nheads_qk == nheads_v == SHORT_TRAIN_HEADS and seqlens >= SHORT_TRAIN_MIN_LENGTH
-                       and seqlens % CHUNK_SIZE == 0 and cu_seqlens is None
-                       and seqused is None and core_num == MAX_AIC_CORES)
-    max_chunk_group = SHORT_TRAIN_CHUNK_GROUP if use_short_group else MAX_CHUNK_GROUP
     has_cu = cu_seqlens is not None or seqused is not None
     original_cu_seqlens = cu_seqlens
     if cu_seqlens is None and seqused is not None:
@@ -1466,23 +1655,13 @@ def _host_forward_route(
         for size in lengths:
             prefix.append(prefix[-1] + size)
         cu_seqlens = torch.tensor(prefix, dtype=torch.int32, device=device)
-    # 两个模板的舍入边界不同，同一输入在训推模式下选择相同模板。
-    # 输出和缓存需求仍由调用方执行模式控制。
-    route_parameters, calibration_enabled = _get_route_parameters(device)
-    host_prefix = [0]
-    for size in lengths:
-        host_prefix.append(host_prefix[-1] + size)
-    template_id, max_chunk_group = _select_template_on_host(SimpleNamespace(
-        cu_seqlens=host_prefix, route_coefficients=route_parameters,
-        calibration_enabled=calibration_enabled, layout_kind=0 if layout == "BNSD" else 1,
-        metadata={}, metadata_word_capacity=capacity, batch=batch_size,
-        storage_length=seqlens, value_heads=nheads_v, query_heads=nheads_qk,
-        has_cu=int(has_cu), is_packed=int(is_packed), core_num=core_num,
-        workspace_slots=WORKSPACE_SLOTS, max_chunk_group=max_chunk_group,
-        template_kind=template_id, layout=layout,
-    ))
+    template_id, max_chunk_group, hybrid_plan = _select_forward_plan(
+        spec, lengths, core_num=core_num, capacity=capacity, has_cu=has_cu,
+        enable_grad=enable_grad, template_id=template_id, device=device,
+    )
     return SimpleNamespace(
         meta_capacity=None, template_id=template_id, max_chunk_group=max_chunk_group,
+        hybrid_plan=hybrid_plan,
         capacity=capacity, device=device, cu_seqlens=cu_seqlens,
         original_cu_seqlens=original_cu_seqlens, seqused=seqused, lengths=lengths,
         core_num=core_num, has_cu=has_cu, is_packed=is_packed, spec=spec,
@@ -1560,15 +1739,61 @@ def _build_flash_kda_fwd_arch92_metadata(
         _AICPU_STREAMS[(device_id, stream.npu_stream)] = stream
         try:
             aicpu = _get_aicpu_kernel()
-            aicpu.launch(
-                current_raw_stream(device_id),
-                cu_seqlens=0 if cu_seqlens is None else cu_seqlens.data_ptr(),
-                metadata=metadata.data_ptr(), metadata_word_capacity=capacity,
-                batch=batch_size, physical_batches=1 if is_packed else batch_size,
-                storage_length=seqlens, value_heads=nheads_v, has_cu=int(has_cu),
-                is_packed=int(is_packed), core_num=core_num, workspace_slots=WORKSPACE_SLOTS,
-                max_chunk_group=max_chunk_group, template_kind=template_id,
-            )
+            if template_id == TEMPLATE_HYBRID:
+                split_v, wave0_offset, wave0_words, wave1_offset, wave1_words = route.hybrid_plan
+                rem_v = nheads_v - split_v
+                hybrid_header = torch.tensor(
+                    [
+                        MAGIC,
+                        ABI_VERSION,
+                        STATUS_OK,
+                        core_num,
+                        0,
+                        batch_size,
+                        nheads_v,
+                        int(has_cu),
+                        WORKSPACE_SLOTS,
+                        TEMPLATE_HYBRID,
+                        split_v,
+                        split_v,
+                        wave0_offset,
+                        wave0_words,
+                        wave1_offset,
+                        wave1_words,
+                    ],
+                    dtype=torch.int32,
+                )
+                metadata[: HEADER_WORDS + HYBRID_DIR_WORDS].copy_(hybrid_header)
+                aicpu.launch(
+                    current_raw_stream(device_id),
+                    cu_seqlens=0 if cu_seqlens is None else cu_seqlens.data_ptr(),
+                    metadata=metadata[wave0_offset:].data_ptr(),
+                    metadata_word_capacity=wave0_words,
+                    batch=batch_size, physical_batches=1 if is_packed else batch_size,
+                    storage_length=seqlens, value_heads=split_v, has_cu=int(has_cu),
+                    is_packed=int(is_packed), core_num=core_num, workspace_slots=WORKSPACE_SLOTS,
+                    max_chunk_group=MAX_CHUNK_GROUP, template_kind=TEMPLATE_PERSISTENT,
+                )
+                aicpu.launch(
+                    current_raw_stream(device_id),
+                    cu_seqlens=0 if cu_seqlens is None else cu_seqlens.data_ptr(),
+                    metadata=metadata[wave1_offset:].data_ptr(),
+                    metadata_word_capacity=wave1_words,
+                    batch=batch_size, physical_batches=1 if is_packed else batch_size,
+                    storage_length=seqlens, value_heads=rem_v, has_cu=int(has_cu),
+                    is_packed=int(is_packed), core_num=core_num, workspace_slots=WORKSPACE_SLOTS,
+                    max_chunk_group=max_chunk_group, template_kind=TEMPLATE_STAGED,
+                )
+            else:
+                aicpu.launch(
+                    current_raw_stream(device_id),
+                    cu_seqlens=0 if cu_seqlens is None else cu_seqlens.data_ptr(),
+                    metadata=metadata.data_ptr(), metadata_word_capacity=capacity,
+                    batch=batch_size, physical_batches=1 if is_packed else batch_size,
+                    storage_length=seqlens, value_heads=nheads_v, has_cu=int(has_cu),
+                    is_packed=int(is_packed), core_num=core_num, workspace_slots=WORKSPACE_SLOTS,
+                    max_chunk_group=max_chunk_group, template_kind=template_id,
+                )
         except Exception:
             stream.synchronize()
             raise
@@ -1592,6 +1817,7 @@ def _build_flash_kda_fwd_arch92_metadata(
         "lengths": tuple(lengths),
         "template": words[HEADER_TEMPLATE],
         "dv_splits": decoded.get("dv_splits", 4),
+        "hybrid": decoded.get("hybrid"),
     }
     return metadata
 
@@ -1633,6 +1859,7 @@ __all__ += ["flash_kda_fwd_metadata", "flash_kda_fwd_arch92_metadata_kernel", "F
 
 
 flash_kda_metadata = flash_kda_fwd_metadata
+_build_flash_kda_fwd_metadata = _build_flash_kda_fwd_arch92_metadata
 _build_flash_kda_metadata = _build_flash_kda_fwd_arch92_metadata
 flash_kda_metadata_kernel = flash_kda_fwd_arch92_metadata_kernel
 FlashKDAMetadataArgs = FlashKDAFwdArch92MetadataArgs

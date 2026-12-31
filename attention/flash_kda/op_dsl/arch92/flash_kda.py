@@ -36,6 +36,7 @@ from .flash_kda_metadata import (
     MAX_AIC_CORES,
     STATUS_OK,
     TEMPLATE_AUTO,
+    TEMPLATE_HYBRID,
     TEMPLATE_PERSISTENT,
     TEMPLATE_STAGED,
     WORKSPACE_SLOTS,
@@ -134,7 +135,8 @@ class _StagedFlashKDAFwdArch92Kernel:
                 gm_u, gm_saved_w, gm_qg, gm_g_cumsum, gm_v_new, gm_h, gm_O, gm_state_in, gm_state_out, gm_identity16,
                 gm_q_norm, gm_k_norm, gm_q_rstd, gm_k_rstd, gm_beta_activated, gm_Aqk, gm_Akk, gm_metadata, scale_value,
                 lower_bound, use_qk_l2norm_in_kernel, use_gate_in_kernel, use_beta_sigmoid_in_kernel, allow_neg_eigval,
-                has_lower_bound, state_is_compact, save_qg, save_g_cumsum, save_intermediate_state, save_matrices, save_final_state,
+                has_lower_bound, state_is_compact, save_qg, save_g_cumsum, save_intermediate_state,
+                save_matrices, save_final_state,
             )
 
 
@@ -160,34 +162,58 @@ class staged_flash_kda_fwd_arch92_kernel_dv8(_StagedFlashKDAFwdArch92Kernel):
     pass
 
 
+@kernel(profile=_STAGED_PROFILE)
+class staged_flash_kda_fwd_arch92_kernel_dv1_gfp32(_StagedFlashKDAFwdArch92Kernel):
+    pass
+
+
+@kernel(profile=_STAGED_PROFILE)
+class staged_flash_kda_fwd_arch92_kernel_dv2_gfp32(_StagedFlashKDAFwdArch92Kernel):
+    pass
+
+
+@kernel(profile=_STAGED_PROFILE)
+class staged_flash_kda_fwd_arch92_kernel_dv4_gfp32(_StagedFlashKDAFwdArch92Kernel):
+    pass
+
+
+@kernel(profile=_STAGED_PROFILE)
+class staged_flash_kda_fwd_arch92_kernel_dv8_gfp32(_StagedFlashKDAFwdArch92Kernel):
+    pass
+
+
 _STAGED_KERNELS = {
-    1: staged_flash_kda_fwd_arch92_kernel_dv1,
-    2: staged_flash_kda_fwd_arch92_kernel_dv2,
-    4: staged_flash_kda_fwd_arch92_kernel_dv4,
-    8: staged_flash_kda_fwd_arch92_kernel_dv8,
+    (1, 0): staged_flash_kda_fwd_arch92_kernel_dv1,
+    (2, 0): staged_flash_kda_fwd_arch92_kernel_dv2,
+    (4, 0): staged_flash_kda_fwd_arch92_kernel_dv4,
+    (8, 0): staged_flash_kda_fwd_arch92_kernel_dv8,
+    (1, 1): staged_flash_kda_fwd_arch92_kernel_dv1_gfp32,
+    (2, 1): staged_flash_kda_fwd_arch92_kernel_dv2_gfp32,
+    (4, 1): staged_flash_kda_fwd_arch92_kernel_dv4_gfp32,
+    (8, 1): staged_flash_kda_fwd_arch92_kernel_dv8_gfp32,
 }
 
 
-@kernel(
-    profile=cannbotdsl.ProfileSpec(
-        name="persistent_flash_kda_fwd_arch92", op_type="FlashKDAFwdArch92",
-        inputs=("gm_K", "gm_V", "gm_Q", "gm_beta", "gm_g", "gm_A_log", "gm_dt_bias", "gm_metadata",),
-        outputs=(
-            "gm_O",
-            "gm_state_out",
-            "gm_Aqk",
-            "gm_Akk",
-            "gm_saved_w",
-            "gm_u",
-            "gm_qg",
-            "gm_kg",
-            "gm_v_new",
-            "gm_g_cumsum",
-            "gm_h",
-        ),
+_PERSISTENT_PROFILE = cannbotdsl.ProfileSpec(
+    name="persistent_flash_kda_fwd_arch92", op_type="FlashKDAFwdArch92",
+    inputs=("gm_K", "gm_V", "gm_Q", "gm_beta", "gm_g", "gm_A_log", "gm_dt_bias", "gm_metadata",),
+    outputs=(
+        "gm_O",
+        "gm_state_out",
+        "gm_Aqk",
+        "gm_Akk",
+        "gm_saved_w",
+        "gm_u",
+        "gm_qg",
+        "gm_kg",
+        "gm_v_new",
+        "gm_g_cumsum",
+        "gm_h",
     ),
 )
-class persistent_flash_kda_fwd_arch92_kernel:
+
+
+class _PersistentFlashKDAFwdArch92Kernel:
     def __call__(
         self,
         gm_K: Tensor,
@@ -246,17 +272,32 @@ class persistent_flash_kda_fwd_arch92_kernel:
                 gm_u, gm_saved_w, gm_qg, gm_g_cumsum, gm_v_new, gm_h, gm_O, gm_state_in, gm_state_out, gm_identity16,
                 gm_q_norm, gm_k_norm, gm_q_rstd, gm_k_rstd, gm_beta_activated, gm_Aqk, gm_Akk, gm_metadata, scale_value,
                 lower_bound, use_qk_l2norm_in_kernel, use_gate_in_kernel, use_beta_sigmoid_in_kernel, allow_neg_eigval,
-                has_lower_bound, state_is_compact, save_qg, save_g_cumsum, save_intermediate_state, save_matrices, save_final_state,
+                has_lower_bound, state_is_compact, save_qg, save_g_cumsum, save_intermediate_state,
+                save_matrices, save_final_state,
             )
 
 
+@kernel(profile=_PERSISTENT_PROFILE)
+class persistent_flash_kda_fwd_arch92_kernel(_PersistentFlashKDAFwdArch92Kernel):
+    pass
+
+
+@kernel(profile=_PERSISTENT_PROFILE)
+class persistent_flash_kda_fwd_arch92_kernel_gfp32(_PersistentFlashKDAFwdArch92Kernel):
+    pass
+
+
+_PERSISTENT_KERNELS = {
+    0: persistent_flash_kda_fwd_arch92_kernel,
+    1: persistent_flash_kda_fwd_arch92_kernel_gfp32,
+}
 
 
 class StagedFlashKDAFwdArch92:
     """供 :func:`flash_kda_fwd` 使用的已编译 AICore 入口。"""
 
-    def __init__(self, dv_splits):
-        self.kernel_type = _STAGED_KERNELS[dv_splits]
+    def __init__(self, dv_splits, gate_fp32=0):
+        self.kernel_type = _STAGED_KERNELS[(dv_splits, int(bool(gate_fp32)))]
 
     @host
     def run_staged_arch92(
@@ -306,18 +347,23 @@ class StagedFlashKDAFwdArch92:
         core_num: int,
         # Part of the SDK contract/symbol, not an extra runtime launch argument.
         compile_dv_splits: cannbotdsl.Constexpr[int],
+        compile_gate_fp32: cannbotdsl.Constexpr[int],
     ):
         op = self.kernel_type()
         op[core_num](
             K, V, Q, beta, g, qk_exchange, A_log, dt_bias, kg, gamma, qd, u, saved_w, qg, g_cumsum, v_new, h, out,
             state_in, state_out, identity, q_norm, k_norm, q_rstd, k_rstd, beta_activated, Aqk, Akk, metadata, scale,
             lower_bound, use_qk_l2norm_in_kernel, use_gate_in_kernel, use_beta_sigmoid_in_kernel, allow_neg_eigval,
-            has_lower_bound, state_is_compact, save_qg, save_g_cumsum, save_intermediate_state, save_matrices, save_final_state,
+            has_lower_bound, state_is_compact, save_qg, save_g_cumsum, save_intermediate_state,
+            save_matrices, save_final_state,
         )
 
 
 class PersistentFlashKDAFwdArch92:
     """供 :func:`flash_kda_fwd` 使用的已编译 AICore 入口。"""
+
+    def __init__(self, gate_fp32=0):
+        self.kernel_type = _PERSISTENT_KERNELS[int(bool(gate_fp32))]
 
     @host
     def run_persistent_arch92(
@@ -365,13 +411,15 @@ class PersistentFlashKDAFwdArch92:
         save_matrices: int,
         save_final_state: int,
         core_num: int,
+        compile_gate_fp32: cannbotdsl.Constexpr[int],
     ):
-        op = persistent_flash_kda_fwd_arch92_kernel()
+        op = self.kernel_type()
         op[core_num](
             K, V, Q, beta, g, qk_exchange, A_log, dt_bias, kg, gamma, qd, u, saved_w, qg, g_cumsum, v_new, h, out,
             state_in, state_out, identity, q_norm, k_norm, q_rstd, k_rstd, beta_activated, Aqk, Akk, metadata, scale,
             lower_bound, use_qk_l2norm_in_kernel, use_gate_in_kernel, use_beta_sigmoid_in_kernel, allow_neg_eigval,
-            has_lower_bound, state_is_compact, save_qg, save_g_cumsum, save_intermediate_state, save_matrices, save_final_state,
+            has_lower_bound, state_is_compact, save_qg, save_g_cumsum, save_intermediate_state,
+            save_matrices, save_final_state,
         )
 
 
@@ -405,6 +453,7 @@ def _compile_kernel(template, dv_splits, persistent_dv, persistent_group, gate_f
     )
     require((persistent_dv, persistent_group) == expected,
             "persistent compile configuration changed")
+    gate_fp32_flag = int(bool(gate_fp32))
     physical_batches = cannbotdsl.Dim("P")
     storage_length = cannbotdsl.Dim("L")
     output_length = cannbotdsl.Dim("OL")
@@ -415,8 +464,9 @@ def _compile_kernel(template, dv_splits, persistent_dv, persistent_group, gate_f
     n_v = cannbotdsl.Dim("NV")
     metadata_capacity = cannbotdsl.Dim("META")
     core_num = cannbotdsl.Dim("CORE_NUM", min=1, max=MAX_AIC_CORES)
-    scratch_tokens = WORKSPACE_SLOTS * CHUNK_SIZE
-    gamma_rows = WORKSPACE_SLOTS * SUPPORTED_HEAD_DIM
+    workspace_slots = 1 if template == TEMPLATE_PERSISTENT else WORKSPACE_SLOTS
+    scratch_tokens = workspace_slots * CHUNK_SIZE
+    gamma_rows = workspace_slots * SUPPORTED_HEAD_DIM
     fake = cannbotdsl.TensorSpec
     qk_spec = _sequence_spec(dtypes.bfloat16, physical_batches, storage_length, n_qk, SUPPORTED_HEAD_DIM, "QK")
     v_spec = _sequence_spec(dtypes.bfloat16, physical_batches, storage_length, n_v, SUPPORTED_HEAD_DIM, "V")
@@ -426,8 +476,12 @@ def _compile_kernel(template, dv_splits, persistent_dv, persistent_group, gate_f
         return _sequence_spec(dtypes.bfloat16, physical_batches, storage_length,
                               n_v, SUPPORTED_HEAD_DIM, prefix)
     gate_spec = _sequence_spec(
-        dtypes.float32 if gate_fp32 else dtypes.bfloat16,
-        physical_batches, storage_length, n_v, SUPPORTED_HEAD_DIM, "GATE",
+        dtypes.float32 if gate_fp32_flag else dtypes.bfloat16,
+        physical_batches,
+        storage_length,
+        n_v,
+        SUPPORTED_HEAD_DIM,
+        "GATE",
     )
     kg_spec, u_spec, w_spec, qg_spec, vnew_spec = (
         value_spec(prefix) for prefix in ("KG", "U", "W", "QG", "VNEW")
@@ -442,18 +496,24 @@ def _compile_kernel(template, dv_splits, persistent_dv, persistent_group, gate_f
         cannbotdsl.Dim("MATRIX_N"), CHUNK_SIZE, "MATRIX",
     )
     gate_cumsum_spec = _sequence_spec(
-        dtypes.float32, cannbotdsl.Dim("G_B"), cannbotdsl.Dim("G_L"), cannbotdsl.Dim("G_N"), SUPPORTED_HEAD_DIM, "G_CUMSUM",
+        dtypes.float32, cannbotdsl.Dim("G_B"), cannbotdsl.Dim("G_L"),
+        cannbotdsl.Dim("G_N"), SUPPORTED_HEAD_DIM, "G_CUMSUM",
     )
-    h_spec = _chunk_cache_spec(dtypes.float32, state_batches, n_v, state_chunks, SUPPORTED_HEAD_DIM, "H")
+    h_spec = _chunk_cache_spec(dtypes.bfloat16, state_batches, n_v, state_chunks, SUPPORTED_HEAD_DIM, "H")
     # Select in ordinary Python before tracing; one Host and one device template.
     if template == TEMPLATE_STAGED:
-        entry = StagedFlashKDAFwdArch92(dv_splits).run_staged_arch92
-        compile_options = {"compile_dv_splits": dv_splits}
+        entry = StagedFlashKDAFwdArch92(dv_splits, gate_fp32_flag).run_staged_arch92
+        compile_options = {
+            "compile_dv_splits": dv_splits,
+            "compile_gate_fp32": gate_fp32_flag,
+        }
     else:
-        entry = PersistentFlashKDAFwdArch92().run_persistent_arch92
-        compile_options = {}
+        entry = PersistentFlashKDAFwdArch92(gate_fp32_flag).run_persistent_arch92
+        compile_options = {"compile_gate_fp32": gate_fp32_flag}
     previous_dv = staged._COMPILE_DV_SPLITS
+    previous_gate_fp32 = staged._COMPILE_GATE_FP32
     staged._COMPILE_DV_SPLITS = dv_splits
+    staged._COMPILE_GATE_FP32 = bool(gate_fp32_flag)
     try:
         return cannbotdsl.compile(
             entry, qk_spec, v_spec, qk_spec, beta_spec, gate_spec, fake((core_num, 2, 2, CHUNK_SIZE), dtypes.float32),
@@ -468,6 +528,7 @@ def _compile_kernel(template, dv_splits, persistent_dv, persistent_group, gate_f
         )
     finally:
         staged._COMPILE_DV_SPLITS = previous_dv
+        staged._COMPILE_GATE_FP32 = previous_gate_fp32
 
 
 def _get_cached_kernel(compile_args):
@@ -498,7 +559,7 @@ def _get_compiled_kernel(template, dv_splits=4, *, gate_fp32=False, capture=Fals
     persistent_group = (
         persistent.PERSISTENT_CHUNK_GROUP if template != TEMPLATE_STAGED else 0
     )
-    compile_args = (template, dv_splits, persistent_dv, persistent_group, gate_fp32)
+    compile_args = (template, dv_splits, persistent_dv, persistent_group, int(bool(gate_fp32)))
     pid = os.getpid()
     if _COMPILED_KERNEL_PID != pid:
         _COMPILED_KERNEL_LOCK = threading.Lock()
@@ -507,6 +568,167 @@ def _get_compiled_kernel(template, dv_splits=4, *, gate_fp32=False, capture=Fals
         if capture:
             return _get_cached_kernel(compile_args)
         return _compile_kernel(*compile_args)
+
+
+def _launch_wave(
+    *,
+    template,
+    dv_splits,
+    gate_fp32,
+    gate_dtype,
+    capturing,
+    compiled_kernel,
+    layout,
+    batch,
+    physical_batches,
+    n_qk,
+    n_v,
+    out_stride_heads,
+    storage_length,
+    padded_length,
+    chunk_count,
+    core_num,
+    k_logical,
+    v_logical,
+    q_logical,
+    beta_logical,
+    g_logical,
+    qk_exchange,
+    A_log,
+    dt_bias,
+    kg,
+    workspace,
+    workspace_slots,
+    u,
+    w,
+    qg,
+    g_cumsum,
+    g_cumsum_shape,
+    v_new,
+    h,
+    out_stage,
+    initial_state,
+    final_state,
+    q_norm,
+    k_norm,
+    q_rstd_buffer,
+    k_rstd_buffer,
+    beta_buffer,
+    Aqk,
+    Akk,
+    matrix_shape,
+    metadata,
+    scale,
+    kernel_lower_bound,
+    use_qk_l2norm_in_kernel,
+    gate_input_mode,
+    use_beta_sigmoid_in_kernel,
+    allow_neg_eigval,
+    has_lower_bound,
+    state_is_compact,
+    save_qg,
+    save_g_cumsum,
+    outputs,
+):
+    """Validate one wave's tensor views and launch its compiled staged/persistent kernel."""
+    dim = SUPPORTED_HEAD_DIM
+    q_shape = (physical_batches, n_qk, storage_length, dim)
+    v_shape = (physical_batches, n_v, storage_length, dim)
+    state_shape = (batch, n_v, dim, dim)
+    chunk_state_shape = (physical_batches, n_v, chunk_count, dim, dim)
+    if not outputs.chunk_states:
+        chunk_state_shape = (batch, n_v, 1, dim, dim)
+    buffers = (
+        ("k", k_logical, q_shape, LOW_DTYPE, False),
+        ("v", v_logical, v_shape, LOW_DTYPE, False),
+        ("q", q_logical, q_shape, LOW_DTYPE, False),
+        ("beta", beta_logical, (physical_batches, n_v, storage_length, 1), HIGH_DTYPE, False),
+        ("g", g_logical, v_shape, gate_dtype, False),
+        ("qk_exchange", qk_exchange, (core_num, 2, 2, CHUNK_SIZE), HIGH_DTYPE, True),
+        ("A_log", A_log, (n_v,), HIGH_DTYPE, True),
+        ("dt_bias", dt_bias, (n_v, dim), HIGH_DTYPE, True),
+        ("kg", kg, v_shape, LOW_DTYPE, False),
+        ("gamma_C", workspace.gamma_C, (workspace_slots * dim, 1), HIGH_DTYPE, True),
+        ("Q_decayed", workspace.Q_decayed, (workspace_slots * CHUNK_SIZE, dim), LOW_DTYPE, True),
+        ("u", u, v_shape, LOW_DTYPE, False),
+        ("w", w, v_shape, LOW_DTYPE, False),
+        ("qg", qg, v_shape, LOW_DTYPE, False),
+        ("g_cumsum", g_cumsum, g_cumsum_shape, HIGH_DTYPE, False),
+        ("v_new", v_new, v_shape, LOW_DTYPE, False),
+        ("h", h, chunk_state_shape, LOW_DTYPE, False),
+        ("out_stage", out_stage, (physical_batches, n_v, padded_length, dim), LOW_DTYPE, False),
+        ("initial_state", initial_state, state_shape, HIGH_DTYPE, True),
+        ("final_state", final_state, state_shape, HIGH_DTYPE, True),
+        ("identity16", workspace.identity16, (16, 16), torch.float16, True),
+        ("q_norm", q_norm, q_shape, LOW_DTYPE, False),
+        ("k_norm", k_norm, q_shape, LOW_DTYPE, False),
+        ("q_rstd", q_rstd_buffer, (physical_batches, n_qk, storage_length, 1), HIGH_DTYPE, False),
+        ("k_rstd", k_rstd_buffer, (physical_batches, n_qk, storage_length, 1), HIGH_DTYPE, False),
+        ("beta_activated", beta_buffer, (physical_batches, n_v, storage_length, 1), HIGH_DTYPE, False),
+        ("Aqk", Aqk, matrix_shape, LOW_DTYPE, False),
+        ("Akk", Akk, matrix_shape, LOW_DTYPE, False),
+    )
+    for name, value, shape, dtype, contiguous in buffers:
+        validate_buffer(name, value, shape, dtype, contiguous=contiguous)
+        if len(shape) == 4 and name not in ("initial_state", "final_state"):
+            require(value.stride(-1) == 1, f"{name} last stride must be 1")
+    expected_stride = (padded_length * out_stride_heads * dim, dim, out_stride_heads * dim, 1)
+    for size, actual, expected in zip(out_stage.shape, out_stage.stride(), expected_stride):
+        require(size == 1 or actual == expected, f"out_stage stride incompatible with {layout}")
+    if template == TEMPLATE_PERSISTENT:
+        # True on-chip persistent no longer uses GroupSync counters; unbounded
+        # diagonal safety overwrites diag_guard_gm[block, 1, 0, 0..7] before read.
+        require(
+            qk_exchange.data_ptr() % 64 == 0,
+            "persistent pair sync workspace must be 64-byte aligned",
+        )
+    if not capturing:
+        compiled_kernel = _get_compiled_kernel(template, dv_splits, gate_fp32=gate_fp32)
+    compiled_kernel(
+        k_logical,
+        v_logical,
+        q_logical,
+        beta_logical,
+        g_logical,
+        qk_exchange,
+        A_log,
+        dt_bias,
+        kg,
+        workspace.gamma_C,
+        workspace.Q_decayed,
+        u,
+        w,
+        qg,
+        g_cumsum,
+        v_new,
+        h,
+        out_stage,
+        initial_state,
+        final_state,
+        workspace.identity16,
+        q_norm,
+        k_norm,
+        q_rstd_buffer,
+        k_rstd_buffer,
+        beta_buffer,
+        Aqk,
+        Akk,
+        metadata,
+        float(scale),
+        float(kernel_lower_bound),
+        int(use_qk_l2norm_in_kernel),
+        gate_input_mode,
+        int(use_beta_sigmoid_in_kernel),
+        int(allow_neg_eigval),
+        has_lower_bound,
+        state_is_compact,
+        save_qg,
+        save_g_cumsum,
+        int(outputs.chunk_states),
+        int(outputs.matrices),
+        int(outputs.final_state),
+        core_num,
+    )
 
 
 def _allocate_output(spec, device):
@@ -594,7 +816,7 @@ def _flash_kda_fwd_arch92_impl(
     capturing = _is_graph_capturing(q.device)
     if capturing:
         core_num = _device_block_num(q)
-        lengths, template, dv_splits = _capture_schedule(
+        lengths, template, dv_splits, hybrid = _capture_schedule(
             metadata, spec, cu_seqlens, seqused, q.device, core_num,
         )
     else:
@@ -606,12 +828,26 @@ def _flash_kda_fwd_arch92_impl(
                           cu_seqlens is not None or seqused is not None)
         template = words[HEADER_TEMPLATE]
         dv_splits = decoded.get("dv_splits", 4)
+        hybrid = decoded.get("hybrid")
     if internal_template:
         require(template == internal_template, "metadata template does not match the selected entry")
+    gate_fp32 = g.dtype == HIGH_DTYPE
+    gate_dtype = HIGH_DTYPE if gate_fp32 else LOW_DTYPE
+    compiled_kernel = None
+    compiled_kernel_w0 = None
+    compiled_kernel_w1 = None
     if capturing:
-        compiled_kernel = _get_compiled_kernel(
-            template, dv_splits, gate_fp32=g.dtype == HIGH_DTYPE, capture=True,
-        )
+        if template == TEMPLATE_HYBRID:
+            compiled_kernel_w0 = _get_compiled_kernel(
+                TEMPLATE_PERSISTENT, 4, gate_fp32=gate_fp32, capture=True,
+            )
+            compiled_kernel_w1 = _get_compiled_kernel(
+                TEMPLATE_STAGED, dv_splits, gate_fp32=gate_fp32, capture=True,
+            )
+        else:
+            compiled_kernel = _get_compiled_kernel(
+                template, dv_splits, gate_fp32=gate_fp32, capture=True,
+            )
     batch, n_qk, n_v, storage_length, layout = spec
     dim = SUPPORTED_HEAD_DIM
     physical_batches = 1 if layout == "TND" else batch
@@ -620,8 +856,7 @@ def _flash_kda_fwd_arch92_impl(
         scale = dim ** -0.5
     if initial_state is None:
         initial_state = torch.zeros((batch, n_v, dim, dim), dtype=HIGH_DTYPE, device=q.device)
-    # 转换前已检查原始输入的数据类型、shape 和连续性。
-    # 保留 g 的输入类型：FP32 直接计算，BF16 在内核中转为 FP32。
+    # 转换前已检查原始输入的数据类型、shape 和连续性；内核直读 fp32/bf16 g，避免全量 Cast。
     beta = beta.to(dtype=HIGH_DTYPE)
 
     def logical(value):
@@ -666,7 +901,9 @@ def _flash_kda_fwd_arch92_impl(
     def empty_token_cache(dtype=LOW_DTYPE):
         return torch.empty(v_logical.shape, dtype=dtype, device=q.device)
 
-    save_tokens = True  # Both A6 schedules exchange Stage1 operands through GM.
+    # Only staged exchanges Stage1->2 operands through GM; on-chip persistent
+    # only allocates token/matrix caches when backward outputs require them.
+    save_tokens = (template == TEMPLATE_STAGED) or save_kernel_caches
     if outputs.norm:
         q_norm = empty_with_layout(q_logical, dtype=LOW_DTYPE)
         k_norm = empty_with_layout(k_logical, dtype=LOW_DTYPE)
@@ -684,11 +921,16 @@ def _flash_kda_fwd_arch92_impl(
         if layout == "TND"
         else (storage_length + CHUNK_SIZE - 1) // CHUNK_SIZE
     )
-    matrix_shape = (physical_batches, n_v, storage_length, CHUNK_SIZE)
     g_cumsum_shape = (physical_batches, n_v, storage_length, dim)
-    # Both A6 schedules consume Aqk through GM; rows have no chunk padding.
-    Aqk = torch.empty(matrix_shape, dtype=LOW_DTYPE, device=q.device)
-    Akk = torch.empty_like(Aqk) if outputs.matrices else Aqk
+    need_aqk = (template == TEMPLATE_STAGED) or outputs.matrices
+    if need_aqk:
+        matrix_shape = (physical_batches, n_v, storage_length, CHUNK_SIZE)
+        Aqk = torch.empty(matrix_shape, dtype=LOW_DTYPE, device=q.device)
+        Akk = torch.empty_like(Aqk) if outputs.matrices else Aqk
+    else:
+        matrix_shape = (1, 1, 1, CHUNK_SIZE)
+        Aqk = torch.empty(matrix_shape, dtype=LOW_DTYPE, device=q.device)
+        Akk = Aqk
     w = empty_token_cache() if save_tokens else v_logical
     u = empty_token_cache() if save_tokens else v_logical
     qg = empty_token_cache() if save_kernel_caches else v_logical
@@ -703,134 +945,278 @@ def _flash_kda_fwd_arch92_impl(
     state_is_compact = int(layout == "TND")
     save_qg = int(save_kernel_caches)
     if not outputs.chunk_states:
-        h = torch.empty((batch, n_v, 1, dim, dim), dtype=HIGH_DTYPE, device=q.device)
+        h = torch.empty((batch, n_v, 1, dim, dim), dtype=LOW_DTYPE, device=q.device)
     elif state_is_compact:
         state_chunks = staged._tnd_state_chunk_capacity(storage_length, batch)
         # Capacity includes holes between packed sequences and trailing slots.
         # They are public too: initialize them on the launch stream, including replay.
         storage = torch.zeros(
             (state_chunks, n_v, SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-            dtype=HIGH_DTYPE,
+            dtype=LOW_DTYPE,
             device=q.device,
         )
         h = storage.permute(1, 0, 2, 3).unsqueeze(0)
     else:
-        # seqused can leave complete chunks unwritten in dense layouts as well.
-        h = torch.zeros(
-            (batch, n_v, (storage_length + CHUNK_SIZE - 1) // CHUNK_SIZE,
+        # seqused can leave complete chunks unwritten in dense layouts; only skip
+        # ZerosLike when Host guarantees every dense chunk is written by the kernel.
+        # Allocate in public (B, chunks, H, D, D) order and LOW_DTYPE (bf16) so
+        # chunk_public(h) is a zero-copy public tensor with no Transpose or Cast.
+        total_chunks = (storage_length + CHUNK_SIZE - 1) // CHUNK_SIZE
+        dense_full_chunks = (seqused is None) or (
+            not capturing
+            and all(
+                (length + CHUNK_SIZE - 1) // CHUNK_SIZE == total_chunks
+                for length in lengths
+            )
+        )
+        alloc_h = torch.empty if dense_full_chunks else torch.zeros
+        storage = alloc_h(
+            (batch, total_chunks, n_v,
              SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-            dtype=HIGH_DTYPE,
+            dtype=LOW_DTYPE,
             device=q.device,
         )
+        h = storage.transpose(1, 2)
 
+    workspace_slots = 1 if template == TEMPLATE_PERSISTENT else WORKSPACE_SLOTS
     workspace = staged.allocate_stage1_workspace(
-        1, 1, WORKSPACE_SLOTS, SUPPORTED_HEAD_DIM, ref=q, capture=capturing,
+        1, 1, workspace_slots, SUPPORTED_HEAD_DIM, ref=q, capture=capturing,
     )
     qk_exchange = staged.allocate_qk_exchange_workspace(active_block_num=core_num, ref=q)
-    final_state = torch.empty_like(initial_state) if outputs.final_state else initial_state
+    # Staged multi-round execution carries FP32 inter-round state via gm_state_out
+    # so gm_h can be stored directly in LOW_DTYPE (bf16) without clobbering initial_state.
+    need_state_out_buffer = outputs.final_state or (template == TEMPLATE_STAGED)
+    final_state = (
+        torch.empty_like(initial_state) if need_state_out_buffer else initial_state
+    )
     # 编译或启动前，检查实际传入内核的张量视图。
     q_rstd_buffer = q_rstd.unsqueeze(-1)
     k_rstd_buffer = k_rstd.unsqueeze(-1)
     beta_buffer = beta_activated.unsqueeze(-1)
-    q_shape = (physical_batches, n_qk, storage_length, dim)
-    v_shape = (physical_batches, n_v, storage_length, dim)
-    state_shape = (batch, n_v, dim, dim)
-    chunk_state_shape = (physical_batches, n_v, chunk_count, dim, dim)
-    if not outputs.chunk_states:
-        chunk_state_shape = (batch, n_v, 1, dim, dim)
-    buffers = (
-        ("k", k_logical, q_shape, LOW_DTYPE, False),
-        ("v", v_logical, v_shape, LOW_DTYPE, False),
-        ("q", q_logical, q_shape, LOW_DTYPE, False),
-        ("beta", beta_logical, (physical_batches, n_v, storage_length, 1), HIGH_DTYPE, False),
-        ("g", g_logical, v_shape, g.dtype, False),
-        ("qk_exchange", qk_exchange, (core_num, 2, 2, CHUNK_SIZE), HIGH_DTYPE, True),
-        ("A_log", A_log, (n_v,), HIGH_DTYPE, True),
-        ("dt_bias", dt_bias, (n_v, dim), HIGH_DTYPE, True),
-        ("kg", kg, v_shape, LOW_DTYPE, False),
-        ("gamma_C", workspace.gamma_C, (WORKSPACE_SLOTS * dim, 1), HIGH_DTYPE, True),
-        ("Q_decayed", workspace.Q_decayed, (WORKSPACE_SLOTS * CHUNK_SIZE, dim), LOW_DTYPE, True),
-        ("u", u, v_shape, LOW_DTYPE, False),
-        ("w", w, v_shape, LOW_DTYPE, False),
-        ("qg", qg, v_shape, LOW_DTYPE, False),
-        ("g_cumsum", g_cumsum, g_cumsum_shape, HIGH_DTYPE, False),
-        ("v_new", v_new, v_shape, LOW_DTYPE, False),
-        ("h", h, chunk_state_shape, HIGH_DTYPE, False),
-        ("out_stage", out_stage, (physical_batches, n_v, padded_length, dim), LOW_DTYPE, False),
-        ("initial_state", initial_state, state_shape, HIGH_DTYPE, True),
-        ("final_state", final_state, state_shape, HIGH_DTYPE, True),
-        ("identity16", workspace.identity16, (16, 16), torch.float16, True),
-        ("q_norm", q_norm, q_shape, LOW_DTYPE, False),
-        ("k_norm", k_norm, q_shape, LOW_DTYPE, False),
-        ("q_rstd", q_rstd_buffer, (physical_batches, n_qk, storage_length, 1), HIGH_DTYPE, False),
-        ("k_rstd", k_rstd_buffer, (physical_batches, n_qk, storage_length, 1), HIGH_DTYPE, False),
-        ("beta_activated", beta_buffer, (physical_batches, n_v, storage_length, 1), HIGH_DTYPE, False),
-        ("Aqk", Aqk, matrix_shape, LOW_DTYPE, False),
-        ("Akk", Akk, matrix_shape, LOW_DTYPE, False),
-    )
-    for name, value, shape, dtype, contiguous in buffers:
-        validate_buffer(name, value, shape, dtype, contiguous=contiguous)
-        if len(shape) == 4 and name not in ("initial_state", "final_state"):
-            require(value.stride(-1) == 1, f"{name} last stride must be 1")
-    expected_stride = (padded_length * n_v * dim, dim, n_v * dim, 1)
-    for size, actual, expected in zip(out_stage.shape, out_stage.stride(), expected_stride):
-        require(size == 1 or actual == expected, f"out_stage stride incompatible with {layout}")
-    if template == TEMPLATE_PERSISTENT:
-        # Each pair owns two 64-byte-aligned counters initialized on the launch stream.
-        require(
-            qk_exchange.data_ptr() % 64 == 0,
-            "persistent pair sync workspace must be 64-byte aligned",
+    has_lower_bound_flag = int(use_gate_in_kernel and lower_bound is not None)
+    if template != TEMPLATE_HYBRID:
+        _launch_wave(
+            template=template,
+            dv_splits=dv_splits,
+            gate_fp32=gate_fp32,
+            gate_dtype=gate_dtype,
+            capturing=capturing,
+            compiled_kernel=compiled_kernel,
+            layout=layout,
+            batch=batch,
+            physical_batches=physical_batches,
+            n_qk=n_qk,
+            n_v=n_v,
+            out_stride_heads=n_v,
+            storage_length=storage_length,
+            padded_length=padded_length,
+            chunk_count=chunk_count,
+            core_num=core_num,
+            k_logical=k_logical,
+            v_logical=v_logical,
+            q_logical=q_logical,
+            beta_logical=beta_logical,
+            g_logical=g_logical,
+            qk_exchange=qk_exchange,
+            A_log=A_log,
+            dt_bias=dt_bias,
+            kg=kg,
+            workspace=workspace,
+            workspace_slots=workspace_slots,
+            u=u,
+            w=w,
+            qg=qg,
+            g_cumsum=g_cumsum,
+            g_cumsum_shape=g_cumsum_shape,
+            v_new=v_new,
+            h=h,
+            out_stage=out_stage,
+            initial_state=initial_state,
+            final_state=final_state,
+            q_norm=q_norm,
+            k_norm=k_norm,
+            q_rstd_buffer=q_rstd_buffer,
+            k_rstd_buffer=k_rstd_buffer,
+            beta_buffer=beta_buffer,
+            Aqk=Aqk,
+            Akk=Akk,
+            matrix_shape=matrix_shape,
+            metadata=metadata,
+            scale=scale,
+            kernel_lower_bound=kernel_lower_bound,
+            use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
+            gate_input_mode=gate_input_mode,
+            use_beta_sigmoid_in_kernel=use_beta_sigmoid_in_kernel,
+            allow_neg_eigval=allow_neg_eigval,
+            has_lower_bound=has_lower_bound_flag,
+            state_is_compact=state_is_compact,
+            save_qg=save_qg,
+            save_g_cumsum=save_g_cumsum,
+            outputs=outputs,
         )
-        qk_exchange.zero_()
-    if not capturing:
-        compiled_kernel = _get_compiled_kernel(
-            template, dv_splits, gate_fp32=g.dtype == HIGH_DTYPE,
+    else:
+        # TEMPLATE_HYBRID: execute the two metadata-packed sub-waves sequentially
+        # on the same stream (zero runtime metadata build, ACLGraph-compatible).
+        require(isinstance(hybrid, dict), "hybrid metadata directory missing")
+        split_v = hybrid["split_v"]
+        heads_per_key = n_v // n_qk
+        split_qk = split_v // heads_per_key
+        rem_qk = n_qk - split_qk
+        rem_v = n_v - split_v
+        w0_off, w0_words = hybrid["wave0_offset"], hybrid["wave0_words"]
+        w1_off, w1_words = hybrid["wave1_offset"], hybrid["wave1_words"]
+        meta_w0 = metadata[w0_off : w0_off + w0_words]
+        meta_w1 = metadata[w1_off : w1_off + w1_words]
+        workspace_w0 = staged.StageOneWorkspace(
+            Q_decayed=workspace.Q_decayed[:CHUNK_SIZE],
+            gamma_C=workspace.gamma_C[:dim],
+            identity16=workspace.identity16,
         )
-    compiled_kernel(
-        k_logical,
-        v_logical,
-        q_logical,
-        beta_logical,
-        g_logical,
-        qk_exchange,
-        A_log,
-        dt_bias,
-        kg,
-        workspace.gamma_C,
-        workspace.Q_decayed,
-        u,
-        w,
-        qg,
-        g_cumsum,
-        v_new,
-        h,
-        out_stage,
-        initial_state,
-        final_state,
-        workspace.identity16,
-        q_norm,
-        k_norm,
-        q_rstd_buffer,
-        k_rstd_buffer,
-        beta_buffer,
-        Aqk,
-        Akk,
-        metadata,
-        float(scale),
-        float(kernel_lower_bound),
-        int(use_qk_l2norm_in_kernel),
-        gate_input_mode,
-        int(use_beta_sigmoid_in_kernel),
-        int(allow_neg_eigval),
-        int(use_gate_in_kernel and lower_bound is not None),
-        state_is_compact,
-        save_qg,
-        save_g_cumsum,
-        int(outputs.chunk_states),
-        int(outputs.matrices),
-        int(outputs.final_state),
-        core_num,
-    )
+        # Wave 0 (persistent): zero-copy slice heads [0:split_v].
+        _launch_wave(
+            template=TEMPLATE_PERSISTENT,
+            dv_splits=4,
+            gate_fp32=gate_fp32,
+            gate_dtype=gate_dtype,
+            capturing=capturing,
+            compiled_kernel=compiled_kernel_w0,
+            layout=layout,
+            batch=batch,
+            physical_batches=physical_batches,
+            n_qk=split_qk,
+            n_v=split_v,
+            out_stride_heads=n_v,
+            storage_length=storage_length,
+            padded_length=padded_length,
+            chunk_count=chunk_count,
+            core_num=core_num,
+            k_logical=k_logical[:, :split_qk],
+            v_logical=v_logical[:, :split_v],
+            q_logical=q_logical[:, :split_qk],
+            beta_logical=beta_logical[:, :split_v],
+            g_logical=g_logical[:, :split_v],
+            qk_exchange=qk_exchange,
+            A_log=A_log[:split_v],
+            dt_bias=dt_bias[:split_v],
+            kg=kg[:, :split_v],
+            workspace=workspace_w0,
+            workspace_slots=1,
+            u=u[:, :split_v],
+            w=w[:, :split_v],
+            qg=qg[:, :split_v],
+            g_cumsum=g_cumsum[:, :split_v] if save_g_cumsum else g_cumsum,
+            g_cumsum_shape=(physical_batches, split_v, storage_length, dim)
+            if save_g_cumsum
+            else g_cumsum_shape,
+            v_new=v_new[:, :split_v],
+            h=h[:, :split_v],
+            out_stage=out_stage[:, :split_v],
+            initial_state=initial_state[:, :split_v],
+            final_state=final_state[:, :split_v],
+            q_norm=q_norm[:, :split_qk],
+            k_norm=k_norm[:, :split_qk],
+            q_rstd_buffer=q_rstd_buffer[:, :split_qk],
+            k_rstd_buffer=k_rstd_buffer[:, :split_qk],
+            beta_buffer=beta_buffer[:, :split_v],
+            Aqk=Aqk[:, :split_v] if outputs.matrices else Aqk,
+            Akk=Akk[:, :split_v] if outputs.matrices else Akk,
+            matrix_shape=(physical_batches, split_v, storage_length, CHUNK_SIZE)
+            if outputs.matrices
+            else matrix_shape,
+            metadata=meta_w0,
+            scale=scale,
+            kernel_lower_bound=kernel_lower_bound,
+            use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
+            gate_input_mode=gate_input_mode,
+            use_beta_sigmoid_in_kernel=use_beta_sigmoid_in_kernel,
+            allow_neg_eigval=allow_neg_eigval,
+            has_lower_bound=has_lower_bound_flag,
+            state_is_compact=state_is_compact,
+            save_qg=save_qg,
+            save_g_cumsum=save_g_cumsum,
+            outputs=outputs,
+        )
+        # Wave 1 (staged): allocate Stage1->2 GM scratch only for tail rem_v heads
+        # when backward caches/matrices are not already allocated.
+        w1_token_shape = (physical_batches, rem_v, storage_length, dim)
+        w1_matrix_shape = (physical_batches, rem_v, storage_length, CHUNK_SIZE)
+        if save_kernel_caches:
+            w_w1, u_w1, kg_w1 = w[:, split_v:], u[:, split_v:], kg[:, split_v:]
+        else:
+            w_w1 = torch.empty(w1_token_shape, dtype=LOW_DTYPE, device=q.device)
+            u_w1 = torch.empty(w1_token_shape, dtype=LOW_DTYPE, device=q.device)
+            kg_w1 = torch.empty(w1_token_shape, dtype=LOW_DTYPE, device=q.device)
+        if outputs.matrices:
+            aqk_w1, akk_w1 = Aqk[:, split_v:], Akk[:, split_v:]
+        else:
+            aqk_w1 = torch.empty(w1_matrix_shape, dtype=LOW_DTYPE, device=q.device)
+            akk_w1 = aqk_w1
+        final_state_w1 = (
+            final_state[:, split_v:]
+            if outputs.final_state
+            else torch.empty((batch, rem_v, dim, dim), dtype=HIGH_DTYPE, device=q.device)
+        )
+        _launch_wave(
+            template=TEMPLATE_STAGED,
+            dv_splits=hybrid["dv_splits"],
+            gate_fp32=gate_fp32,
+            gate_dtype=gate_dtype,
+            capturing=capturing,
+            compiled_kernel=compiled_kernel_w1,
+            layout=layout,
+            batch=batch,
+            physical_batches=physical_batches,
+            n_qk=rem_qk,
+            n_v=rem_v,
+            out_stride_heads=n_v,
+            storage_length=storage_length,
+            padded_length=padded_length,
+            chunk_count=chunk_count,
+            core_num=core_num,
+            k_logical=k_logical[:, split_qk:],
+            v_logical=v_logical[:, split_v:],
+            q_logical=q_logical[:, split_qk:],
+            beta_logical=beta_logical[:, split_v:],
+            g_logical=g_logical[:, split_v:],
+            qk_exchange=qk_exchange,
+            A_log=A_log[split_v:],
+            dt_bias=dt_bias[split_v:],
+            kg=kg_w1,
+            workspace=workspace,
+            workspace_slots=WORKSPACE_SLOTS,
+            u=u_w1,
+            w=w_w1,
+            qg=qg[:, split_v:],
+            g_cumsum=g_cumsum[:, split_v:] if save_g_cumsum else g_cumsum,
+            g_cumsum_shape=(physical_batches, rem_v, storage_length, dim)
+            if save_g_cumsum
+            else g_cumsum_shape,
+            v_new=v_new[:, split_v:],
+            h=h[:, split_v:],
+            out_stage=out_stage[:, split_v:],
+            initial_state=initial_state[:, split_v:],
+            final_state=final_state_w1,
+            q_norm=q_norm[:, split_qk:],
+            k_norm=k_norm[:, split_qk:],
+            q_rstd_buffer=q_rstd_buffer[:, split_qk:],
+            k_rstd_buffer=k_rstd_buffer[:, split_qk:],
+            beta_buffer=beta_buffer[:, split_v:],
+            Aqk=aqk_w1,
+            Akk=akk_w1,
+            matrix_shape=w1_matrix_shape,
+            metadata=meta_w1,
+            scale=scale,
+            kernel_lower_bound=kernel_lower_bound,
+            use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
+            gate_input_mode=gate_input_mode,
+            use_beta_sigmoid_in_kernel=use_beta_sigmoid_in_kernel,
+            allow_neg_eigval=allow_neg_eigval,
+            has_lower_bound=has_lower_bound_flag,
+            state_is_compact=state_is_compact,
+            save_qg=save_qg,
+            save_g_cumsum=save_g_cumsum,
+            outputs=outputs,
+        )
 
     def token_public(value):
         # 内核缓冲区已采用公开接口要求的头维度在前的缓存布局。
@@ -842,7 +1228,7 @@ def _flash_kda_fwd_arch92_impl(
     primary = (
         out,
         final_state if outputs.final_state else None,
-        chunk_public(h).to(dtype=LOW_DTYPE) if outputs.chunk_states else None,
+        chunk_public(h) if outputs.chunk_states else None,
     )
     # Kernel allocation, save flags and writes above are identical for both APIs.
     # Only the explicit forward materializes public layouts for training caches.

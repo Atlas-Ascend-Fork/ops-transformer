@@ -21,6 +21,7 @@ from cannbotdsl.lang.constexpr import const_expr, range_constexpr
 from cannbotdsl.lang.control_flow import range as dsl_range
 from cannbotdsl.lang.jit import jit
 from cannbotdsl.ops import reg as rr
+from cannbotdsl.ops import scalar as scalar_ops
 from cannbotdsl.ops.arch import get_block_idx, get_block_num
 from cannbotdsl.ops.matmul import matmul
 from cannbotdsl.ops.memcpy import copy_options, cube_fill_l1_zero, mem_copy
@@ -43,8 +44,10 @@ from cannbotdsl.ops.reg import (
     vload_broadcast,
     vload_unpack,
     vlog,
+    vlts,
     vmaxs,
     vmins,
+    vmadd,
     vmul,
     vmuls,
     vreduce_sum,
@@ -55,6 +58,7 @@ from cannbotdsl.ops.reg import (
     vsub,
 )
 from cannbotdsl.ops.reg import vselect as vselect_raw
+from cannbotdsl.ops.scalar import data_barrier
 from cannbotdsl.ops.sync import (
     cube_sync_all,
     cube_sync_block_arrive,
@@ -98,6 +102,7 @@ os.environ.setdefault("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
 
 # Set only while compiling under the entry module compilation lock.
 _COMPILE_DV_SPLITS = 4
+_COMPILE_GATE_FP32 = False
 
 L2_NORM_EPS = 1e-6
 MAX_INVERSE_NORM = L2_NORM_EPS**-0.5
@@ -112,6 +117,9 @@ D_HALF = SUPPORTED_HEAD_DIM // 2
 GATE_MODE_PREPROCESSED = 0
 GATE_MODE_FUSED_WITH_DT_BIAS = 1
 GATE_MODE_FUSED_WITHOUT_DT_BIAS = 2
+# Leave >8 headroom below FP32 exp(88.7) overflow when choosing the fast
+# whole-tile diagonal path without an explicit gate lower_bound.
+DIAGONAL_FAST_SPAN_LIMIT = 80.0
 
 
 _L2_CACHE_LAST_USE = 1
@@ -306,19 +314,19 @@ def _stage1_constants_for(
 ) -> _Stage1Constants:
     device_type, device_index = _resolved_device_key(ref)
     key = (device_type, device_index, identity_dtype)
-    cached = _STAGE1_CONSTANTS_CACHE.get(key)
-    if cached is not None:
-        return cached
-    if capture:
-        raise ValueError(
-            "warm up FlashKDA arch92 constants on the target device before capture"
-        )
+    # Record eye in each graph. Static compilation, replay and eager execution
+    # must not share storage allocated by another capture.
+    if not capture:
+        cached = _STAGE1_CONSTANTS_CACHE.get(key)
+        if cached is not None:
+            return cached
     constants = _Stage1Constants(
         identity16=torch.eye(
             NEUMANN_BLOCK_SIZE, dtype=identity_dtype, device=ref.device
         ).contiguous()
     )
-    _STAGE1_CONSTANTS_CACHE[key] = constants
+    if not capture:
+        _STAGE1_CONSTANTS_CACHE[key] = constants
     return constants
 
 
@@ -1063,12 +1071,12 @@ class StageOneMatmul:
         mem_copy(
             _valid_rows_view(u_pre_part, valid_rows, SUPPORTED_HEAD_DIM),
             self.l0c_db.next_read()[:valid_rows, :SUPPORTED_HEAD_DIM],
-            options=copy_options(l2_cache_ctl=_L2_CACHE_LAST_USE),
+            options=copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL),
         )
 
 
 class StageOneVector:
-    def __init__(self, *, scale_value, gate_dtype=dtypes.bfloat16):
+    def __init__(self, *, scale_value):
         self.scale_value = scale_value
         self.ub_safe_left_k = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((16, 128)))
         self.ub_safe_left_q = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((16, 128)))
@@ -1085,9 +1093,12 @@ class StageOneVector:
             MemLoc.UB, dtypes.float32, make_layout((1, CHUNK_SIZE))
         )
         self.ub_g_raw = RingBuffer(
-            MemLoc.UB, gate_dtype, make_layout((CHUNK_SIZE, d)), depth=1
+            MemLoc.UB, dtypes.bfloat16, make_layout((CHUNK_SIZE, d)), depth=1
         ).next_write()
         self.ub_cs = Buffer(MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, d)))
+        # Cache fp32 exp(ub_cs) across Stage 1 (32 KB within A6 376 KB UB) so
+        # publish_c3 and store_gamma_row reuse it without recomputing vexp().
+        self.ub_exp_cs = Buffer(MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, d)))
         self.ub_dt_bias = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, d)))
         self.ub_alpha = RingBuffer(
             MemLoc.UB, dtypes.float32, make_layout((1,)), depth=1
@@ -1112,9 +1123,6 @@ class StageOneVector:
         self.ub_kkt = RingBuffer(
             MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, CHUNK_SIZE)), depth=1
         ).next_write()
-        self.ub_kkt_fp16 = Buffer(
-            MemLoc.UB, dtypes.float16, make_layout((CHUNK_SIZE, CHUNK_SIZE))
-        )
         self.ub_mqk = RingBuffer(
             MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, CHUNK_SIZE)), depth=1
         ).next_write()
@@ -1158,6 +1166,7 @@ class StageOneVector:
         self.ub_decay = Buffer(
             MemLoc.UB, dtypes.float32, make_layout((NEUMANN_BLOCK_SIZE, d))
         )
+        self.ub_diag_guard = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, 8)))
         self.l1_per_d = RingBuffer(
             MemLoc.L1, dtypes.bfloat16, make_layout((NEUMANN_BLOCK_SIZE, d)), depth=3
         )
@@ -1173,14 +1182,37 @@ class StageOneVector:
 
     @jit
     def load_and_normalize_qk(
-        self, gm_Q, gm_K, batch_idx, qk_head, chunk_idx, valid_rows, normalize
+        self,
+        gm_Q,
+        gm_K,
+        batch_idx,
+        qk_head,
+        chunk_idx,
+        valid_rows,
+        normalize,
+        heads_per_key=1,
     ):
-        self.issue_qk(gm_Q, gm_K, batch_idx, qk_head, chunk_idx, valid_rows)
+        self.issue_qk(
+            gm_Q, gm_K, batch_idx, qk_head, chunk_idx, valid_rows, heads_per_key
+        )
         self.finish_qk(valid_rows, normalize)
 
     @jit
-    def issue_qk(self, gm_Q, gm_K, batch_idx, qk_head, chunk_idx, valid_rows):
-        """Load into the current Q/K buffers after their previous consumers drain."""
+    def issue_qk(
+        self,
+        gm_Q,
+        gm_K,
+        batch_idx,
+        qk_head,
+        chunk_idx,
+        valid_rows,
+        heads_per_key=1,
+    ):
+        """Load into the current Q/K buffers after their previous consumers drain.
+
+        Under GQA (heads_per_key > 1), multiple value heads reuse the same Q/K
+        head chunks, so keep them in L2 (0); under MHA stream past L2 (4).
+        """
         d = SUPPORTED_HEAD_DIM
         q_tile = _valid_rows_view(
             tile_slice(
@@ -1196,8 +1228,16 @@ class StageOneVector:
             valid_rows,
             d,
         )
-        mem_copy(self.ub_q, q_tile, copy_options(l2_cache_ctl=_L2_CACHE_DISABLE))
-        mem_copy(self.ub_k, k_tile, copy_options(l2_cache_ctl=_L2_CACHE_DISABLE))
+        if heads_per_key > 1:
+            mem_copy(
+                self.ub_q, q_tile, copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL)
+            )
+            mem_copy(
+                self.ub_k, k_tile, copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL)
+            )
+        else:
+            mem_copy(self.ub_q, q_tile, copy_options(l2_cache_ctl=_L2_CACHE_DISABLE))
+            mem_copy(self.ub_k, k_tile, copy_options(l2_cache_ctl=_L2_CACHE_DISABLE))
         vec_sync_notify(PIPE.MTE2, PIPE.V, MTE2_TO_V_EVENT_ID)
 
     @jit
@@ -1207,8 +1247,7 @@ class StageOneVector:
             self._fill_bf16(self.ub_q, valid_rows)
             self._fill_bf16(self.ub_k, valid_rows)
         if normalize != 0:
-            self._reduce_qk()
-            self._inverse_from_sums()
+            self._reduce_and_inverse_qk()
             self._apply_inverse()
         else:
             self._reduce_qk_dot_only()
@@ -1225,94 +1264,61 @@ class StageOneVector:
             vmem_bar("vst_vld")
 
     @jit
-    def _reduce_qk(self):
+    def _reduce_and_inverse_qk(self):
+        """Compute per-row L2-norm inverse scales and exact FP32 Mqk diagonal in one VF."""
         d = SUPPORTED_HEAD_DIM
-        for row0 in range_constexpr(0, CHUNK_SIZE, 4):
-            with vf(mode="simd"):
-                acc_mask, _ = update_mask(VL, elem_bits=32)
-                for row in range_constexpr(row0, row0 + 4):
-                    q_acc = vdups(0.0, dtypes.float32, mask=acc_mask)
-                    k_acc = vdups(0.0, dtypes.float32, mask=acc_mask)
-                    qk_acc = vdups(0.0, dtypes.float32, mask=acc_mask)
-                    for col in range_constexpr(0, d, VL):
-                        col_mask, _ = update_mask(d - col, elem_bits=32)
-                        offset = row * d + col
-                        q_raw = vload_unpack(
-                            self.ub_q, offset, unpack_mode=UnpackMode.B16_TO_B32
-                        )
-                        q_val = vcast(q_raw, dtypes.float32, mask=col_mask)
-                        q_acc = vadd(
-                            q_acc,
-                            vreduce_sum(
-                                vmul(q_val, q_val, mask=col_mask), mask=col_mask
-                            ),
-                            mask=acc_mask,
-                        )
-                        k_raw = vload_unpack(
-                            self.ub_k, offset, unpack_mode=UnpackMode.B16_TO_B32
-                        )
-                        k_val = vcast(k_raw, dtypes.float32, mask=col_mask)
-                        k_acc = vadd(
-                            k_acc,
-                            vreduce_sum(
-                                vmul(k_val, k_val, mask=col_mask), mask=col_mask
-                            ),
-                            mask=acc_mask,
-                        )
-                        qk_acc = vadd(
-                            qk_acc,
-                            vreduce_sum(
-                                vmul(q_val, k_val, mask=col_mask), mask=col_mask
-                            ),
-                            mask=acc_mask,
-                        )
-                    vstore_first(self.ub_q_partials, row, q_acc)
-                    vstore_first(self.ub_k_partials, row, k_acc)
-                    vstore_first(self.ub_mqk_diag, row, qk_acc)
-                vmem_bar("vst_vld")
-
-    @jit
-    def _reduce_qk_dot_only(self):
-        d = SUPPORTED_HEAD_DIM
-        for row0 in range_constexpr(0, CHUNK_SIZE, 4):
-            with vf(mode="simd"):
-                acc_mask, _ = update_mask(VL, elem_bits=32)
-                for row in range_constexpr(row0, row0 + 4):
-                    for col in range_constexpr(0, d, VL):
-                        col_mask, _ = update_mask(d - col, elem_bits=32)
-                        offset = row * d + col
-                        q_val = vcast(
-                            vload_unpack(
-                                self.ub_q, offset, unpack_mode=UnpackMode.B16_TO_B32
-                            ),
-                            dtypes.float32,
-                            mask=col_mask,
-                        )
-                        k_val = vcast(
-                            vload_unpack(
-                                self.ub_k, offset, unpack_mode=UnpackMode.B16_TO_B32
-                            ),
-                            dtypes.float32,
-                            mask=col_mask,
-                        )
-                        partial = vreduce_sum(
-                            vmul(q_val, k_val, mask=col_mask), mask=col_mask
-                        )
-                        if const_expr(col == 0):
-                            qk_acc = partial
-                        else:
-                            qk_acc = vadd(qk_acc, partial, mask=acc_mask)
-                    vstore_first(
-                        self.ub_mqk_diag,
-                        row,
-                        vmuls(qk_acc, self.scale_value, mask=acc_mask),
-                    )
-                vmem_bar("vst_vld")
-
-    @jit
-    def _inverse_from_sums(self):
         with vf(mode="simd"):
             lane_mask, _ = update_mask(VL, elem_bits=32)
+            for row in dsl_range(0, CHUNK_SIZE, 1, unroll=2):
+                base = row * d
+                q_lo = vcast(
+                    vload_unpack(self.ub_q, base, unpack_mode=UnpackMode.B16_TO_B32),
+                    dtypes.float32,
+                    mask=lane_mask,
+                )
+                q_hi = vcast(
+                    vload_unpack(
+                        self.ub_q, base + VL, unpack_mode=UnpackMode.B16_TO_B32
+                    ),
+                    dtypes.float32,
+                    mask=lane_mask,
+                )
+                q_sq = vmadd(
+                    q_lo,
+                    q_lo,
+                    vmul(q_hi, q_hi, mask=lane_mask),
+                    mask=lane_mask,
+                )
+                k_lo = vcast(
+                    vload_unpack(self.ub_k, base, unpack_mode=UnpackMode.B16_TO_B32),
+                    dtypes.float32,
+                    mask=lane_mask,
+                )
+                k_hi = vcast(
+                    vload_unpack(
+                        self.ub_k, base + VL, unpack_mode=UnpackMode.B16_TO_B32
+                    ),
+                    dtypes.float32,
+                    mask=lane_mask,
+                )
+                k_sq = vmadd(
+                    k_lo,
+                    k_lo,
+                    vmul(k_hi, k_hi, mask=lane_mask),
+                    mask=lane_mask,
+                )
+                qk_prod = vmadd(
+                    q_lo,
+                    k_lo,
+                    vmul(q_hi, k_hi, mask=lane_mask),
+                    mask=lane_mask,
+                )
+                vstore_first(self.ub_q_partials, row, vreduce_sum(q_sq, mask=lane_mask))
+                vstore_first(self.ub_k_partials, row, vreduce_sum(k_sq, mask=lane_mask))
+                vstore_first(
+                    self.ub_mqk_diag, row, vreduce_sum(qk_prod, mask=lane_mask)
+                )
+            vmem_bar("vst_vld")
             one = vdups(1.0, dtypes.float32, mask=lane_mask)
             q_sum = vload(self.ub_q_partials, 0)
             q_inv = vmins(
@@ -1348,52 +1354,104 @@ class StageOneVector:
             vmem_bar("vst_vld")
 
     @jit
-    def _apply_inverse(self):
+    def _reduce_qk_dot_only(self):
+        """Compute exact FP32 Mqk diagonal scale * <q_i, k_i> when L2Norm is disabled."""
         d = SUPPORTED_HEAD_DIM
-        for row0 in range_constexpr(0, CHUNK_SIZE, 4):
-            with vf(mode="simd"):
-                for col in range_constexpr(0, d, VL):
-                    col_mask, _ = update_mask(d - col, elem_bits=32)
-                    for row in range_constexpr(row0, row0 + 4):
-                        offset = row * d + col
-                        q_inv = vload_broadcast(self.ub_q_partials, row)
-                        q_raw = vload_unpack(
-                            self.ub_q, offset, unpack_mode=UnpackMode.B16_TO_B32
-                        )
-                        q_val = vmul(
-                            vcast(q_raw, dtypes.float32, mask=col_mask),
-                            q_inv,
-                            mask=col_mask,
-                        )
-                        vstore_pack(
-                            self.ub_q,
-                            offset,
-                            vcast(q_val, dtypes.bfloat16, mask=col_mask),
-                            col_mask,
-                            pack_mode=PackMode.B32_TO_B16,
-                        )
-                        k_inv = vload_broadcast(self.ub_k_partials, row)
-                        k_raw = vload_unpack(
-                            self.ub_k, offset, unpack_mode=UnpackMode.B16_TO_B32
-                        )
-                        k_val = vmul(
-                            vcast(k_raw, dtypes.float32, mask=col_mask),
-                            k_inv,
-                            mask=col_mask,
-                        )
-                        vstore_pack(
-                            self.ub_k,
-                            offset,
-                            vcast(k_val, dtypes.bfloat16, mask=col_mask),
-                            col_mask,
-                            pack_mode=PackMode.B32_TO_B16,
-                        )
-                vmem_bar("vst_vld")
+        with vf(mode="simd"):
+            lane_mask, _ = update_mask(VL, elem_bits=32)
+            acc_mask, _ = update_mask(1, elem_bits=32)
+            for row in dsl_range(0, CHUNK_SIZE, 1, unroll=2):
+                base = row * d
+                q_lo = vcast(
+                    vload_unpack(self.ub_q, base, unpack_mode=UnpackMode.B16_TO_B32),
+                    dtypes.float32,
+                    mask=lane_mask,
+                )
+                q_hi = vcast(
+                    vload_unpack(
+                        self.ub_q, base + VL, unpack_mode=UnpackMode.B16_TO_B32
+                    ),
+                    dtypes.float32,
+                    mask=lane_mask,
+                )
+                k_lo = vcast(
+                    vload_unpack(self.ub_k, base, unpack_mode=UnpackMode.B16_TO_B32),
+                    dtypes.float32,
+                    mask=lane_mask,
+                )
+                k_hi = vcast(
+                    vload_unpack(
+                        self.ub_k, base + VL, unpack_mode=UnpackMode.B16_TO_B32
+                    ),
+                    dtypes.float32,
+                    mask=lane_mask,
+                )
+                qk_prod = vmadd(
+                    q_lo,
+                    k_lo,
+                    vmul(q_hi, k_hi, mask=lane_mask),
+                    mask=lane_mask,
+                )
+                vstore_first(
+                    self.ub_mqk_diag,
+                    row,
+                    vmuls(
+                        vreduce_sum(qk_prod, mask=lane_mask),
+                        self.scale_value,
+                        mask=acc_mask,
+                    ),
+                )
+            vmem_bar("vst_vld")
 
     @jit
-    def store_q_decayed(self, gm_q_decayed, task):
+    def _apply_inverse(self):
+        d = SUPPORTED_HEAD_DIM
+        with vf(mode="simd"):
+            lane_mask, _ = update_mask(VL, elem_bits=32)
+            for row in dsl_range(0, CHUNK_SIZE, 1, unroll=2):
+                q_inv = vload_broadcast(self.ub_q_partials, row)
+                k_inv = vload_broadcast(self.ub_k_partials, row)
+                for col in range_constexpr(0, d, VL):
+                    offset = row * d + col
+                    q_raw = vload_unpack(
+                        self.ub_q, offset, unpack_mode=UnpackMode.B16_TO_B32
+                    )
+                    q_val = vmul(
+                        vcast(q_raw, dtypes.float32, mask=lane_mask),
+                        q_inv,
+                        mask=lane_mask,
+                    )
+                    vstore_pack(
+                        self.ub_q,
+                        offset,
+                        vcast(q_val, dtypes.bfloat16, mask=lane_mask),
+                        lane_mask,
+                        pack_mode=PackMode.B32_TO_B16,
+                    )
+                    k_raw = vload_unpack(
+                        self.ub_k, offset, unpack_mode=UnpackMode.B16_TO_B32
+                    )
+                    k_val = vmul(
+                        vcast(k_raw, dtypes.float32, mask=lane_mask),
+                        k_inv,
+                        mask=lane_mask,
+                    )
+                    vstore_pack(
+                        self.ub_k,
+                        offset,
+                        vcast(k_val, dtypes.bfloat16, mask=lane_mask),
+                        lane_mask,
+                        pack_mode=PackMode.B32_TO_B16,
+                    )
+            vmem_bar("vst_vld")
+
+    @jit
+    def _compute_q_decayed_tiles(self, save_qg: bool):
         d = SUPPORTED_HEAD_DIM
         # Rows are independent; retain one completion barrier per produced tile.
+        # When save_qg is enabled, reuse ub_g_raw (dead after load_gate and
+        # drained by chunk-end vec_sync_all before the next load_gate) so exp()
+        # runs once without increasing peak UB usage.
         with vf(mode="simd"):
             for col in range_constexpr(0, d, VL):
                 col_mask, _ = update_mask(d - col, elem_bits=32)
@@ -1404,11 +1462,18 @@ class StageOneVector:
                         self.ub_q, offset, unpack_mode=UnpackMode.B16_TO_B32
                     )
                     q_val = vcast(q_raw, dtypes.float32, mask=col_mask)
-                    decayed = vmuls(
-                        vmul(q_val, vexp(gamma, mask=col_mask), mask=col_mask),
-                        self.scale_value,
-                        mask=col_mask,
-                    )
+                    exp_cs = vexp(gamma, mask=col_mask)
+                    vstore(self.ub_exp_cs, offset, exp_cs, col_mask)
+                    qg = vmul(q_val, exp_cs, mask=col_mask)
+                    if const_expr(save_qg):
+                        vstore_pack(
+                            self.ub_g_raw,
+                            offset,
+                            vcast(qg, dtypes.bfloat16, mask=col_mask),
+                            col_mask,
+                            pack_mode=PackMode.B32_TO_B16,
+                        )
+                    decayed = vmuls(qg, self.scale_value, mask=col_mask)
                     vstore_pack(
                         self.ub_cast,
                         offset,
@@ -1417,10 +1482,28 @@ class StageOneVector:
                         pack_mode=PackMode.B32_TO_B16,
                     )
             vmem_bar("vst_vld")
+
+    @jit
+    def store_q_decayed(self, gm_q_decayed, task):
+        self._compute_q_decayed_tiles(False)
         mem_copy(
             self._full_d(gm_q_decayed, task),
             self.ub_cast,
-            copy_options(l2_cache_ctl=_L2_CACHE_LAST_USE),
+            copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL),
+        )
+
+    @jit
+    def store_q_decayed_and_qg(self, gm_q_decayed, task, gm_qg_tile, rows):
+        self._compute_q_decayed_tiles(True)
+        mem_copy(
+            self._full_d(gm_q_decayed, task),
+            self.ub_cast,
+            copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL),
+        )
+        mem_copy(
+            gm_qg_tile[:rows, None],
+            self.ub_g_raw[:rows, None],
+            copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
         )
 
     @jit
@@ -1434,7 +1517,12 @@ class StageOneVector:
             valid_rows,
             1,
         )
-        mem_copy(self.ub_beta_raw, beta, copy_options(l2_cache_ctl=_L2_CACHE_DISABLE))
+        # BSND/TND beta is 4B per head; cache in L2 so concurrent cores share cache lines.
+        mem_copy(
+            self.ub_beta_raw,
+            beta,
+            copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL),
+        )
         vec_sync_notify(PIPE.MTE2, PIPE.V, MTE2_TO_V_EVENT_ID)
 
     def _publish_per_d(self):
@@ -1444,134 +1532,226 @@ class StageOneVector:
     @jit
     def build_left_k(self, row_block: int):
         d = SUPPORTED_HEAD_DIM
+        n0 = NZ_TILE
+        dst_stride = self.ub_per_d_nz.physical_layout.stride[0]
+        block_stride = dst_stride // n0
         k_read = tile_slice(self.ub_k, (NEUMANN_BLOCK_SIZE, d), (row_block, 0))
         ref_row = row_block * NEUMANN_BLOCK_SIZE
-        for row0 in range_constexpr(0, NEUMANN_BLOCK_SIZE, 4):
-            with vf(mode="simd"):
-                for col in range_constexpr(0, d, VL):
-                    mask, _ = update_mask(d - col, elem_bits=32)
-                    ref = vload(self.ub_cs, ref_row * d + col)
-                    for row in range_constexpr(row0, row0 + 4):
-                        offset = row * d + col
-                        g_offset = (ref_row + row) * d + col
-                        k = vcast(
-                            vload_unpack(
-                                k_read, offset, unpack_mode=UnpackMode.B16_TO_B32
-                            ),
-                            dtypes.float32,
-                            mask=mask,
-                        )
-                        decay = vexp_sub(vload(self.ub_cs, g_offset), ref, mask=mask)
-                        vstore(self.ub_decay, offset, decay, mask)
-                        packed = vcast(
-                            vmul(k, decay, mask=mask), dtypes.bfloat16, mask=mask
-                        )
-                        vstore_pack(
-                            self.ub_per_d_nd,
-                            offset,
-                            packed,
-                            mask,
-                            pack_mode=PackMode.B32_TO_B16,
-                        )
-                vmem_bar("vst_vld")
-        self._publish_per_d()
+        with vf(mode="simd"):
+            mask, _ = update_mask(VL, elem_bits=32)
+            low_mask, _ = update_mask(VL, elem_bits=16)
+            for col in range_constexpr(0, d, VL):
+                col_off = (col // n0) * dst_stride
+                ref = vload(self.ub_cs, ref_row * d + col)
+                for row in dsl_range(0, NEUMANN_BLOCK_SIZE, 1, unroll=2):
+                    offset = row * d + col
+                    g_offset = (ref_row + row) * d + col
+                    k = vcast(
+                        vload_unpack(k_read, offset, unpack_mode=UnpackMode.B16_TO_B32),
+                        dtypes.float32,
+                        mask=mask,
+                    )
+                    decay = vexp_sub(vload(self.ub_cs, g_offset), ref, mask=mask)
+                    vstore(self.ub_decay, offset, decay, mask)
+                    rr.vstore_strided(
+                        self.ub_per_d_nz,
+                        row * n0 + col_off,
+                        cast_and_pack_bf16(vmul(k, decay, mask=mask), mask),
+                        low_mask,
+                        block_stride=block_stride,
+                        repeat_stride=0,
+                    )
+            vmem_bar("vst_vld")
+        mem_copy(self.l1_per_d.next_write(), self.ub_per_d_nz)
 
     @jit
     def build_left_q(self, row_block: int):
         d = SUPPORTED_HEAD_DIM
+        n0 = NZ_TILE
+        dst_stride = self.ub_per_d_nz.physical_layout.stride[0]
+        block_stride = dst_stride // n0
         q_read = tile_slice(self.ub_q, (NEUMANN_BLOCK_SIZE, d), (row_block, 0))
-        for row0 in range_constexpr(0, NEUMANN_BLOCK_SIZE, 4):
-            with vf(mode="simd"):
-                for col in range_constexpr(0, d, VL):
-                    mask, _ = update_mask(d - col, elem_bits=32)
-                    for row in range_constexpr(row0, row0 + 4):
-                        offset = row * d + col
-                        q = vcast(
-                            vload_unpack(
-                                q_read, offset, unpack_mode=UnpackMode.B16_TO_B32
-                            ),
-                            dtypes.float32,
-                            mask=mask,
-                        )
-                        decay = vload(self.ub_decay, offset)
-                        scaled = vmuls(
-                            vmul(q, decay, mask=mask), self.scale_value, mask=mask
-                        )
-                        vstore_pack(
-                            self.ub_per_d_nd,
-                            offset,
-                            vcast(scaled, dtypes.bfloat16, mask=mask),
-                            mask,
-                            pack_mode=PackMode.B32_TO_B16,
-                        )
-                vmem_bar("vst_vld")
-        self._publish_per_d()
+        with vf(mode="simd"):
+            mask, _ = update_mask(VL, elem_bits=32)
+            low_mask, _ = update_mask(VL, elem_bits=16)
+            for col in range_constexpr(0, d, VL):
+                col_off = (col // n0) * dst_stride
+                for row in dsl_range(0, NEUMANN_BLOCK_SIZE, 1, unroll=2):
+                    offset = row * d + col
+                    q = vcast(
+                        vload_unpack(q_read, offset, unpack_mode=UnpackMode.B16_TO_B32),
+                        dtypes.float32,
+                        mask=mask,
+                    )
+                    decay = vload(self.ub_decay, offset)
+                    scaled = vmuls(
+                        vmul(q, decay, mask=mask), self.scale_value, mask=mask
+                    )
+                    rr.vstore_strided(
+                        self.ub_per_d_nz,
+                        row * n0 + col_off,
+                        cast_and_pack_bf16(scaled, mask),
+                        low_mask,
+                        block_stride=block_stride,
+                        repeat_stride=0,
+                    )
+        mem_copy(self.l1_per_d.next_write(), self.ub_per_d_nz)
 
     @jit
     def build_right_k(self, row_block: int, col_block: int):
         d = SUPPORTED_HEAD_DIM
+        n0 = NZ_TILE
+        dst_stride = self.ub_per_d_nz.physical_layout.stride[0]
+        block_stride = dst_stride // n0
         k_read = tile_slice(self.ub_k, (NEUMANN_BLOCK_SIZE, d), (col_block, 0))
         ref_row = row_block * NEUMANN_BLOCK_SIZE
         src_row = col_block * NEUMANN_BLOCK_SIZE
-        for row0 in range_constexpr(0, NEUMANN_BLOCK_SIZE, 4):
-            with vf(mode="simd"):
+        with vf(mode="simd"):
+            mask, _ = update_mask(VL, elem_bits=32)
+            low_mask, _ = update_mask(VL, elem_bits=16)
+            for col in range_constexpr(0, d, VL):
+                col_off = (col // n0) * dst_stride
+                ref = vload(self.ub_cs, ref_row * d + col)
+                for row in dsl_range(0, NEUMANN_BLOCK_SIZE, 1, unroll=2):
+                    offset = row * d + col
+                    g_offset = (src_row + row) * d + col
+                    k = vcast(
+                        vload_unpack(k_read, offset, unpack_mode=UnpackMode.B16_TO_B32),
+                        dtypes.float32,
+                        mask=mask,
+                    )
+                    decay = vexp_sub(ref, vload(self.ub_cs, g_offset), mask=mask)
+                    rr.vstore_strided(
+                        self.ub_per_d_nz,
+                        row * n0 + col_off,
+                        cast_and_pack_bf16(vmul(k, decay, mask=mask), mask),
+                        low_mask,
+                        block_stride=block_stride,
+                        repeat_stride=0,
+                    )
+        mem_copy(self.l1_per_d.next_write(), self.ub_per_d_nz)
+
+    @jit
+    def publish_diagonal_safety(self, dst_guard_i32, monotonic_non_increasing):
+        if monotonic_non_increasing != 0:
+            self._compute_diagonal_safety(True)
+        else:
+            self._compute_diagonal_safety(False)
+        mem_copy(dst_guard_i32, self.ub_diag_guard)
+
+    @jit
+    def _compute_diagonal_safety(self, monotonic: bool):
+        """Mark each 16x16 diagonal block safe (0) or unsafe (>0) for fast exp.
+
+        Non-finite values fail vlts(..., DIAGONAL_FAST_SPAN_LIMIT) and fall back
+        to the row-wise safe diagonal path automatically.
+        """
+        d = SUPPORTED_HEAD_DIM
+        with vf(mode="simd"):
+            lanes8, _ = update_mask(8, elem_bits=32)
+            vstore(
+                self.ub_diag_guard,
+                0,
+                vdups(0, dtypes.int32, mask=lanes8),
+                lanes8,
+            )
+            vmem_bar("vst_vst")
+            for row_block in range_constexpr(NEUMANN_DIAG_BLOCK_NUM):
+                ref_row = row_block * NEUMANN_BLOCK_SIZE
+                acc_mask, _ = update_mask(VL, elem_bits=32)
+                zero = vdups(0.0, dtypes.float32, mask=acc_mask)
+                one = vdups(1.0, dtypes.float32, mask=acc_mask)
+                unsafe = vdups(0.0, dtypes.float32, mask=acc_mask)
                 for col in range_constexpr(0, d, VL):
-                    mask, _ = update_mask(d - col, elem_bits=32)
+                    col_mask, _ = update_mask(d - col, elem_bits=32)
                     ref = vload(self.ub_cs, ref_row * d + col)
-                    for row in range_constexpr(row0, row0 + 4):
-                        offset = row * d + col
-                        g_offset = (src_row + row) * d + col
-                        k = vcast(
-                            vload_unpack(
-                                k_read, offset, unpack_mode=UnpackMode.B16_TO_B32
-                            ),
-                            dtypes.float32,
-                            mask=mask,
+                    if const_expr(monotonic):
+                        # Fused gate yields gate <= 0, so ub_cs is non-increasing
+                        # and ref - last_row upper-bounds every intra-block diff.
+                        last_row = ref_row + NEUMANN_BLOCK_SIZE - 1
+                        span = vsub(
+                            ref,
+                            vload(self.ub_cs, last_row * d + col),
+                            mask=col_mask,
                         )
-                        decay = vexp_sub(ref, vload(self.ub_cs, g_offset), mask=mask)
-                        packed = vcast(
-                            vmul(k, decay, mask=mask), dtypes.bfloat16, mask=mask
+                        safe_mask = vlts(span, DIAGONAL_FAST_SPAN_LIMIT, mask=col_mask)
+                        unsafe = vadd(
+                            unsafe,
+                            vselect_raw(zero, one, cond_mask=safe_mask),
+                            mask=col_mask,
                         )
-                        vstore_pack(
-                            self.ub_per_d_nd,
-                            offset,
-                            packed,
-                            mask,
-                            pack_mode=PackMode.B32_TO_B16,
-                        )
-                vmem_bar("vst_vld")
-        self._publish_per_d()
+                    else:
+                        # Preprocessed gate is not guaranteed monotonic; bound
+                        # |G[ref] - G[ref + r]| across all 15 rows so both
+                        # left and right diagonal exponentials stay finite.
+                        for r in range_constexpr(1, NEUMANN_BLOCK_SIZE):
+                            diff = vabs(
+                                vsub(
+                                    ref,
+                                    vload(self.ub_cs, (ref_row + r) * d + col),
+                                    mask=col_mask,
+                                ),
+                                mask=col_mask,
+                            )
+                            safe_mask = vlts(
+                                diff, DIAGONAL_FAST_SPAN_LIMIT, mask=col_mask
+                            )
+                            unsafe = vadd(
+                                unsafe,
+                                vselect_raw(zero, one, cond_mask=safe_mask),
+                                mask=col_mask,
+                            )
+                unsafe_count = vcast(
+                    vreduce_sum(unsafe, mask=acc_mask),
+                    dtypes.int32,
+                    mask=acc_mask,
+                )
+                vstore_first(self.ub_diag_guard, row_block, unsafe_count)
+            vmem_bar("vst_vld")
 
     @jit
     def apply_beta_to_fp16(self):
-        for row0 in range_constexpr(0, CHUNK_SIZE, 4):
-            with vf(mode="simd"):
-                row_mask, _ = update_mask(VL, elem_bits=32)
-                zero_reg = vdups(0.0, dtypes.float32, mask=row_mask)
-                for row in range_constexpr(row0, row0 + 4):
-                    row_off = row * CHUNK_SIZE
-                    t_true = vload(self.ub_kkt, row_off)
-                    t_beta = vmul(
-                        t_true, vload_broadcast(self.ub_beta, row), mask=row_mask
-                    )
-                    tril_mask, _ = update_mask(row, elem_bits=32)
-                    neg_t = vmuls(
-                        vselect_raw(t_beta, zero_reg, cond_mask=tril_mask),
-                        -1.0,
-                        mask=row_mask,
-                    )
-                    vstore_pack(
-                        self.ub_kkt_fp16,
-                        row_off,
-                        vcast(neg_t, dtypes.float16, mask=row_mask),
-                        row_mask,
-                        pack_mode="b32_to_b16",
-                    )
+        """Scale strictly lower-triangular -kkt * beta and store directly to NZ ub_kkt_nz."""
+        dst_stride = self.ub_kkt_nz.physical_layout.stride[0]
+        n0 = NZ_TILE
+        block_stride = dst_stride // n0
+        with vf(mode="simd"):
+            row_mask, _ = update_mask(VL, elem_bits=32)
+            low_mask, _ = update_mask(VL, elem_bits=16)
+            zero_reg = vdups(0.0, dtypes.float32, mask=row_mask)
+            for row in dsl_range(0, CHUNK_SIZE, 1, unroll=4):
+                row_off = row * CHUNK_SIZE
+                t_true = vload(self.ub_kkt, row_off)
+                t_beta = vmul(t_true, vload_broadcast(self.ub_beta, row), mask=row_mask)
+                tril_mask, _ = update_mask(row, elem_bits=32)
+                neg_t = vmuls(
+                    vselect_raw(t_beta, zero_reg, cond_mask=tril_mask),
+                    -1.0,
+                    mask=row_mask,
+                )
+                neg_t_fp16 = vreinterpret(
+                    vpack(
+                        vreinterpret_lanes(
+                            vcast(neg_t, dtypes.float16, mask=row_mask), dtypes.uint32
+                        ),
+                        dtypes.uint16,
+                    ),
+                    dtypes.float16,
+                )
+                rr.vstore_strided(
+                    self.ub_kkt_nz,
+                    row * n0,
+                    neg_t_fp16,
+                    low_mask,
+                    block_stride=block_stride,
+                    repeat_stride=0,
+                )
 
     @jit
     def apply_beta_and_publish_neumann(self, handoff_l1):
         self.apply_beta_to_fp16()
-        nd2nz_tile(self.ub_kkt_nz, self.ub_kkt_fp16)
+        vec_sync_notify(PIPE.V, PIPE.MTE3, QK_V_TO_MTE3_EVENT_ID)
+        vec_sync_wait(PIPE.V, PIPE.MTE3, QK_V_TO_MTE3_EVENT_ID)
         mem_copy(handoff_l1, self.ub_kkt_nz)
 
     @jit
@@ -1579,66 +1759,63 @@ class StageOneVector:
         # Diagonal Mqk[i, i] = scale * <q_i, k_i> has exp(0) == 1 identically.
         # Replace the diagonal lane with the FP32 value precomputed in finish_qk
         # before casting Mqk to BF16.
-        for row0 in range_constexpr(0, CHUNK_SIZE, 4):
-            with vf(mode="simd"):
-                row_mask, _ = update_mask(VL, elem_bits=32)
-                zero_reg = vdups(0.0, dtypes.float32, mask=row_mask)
-                for row in range_constexpr(row0, row0 + 4):
-                    off = row * CHUNK_SIZE
-                    keep, _ = update_mask(row + 1, elem_bits=32)
-                    strict, _ = update_mask(row, elem_bits=32)
-                    diag_mask = mask_xor(keep, strict, exec_mask=row_mask)
-                    diag = vload_broadcast(self.ub_mqk_diag, row)
-                    mqk = vselect_raw(vload(self.ub_mqk, off), zero_reg, cond_mask=keep)
-                    mqk = vselect_raw(diag, mqk, cond_mask=diag_mask)
-                    vstore_pack(
-                        self.ub_mqk_bf16,
-                        off,
-                        vcast(mqk, dtypes.bfloat16, mask=row_mask),
-                        row_mask,
-                        pack_mode="b32_to_b16",
-                    )
+        with vf(mode="simd"):
+            row_mask, _ = update_mask(VL, elem_bits=32)
+            zero_reg = vdups(0.0, dtypes.float32, mask=row_mask)
+            for row in dsl_range(0, CHUNK_SIZE, 1, unroll=4):
+                off = row * CHUNK_SIZE
+                keep, _ = update_mask(row + 1, elem_bits=32)
+                strict, _ = update_mask(row, elem_bits=32)
+                diag_mask = mask_xor(keep, strict, exec_mask=row_mask)
+                diag = vload_broadcast(self.ub_mqk_diag, row)
+                mqk = vselect_raw(vload(self.ub_mqk, off), zero_reg, cond_mask=keep)
+                mqk = vselect_raw(diag, mqk, cond_mask=diag_mask)
+                vstore_pack(
+                    self.ub_mqk_bf16,
+                    off,
+                    vcast(mqk, dtypes.bfloat16, mask=row_mask),
+                    row_mask,
+                    pack_mode="b32_to_b16",
+                )
         mem_copy(
             destination[:valid_rows, None],
             self.ub_mqk_bf16[:valid_rows, None],
-            copy_options(l2_cache_ctl=_L2_CACHE_LAST_USE),
+            copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL),
         )
 
     @jit
     def store_restored_k(self, destination, valid_rows):
         d = SUPPORTED_HEAD_DIM
         last = (CHUNK_SIZE - 1) * d
-        for row0 in range_constexpr(0, CHUNK_SIZE, 4):
-            with vf(mode="simd"):
-                for col in range_constexpr(0, d, VL):
-                    col_mask, _ = update_mask(d - col, elem_bits=32)
-                    cs_last = vload(self.ub_cs, last + col)
-                    for row in range_constexpr(row0, row0 + 4):
-                        offset = row * d + col
-                        k = vcast(
-                            vload_unpack(
-                                self.ub_k, offset, unpack_mode=UnpackMode.B16_TO_B32
-                            ),
-                            dtypes.float32,
-                            mask=col_mask,
-                        )
-                        restored = vmul(
-                            k,
-                            vexp_sub(cs_last, vload(self.ub_cs, offset), mask=col_mask),
-                            mask=col_mask,
-                        )
-                        vstore_pack(
-                            self.ub_cast,
-                            offset,
-                            vcast(restored, dtypes.bfloat16, mask=col_mask),
-                            col_mask,
-                            pack_mode=PackMode.B32_TO_B16,
-                        )
-                vmem_bar("vst_vld")
+        with vf(mode="simd"):
+            col_mask, _ = update_mask(VL, elem_bits=32)
+            for col in range_constexpr(0, d, VL):
+                cs_last = vload(self.ub_cs, last + col)
+                for row in dsl_range(0, CHUNK_SIZE, 1, unroll=2):
+                    offset = row * d + col
+                    k = vcast(
+                        vload_unpack(
+                            self.ub_k, offset, unpack_mode=UnpackMode.B16_TO_B32
+                        ),
+                        dtypes.float32,
+                        mask=col_mask,
+                    )
+                    restored = vmul(
+                        k,
+                        vexp_sub(cs_last, vload(self.ub_cs, offset), mask=col_mask),
+                        mask=col_mask,
+                    )
+                    vstore_pack(
+                        self.ub_cast,
+                        offset,
+                        vcast(restored, dtypes.bfloat16, mask=col_mask),
+                        col_mask,
+                        pack_mode=PackMode.B32_TO_B16,
+                    )
         mem_copy(
             destination[:valid_rows, None],
             self.ub_cast[:valid_rows, None],
-            copy_options(l2_cache_ctl=_L2_CACHE_LAST_USE),
+            copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL),
         )
 
     @jit
@@ -1651,18 +1828,18 @@ class StageOneVector:
                 vstore(
                     self.ub_gamma,
                     col,
-                    vexp(vload(self.ub_cs, last + col), mask=col_mask),
+                    vload(self.ub_exp_cs, last + col),
                     col_mask,
                 )
             vmem_bar("vst_vld")
         mem_copy(
             tile_slice(gm_gamma, (d, 1), (task, 0)),
             self.ub_gamma.permute(1, 0),
-            copy_options(l2_cache_ctl=_L2_CACHE_LAST_USE),
+            copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL),
         )
 
     @jit
-    def publish_c3(self, gm_V, batch_idx, head_idx, chunk_idx, valid_rows):
+    def issue_v(self, gm_V, batch_idx, head_idx, chunk_idx, valid_rows):
         d = SUPPORTED_HEAD_DIM
         v_tile = _valid_rows_view(
             tile_slice(
@@ -1673,17 +1850,24 @@ class StageOneVector:
         )
         mem_copy(self.ub_v, v_tile, copy_options(l2_cache_ctl=_L2_CACHE_DISABLE))
         vec_sync_notify(PIPE.MTE2, PIPE.V, MTE2_TO_V_V_STAGING_EVENT_ID)
-        vec_sync_wait(PIPE.MTE2, PIPE.V, MTE2_TO_V_V_STAGING_EVENT_ID)
-        if valid_rows < CHUNK_SIZE:
-            self._fill_bf16(self.ub_v, valid_rows)
-        # Rows are independent; retain one completion barrier per produced tile.
+
+    @jit
+    def publish_c3_prefetched(self, valid_rows):
+        """Publish k_beta and v_beta directly in NZ from prefetched ub_v."""
+        d = SUPPORTED_HEAD_DIM
+        n0 = NZ_TILE
+        dst_stride = self.ub_nz.physical_layout.stride[0]
+        block_stride = dst_stride // n0
+        # 1) Produce k_beta directly into NZ while prefetched V finishes arriving.
         with vf(mode="simd"):
+            low_mask, _ = update_mask(VL, elem_bits=16)
             for col in range_constexpr(0, d, VL):
                 col_mask, _ = update_mask(d - col, elem_bits=32)
+                col_off = (col // n0) * dst_stride
                 for row in dsl_range(0, CHUNK_SIZE):
                     offset = row * d + col
                     beta = vload_broadcast(self.ub_beta, row)
-                    cs = vload(self.ub_cs, offset)
+                    exp_cs = vload(self.ub_exp_cs, offset)
                     k = vcast(
                         vload_unpack(
                             self.ub_k, offset, unpack_mode=UnpackMode.B16_TO_B32
@@ -1692,24 +1876,28 @@ class StageOneVector:
                         mask=col_mask,
                     )
                     k_out = vmul(
-                        vmul(k, vexp(cs, mask=col_mask), mask=col_mask),
+                        vmul(k, exp_cs, mask=col_mask),
                         beta,
                         mask=col_mask,
                     )
-                    vstore_pack(
-                        self.ub_cast,
-                        offset,
-                        vcast(k_out, dtypes.bfloat16, mask=col_mask),
-                        col_mask,
-                        pack_mode=PackMode.B32_TO_B16,
+                    rr.vstore_strided(
+                        self.ub_nz,
+                        row * n0 + col_off,
+                        cast_and_pack_bf16(k_out, col_mask),
+                        low_mask,
+                        block_stride=block_stride,
+                        repeat_stride=0,
                     )
-            vmem_bar("vst_vld")
-        nd2nz_tile(self.ub_nz, self.ub_cast)
         mem_copy(self.l1_k_beta, self.ub_nz)
-        # Rows are independent; retain one completion barrier per produced tile.
+        # 2) Consume prefetched V and produce v_beta directly into NZ.
+        vec_sync_wait(PIPE.MTE2, PIPE.V, MTE2_TO_V_V_STAGING_EVENT_ID)
+        if valid_rows < CHUNK_SIZE:
+            self._fill_bf16(self.ub_v, valid_rows)
         with vf(mode="simd"):
+            low_mask, _ = update_mask(VL, elem_bits=16)
             for col in range_constexpr(0, d, VL):
                 col_mask, _ = update_mask(d - col, elem_bits=32)
+                col_off = (col // n0) * dst_stride
                 for row in dsl_range(0, CHUNK_SIZE):
                     offset = row * d + col
                     beta = vload_broadcast(self.ub_beta, row)
@@ -1720,20 +1908,20 @@ class StageOneVector:
                         dtypes.float32,
                         mask=col_mask,
                     )
-                    vstore_pack(
-                        self.ub_cast,
-                        offset,
-                        vcast(
-                            vmul(v_val, beta, mask=col_mask),
-                            dtypes.bfloat16,
-                            mask=col_mask,
-                        ),
-                        col_mask,
-                        pack_mode=PackMode.B32_TO_B16,
+                    rr.vstore_strided(
+                        self.ub_nz,
+                        row * n0 + col_off,
+                        cast_and_pack_bf16(vmul(v_val, beta, mask=col_mask), col_mask),
+                        low_mask,
+                        block_stride=block_stride,
+                        repeat_stride=0,
                     )
-            vmem_bar("vst_vld")
-        nd2nz_tile(self.ub_nz, self.ub_cast)
         mem_copy(self.l1_v_beta, self.ub_nz)
+
+    @jit
+    def publish_c3(self, gm_V, batch_idx, head_idx, chunk_idx, valid_rows):
+        self.issue_v(gm_V, batch_idx, head_idx, chunk_idx, valid_rows)
+        self.publish_c3_prefetched(valid_rows)
 
     @jit
     def prepare_safe_diagonal_left(self):
@@ -1896,23 +2084,24 @@ class StageOneVector:
         mem_copy(full_ring_buffer.next_write(), self.ub_per_d_nz)
 
     @jit
-    def load_gate(
-        self,
-        gm_g,
-        gm_A_log,
-        gm_dt_bias,
-        batch,
-        head,
-        chunk,
-        rows,
-        mode,
-        bounded,
-        lower_bound,
-    ):
+    def issue_gate(self, gm_g, gm_A_log, gm_dt_bias, batch, head, chunk, rows, mode):
         source = tile_slice(
             gm_g[batch, head, None, None], (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (chunk, 0)
         )
-        mem_copy(self.ub_g_raw[:rows, None], source[:rows, None])
+        if const_expr(_COMPILE_GATE_FP32):
+            # Read FP32 gate directly into ub_cs (dead until finish_gate) and
+            # overwrite each row in-place during prefix sum: zero extra UB.
+            mem_copy(
+                self.ub_cs[:rows, None],
+                source[:rows, None],
+                copy_options(l2_cache_ctl=_L2_CACHE_DISABLE),
+            )
+        else:
+            mem_copy(
+                self.ub_g_raw[:rows, None],
+                source[:rows, None],
+                copy_options(l2_cache_ctl=_L2_CACHE_DISABLE),
+            )
         if mode != GATE_MODE_PREPROCESSED:
             mem_copy(self.ub_alpha, tile_slice(gm_A_log, (1,), (head,)))
             if mode == GATE_MODE_FUSED_WITH_DT_BIAS:
@@ -1921,6 +2110,9 @@ class StageOneVector:
                     tile_slice(gm_dt_bias, (1, SUPPORTED_HEAD_DIM), (head, 0)),
                 )
         vec_sync_notify(PIPE.MTE2, PIPE.V, GATE_MTE2_TO_V_EVENT_ID)
+
+    @jit
+    def finish_gate(self, rows, mode, bounded, lower_bound):
         vec_sync_wait(PIPE.MTE2, PIPE.V, GATE_MTE2_TO_V_EVENT_ID)
         if mode == GATE_MODE_PREPROCESSED:
             self._gate_values(rows, lower_bound, False, False, False)
@@ -1935,64 +2127,115 @@ class StageOneVector:
             self._gate_values(rows, lower_bound, True, False, False)
 
     @jit
+    def load_gate(
+        self,
+        gm_g,
+        gm_A_log,
+        gm_dt_bias,
+        batch,
+        head,
+        chunk,
+        rows,
+        mode,
+        bounded,
+        lower_bound,
+    ):
+        self.issue_gate(gm_g, gm_A_log, gm_dt_bias, batch, head, chunk, rows, mode)
+        self.finish_gate(rows, mode, bounded, lower_bound)
+
+    @jit
     def _gate_values(self, rows, lower_bound, fused: bool, bias: bool, bounded: bool):
-        for col in range_constexpr(0, SUPPORTED_HEAD_DIM, VL):
-            with vf(mode="simd"):
-                mask, _ = update_mask(VL, elem_bits=32)
-                one = vdups(1.0, dtypes.float32, mask=mask)
-                prefix = vdups(0.0, dtypes.float32, mask=mask)
+        """Interleave col=0/64 prefix sums in one VF with hoisted loop invariants."""
+        d = SUPPORTED_HEAD_DIM
+        with vf(mode="simd"):
+            mask, _ = update_mask(VL, elem_bits=32)
+            one = vdups(1.0, dtypes.float32, mask=mask)
+            prefix_lo = vdups(0.0, dtypes.float32, mask=mask)
+            prefix_hi = vdups(0.0, dtypes.float32, mask=mask)
+            if const_expr(fused):
+                neg_alpha = vmuls(
+                    vexp(vload_broadcast(self.ub_alpha, 0), mask=mask),
+                    -1.0,
+                    mask=mask,
+                )
+                if const_expr(bounded):
+                    lb_vec = vdups(lower_bound, dtypes.float32, mask=mask)
+                if const_expr(bias):
+                    dt_lo = vload(self.ub_dt_bias, 0)
+                    dt_hi = vload(self.ub_dt_bias, VL)
+                else:
+                    dt_lo = vdups(0.0, dtypes.float32, mask=mask)
+                    dt_hi = vdups(0.0, dtypes.float32, mask=mask)
+            for row in dsl_range(0, rows, 1, unroll=2):
+                base = row * d
+                if const_expr(_COMPILE_GATE_FP32):
+                    gate_lo = vload(self.ub_cs, base)
+                    gate_hi = vload(self.ub_cs, base + VL)
+                else:
+                    gate_lo = vcast(
+                        vload_unpack(
+                            self.ub_g_raw, base, unpack_mode=UnpackMode.B16_TO_B32
+                        ),
+                        dtypes.float32,
+                        mask=mask,
+                    )
+                    gate_hi = vcast(
+                        vload_unpack(
+                            self.ub_g_raw, base + VL, unpack_mode=UnpackMode.B16_TO_B32
+                        ),
+                        dtypes.float32,
+                        mask=mask,
+                    )
                 if const_expr(fused):
-                    alpha = vexp(vload_broadcast(self.ub_alpha, 0), mask=mask)
-                    dt = vdups(0.0, dtypes.float32, mask=mask)
-                    if const_expr(bias):
-                        dt = vload(self.ub_dt_bias, col)
-                for row in dsl_range(0, rows, 1, unroll=4):
-                    offset = row * SUPPORTED_HEAD_DIM + col
-                    # FP32 输入直接参与计算，BF16 输入先转为 FP32。
-                    if const_expr(self.ub_g_raw.dtype == dtypes.float32):
-                        gate = vload(self.ub_g_raw, offset)
+                    x_lo = vadd(gate_lo, dt_lo, mask=mask)
+                    x_hi = vadd(gate_hi, dt_hi, mask=mask)
+                    if const_expr(bounded):
+                        exp_lo = vexp(vmul(neg_alpha, x_lo, mask=mask), mask=mask)
+                        exp_hi = vexp(vmul(neg_alpha, x_hi, mask=mask), mask=mask)
+                        gate_lo = vdiv(lb_vec, vadd(one, exp_lo, mask=mask), mask=mask)
+                        gate_hi = vdiv(lb_vec, vadd(one, exp_hi, mask=mask), mask=mask)
                     else:
-                        gate = vcast(
-                            vload_unpack(
-                                self.ub_g_raw, offset, unpack_mode=UnpackMode.B16_TO_B32
-                            ),
-                            dtypes.float32,
-                            mask=mask,
-                        )
-                    if const_expr(fused):
-                        x = vadd(gate, dt, mask=mask)
-                        if const_expr(bounded):
-                            exponent = vexp(
-                                vmul(vmuls(alpha, -1.0, mask=mask), x, mask=mask),
-                                mask=mask,
-                            )
-                            gate = vdiv(
-                                vdups(lower_bound, dtypes.float32, mask=mask),
-                                vadd(one, exponent, mask=mask),
-                                mask=mask,
-                            )
-                        else:
-                            tail = vlog(
-                                vadd(
-                                    one,
-                                    vexp(
-                                        vmuls(vabs(x, mask=mask), -1.0, mask=mask),
-                                        mask=mask,
-                                    ),
+                        tail_lo = vlog(
+                            vadd(
+                                one,
+                                vexp(
+                                    vmuls(vabs(x_lo, mask=mask), -1.0, mask=mask),
                                     mask=mask,
                                 ),
                                 mask=mask,
-                            )
-                            gate = vmul(
-                                vmuls(alpha, -1.0, mask=mask),
-                                vadd(vmaxs(x, 0.0, mask=mask), tail, mask=mask),
+                            ),
+                            mask=mask,
+                        )
+                        tail_hi = vlog(
+                            vadd(
+                                one,
+                                vexp(
+                                    vmuls(vabs(x_hi, mask=mask), -1.0, mask=mask),
+                                    mask=mask,
+                                ),
                                 mask=mask,
-                            )
-                    prefix = vadd(prefix, gate, mask=mask)
-                    vstore(self.ub_cs, offset, prefix, mask)
-                for row in dsl_range(rows, CHUNK_SIZE, 1, unroll=4):
-                    vstore(self.ub_cs, row * SUPPORTED_HEAD_DIM + col, prefix, mask)
-                vmem_bar("vst_vld")
+                            ),
+                            mask=mask,
+                        )
+                        gate_lo = vmul(
+                            neg_alpha,
+                            vadd(vmaxs(x_lo, 0.0, mask=mask), tail_lo, mask=mask),
+                            mask=mask,
+                        )
+                        gate_hi = vmul(
+                            neg_alpha,
+                            vadd(vmaxs(x_hi, 0.0, mask=mask), tail_hi, mask=mask),
+                            mask=mask,
+                        )
+                prefix_lo = vadd(prefix_lo, gate_lo, mask=mask)
+                prefix_hi = vadd(prefix_hi, gate_hi, mask=mask)
+                vstore(self.ub_cs, base, prefix_lo, mask)
+                vstore(self.ub_cs, base + VL, prefix_hi, mask)
+            for row in dsl_range(rows, CHUNK_SIZE, 1, unroll=2):
+                base = row * d
+                vstore(self.ub_cs, base, prefix_lo, mask)
+                vstore(self.ub_cs, base + VL, prefix_hi, mask)
+            vmem_bar("vst_vld")
 
     @jit
     def activate_beta(self, rows, sigmoid, negative):
@@ -2031,51 +2274,105 @@ class StageOneVector:
         mem_copy(
             tile_slice(q[0, head, None, None], (64, 128), (chunk, 0))[:rows, None],
             self.ub_q[:rows, None],
+            copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
         )
         mem_copy(
             tile_slice(k[0, head, None, None], (64, 128), (chunk, 0))[:rows, None],
             self.ub_k[:rows, None],
+            copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
         )
         mem_copy(
             tile_slice(qr[0, head, None, None], (64, 1), (chunk, 0))[:rows, None],
             from_tensor(self.ub_q_partials, layout=make_layout((64, 1), stride=(1, 1)))[
                 :rows, None
             ],
+            copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
         )
         mem_copy(
             tile_slice(kr[0, head, None, None], (64, 1), (chunk, 0))[:rows, None],
             from_tensor(self.ub_k_partials, layout=make_layout((64, 1), stride=(1, 1)))[
                 :rows, None
             ],
+            copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
         )
 
-    @jit
-    def store_qg(self, destination, rows):
-        for row0 in range_constexpr(0, CHUNK_SIZE, 4):
-            with vf(mode="simd"):
-                mask, _ = update_mask(VL, elem_bits=32)
-                for col in range_constexpr(0, SUPPORTED_HEAD_DIM, VL):
-                    for row in range_constexpr(row0, row0 + 4):
-                        offset = row * SUPPORTED_HEAD_DIM + col
-                        q = vcast(
-                            vload_unpack(
-                                self.ub_q, offset, unpack_mode=UnpackMode.B16_TO_B32
-                            ),
-                            dtypes.float32,
-                            mask=mask,
-                        )
-                        value = vmul(
-                            q, vexp(vload(self.ub_cs, offset), mask=mask), mask=mask
-                        )
-                        vstore_pack(
-                            self.ub_cast,
-                            offset,
-                            vcast(value, dtypes.bfloat16, mask=mask),
-                            mask,
-                            pack_mode=PackMode.B32_TO_B16,
-                        )
-                vmem_bar("vst_vld")
-        mem_copy(destination[:rows, None], self.ub_cast[:rows, None])
+
+@jit
+def _prepare_stage1_frontend(
+    vector,
+    gm_Q,
+    gm_K,
+    gm_V,
+    gm_g,
+    gm_A_log,
+    gm_dt_bias,
+    gm_beta_brc,
+    gm_q_decayed,
+    gm_qg,
+    gm_g_cumsum,
+    gm_q_norm,
+    gm_k_norm,
+    gm_q_rstd,
+    gm_k_rstd,
+    gm_beta_activated,
+    batch,
+    head,
+    qk_head,
+    heads_per_key,
+    chunk,
+    rows,
+    slot,
+    lower_bound,
+    use_qk_l2norm_in_kernel,
+    use_gate_in_kernel,
+    use_beta_sigmoid_in_kernel,
+    allow_neg_eigval,
+    has_lower_bound,
+    save_qg,
+    save_g_cumsum,
+    save_matrices,
+):
+    """Run one Stage 1 task's AIV front-end with overlapped Q/K/g/beta/V MTE2 prefetch."""
+    vector.issue_qk(gm_Q, gm_K, batch, qk_head, chunk, rows, heads_per_key)
+    vector.issue_gate(
+        gm_g, gm_A_log, gm_dt_bias, batch, head, chunk, rows, use_gate_in_kernel
+    )
+    vector.finish_qk(rows, use_qk_l2norm_in_kernel)
+    if save_matrices != 0 and use_qk_l2norm_in_kernel != 0:
+        if head % heads_per_key == 0:
+            vector.store_norm(
+                gm_q_norm, gm_k_norm, gm_q_rstd, gm_k_rstd, qk_head, chunk, rows
+            )
+    vector.finish_gate(rows, use_gate_in_kernel, has_lower_bound, lower_bound)
+    if save_g_cumsum != 0:
+        gate_tile = tile_slice(gm_g_cumsum[0, head, None, None], (64, 128), (chunk, 0))
+        mem_copy(
+            gate_tile[:rows, None],
+            vector.ub_cs[:rows, None],
+            copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
+        )
+    # Overlap beta + V MTE2 loads with store_q_decayed_and_qg (vexp) and Score phase.
+    vector.issue_beta(gm_beta_brc, batch, head, chunk, rows)
+    vector.issue_v(gm_V, batch, head, chunk, rows)
+    if save_qg != 0:
+        vector.store_q_decayed_and_qg(
+            gm_q_decayed,
+            slot,
+            tile_slice(gm_qg[0, head, None, None], (64, 128), (chunk, 0)),
+            rows,
+        )
+    else:
+        vector.store_q_decayed(gm_q_decayed, slot)
+    vector.activate_beta(rows, use_beta_sigmoid_in_kernel, allow_neg_eigval)
+    if save_matrices != 0 and use_beta_sigmoid_in_kernel != 0:
+        beta_tile = tile_slice(
+            gm_beta_activated[0, head, None, None], (64, 1), (chunk, 0)
+        )
+        mem_copy(
+            beta_tile[:rows, None],
+            vector.ub_beta[:rows, None],
+            copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
+        )
 
 
 @jit
@@ -2127,135 +2424,235 @@ def _run_stage1_body(
     save_g_cumsum,
     save_matrices,
 ):
-    """A6 full-tile preparation; prefetch next Q/K during the current Cube inverse."""
+    """A6 Stage 1 with cross-chunk lookahead overlapping task+1 AIV front-end and task Cube inverse."""
     block_idx = get_block_idx()
     if block_idx < active_core_num:
         cube = StageOneMatmul()
-        vector = StageOneVector(scale_value=scale_value, gate_dtype=gm_g.dtype)
+        vector = StageOneVector(scale_value=scale_value)
         identity = cube.prepare_packed64_identity_l1(gm_identity16)
         cube.zero_half_l1(cube.zero_l1)
         value_heads = gm_V.shape[1]
         heads_per_key = value_heads // gm_K.shape[1]
-        for task in range(task_start, task_end):
-            local_head = task // group_count
-            local_chunk = task - local_head * group_count
-            chunk = group_start + local_chunk
-            global_head = head_base + local_head
-            batch, head = idx2crd(global_head, [gm_K.shape[0], value_heads])
-            qk_head = head // heads_per_key
-            rows = CHUNK_SIZE
-            if tail_group and local_chunk + 1 == group_count:
-                rows = tail_rows
-            slot = workspace_task_base + global_head * eff_group + local_chunk
-            if task == task_start:
-                vector.issue_qk(gm_Q, gm_K, batch, qk_head, chunk, rows)
-            vector.finish_qk(rows, use_qk_l2norm_in_kernel)
-            if save_matrices != 0 and use_qk_l2norm_in_kernel != 0:
-                if head % heads_per_key == 0:
-                    vector.store_norm(
-                        gm_q_norm, gm_k_norm, gm_q_rstd, gm_k_rstd, qk_head, chunk, rows
-                    )
-            vector.load_gate(
+        # Persistent GroupSync occupies [block_idx, 0, 0, 0..31] (first 128B);
+        # reserve the upper half [block_idx, 1, 0, 0..7] for per-block diagonal
+        # overflow guard flags shared between AIV and AIC.
+        gm_qk_exchange_i32 = gm_qk_exchange.view(dtype=dtypes.int32)
+        diag_guard_gm = tile_slice(
+            gm_qk_exchange_i32[block_idx, 1, None, None],
+            (1, 8),
+            (0, 0),
+        )
+        if task_start < task_end:
+            first_local_head = task_start // group_count
+            first_local_chunk = task_start - first_local_head * group_count
+            first_chunk = group_start + first_local_chunk
+            first_global_head = head_base + first_local_head
+            first_batch, first_head = idx2crd(
+                first_global_head, [gm_K.shape[0], value_heads]
+            )
+            first_qk_head = first_head // heads_per_key
+            first_rows = CHUNK_SIZE
+            if tail_group and first_local_chunk + 1 == group_count:
+                first_rows = tail_rows
+            first_slot = (
+                workspace_task_base + first_global_head * eff_group + first_local_chunk
+            )
+            _prepare_stage1_frontend(
+                vector,
+                gm_Q,
+                gm_K,
+                gm_V,
                 gm_g,
                 gm_A_log,
                 gm_dt_bias,
-                batch,
-                head,
-                chunk,
-                rows,
-                use_gate_in_kernel,
-                has_lower_bound,
+                gm_beta_brc,
+                gm_q_decayed,
+                gm_qg,
+                gm_g_cumsum,
+                gm_q_norm,
+                gm_k_norm,
+                gm_q_rstd,
+                gm_k_rstd,
+                gm_beta_activated,
+                first_batch,
+                first_head,
+                first_qk_head,
+                heads_per_key,
+                first_chunk,
+                first_rows,
+                first_slot,
                 lower_bound,
+                use_qk_l2norm_in_kernel,
+                use_gate_in_kernel,
+                use_beta_sigmoid_in_kernel,
+                allow_neg_eigval,
+                has_lower_bound,
+                save_qg,
+                save_g_cumsum,
+                save_matrices,
             )
-            if save_g_cumsum != 0:
-                gate_tile = tile_slice(
-                    gm_g_cumsum[0, head, None, None], (64, 128), (chunk, 0)
-                )
-                mem_copy(gate_tile[:rows, None], vector.ub_cs[:rows, None])
-            vector.store_q_decayed(gm_q_decayed, slot)
-            if save_qg != 0:
-                vector.store_qg(
-                    tile_slice(gm_qg[0, head, None, None], (64, 128), (chunk, 0)), rows
-                )
-            vector.issue_beta(gm_beta_brc, batch, head, chunk, rows)
-            vector.activate_beta(rows, use_beta_sigmoid_in_kernel, allow_neg_eigval)
-            if save_matrices != 0 and use_beta_sigmoid_in_kernel != 0:
-                beta_tile = tile_slice(
-                    gm_beta_activated[0, head, None, None], (64, 1), (chunk, 0)
-                )
-                mem_copy(beta_tile[:rows, None], vector.ub_beta[:rows, None])
-            for row_block in range_constexpr(4):
-                vector.build_left_k(row_block)
-                cube.load_per_d_left_k(vector.l1_per_d)
-                vector.build_left_q(row_block)
-                cube.load_per_d_left_q(vector.l1_per_d)
-                for col_block in range_constexpr(row_block):
-                    vector.build_right_k(row_block, col_block)
-                    right = cube.load_per_d_right_k(vector.l1_per_d)
-                    cube.mm_per_d_kkt(row_block, col_block, right)
-                    cube.mm_per_d_mqk(row_block, col_block, right)
-                if use_gate_in_kernel != 0 and has_lower_bound != 0:
-                    vector.build_right_k(row_block, row_block)
-                    right = cube.load_per_d_right_k(vector.l1_per_d)
-                    cube.mm_per_d_kkt(row_block, row_block, right)
-                    cube.mm_per_d_mqk(row_block, row_block, right)
-                else:
-                    cube.mm_safe_diagonal_tile(
-                        vector, vector.ub_k, vector.ub_q, vector.ub_cs, row_block
+            for task in range(task_start, task_end):
+                local_head = task // group_count
+                local_chunk = task - local_head * group_count
+                chunk = group_start + local_chunk
+                global_head = head_base + local_head
+                batch, head = idx2crd(global_head, [gm_K.shape[0], value_heads])
+                rows = CHUNK_SIZE
+                if tail_group and local_chunk + 1 == group_count:
+                    rows = tail_rows
+                slot = workspace_task_base + global_head * eff_group + local_chunk
+                diag_unsafe_0 = dtypes.int32(0)
+                diag_unsafe_1 = dtypes.int32(0)
+                diag_unsafe_2 = dtypes.int32(0)
+                diag_unsafe_3 = dtypes.int32(0)
+                if use_gate_in_kernel == 0 or has_lower_bound == 0:
+                    vector.publish_diagonal_safety(diag_guard_gm, use_gate_in_kernel)
+                    vec_sync_all()
+                    data_barrier(scope="gm")
+                    # Reuse the two already-reserved stage barrier counters (0, 4)
+                    # so total intra sync_ids stay within the 16-counter A6 limit.
+                    vec_sync_intra_wait(PIPE.V, STAGE_READY_SYNC_ID)
+                    vec_sync_intra_arrive(PIPE.V, STAGE_READY_SYNC_ID)
+                    cube_sync_intra_wait(PIPE.FIXPIPE, STAGE_READY_SYNC_ID)
+                    cube_sync_intra_arrive(PIPE.FIXPIPE, STAGE_READY_SYNC_ID)
+                    cube_sync_all()
+                    data_barrier(scope="gm")
+                    diag_unsafe_0 = scalar_ops.load_bypass(
+                        gm_qk_exchange_i32.ptr((block_idx, 1, 0, 0))
                     )
-            cube.finish_per_d_kkt(vector.ub_kkt)
-            cube.finish_per_d_mqk(vector.ub_mqk)
-            vector.apply_beta_and_publish_neumann(cube.neumann_power_handoff_l1)
-            vector.publish_c3(gm_V, batch, head, chunk, rows)
-            vector.store_masked_mqk(
-                tile_slice(
-                    gm_Aqk[0, head, None, None],
-                    (CHUNK_SIZE, CHUNK_SIZE),
-                    (chunk, 0),
-                ),
-                rows,
-            )
-            vector.store_restored_k(
-                tile_slice(gm_kg[0, head, None, None], (64, 128), (chunk, 0)), rows
-            )
-            vector.store_gamma_row(gm_gamma, slot)
-            # All Q/K readers, including normalization cache DMA, finish before
-            # reusing the same UB buffers. Cube now consumes only the published
-            # L1 operands. No extra buffers/counters or weaker rewind boundary.
-            vec_sync_all()
-            if task + 1 < task_end:
-                next_local_head = (task + 1) // group_count
-                next_local_chunk = task + 1 - next_local_head * group_count
-                next_batch, next_head = idx2crd(
-                    head_base + next_local_head, [gm_K.shape[0], value_heads]
+                    diag_unsafe_1 = scalar_ops.load_bypass(
+                        gm_qk_exchange_i32.ptr((block_idx, 1, 0, 1))
+                    )
+                    diag_unsafe_2 = scalar_ops.load_bypass(
+                        gm_qk_exchange_i32.ptr((block_idx, 1, 0, 2))
+                    )
+                    diag_unsafe_3 = scalar_ops.load_bypass(
+                        gm_qk_exchange_i32.ptr((block_idx, 1, 0, 3))
+                    )
+                    cube_sync_all()
+                    cube_sync_intra_wait(PIPE.FIXPIPE, STAGE_RELEASE_SYNC_ID)
+                    cube_sync_intra_arrive(PIPE.FIXPIPE, STAGE_RELEASE_SYNC_ID)
+                    vec_sync_intra_wait(PIPE.V, STAGE_RELEASE_SYNC_ID)
+                    vec_sync_intra_arrive(PIPE.V, STAGE_RELEASE_SYNC_ID)
+                    vec_sync_all()
+                for row_block in range_constexpr(4):
+                    vector.build_left_k(row_block)
+                    cube.load_per_d_left_k(vector.l1_per_d)
+                    vector.build_left_q(row_block)
+                    cube.load_per_d_left_q(vector.l1_per_d)
+                    for col_block in range_constexpr(row_block):
+                        vector.build_right_k(row_block, col_block)
+                        right = cube.load_per_d_right_k(vector.l1_per_d)
+                        cube.mm_per_d_kkt(row_block, col_block, right)
+                        cube.mm_per_d_mqk(row_block, col_block, right)
+                    if const_expr(row_block == 0):
+                        diag_unsafe = diag_unsafe_0
+                    elif const_expr(row_block == 1):
+                        diag_unsafe = diag_unsafe_1
+                    elif const_expr(row_block == 2):
+                        diag_unsafe = diag_unsafe_2
+                    else:
+                        diag_unsafe = diag_unsafe_3
+                    if (use_gate_in_kernel != 0 and has_lower_bound != 0) or (
+                        diag_unsafe == 0
+                    ):
+                        vector.build_right_k(row_block, row_block)
+                        right = cube.load_per_d_right_k(vector.l1_per_d)
+                        cube.mm_per_d_kkt(row_block, row_block, right)
+                        cube.mm_per_d_mqk(row_block, row_block, right)
+                    else:
+                        cube.mm_safe_diagonal_tile(
+                            vector, vector.ub_k, vector.ub_q, vector.ub_cs, row_block
+                        )
+                cube.finish_per_d_kkt(vector.ub_kkt)
+                cube.finish_per_d_mqk(vector.ub_mqk)
+                vector.apply_beta_and_publish_neumann(cube.neumann_power_handoff_l1)
+                vector.publish_c3_prefetched(rows)
+                vector.store_masked_mqk(
+                    tile_slice(
+                        gm_Aqk[0, head, None, None],
+                        (CHUNK_SIZE, CHUNK_SIZE),
+                        (chunk, 0),
+                    ),
+                    rows,
                 )
-                next_rows = CHUNK_SIZE
-                if tail_group and next_local_chunk + 1 == group_count:
-                    next_rows = tail_rows
-                vector.issue_qk(
-                    gm_Q,
-                    gm_K,
-                    next_batch,
-                    next_head // heads_per_key,
-                    group_start + next_local_chunk,
-                    next_rows,
+                vector.store_restored_k(
+                    tile_slice(gm_kg[0, head, None, None], (64, 128), (chunk, 0)), rows
                 )
-            lower, identity_matrix, scratch = (
-                cube.load_packed64_diagonal_inputs_from_l1_handoff(
-                    cube.neumann_power_handoff_l1, identity
+                vector.store_gamma_row(gm_gamma, slot)
+                # Drain Vector UB consumers before reusing UB for task+1 front-end;
+                # Cube executes task's Neumann inverse + u/w in parallel from L1.
+                vec_sync_all()
+                if task + 1 < task_end:
+                    next_task = task + 1
+                    next_local_head = next_task // group_count
+                    next_local_chunk = next_task - next_local_head * group_count
+                    next_chunk = group_start + next_local_chunk
+                    next_global_head = head_base + next_local_head
+                    next_batch, next_head = idx2crd(
+                        next_global_head, [gm_K.shape[0], value_heads]
+                    )
+                    next_qk_head = next_head // heads_per_key
+                    next_rows = CHUNK_SIZE
+                    if tail_group and next_local_chunk + 1 == group_count:
+                        next_rows = tail_rows
+                    next_slot = (
+                        workspace_task_base
+                        + next_global_head * eff_group
+                        + next_local_chunk
+                    )
+                    _prepare_stage1_frontend(
+                        vector,
+                        gm_Q,
+                        gm_K,
+                        gm_V,
+                        gm_g,
+                        gm_A_log,
+                        gm_dt_bias,
+                        gm_beta_brc,
+                        gm_q_decayed,
+                        gm_qg,
+                        gm_g_cumsum,
+                        gm_q_norm,
+                        gm_k_norm,
+                        gm_q_rstd,
+                        gm_k_rstd,
+                        gm_beta_activated,
+                        next_batch,
+                        next_head,
+                        next_qk_head,
+                        heads_per_key,
+                        next_chunk,
+                        next_rows,
+                        next_slot,
+                        lower_bound,
+                        use_qk_l2norm_in_kernel,
+                        use_gate_in_kernel,
+                        use_beta_sigmoid_in_kernel,
+                        allow_neg_eigval,
+                        has_lower_bound,
+                        save_qg,
+                        save_g_cumsum,
+                        save_matrices,
+                    )
+                lower, identity_matrix, scratch = (
+                    cube.load_packed64_diagonal_inputs_from_l1_handoff(
+                        cube.neumann_power_handoff_l1, identity
+                    )
                 )
-            )
-            square, inverse = cube.neumann_diag_power2_update(
-                lower, identity_matrix, scratch
-            )
-            fourth, inverse = cube.neumann_diag_power4_update(square, inverse)
-            inverse = cube.neumann_diag_power8_update(fourth, inverse)
-            inverse = cube.compose_odd_even_lower16_to32_accum_full64(scratch, inverse)
-            cube.compose_odd_even_lower32_to64_accum_full64(scratch, inverse)
-            cube.store_inverse(gm_Akk, head, chunk, rows, save_matrices)
-            cube.compute_u_pre_and_w_from_resident_inv_beta(
-                gm_u, gm_w, head, chunk, rows, vector.l1_v_beta, vector.l1_k_beta
-            )
+                square, inverse = cube.neumann_diag_power2_update(
+                    lower, identity_matrix, scratch
+                )
+                fourth, inverse = cube.neumann_diag_power4_update(square, inverse)
+                inverse = cube.neumann_diag_power8_update(fourth, inverse)
+                inverse = cube.compose_odd_even_lower16_to32_accum_full64(
+                    scratch, inverse
+                )
+                cube.compose_odd_even_lower32_to64_accum_full64(scratch, inverse)
+                cube.store_inverse(gm_Akk, head, chunk, rows, save_matrices)
+                cube.compute_u_pre_and_w_from_resident_inv_beta(
+                    gm_u, gm_w, head, chunk, rows, vector.l1_v_beta, vector.l1_k_beta
+                )
             cube_sync_all()
             vec_sync_all()
 
@@ -2298,6 +2695,13 @@ def _matmul_transposed_a(dst, lhs, rhs, *, init=True):
 class StageTwoMatmul:
     def __init__(self, *, dv_base: int, split_fixpipe: bool = False):
         self.dv_base = dv_base
+        # Multi-split DV (dv_base < 128) shares Q/K/Aqk across cores; keep them
+        # resident in L2 instead of evicting on the first slice's read.
+        self._shared_input_l2_cache_ctl = (
+            _STAGE2_INPUT_L2_CACHE_CTL
+            if dv_base < SUPPORTED_HEAD_DIM
+            else _L2_CACHE_LAST_USE
+        )
         self.l0a_chunk = RingBuffer(
             MemLoc.L0A,
             dtypes.bfloat16,
@@ -2359,7 +2763,7 @@ class StageTwoMatmul:
         mem_copy(
             q_decayed_l1.next_write(),
             gm_tile,
-            copy_options(l2_cache_ctl=_L2_CACHE_LAST_USE),
+            copy_options(l2_cache_ctl=self._shared_input_l2_cache_ctl),
         )
 
     def load_state(self, state_l1):
@@ -2436,16 +2840,27 @@ class StageTwoMatmul:
         mem_copy(ub, src)
 
     def load_k_cumdecay(self, k_cumdecay_l1, gm_tile, valid_rows):
-        self._load_chunk_rows(k_cumdecay_l1, gm_tile, valid_rows)
+        self._load_chunk_rows(
+            k_cumdecay_l1,
+            gm_tile,
+            valid_rows,
+            l2_cache_ctl=self._shared_input_l2_cache_ctl,
+        )
 
     def load_k_restored(self, k_restored_l1, gm_tile, valid_rows):
         self._load_chunk_rows(
-            k_restored_l1, gm_tile, valid_rows, l2_cache_ctl=_L2_CACHE_LAST_USE
+            k_restored_l1,
+            gm_tile,
+            valid_rows,
+            l2_cache_ctl=self._shared_input_l2_cache_ctl,
         )
 
     def load_mqk(self, mqk_l1, gm_tile, valid_rows):
         self._load_chunk_rows(
-            mqk_l1, gm_tile, valid_rows, l2_cache_ctl=_L2_CACHE_LAST_USE
+            mqk_l1,
+            gm_tile,
+            valid_rows,
+            l2_cache_ctl=self._shared_input_l2_cache_ctl,
         )
 
     def store_output(self, gm_tile):
@@ -2482,9 +2897,19 @@ class StageTwoVector:
         self.dv_base = dv_base
         self.u_row_block = u_row_block
         self.half_dk = SUPPORTED_HEAD_DIM
+        # Under DV2/4/8, multiple cores read adjacent column slices of gm_u (32-128B/row)
+        # and share gm_gamma; keep them resident in L2 (0) to avoid cache-line false eviction.
+        self._shared_input_l2_cache_ctl = (
+            _STAGE2_INPUT_L2_CACHE_CTL
+            if dv_base < SUPPORTED_HEAD_DIM
+            else _L2_CACHE_LAST_USE
+        )
         if shared is None:
             self.ub_state_fp32 = Buffer(
                 MemLoc.UB, dtypes.float32, make_layout((dv_base, SUPPORTED_HEAD_DIM))
+            )
+            self.ub_h_bf16 = Buffer(
+                MemLoc.UB, dtypes.bfloat16, make_layout((dv_base, SUPPORTED_HEAD_DIM))
             )
             self.tmp_u_bf16 = Buffer(
                 MemLoc.UB, dtypes.bfloat16, make_layout((u_row_block, dv_base))
@@ -2510,26 +2935,58 @@ class StageTwoVector:
             )
         else:
             self.ub_state_fp32 = shared.ub_state_fp32
+            self.ub_h_bf16 = shared.ub_h_bf16
             self.tmp_u_bf16 = shared.tmp_u_bf16
             self.state_nz = shared.state_nz
             self.u_nz = shared.u_nz
             self.u_in = shared.u_in
 
-    @staticmethod
-    def load_gamma_col(gamma_ub, gamma_col):
+    def load_gamma_col(self, gamma_ub, gamma_col):
         slot = gamma_ub.next_write()
-        mem_copy(slot, gamma_col)
+        mem_copy(
+            slot,
+            gamma_col,
+            options=copy_options(l2_cache_ctl=self._shared_input_l2_cache_ctl),
+        )
 
+    @jit
     def store_h(self, gm_h_rows):
+        d = self.half_dk
+        with vf(mode="simd"):
+            mask, _ = update_mask(VL, elem_bits=32)
+            for row in dsl_range(0, self.dv_base):
+                base = row * d
+                lo = vcast(vload(self.ub_state_fp32, base), dtypes.bfloat16, mask=mask)
+                vstore_pack(
+                    self.ub_h_bf16,
+                    base,
+                    lo,
+                    mask,
+                    pack_mode=PackMode.B32_TO_B16,
+                )
+                hi = vcast(
+                    vload(self.ub_state_fp32, base + VL), dtypes.bfloat16, mask=mask
+                )
+                vstore_pack(
+                    self.ub_h_bf16,
+                    base + VL,
+                    hi,
+                    mask,
+                    pack_mode=PackMode.B32_TO_B16,
+                )
+        vec_sync_notify(PIPE.V, PIPE.MTE3, QK_V_TO_MTE3_EVENT_ID)
+        vec_sync_wait(PIPE.V, PIPE.MTE3, QK_V_TO_MTE3_EVENT_ID)
         mem_copy(
             gm_h_rows,
-            self.ub_state_fp32,
+            self.ub_h_bf16,
             options=copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
         )
 
-    def store_group_state_to_h(self, gm_h_rows):
+    def store_group_state_to_h(self, gm_state_rows):
+        vec_sync_notify(PIPE.V, PIPE.MTE3, QK_V_TO_MTE3_EVENT_ID)
+        vec_sync_wait(PIPE.V, PIPE.MTE3, QK_V_TO_MTE3_EVENT_ID)
         mem_copy(
-            gm_h_rows,
+            gm_state_rows,
             self.ub_state_fp32,
             options=copy_options(l2_cache_ctl=_STAGE2_INPUT_L2_CACHE_CTL),
         )
@@ -2552,6 +3009,7 @@ class StageTwoVector:
             mem_copy(
                 _valid_rows_view(u_in_write, rows, self.dv_base),
                 _valid_rows_view(gm_u_rows, rows, self.dv_base),
+                options=copy_options(l2_cache_ctl=self._shared_input_l2_cache_ctl),
             )
 
     @jit
@@ -2625,7 +3083,11 @@ class StageTwoVector:
     def store_state_to_gm(self, gm_state_rows):
         vec_sync_notify(PIPE.V, PIPE.MTE3, QK_V_TO_MTE3_EVENT_ID)
         vec_sync_wait(PIPE.V, PIPE.MTE3, QK_V_TO_MTE3_EVENT_ID)
-        mem_copy(gm_state_rows, self.ub_state_fp32)
+        mem_copy(
+            gm_state_rows,
+            self.ub_state_fp32,
+            options=copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
+        )
 
     @jit
     def _cast_full_state_to_nz(self):
@@ -2850,17 +3312,11 @@ def _run_stage2_body(
                     first_state_rows, state_l1, subblock_idx
                 )
             else:
-                first_state_chunk = 0
-                if save_intermediate_state != 0:
-                    first_state_chunk = state_chunk_base + group_start
-                first_h_state = gm_h[
-                    state_batch_idx, seq_idx, first_state_chunk, None, None
-                ]
-                first_state_rows = tile_slice(
-                    first_h_state, (dv_base, half_dk), (dv_idx, subblock_idx)
+                carry_state_rows = tile_slice(
+                    write_state_ref, (dv_base, half_dk), (dv_idx, subblock_idx)
                 )
                 s2_vector.load_initial_state_and_write_l1(
-                    first_state_rows, state_l1, subblock_idx
+                    carry_state_rows, state_l1, subblock_idx
                 )
             s2_vector.load_gamma_col(gamma_ub, first_gamma_col)
             s2_vector.issue_u_rows(first_u_tile, subblock_idx, first_valid_rows)
@@ -2936,7 +3392,7 @@ def _run_stage2_body(
                 s2_matmul.store_state_delta(tmp_delta)
                 mem_copy(s2_matmul.l0a_mqk, s2_matmul._mqk_l1_slot)
                 s2_matmul.accumulate_mqk_u_staged()
-                if save_intermediate_state != 0 and (group_start == 0 or chunk_id > 0):
+                if save_intermediate_state != 0:
                     s2_vector.store_h(h_rows)
                 if chunk_id + 1 < group_count:
                     next_linear = linear + 1
@@ -2959,16 +3415,10 @@ def _run_stage2_body(
                 if chunk_id + 1 < group_count:
                     s2_vector.write_state_l1_snapshot(state_l1, subblock_idx)
                 elif k + 1 < chunks_total:
-                    next_state_chunk = 0
-                    if save_intermediate_state != 0:
-                        next_state_chunk = state_chunk_base + k + 1
-                    next_h_state = gm_h[
-                        state_batch_idx, seq_idx, next_state_chunk, None, None
-                    ]
-                    next_h_rows = tile_slice(
-                        next_h_state, (dv_base, half_dk), (dv_idx, subblock_idx)
+                    carry_state_rows = tile_slice(
+                        write_state_ref, (dv_base, half_dk), (dv_idx, subblock_idx)
                     )
-                    s2_vector.store_group_state_to_h(next_h_rows)
+                    s2_vector.store_group_state_to_h(carry_state_rows)
                 elif save_final_state != 0:
                     state_rows = tile_slice(
                         write_state_ref, (dv_base, half_dk), (dv_idx, subblock_idx)

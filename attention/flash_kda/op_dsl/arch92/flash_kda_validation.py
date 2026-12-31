@@ -456,6 +456,30 @@ def validate_schedule(decoded, spec, lengths, core_num, has_cu):
     if spec.layout == "TND":
         for index in range(1, spec.batch):
             starts[index] = starts[index - 1] + lengths[index - 1]
+    if decoded["template"] == "hybrid":
+        require(spec.batch == 1, "metadata hybrid template requires batch=1")
+        hybrid = decoded.get("hybrid")
+        require(isinstance(hybrid, dict), "metadata hybrid directory missing")
+        split_v = hybrid["split_v"]
+        heads_per_key = spec.n_v // spec.n_qk
+        require(
+            0 < split_v < spec.n_v
+            and split_v % heads_per_key == 0
+            and split_v % 8 == 0,
+            "metadata hybrid split_v is incompatible with head layout",
+        )
+        split_qk = split_v // heads_per_key
+        spec_w0 = SequenceSpec(spec.batch, split_qk, split_v, spec.length, spec.layout)
+        spec_w1 = SequenceSpec(
+            spec.batch,
+            spec.n_qk - split_qk,
+            spec.n_v - split_v,
+            spec.length,
+            spec.layout,
+        )
+        validate_schedule(decoded["wave0"], spec_w0, lengths, core_num, has_cu)
+        validate_schedule(decoded["wave1"], spec_w1, lengths, core_num, has_cu)
+        return decoded
     if decoded["template"] == "persistent":
         # 解码器已检查任务链边界、环、每个头的唯一性及 B*Nv 完整覆盖。
         # 此处进一步核对每项任务与本次调用是否一致。

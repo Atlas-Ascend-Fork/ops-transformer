@@ -2358,8 +2358,12 @@ def _flash_kda_grad_kernel_entry(
     scale = q.shape[-1] ** -0.5 if scale is None else float(scale)
     _reap_backward_workspaces()
     core_num = _device_block_num(q)
-    round_u_pre = not disable_recompute and getattr(
-        metadata, "_flash_kda_round_recomputed_u_pre", False
+    # 0=persistent (no rounding), 1=staged (round all heads),
+    # 1 + split_v=hybrid (round only tail staged heads with head >= split_v).
+    round_u_pre = (
+        int(getattr(metadata, "_flash_kda_round_recomputed_u_pre", 0))
+        if not disable_recompute
+        else 0
     )
     head_axis = 2 if layout == "BSND" else 1
     plan = make_backward_plan(

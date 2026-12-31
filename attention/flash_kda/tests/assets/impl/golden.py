@@ -10,10 +10,9 @@
 
 import dataclasses
 import importlib
-from itertools import accumulate
 import logging
 import os
-from types import SimpleNamespace
+from typing import Optional
 
 import torch
 import torch.nn.functional as F
@@ -37,6 +36,8 @@ REFERENCE_BLOCK_SIZE = 16
 LOW_DTYPE = torch.bfloat16
 SUPPORTED_HEAD_DIM = 128
 PERSISTENT_TEMPLATE_ID = 2
+HYBRID_TEMPLATE_ID = 3
+DIAGONAL_FAST_SPAN_LIMIT = 80.0
 
 
 @dataclasses.dataclass
@@ -50,6 +51,7 @@ class KdaInputs:
     scale_value: float
     A_log: torch.Tensor  # (Nv,) fp32
     dt_bias: torch.Tensor  # (Nv, D) fp32
+    qk_dot: Optional[torch.Tensor] = None  # arch92 only, before BF16 operand packing
 
 
 def _chunk_major(x: torch.Tensor) -> torch.Tensor:
@@ -110,7 +112,8 @@ def _reference_lower_matmul(
     diagonal: int,
     cast_operand=None,
     safe_diagonal: bool = True,
-    shared_references: bool = False,
+    shared_heads: int = 0,
+    unsafe_blocks=None,
     left_scale: float = 1.0,
 ) -> torch.Tensor:
     """按所选参考位置计算因果 QK/KKT；共享路径模拟 32 行中心参考和 BF16 交接。"""
@@ -123,31 +126,27 @@ def _reference_lower_matmul(
     cast = (lambda x: x) if cast_operand is None else cast_operand
     for row_start in range(0, CHUNK_SIZE, REFERENCE_BLOCK_SIZE):
         row_end = row_start + REFERENCE_BLOCK_SIZE
-        # 共享路径前后两个 32 行面板分别使用第 16、48 行。
-        reference_row = (row_start // 32) * 32 + 16 if shared_references else row_start
-        reference = cumulative_decay[..., reference_row : reference_row + 1, :]
+        reference = cumulative_decay[..., row_start : row_start + 1, :]
+        if shared_heads:
+            # The persistent prefix may share reference rows 16 and 48.
+            center = (row_start // 32) * 32 + 16
+            reference = torch.cat(
+                (
+                    cumulative_decay[:, :shared_heads, :, center : center + 1, :],
+                    reference[:, shared_heads:],
+                ),
+                dim=1,
+            )
         left_values = (
             left[..., row_start:row_end, :]
             * (cumulative_decay[..., row_start:row_end, :] - reference).exp()
         )
-        if shared_references:
-            # 与 kernel 一致，Q 先乘衰减、再乘 scale，最后转 BF16。
+        if left_scale != 1.0:
             left_values = left_values * left_scale
         left_rows = cast(left_values)
         for col_start in range(0, row_end, REFERENCE_BLOCK_SIZE):
             col_end = col_start + REFERENCE_BLOCK_SIZE
-            if safe_diagonal and col_start == row_start:
-                for row in range(row_start, row_end):
-                    relative_decay = (
-                        cumulative_decay[..., row : row + 1, :]
-                        - cumulative_decay[..., row_start : row + 1, :]
-                    ).exp()
-                    right_cols = cast(
-                        right[..., row_start : row + 1, :] * relative_decay
-                    )
-                    result[..., row : row + 1, row_start : row + 1] = cast(
-                        left[..., row : row + 1, :]
-                    ) @ right_cols.transpose(-1, -2)
+            if safe_diagonal and col_start == row_start and unsafe_blocks is None:
                 continue
             right_cols = cast(
                 right[..., col_start:col_end, :]
@@ -157,6 +156,30 @@ def _reference_lower_matmul(
                 left_rows @ right_cols.transpose(-1, -2)
             )
 
+        if safe_diagonal:
+            # Unbounded arch92 gates use per-row exponentials only on unsafe
+            # 16-row blocks. Other architectures keep the row-wise reference.
+            mask = None
+            if unsafe_blocks is not None:
+                mask = unsafe_blocks[..., row_start // REFERENCE_BLOCK_SIZE, None, None]
+                if not mask.any():
+                    continue
+            for row in range(row_start, row_end):
+                relative_decay = (
+                    cumulative_decay[..., row : row + 1, :]
+                    - cumulative_decay[..., row_start : row + 1, :]
+                ).exp()
+                right_cols = cast(right[..., row_start : row + 1, :] * relative_decay)
+                lhs = left[..., row : row + 1, :]
+                if left_scale != 1.0:
+                    lhs = lhs * left_scale
+                value = cast(lhs) @ right_cols.transpose(-1, -2)
+                dst = result[..., row : row + 1, row_start : row + 1]
+                dst.copy_(value if mask is None else torch.where(mask, value, dst))
+
+    if unsafe_blocks is not None:
+        # Mask the unused upper triangle even if an unsafe tile overflowed.
+        return result.tril_(diagonal=diagonal)
     return result * torch.tril(
         torch.ones(CHUNK_SIZE, CHUNK_SIZE, dtype=torch.float32, device=left.device),
         diagonal=diagonal,
@@ -329,7 +352,17 @@ def _stage1_cpu(K, V, Q, beta_brc, g, *, scale_value) -> _StageOneGolden:
 
 
 def _stage1_npu(
-    K, V, Q, beta_brc, g, *, scale_value, safe_diagonal=True, shared_references=False
+    K,
+    V,
+    Q,
+    beta_brc,
+    g,
+    *,
+    scale_value,
+    safe_diagonal=True,
+    shared_heads=0,
+    qk_dot=None,
+    fused_gate=False,
 ) -> _StageOneGolden:
     """Stage1 NPU-oriented golden：批量向量化计算 + bf16/fp16 交接。"""
     if V.shape[1] != K.shape[1]:
@@ -348,37 +381,46 @@ def _stage1_npu(
     K_decayed = _to_bf16_to_fp32(K_decayed_prepare)
     Q_decayed = _to_bf16_to_fp32(gamma * Q_i * scale_value)
 
-    T = (
-        _reference_lower_matmul(
-            K_i,
-            K_i,
-            g_cumsum,
-            diagonal=-1,
-            cast_operand=_to_bf16_to_fp32,
-            safe_diagonal=safe_diagonal,
-            shared_references=shared_references,
-        )
-        * beta
+    unsafe_blocks = None
+    if qk_dot is not None and safe_diagonal:
+        # Match StageOneVector._compute_diagonal_safety. Fused gates are nonpositive.
+        blocks = g_cumsum.unflatten(-2, (-1, REFERENCE_BLOCK_SIZE))
+        if fused_gate:
+            span = blocks[..., 0, :] - blocks[..., -1, :]
+        else:
+            span = (blocks[..., 1:, :] - blocks[..., :1, :]).abs().amax(dim=-2)
+        unsafe_blocks = ~(span < DIAGONAL_FAST_SPAN_LIMIT).all(dim=-1)
+
+    options = dict(
+        cast_operand=_to_bf16_to_fp32,
+        safe_diagonal=safe_diagonal,
+        shared_heads=shared_heads,
+        unsafe_blocks=unsafe_blocks,
     )
-    Mqk = _to_bf16_to_fp32(
-        _reference_lower_matmul(
-            Q_i if shared_references else Q_i * scale_value,
-            K_i,
-            g_cumsum,
-            diagonal=0,
-            left_scale=scale_value if shared_references else 1.0,
-            cast_operand=_to_bf16_to_fp32,
-            safe_diagonal=safe_diagonal,
-            shared_references=shared_references,
-        )
+    T = _reference_lower_matmul(K_i, K_i, g_cumsum, diagonal=-1, **options) * beta
+    scale_after_decay = qk_dot is not None or shared_heads > 0
+    Mqk = _reference_lower_matmul(
+        Q_i if scale_after_decay else Q_i * scale_value,
+        K_i,
+        g_cumsum,
+        diagonal=0,
+        left_scale=scale_value if scale_after_decay else 1.0,
+        **options,
     )
+    if qk_dot is not None:
+        # The diagonal has no decay. Both arch92 kernels substitute the FP32
+        # dot product before the final BF16 cast, including when L2Norm is off.
+        diagonal = qk_dot.unflatten(-1, (-1, CHUNK_SIZE))
+        diagonal = diagonal.repeat_interleave(V.size(1) // diagonal.size(1), dim=1)
+        Mqk.diagonal(dim1=-2, dim2=-1).copy_(diagonal * scale_value)
+    Mqk = _to_bf16_to_fp32(Mqk)
 
     negative_t = _to_fp16_to_fp32(-T)
     inverse_out = _npu_neumann_inverse_from_negative_t(negative_t)
 
     K_decayed_beta = _to_bf16_to_fp32(beta * K_decayed_prepare)
     V_beta = _to_bf16_to_fp32(beta * V_i)
-    # Stage 2 consumes a BF16 copy of the Cube result on both templates.
+    # arch92 persistent keeps this accumulator in FP32 until the state update.
     U_pre = _to_bf16_to_fp32(inverse_out) @ V_beta
     workspace_w = _to_bf16_to_fp32(
         _to_bf16_to_fp32(inverse_out) @ _to_bf16_to_fp32(-K_decayed_beta)
@@ -428,12 +470,19 @@ def _stage2_cpu(stage1: _StageOneGolden, initial_state) -> _StageTwoGolden:
     return _StageTwoGolden(U=U, O_state=O_state, S=state, H=H)
 
 
-def _stage2_npu(stage1: _StageOneGolden, initial_state) -> _StageTwoGolden:
+def _stage2_npu(
+    stage1: _StageOneGolden, initial_state, *, persistent_heads=0
+) -> _StageTwoGolden:
     """Stage2 NPU-oriented golden：批量 head 维 + chunk 递推 + bf16 交接。"""
     batch, heads, chunks, _, _ = stage1.U_pre.shape
     U = torch.zeros_like(stage1.U_pre, dtype=torch.float32)
     O_state = torch.zeros_like(stage1.U_pre, dtype=torch.float32)
-    U_pre = _to_bf16_to_fp32(stage1.U_pre)
+    # Only staged heads read U_pre back from a BF16 workspace.
+    U_pre = stage1.U_pre
+    if persistent_heads < heads:
+        U_pre = _to_bf16_to_fp32(U_pre)
+        if persistent_heads:
+            U_pre[:, :persistent_heads].copy_(stage1.U_pre[:, :persistent_heads])
     W_neg = _to_bf16_to_fp32(-stage1.W)  # workspace 存负 W
     Q_decayed = _to_bf16_to_fp32(stage1.Q_decayed)
     K_restored = _to_bf16_to_fp32(stage1.K_restored)
@@ -502,7 +551,7 @@ def _chain_cpu(inputs: KdaInputs) -> _ChainGolden:
 
 
 def _chain_npu(
-    inputs: KdaInputs, *, safe_diagonal=True, shared_references=False
+    inputs: KdaInputs, *, safe_diagonal, shared_heads, persistent_heads, fused_gate
 ) -> _ChainGolden:
     s1 = _stage1_npu(
         inputs.K,
@@ -512,9 +561,11 @@ def _chain_npu(
         inputs.g,
         scale_value=inputs.scale_value,
         safe_diagonal=safe_diagonal,
-        shared_references=shared_references,
+        shared_heads=shared_heads,
+        qk_dot=inputs.qk_dot,
+        fused_gate=fused_gate,
     )
-    s2 = _stage2_npu(s1, inputs.initial_state)
+    s2 = _stage2_npu(s1, inputs.initial_state, persistent_heads=persistent_heads)
     s3 = _stage3_npu(s1, s2)
     return _ChainGolden(stage1=s1, stage2=s2, stage3=s3)
 
@@ -523,91 +574,65 @@ def empty():
     return torch.empty(0, dtype=torch.float32)
 
 
-def _remote_template(c, inputs, profile, cores):
-    """Supply the device inputs to the same Host selector used by KDA metadata."""
+def _arch92_persistent_heads(c, inputs):
+    """Return Nv for persistent, 0 for staged, or the ABI5 hybrid split."""
+    metadata = inputs[5]
+    heads = c["nheads_v"]
+    if not inputs_mod.is_placeholder_metadata(metadata):
+        template = int(metadata[inputs_mod.HEADER_FIELDS.index("template")].item())
+        if template == HYBRID_TEMPLATE_ID:
+            # The hybrid directory starts immediately after the fixed header.
+            index = len(inputs_mod.HEADER_FIELDS)
+            if metadata.numel() <= index:
+                raise ValueError("truncated hybrid metadata")
+            split = int(metadata[index].item())
+            if not 0 < split < heads or split % 8 or split % (heads // c["nheads_qk"]):
+                raise ValueError("invalid hybrid head split")
+            return split
+        return heads if template == PERSISTENT_TEMPLATE_ID else 0
+
     from .kda_ttk_ops import sequence_kwargs
 
-    arch = profile.split("_")[0]
-    md = importlib.import_module(f".op_dsl.{arch}.flash_kda_metadata", __package__)
-    b, s = c["batch_size"], c["seqlens"]
-    hq, hv = c["nheads_qk"], c["nheads_v"]
-    layout = c["layout"]
+    target = c.get("xpu_target")
+    npu = getattr(torch, "npu", None)
+    if target or npu is None or not npu.is_available():
+        # TTK registers op_dsl beside impl. Direct UT imports use the source tree.
+        package = __package__.removesuffix(".tests.assets.impl")
+        md = importlib.import_module(".op_dsl.arch92.flash_kda_metadata", package)
+        cores = target[1] if target else md.MAX_AIC_CORES
+    else:
+        from . import kda_runtime as runtime
+
+        md = runtime.modules()[1]
+        cores = md._device_block_num()
+
+    b, s, hq, layout = c["batch_size"], c["seqlens"], c["nheads_qk"], c["layout"]
     seq = sequence_kwargs(inputs, c)
     cu, used = seq.get("cu_seqlens"), seq.get("seqused")
-    spec = md.SequenceSpec(b, hq, hv, s, layout)
-    md.validate_sizes(b, hq, hv, s)
+    spec = md.SequenceSpec(b, hq, heads, s, layout)
+    md.validate_sizes(b, hq, heads, s)
     md.validate_length_specs(cu, used, spec)
     lengths = md.read_lengths(cu, used, spec)
-    has_cu = cu is not None or used is not None
-    short = (
-        c["enable_grad"]
-        and layout == "BNSD"
-        and b == 1
-        and hq == hv == md.SHORT_TRAIN_HEADS
-        and s >= md.SHORT_TRAIN_MIN_LENGTH
-        and s % md.CHUNK_SIZE == 0
-        and not has_cu
-        and cores == md.MAX_AIC_CORES
+    capacity = md.metadata_capacity_upper_bound(
+        b, s, is_packed=layout == "TND", value_heads=heads
     )
-    if arch == "arch35":
-        dt = profile == "arch35_dt"
-        coefficients = md._DT_ROUTE_PARAMETERS if dt else md._ROUTE_PARAMETERS
-        calibrated = True
-    else:
-        coefficients, calibrated = md._get_route_parameters(None)
-    packed = layout == "TND"
-    capacity = md.metadata_capacity_upper_bound(b, s, is_packed=packed, value_heads=hv)
-    args = SimpleNamespace(
-        cu_seqlens=list(accumulate(lengths, initial=0)),
-        route_coefficients=coefficients,
-        calibration_enabled=calibrated,
-        layout_kind=int(layout != "BNSD"),
-        layout=layout,
-        metadata={},
-        metadata_word_capacity=capacity,
-        batch=b,
-        storage_length=s,
-        value_heads=hv,
-        query_heads=hq,
-        has_cu=int(has_cu),
-        is_packed=int(packed),
+    template, _, hybrid = md._select_forward_plan(
+        spec,
+        lengths,
         core_num=cores,
-        workspace_slots=md.WORKSPACE_SLOTS,
-        max_chunk_group=md.SHORT_TRAIN_CHUNK_GROUP if short else md.MAX_CHUNK_GROUP,
-        template_kind=md.TEMPLATE_AUTO,
+        capacity=capacity,
+        has_cu=cu is not None or used is not None,
+        enable_grad=c["enable_grad"],
     )
-    template, _ = md._select_template_on_host(args)
-    logging.info("FlashKDA XPU %s cores=%d template=%d", profile, cores, template)
-    return template
-
-
-def _routed_persistent(c, inputs) -> bool:
-    """metadata 为空时，按算子 host 选路决定 persistent，而不是固定 staged。"""
-    target = c.get("xpu_target")
-    if target:
-        return _remote_template(c, inputs, *target) == PERSISTENT_TEMPLATE_ID
-    npu = getattr(torch, "npu", None)
-    if npu is None or not npu.is_available():
-        return False
-    from . import kda_runtime as runtime
-
-    select = getattr(runtime.modules()[1], "select_forward_template", None)
-    if select is None:
-        return False
-    packed = c["layout"] == "TND"
-    cu_seqlens = inputs[9] if len(inputs) > 9 and packed else None
-    seqused = inputs[10] if len(inputs) > 10 and not packed else None
-    template_id = select(
-        batch_size=int(c["batch_size"]),
-        nheads_qk=int(c["nheads_qk"]),
-        nheads_v=int(c["nheads_v"]),
-        seqlens=int(c["seqlens"]),
-        cu_seqlens=cu_seqlens,
-        seqused=seqused,
-        enable_grad=True if c["enable_grad"] else False,
-        layout=c["layout"],
+    logging.info(
+        "FlashKDA arch92 cores=%d template=%d split_v=%s",
+        cores,
+        template,
+        hybrid and hybrid[0],
     )
-    return int(template_id) == PERSISTENT_TEMPLATE_ID
+    if hybrid is not None:
+        return hybrid[0]
+    return heads if template == md.TEMPLATE_PERSISTENT else 0
 
 
 PUBLIC_BATCH_CHUNK = 1024
@@ -615,7 +640,7 @@ PUBLIC_BATCH_CHUNK = 1024
 PUBLIC_HEAD_CHUNKS = 4096
 
 
-def _run_reference_chain(args, c, f, kind, *, arch92_persistent):
+def _run_reference_chain(args, c, f, kind, *, persistent_heads):
     if kind == "cpu_chunk":
         return _chain_cpu(args)
     # 按真实模板分支选择参考点；FP32 数学参考保持原计算路径。
@@ -626,22 +651,39 @@ def _run_reference_chain(args, c, f, kind, *, arch92_persistent):
         and -0.125 <= args.scale_value <= 0.125
         and not f["allow_neg_eigval"]
     )
-    if arch92_persistent:
-        # arch92 persistent 仅在原融合推理契约下启用共享参考。
-        shared_references = (
-            shared_references
-            and c["inference"]
-            and f["output_final_state"]
-            and not f["return_intermediate_states"]
-            and f["use_qk_l2norm_in_kernel"]
-            and f["use_beta_sigmoid_in_kernel"]
-            and c["dt_bias_mode"] != "none"
+    if persistent_heads is None:
+        # arch35 uses the same reference and BF16 handoff on both templates.
+        shared_heads = args.V.size(1) if shared_references else 0
+        persistent_heads = 0
+    else:
+        shared_heads = (
+            persistent_heads
+            if (
+                shared_references
+                and c["inference"]
+                and f["use_qk_l2norm_in_kernel"]
+                and c["dt_bias_mode"] != "none"
+            )
+            else 0
         )
     return _chain_npu(
         args,
         safe_diagonal=not bounded_gate,
-        shared_references=shared_references,
+        shared_heads=shared_heads,
+        persistent_heads=persistent_heads,
+        fused_gate=f["use_gate_in_kernel"],
     )
+
+
+def _prepare_qk(q, k, normalize, arch92):
+    dot = (q * k).sum(-1) if arch92 else None
+    if not normalize:
+        return q, k, None, None, dot
+    qr = (q.square().sum(-1) + 1e-6).rsqrt()
+    kr = (k.square().sum(-1) + 1e-6).rsqrt()
+    if arch92:
+        dot = dot * qr * kr
+    return q * qr.unsqueeze(-1), k * kr.unsqueeze(-1), qr, kr, dot
 
 
 def _public_tiles(c, device):
@@ -676,7 +718,7 @@ def _public_slice(x, layout, batch, tokens):
     return x[batch, tokens].transpose(1, 2)
 
 
-def _reference_public(inputs, c, f, kind, *, arch92_persistent, selected_arch, device):
+def _reference_public(inputs, c, f, kind, *, persistent_heads, selected_arch, device):
     """Stream public slots to the host without retaining training-only workspaces."""
     state, a, bias = inputs[6:9]
     heads, dim = c["nheads_v"], inputs[2].size(-1)
@@ -723,11 +765,9 @@ def _reference_public(inputs, c, f, kind, *, arch92_persistent, selected_arch, d
         )
         width = end - start
         pad = (-width) % CHUNK_SIZE
-        if f["use_qk_l2norm_in_kernel"]:
-            qr = (qi.square().sum(-1) + 1e-6).rsqrt()
-            kr = (ki.square().sum(-1) + 1e-6).rsqrt()
-            qi = qi * qr.unsqueeze(-1)
-            ki = ki * kr.unsqueeze(-1)
+        qi, ki, _, _, dot = _prepare_qk(
+            qi, ki, f["use_qk_l2norm_in_kernel"], persistent_heads is not None
+        )
         # arch35/arch92 的 g 直接使用 FP32；其他架构保留原有 BF16 舍入。
         if kind == "npu_chunk" and selected_arch not in ("arch35", "arch92"):
             gi = gi.bfloat16().float()
@@ -753,9 +793,10 @@ def _reference_public(inputs, c, f, kind, *, arch92_persistent, selected_arch, d
             scale_value=qi.size(-1) ** -0.5 if f["scale"] is None else f["scale"],
             A_log=a,
             dt_bias=bias,
+            qk_dot=F.pad(dot, (0, pad)) if dot is not None else None,
         )
         chain = _run_reference_chain(
-            args, c, f, kind, arch92_persistent=arch92_persistent
+            args, c, f, kind, persistent_heads=persistent_heads
         )
         target = out[tokens].unsqueeze(0) if packed else out[batch, tokens]
         target.copy_(chain.stage3.output[:, :, :width].transpose(1, 2).cpu())
@@ -790,20 +831,10 @@ def reference(
         inputs_mod.validate_metadata(raw_metadata, arch=selected_arch)
     full_inputs = inputs_mod.materialize_optional_inputs(inputs, c, arch=selected_arch)
     f = effective(c)
-    arch92_persistent = False
-    # arch35 uses the same gate references for both templates. Only arch92
-    # still needs the template-specific inference condition.
+    # Resolve once for the full sequence, before segmenting the public outputs.
+    persistent_heads = None
     if kind == "npu_chunk" and selected_arch == "arch92":
-        template_word = inputs_mod.HEADER_FIELDS.index("template")
-        if (
-            not inputs_mod.is_placeholder_metadata(raw_metadata)
-            and raw_metadata.numel() > template_word
-        ):
-            arch92_persistent = (
-                raw_metadata[template_word].item() == PERSISTENT_TEMPLATE_ID
-            )
-        else:
-            arch92_persistent = _routed_persistent(c, inputs)
+        persistent_heads = _arch92_persistent_heads(c, inputs)
     device = resolve_golden_device(
         device_mode=device_mode, backend=backend, tensor=full_inputs[0]
     )
@@ -813,7 +844,7 @@ def reference(
             c,
             f,
             kind,
-            arch92_persistent=arch92_persistent,
+            persistent_heads=persistent_heads,
             selected_arch=selected_arch,
             device=device,
         )
@@ -822,7 +853,6 @@ def reference(
     # 一维与二维偏置具有相同的头、通道顺序。
     bias = bias.reshape(c["nheads_v"], q.shape[-1])
     # Raw input values/dtypes are preserved. Only npu_chunk models device casts.
-    valid_lengths = c["valid_lengths"]
     gate_c = dict(c, layout="TND" if c["layout"] == "TND" else "BSND")
     lists = [list(sequences(x, c)) for x in (q, k, v)] + [
         list(sequences(x, gate_c)) for x in (g, beta)
@@ -830,11 +860,9 @@ def reference(
     result = [[] for _ in range(16)]
     for b, n in enumerate(c["valid_lengths"]):
         qi, ki, vi, gi, bi = [xs[b].float() for xs in lists]
-        qr = (qi.square().sum(-1) + 1e-6).rsqrt()
-        kr = (ki.square().sum(-1) + 1e-6).rsqrt()
-        if f["use_qk_l2norm_in_kernel"]:
-            qi = qi * qr.unsqueeze(-1)
-            ki = ki * kr.unsqueeze(-1)
+        qi, ki, qr, kr, dot = _prepare_qk(
+            qi, ki, f["use_qk_l2norm_in_kernel"], persistent_heads is not None
+        )
         # arch35/arch92 的 g 直接使用 FP32；其他架构保留原有 BF16 舍入。
         if kind == "npu_chunk" and selected_arch not in ("arch35", "arch92"):
             gi = gi.bfloat16().float()
@@ -874,9 +902,10 @@ def reference(
             scale_value=qi.size(-1) ** -0.5 if f["scale"] is None else f["scale"],
             A_log=a,
             dt_bias=bias,
+            qk_dot=F.pad(dot, (0, pad)) if dot is not None else None,
         )
         chain = _run_reference_chain(
-            args, c, f, kind, arch92_persistent=arch92_persistent
+            args, c, f, kind, persistent_heads=persistent_heads
         )
         result[0].append(chain.stage3.output[:, :, :n].flatten())
         if f["output_final_state"]:

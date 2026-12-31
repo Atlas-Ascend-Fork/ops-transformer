@@ -152,7 +152,15 @@ def _split_combined_metadata(metadata, backward_capacity):
 
 
 def _round_recomputed_u_pre(forward_metadata):
-    """Read the forward template at real backward dispatch, never in Meta."""
+    """Read the forward template at real backward dispatch, never in Meta.
+
+    Returns:
+        False (0): persistent forward, never round recomputed u_pre.
+        True (1): staged forward, round recomputed u_pre for all heads.
+        1 + split_v (> 1): hybrid forward, round recomputed u_pre only for
+            tail staged heads (head >= split_v) while keeping prefix persistent
+            heads (head < split_v) in FP32 to match forward rounding.
+    """
     meta = _dsl_module("flash_kda_metadata", forward_metadata)
     attribute = _forward_schedule_attribute(forward_metadata)
     schedule = getattr(forward_metadata, attribute, None)
@@ -161,7 +169,18 @@ def _round_recomputed_u_pre(forward_metadata):
         if schedule is not None
         else int(forward_metadata[meta.HEADER_TEMPLATE].item())
     )
-    return template == meta.TEMPLATE_STAGED
+    if template == meta.TEMPLATE_STAGED:
+        return True
+    hybrid_template = getattr(meta, "TEMPLATE_HYBRID", None)
+    if hybrid_template is not None and template == hybrid_template:
+        hybrid_info = schedule.get("hybrid") if schedule is not None else None
+        split_v = (
+            int(hybrid_info["split_v"])
+            if hybrid_info is not None
+            else int(forward_metadata[meta.HYBRID_SPLIT_V].item())
+        )
+        return 1 + split_v
+    return False
 
 
 def _flash_kda_fwd(
