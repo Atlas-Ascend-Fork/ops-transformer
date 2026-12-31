@@ -303,15 +303,11 @@ aclnnStatus aclnnAllGatherMatmul(
     - m为空，k不为空，n为空。
 - 输出为2维，其shape为(m*rank_size, n)，rank_size为卡数。
 
-<!-- npu="960" id15 -->
-- <term>Ascend 960DT系列产品</term>：
+<!-- npu="960,950" id15 -->
+- <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
   - 仅支持FLOAT16/BFLOAT16，通信模式仅支持“ai_cpu”，groupSize为0，无量化参数。
   - 支持2、4、8、16、32、64卡。
 <!-- end id15 -->
-<!-- npu="950" id11 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - 支持2、4、8、16、32、64卡，并且仅支持HCCS链路Full Mesh（全互连）组网。
-<!-- end id11 -->
 <!-- npu="A3" id10 -->
 - <term>Atlas A3系列产品</term>：支持2、4、8、16、32卡，并且仅支持HCCS链路double ring组网。
 <!-- end id10 -->

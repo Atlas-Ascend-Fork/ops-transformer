@@ -32,10 +32,16 @@
 
     The `aclnnAllGatherMatmulV2` API is an extension of the `aclnnAllGatherMatmul` API. In addition to supporting FLOAT16/BFLOAT16 input types for x1 and x2, it adds the following features:
 
+    <!-- npu="960" id21 -->
+    - <term>Ascend 960DT products</term>:
+
+        Supports HIFLOAT4 (HiF4 quantization); in the HiF4 scenario, the output supports only FLOAT16/BFLOAT16, and bias supports only a null pointer.
+
+    <!-- end id21 -->
     <!-- npu="960,950" id7 -->
     - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
 
-        Supports FLOAT16/BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, and FLOAT4_E2M1, as well as the pertensor, perblock, and mx [quantization modes](../../../docs/en/context/quant_mode_introduction.md). <term>Ascend 960DT products</term> additionally support HIFLOAT4 (HiF4 quantization); in the HiF4 scenario, the output supports only FLOAT16/BFLOAT16, and bias supports only a null pointer.
+        Supports FLOAT16/BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, and FLOAT4_E2M1, as well as the pertensor, perblock, and mx [quantization modes](../../../docs/en/context/quant_mode_introduction.md).
 
     <!-- end id7 -->
     <!-- npu="A3,910b" id8 -->
@@ -63,8 +69,6 @@
     output=(x1Scale*x2Scale)*(AllGather(x1)@x2 + bias)
     $$
 
-    For Atlas A2/A3 products in aiv mode, x1Scale can be nullptr when INT8/INT4 inputs use perchannel quantization. In this case, x1Scale scaling is not applied, and only x2Scale is used for dequantization.
-
     $$
     gatherOut=AllGather(x1)
     $$
@@ -89,7 +93,8 @@
         gatherOut=AllGather(x1)
         $$
 
-    - Case 5: If x1 and x2 are HIFLOAT4 for HiF4 quantization (Ascend 960DT products only), x1 is (m, k), x2 is (k, n), x1Scale is (m, ceilDiv(k, 64), 1), x2Scale is (ceilDiv(k, 64), n, 1) in the non-transpose scenario and (n, ceilDiv(k, 64), 1) in the transpose scenario, and both x1Scale and x2Scale are HIFLOAT4_SCALE and must not be null. After AllGather is performed on x1 and x1Scale, HiF4 dequantized MatMul is performed on x1 and x2 in 64-element groups. bias supports only a null pointer, and the output supports only FLOAT16/BFLOAT16.
+    <!-- npu="960" id24 -->
+    - Case 5: If x1 and x2 are HIFLOAT4 for HiF4 quantization (<term>Ascend 960DT products</term> only), x1 is (m, k), x2 is (k, n), x1Scale is (m, ceilDiv(k, 64), 1), x2Scale is (ceilDiv(k, 64), n, 1) in the non-transpose scenario and (n, ceilDiv(k, 64), 1) in the transpose scenario, and both x1Scale and x2Scale are HIFLOAT4_SCALE and must not be null. After AllGather is performed on x1 and x1Scale, HiF4 dequantized MatMul is performed on x1 and x2 in 64-element groups. bias supports only a null pointer, and the output supports only FLOAT16/BFLOAT16.
 
         $$
         output=\sum_{0}^{\left \lfloor \frac{k}{blockSize=64} \right \rfloor} (AllGather(x1)_{pr}@x2_{rq}*(AllGather(x1Scale)_{pr}*x2Scale_{rq}))
@@ -98,6 +103,7 @@
         $$
         gatherOut=AllGather(x1)
         $$
+    <!-- end id24 -->
 
 ## Function Prototype
 
@@ -340,27 +346,33 @@ aclnnStatus aclnnAllGatherMatmulV2(
     </tr>
     </tbody></table>
 
+    <!-- npu="960" id22 -->
+    - <term>Ascend 960DT products</term>:
+        - x1, x2: Additionally support HIFLOAT4.
+        - bias: When x1 is HIFLOAT4, bias supports only nullptr.
+        - x1Scale: In the HiF4 scenario, the data type is HIFLOAT4_SCALE, the shape is (m, ceilDiv(k, 64), 1), and a non-null tensor is required.
+        - x2Scale: In the HiF4 scenario, the data type is HIFLOAT4_SCALE; the shape is (n, ceilDiv(k, 64), 1) in the transpose scenario and (ceilDiv(k, 64), n, 1) in the non-transpose scenario, and a non-null tensor is required.
+        - output: When x1 is HIFLOAT4, output supports only FLOAT16 and BFLOAT16.
+        - gatherOut: Additionally supports HIFLOAT4, and its data type must be the same as x1.
+        - groupSize: In the HiF4 scenario, after groupSize is split into fields, only M/N values of 0 or 1 and K values of 0 or 64 are supported (after padding, the value is [1, 1, 64], with the full value 4295032896; all zeros are also accepted).
+        - In the HiF4 scenario, x1, x2, and gatherOut must all be HIFLOAT4, and x1Scale and x2Scale must both be HIFLOAT4_SCALE; mixing data and scale types is not allowed. x1 supports only the non-transposed scenario, while x2 supports the transposed or non-transposed scenario. When x2 is transposed, the k axis must be even; when x2 is non-transposed, both the k axis and the n axis must be even. k does not need to be a multiple of 64.
+    <!-- end id22 -->
+
     <!-- npu="950" id15 -->
     - <term>Ascend 950PR&950DT products</term>:
         - bias: Supports a one-dimensional input or a null pointer.
         - output: Empty tensors are supported.
         - gatherOut: Empty tensors are supported.
     <!-- end id15 -->
-    <!-- npu="910b" id16 -->
-    - <term>Atlas A2 products</term>:
-        - bias: The current version supports only a null pointer.
-        - output: Empty tensors are not supported.
-        - gatherOut: Empty tensors are not supported.
-    <!-- end id16 -->
     <!-- npu="960,950" id10 -->
     - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
-        - x1, x2: Supports FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, and FLOAT4_E2M1; Ascend 960DT products additionally support HIFLOAT4.
-        - bias: When x1 is FLOAT16/BFLOAT16, bias must be FLOAT16/BFLOAT16. When x1 is FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1, bias must be FLOAT in the pertensor and mx scenarios and only nullptr is supported in the perblock scenario. When x1 is HIFLOAT4, bias supports only nullptr.
-        - x1Scale: When x1 is FLOAT16/BFLOAT16, only nullptr is supported. In the pertensor scenario, the shape is [1]; in the perblock scenario, the shape is [ceilDiv(m, 128), ceilDiv(k, 128)]; in both scenarios, the data type is FLOAT. In the mx scenario, the data type is FLOAT8_E8M0 and the shape is (m, ceilDiv(k, 64), 2). In the HiF4 scenario (Ascend 960DT products only), the data type is HIFLOAT4_SCALE, the shape is (m, ceilDiv(k, 64), 1), and a non-null tensor is required.
-        - x2Scale: When x1 is FLOAT16/BFLOAT16, only nullptr is supported. In the pertensor scenario, the shape is [1]; in the perblock scenario, the shape is [ceilDiv(k, 128), ceilDiv(n, 128)]; in both scenarios, the data type is FLOAT. In the mx scenario, the data type is FLOAT8_E8M0; the shape is (n, ceilDiv(k, 64), 2) in the transpose scenario and (ceilDiv(k, 64), n, 2) in the non-transpose scenario. In the HiF4 scenario (Ascend 960DT products only), the data type is HIFLOAT4_SCALE; the shape is (n, ceilDiv(k, 64), 1) in the transpose scenario and (ceilDiv(k, 64), n, 1) in the non-transpose scenario, and a non-null tensor is required.
+        - x1, x2: Supports FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, and FLOAT4_E2M1.
+        - bias: When x1 is FLOAT16/BFLOAT16, bias must be FLOAT16/BFLOAT16. When x1 is FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1, bias must be FLOAT in the pertensor and mx scenarios and only nullptr is supported in the perblock scenario.
+        - x1Scale: When x1 is FLOAT16/BFLOAT16, only nullptr is supported. In the pertensor scenario, the shape is [1]; in the perblock scenario, the shape is [ceilDiv(m, 128), ceilDiv(k, 128)]; in both scenarios, the data type is FLOAT. In the mx scenario, the data type is FLOAT8_E8M0 and the shape is (m, ceilDiv(k, 64), 2).
+        - x2Scale: When x1 is FLOAT16/BFLOAT16, only nullptr is supported. In the pertensor scenario, the shape is [1]; in the perblock scenario, the shape is [ceilDiv(k, 128), ceilDiv(n, 128)]; in both scenarios, the data type is FLOAT. In the mx scenario, the data type is FLOAT8_E8M0; the shape is (n, ceilDiv(k, 64), 2) in the transpose scenario and (ceilDiv(k, 64), n, 2) in the non-transpose scenario.
         - commMode: Supports only "ai_cpu" and "ccu".
-        - output: When x1 is FLOAT16/BFLOAT16, output has the same type as x1. When x1 is FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1, output supports FLOAT16, BFLOAT16, and FLOAT. When x1 is HIFLOAT4, output supports only FLOAT16 and BFLOAT16.
-        - gatherOut: Supports FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, and FLOAT4_E2M1, as well as HIFLOAT4 for Ascend 960DT products, and its data type must be the same as x1.
+        - output: When x1 is FLOAT16/BFLOAT16, output has the same type as x1. When x1 is FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1, output supports FLOAT16, BFLOAT16, and FLOAT.
+        - gatherOut: Supports FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, and FLOAT4_E2M1, and its data type must be the same as x1.
         - groupSize:
             - The groupSize value is valid only when both x1Scale and x2Scale inputs are 2-dimensional or higher. In other scenarios, pass 0.
             - The groupSize value supports formula-based derivation: The passed-in groupSize is decomposed internally into groupSizeM, groupSizeN, and groupSizeK by the following formula. If one or more of them is 0, groupSizeM, groupSizeN, and groupSizeK are reset based on the input shapes of x1/x2/x1Scale/x2Scale for computation. Reset rules: If groupSizeM=0, the quantization group value in the m direction is obtained through interface derivation, and the derivation formula is groupSizeM = m / scaleM (m must be divisible by scaleM), where m is the same as m in the x1 shape, and scaleM is the same as m in the x1Scale shape; if groupSizeK=0, the quantization group value in the k direction is obtained through interface derivation, and the derivation formula is groupSizeK = k / scaleK (k must be divisible by scaleK), where k is the same as k in the x1 shape, and scaleK is the same as k in the x1Scale shape; if groupSizeN=0, the quantization group value in the n direction is obtained through interface derivation, and the derivation formula is groupSizeN = n / scaleN (n must be divisible by scaleN), where n is the same as n in the x2 shape, and scaleN is the same as n in the x2Scale shape.
@@ -368,21 +380,22 @@ aclnnStatus aclnnAllGatherMatmulV2(
             groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
             $$
             - If the reset conditions are met, in the general case, when both x1Scale and x2Scale are 2D inputs of the FLOAT data type, the [groupSizeM, groupSizeN, groupSizeK] combination is derived as [128, 128, 128], corresponding to a groupSize value of 549764202624; when both x1Scale and x2Scale are 3D inputs of the FLOAT8_E8M0 data type, the [groupSizeM, groupSizeN, groupSizeK] combination is derived as [1, 1, 32], corresponding to a groupSize value of 4295032864.
-            - In the HiF4 scenario (Ascend 960DT products only), after groupSize is split into fields, only M/N values of 0 or 1 and K values of 0 or 64 are supported (after padding, the value is [1, 1, 64], with the full value 4295032896; all zeros are also accepted).
-        - In the HiF4 scenario (Ascend 960DT products only), x1, x2, and gatherOut must all be HIFLOAT4, and x1Scale and x2Scale must both be HIFLOAT4_SCALE; mixing data and scale types is not allowed. x1 supports only the non-transposed scenario, while x2 supports the transposed or non-transposed scenario. When x2 is transposed, the k axis must be even; when x2 is non-transposed, both the k axis and the n axis must be even. k does not need to be a multiple of 64.
         - quantScale supports only nullptr; amaxOut supports only nullptr or an empty tensor.
 
     <!-- end id10 -->
+
     <!-- npu="A3,910b" id9 -->
     - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
         - x1, x2: Supports FLOAT16, BFLOAT16, INT8, and INT4 data types.
-        - bias: When commMode is aiv, the current version only supports passing in nullptr.
-        - x1Scale: Supports the FLOAT data type. When x1 and x2 are of the FLOAT16/BFLOAT16 data type, only nullptr is supported. When x1 and x2 are of the INT8/INT4 data type, passing nullptr selects perchannel quantization; passing a tensor selects pertoken quantization, and its shape must be (m, 1).
+        - x2: When x1 and x2 are of the INT4 (A4W4) data type, only the ND format is supported, the FRACTAL_NZ (NZ) format is not supported, and k and n must be even.
+        - bias: The current version supports only a null pointer.
+        - x1Scale: Supports the FLOAT data type. When x1 and x2 are of the FLOAT16/BFLOAT16 data type, only nullptr is supported. When x1 and x2 are of the INT8/INT4 data type, passing nullptr selects perchannel quantization; in this case, x1Scale scaling is not applied, and only x2Scale is used for dequantization. Passing a tensor selects pertoken quantization, and its shape must be (m, 1).
         - x2Scale: supports the FLOAT and INT64 data types. The INT64 data type is supported only when output is of the FLOAT16 data type. When x1 and x2 are of the FLOAT16/BFLOAT16 data type, only nullptr can be input. When x1 and x2 are of the INT8/INT4 data type, x2Scale must not be a null pointer, and its shape must be (1, n).
         - groupSize: The current version only supports an input of 0.
         - commMode: Currently only supports aiv mode. In aiv mode, AI VECTOR cores are used to complete communication tasks. The current version only supports passing in "aiv".
         - output: supports the FLOAT16 and BFLOAT16 data types. If x1 is of the FLOAT16 or BFLOAT16 data type, the data type of output is the same as that of x1.
         - gatherOut: data type supports FLOAT16, BFLOAT16, INT8, and INT4.
+        - Empty tensors are not supported.
     <!-- end id9 -->
 
 - **Return value**
@@ -406,26 +419,17 @@ aclnnStatus aclnnAllGatherMatmulV2(
     <tr>
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
-        <td>The input x1, x2, or output is a null pointer, or group is a null pointer in aiv mode.</td>
+        <td>A null pointer is passed in for an input parameter.</td>
     </tr>
     <tr>
-        <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
-        <td rowspan="4">161002</td>
-        <td>The data types and shapes (dimensions/sizes) of the input x1, x2, x1Scale, x2Scale, bias, quantScale, output, gatherOut, or amaxOut are out of the supported range.</td>
-    </tr>
-    <tr>
-        <td>streamMode, commMode, or gatherIndex is not in the valid range.</td>
-    </tr>
-    <tr>
-        <td>The format of the input x1, x2, output, bias, gatherOut, or amaxOut is not ND, the format of x1Scale or x2Scale is not ND/NCL (the FRACTAL_NZ format is not supported when x2 is INT4), or x1Scale or x2Scale is a null pointer in non-aiv quantization scenarios, or x2Scale is a null pointer for INT8/INT4 inputs in aiv mode, or amaxOut is not a null pointer in non-aiv fp16/bf16 scenarios.</td>
-    </tr>
-    <tr>
-        <td>For Atlas A2/A3 series products in aiv mode, the API returns 161002 when bias is not a null pointer; m or n is negative, or k is not positive; output or an enabled gatherOut has fewer than two dimensions; the first dimension of output or an enabled gatherOut is less than m * rankSize; or m * rankSize exceeds INT64_MAX. rankSize is queried from the actual communication group.</td>
+        <td>ACLNN_ERR_PARAM_INVALID</td>
+        <td>161002</td>
+        <td>Invalid input parameters, including data types, shapes/dimensions, data formats, attribute values, or parameter combinations that do not meet the constraints.</td>
     </tr>
     <tr>
         <td>ACLNN_ERR_INNER_TILING_ERROR</td>
         <td>561002</td>
-        <td>Tiling validation fails. Examples in non-aiv modes include: commTurn is invalid (only 0 is supported in the current version), blockSize does not match the quantization scenario, the m axis is not a multiple of 128 in the perblock quantization scenario, groupSize is not 4295032864 ([1, 1, 32]) in the mx quantization scenario, or the shapes of output or gatherOut do not match the input shapes.</td>
+        <td>Tiling validation fails, for example, attribute values, shapes, or quantization-related parameters do not meet the constraints.</td>
     </tr>
     </tbody></table>
 
@@ -476,36 +480,35 @@ aclnnStatus aclnnAllGatherMatmulV2(
 - Deterministic computation:
   - `aclnnAllGatherMatmulV2` defaults to a deterministic implementation.
 
+<!-- npu="960" id23 -->
+- <term>Ascend 960DT products</term>:
+    - The HiF4 scenario supports 2, 4, 8, and 16 cards.
+    - When the CCU communication engine is used, in the HiF4 quantization scenario, the x1Scale collective communication volume likewise cannot exceed 256MB (x1Scale is transferred in one shot; reduce m if exceeded). When the AICPU communication engine is used, there is no per-round communication data volume limit.
+
+<!-- end id23 -->
 <!-- npu="960,950" id11 -->
 - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
-    - Input x1 is 2-dimensional, and its dimensions are (m, k). x2 must be 2-dimensional, and its dimensions are (k, n). The axes must meet the input parameter requirements of the mm operator, and the k axes must be equal. The value range of the k axis is [256, 65535). The values of m and n must not exceed 2147483647 (INT32_MAX).
+    - The k axes of inputs x1 and x2 must be equal, and the value range of the k axis is [256, 65535). m and n must be nonnegative, and their values must not exceed 2147483647 (INT32_MAX).
     - For the empty tensor scenario supported by x1/x2, m and n can be empty, k cannot be empty, and the following conditions must be met:
         - m is null, k is not null, and n is not null.
         - m is not null, k is not null, and n is null.
         - m is null, k is not null, and n is null.
-    - bias is 1-dimensional, with shape (n,).
+    - When bias is not empty, bias is 1-dimensional with shape (n,).
     - The output is 2-dimensional with dimensions (m × rank_size, n), and gatherout is 2-dimensional with dimensions (m × rank_size, k), where rank\_size is the number of devices.
-    - When x1 and x2 are FLOAT16/BFLOAT16, output has the same data type as x1 and x2; when x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8, output supports FLOAT16, BFLOAT16, and FLOAT; when x1 and x2 are FLOAT4_E2M1, output supports FLOAT16, BFLOAT16, and FLOAT; when x1 and x2 are HIFLOAT4, output supports only FLOAT16 and BFLOAT16.
     - When x1 and x2 are FLOAT16/BFLOAT16/HIFLOAT8/FLOAT4_E2M1, the data types of x1 and x2 must be the same; when x1 and x2 are FLOAT8_E4M3FN or FLOAT8_E5M2, the data types of x1 and x2 can be either one.
-    - When x1 and x2 are FLOAT16/BFLOAT16/HIFLOAT8/FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT4, the x2 matrix supports both transpose and non-transpose scenarios, while the x1 matrix supports only the non-transpose scenario; when x1 and x2 are FLOAT4_E2M1, the x2 matrix supports the transpose/non-transpose scenario, the x1 matrix supports only the non-transpose scenario, the k axis must be even, and the n axis must also be even when the x2 matrix is non-transposed.
+    - When x1 and x2 are FLOAT4_E2M1, the k axis must be even, and the n axis must also be even when the x2 matrix is non-transposed.
     - When groupSize is set to 549764202624 (perblock quantization scenario), bias must be empty, and the m axis must be a multiple of 128.
-    - In the mx quantization scenario (x1Scale and x2Scale are 3-dimensional FLOAT8_E8M0), groupSize is derived as [1, 1, 32], corresponding to the value 4295032864.
     - Supports 2, 4, 8, 16, 32, or 64 cards.
+    - The MX quantization scenario supports only 2, 4, 8, and 16 cards.
     - Both the CCU communication engine and the AICPU communication engine are supported. The CCU communication engine supports interconnection only within a UB domain on a single device, and the AICPU communication engine supports interconnection across UB domains on multiple devices.
-    - When the CCU communication engine is used, the transfer volume between any two cards in a single AllGather(x1) round cannot exceed 256MB. The per-round transfer volume is tileM \* k \* sizeof(x1_dtype), where tileM is the block size automatically split by the operator according to this constraint. Equivalently, the per-card x1 data volume m \* k \* sizeof(x1_dtype) cannot exceed 62 \* 256MB, and the total number of communication rounds is limited to 62 (63 communication task slots, 1 reserved for x1Scale in MX quantization scenarios). In MX quantization, PerBlock quantization, and HiF4 scenarios, the x1Scale collective communication volume likewise cannot exceed 256MB (x1Scale is transferred in one shot; reduce m if exceeded). Due to different shapes, the internal implementation of the operator may vary, and the actual constraint boundary may differ slightly from the values above.
-    - <term>Ascend 960DT products</term> HiF4 scenario: x1, x2, and gatherOut must all be HIFLOAT4, and x1Scale and x2Scale must both be HIFLOAT4_SCALE; mixing data and scale types is not allowed. x1 supports only the non-transposed scenario, while x2 supports the transposed or non-transposed scenario. When x2 is transposed, the k axis must be even; when x2 is non-transposed, both the k axis and the n axis must be even. k does not need to be a multiple of 64. Supports 2, 4, 8, and 16 cards.
+    - When the CCU communication engine is used, the transfer volume between any two cards in a single AllGather(x1) round cannot exceed 256MB. The per-round transfer volume is tileM \* k \* sizeof(x1_dtype), where tileM is the block size automatically split by the operator according to this constraint. Equivalently, the per-card x1 data volume m \* k \* sizeof(x1_dtype) cannot exceed 62 \* 256MB, and the total number of communication rounds is limited to 62 (63 communication task slots, 1 reserved for x1Scale in MX quantization scenarios). When the AICPU communication engine is used, there is no per-round communication data volume limit. In MX quantization and PerBlock quantization scenarios, the x1Scale collective communication volume likewise cannot exceed 256MB (x1Scale is transferred in one shot; reduce m if exceeded). Due to different shapes, the internal implementation of the operator may vary, and the actual constraint boundary may differ slightly from the values above.
 
 <!-- end id11 -->
 <!-- npu="A3,910b" id12 -->
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
-    - Only supports transposed or non-transposed x2 matrix. The x1 matrix only supports the non-transposed scenario.
-    - The input x1 must be 2-dimensional, with shape (m, k).
-    - Input x2 must be 2-dimensional, with shape (k, n). The axes meet the mm operator input parameter requirements, the k axes are equal, and the k-axis value range is ([256, 65535)).
-    - bias supports only nullptr as input.
-    - The output is 2-dimensional with shape (m × rank_size, n), where rank\_size is the number of cards.
-    - Empty tensors are not supported.
+    - The k axes of inputs x1 and x2 must be equal, and the k-axis value range is [256, 65535); m and n must be nonnegative.
+    - output and gatherOut are both 2-dimensional, and their first dimension must be no less than m × rank_size; m × rank_size must not exceed INT64_MAX. The second dimension of output is n, and that of gatherOut is k. rank\_size is the number of cards.
     - The data types of x1 and x2 must remain consistent.
-    - When the data type of x1 and x2 is INT4, k and n must be even numbers.
     - Supports 2, 4, and 8 cards.
     - The communication buffer must be greater than or equal to 200MB.
 

@@ -30,10 +30,16 @@
 
     `aclnnAllGatherMatmulV2`接口是对`aclnnAllGatherMatmul`接口的功能扩展，在支持x1和x2输入类型为FLOAT16/BFLOAT16的基础上，新增功能如下：
 
+    <!-- npu="960" id21 -->
+    - <term>Ascend 960DT系列产品</term>：
+
+        支持HIFLOAT4（HiF4量化），HiF4场景输出仅支持FLOAT16/BFLOAT16，bias仅支持为空。
+
+    <!-- end id21 -->
     <!-- npu="960,950" id7 -->
     - <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
 
-        支持FLOAT16/BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1，支持pertensor、perblock、mx[量化方式](../../../docs/zh/context/quant_mode_introduction.md)。其中<term>Ascend 960DT系列产品</term>支持HIFLOAT4（HiF4量化），HiF4场景输出仅支持FLOAT16/BFLOAT16，bias仅支持为空。
+        支持FLOAT16/BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1，支持pertensor、perblock、mx[量化方式](../../../docs/zh/context/quant_mode_introduction.md)。
 
     <!-- end id7 -->
     <!-- npu="A3,910b" id8 -->
@@ -61,8 +67,6 @@
     output=(x1Scale*x2Scale)*(AllGather(x1)@x2 + bias)
     $$
 
-    Atlas A2/A3 系列产品的 aiv 模式下，INT8/INT4 输入采用 perchannel 量化时，x1Scale 可传入 nullptr，此时不应用 x1Scale 缩放，仅使用 x2Scale 进行反量化。
-
     $$
     gatherOut=AllGather(x1)
     $$
@@ -87,7 +91,8 @@
         gatherOut=AllGather(x1)
         $$
 
-    - 情形5：如果x1和x2数据类型为HIFLOAT4的HiF4量化场景（仅Ascend 960DT系列产品），x1为(m, k)、x2为(k, n)，x1Scale为(m, ceilDiv(k, 64), 1)、x2Scale非转置场景为(ceilDiv(k, 64), n, 1)、转置场景为(n, ceilDiv(k, 64), 1)，x1Scale和x2Scale数据类型均为HIFLOAT4_SCALE且不能为空。入参x1和x1Scale进行AllGather后，按64元素组对x1、x2进行HiF4反量化MatMul计算，bias仅支持为空，输出仅支持FLOAT16/BFLOAT16。
+    <!-- npu="960" id24 -->
+    - 情形5：如果x1和x2数据类型为HIFLOAT4的HiF4量化场景（仅<term>Ascend 960DT系列产品</term>），x1为(m, k)、x2为(k, n)，x1Scale为(m, ceilDiv(k, 64), 1)、x2Scale非转置场景为(ceilDiv(k, 64), n, 1)、转置场景为(n, ceilDiv(k, 64), 1)，x1Scale和x2Scale数据类型均为HIFLOAT4_SCALE且不能为空。入参x1和x1Scale进行AllGather后，按64元素组对x1、x2进行HiF4反量化MatMul计算，bias仅支持为空，输出仅支持FLOAT16/BFLOAT16。
 
         $$
         output=\sum_{0}^{\left \lfloor \frac{k}{blockSize=64} \right \rfloor} (AllGather(x1)_{pr}@x2_{rq}*(AllGather(x1Scale)_{pr}*x2Scale_{rq}))
@@ -96,6 +101,7 @@
         $$
         gatherOut=AllGather(x1)
         $$
+    <!-- end id24 -->
 
 ## 函数原型
 
@@ -338,6 +344,18 @@ aclnnStatus aclnnAllGatherMatmulV2(
     </tr>
     </tbody></table>
 
+    <!-- npu="960" id22 -->
+    - <term>Ascend 960DT系列产品</term>：
+        - x1、x2：额外支持HIFLOAT4。
+        - bias：x1为HIFLOAT4时，bias仅支持nullptr。
+        - x1Scale：HiF4场景数据类型为HIFLOAT4_SCALE，shape为(m, ceilDiv(k, 64), 1)，且不能为空。
+        - x2Scale：HiF4场景数据类型为HIFLOAT4_SCALE，转置场景shape为(n, ceilDiv(k, 64), 1)、非转置场景shape为(ceilDiv(k, 64), n, 1)，且不能为空。
+        - output：x1为HIFLOAT4时仅支持FLOAT16、BFLOAT16。
+        - gatherOut：额外支持HIFLOAT4，且与x1保持一致。
+        - groupSize：HiF4场景下groupSize按字段拆分后仅支持M/N取0或1、K取0或64（补齐后为[1, 1, 64]，完整值4295032896，全0亦可）。
+        - HiF4场景下x1、x2、gatherOut数据类型必须均为HIFLOAT4，x1Scale、x2Scale必须均为HIFLOAT4_SCALE，禁止数据与scale混搭；x1仅支持不转置，x2支持转置/不转置；x2转置时k轴需为偶数，x2非转置时k轴和n轴均需为偶数，不要求k为64的倍数。
+    <!-- end id22 -->
+
     <!-- npu="950" id15 -->
     - <term>Ascend 950PR&950DT系列产品</term>：
         - bias：支持传入一维输入或者空指针。
@@ -347,13 +365,13 @@ aclnnStatus aclnnAllGatherMatmulV2(
 
     <!-- npu="960,950" id10 -->
     - <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
-        - x1、x2：数据类型支持FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1；其中Ascend 960DT系列产品额外支持HIFLOAT4。
-        - bias：x1为FLOAT16/BFLOAT16时，bias数据类型必须为FLOAT16/BFLOAT16；x1为FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1时，在pertensor和mx量化场景下bias数据类型必须为FLOAT，perblock场景下仅支持nullptr；x1为HIFLOAT4时，bias仅支持nullptr。
-        - x1Scale：x1为FLOAT16/BFLOAT16时仅支持nullptr；pertensor场景shape为[1]，perblock场景shape为[ceilDiv(m, 128), ceilDiv(k, 128)]，这两类场景数据类型为FLOAT；mx场景数据类型为FLOAT8_E8M0，shape为(m, ceilDiv(k, 64), 2)；HiF4场景（仅Ascend 960DT系列产品）数据类型为HIFLOAT4_SCALE，shape为(m, ceilDiv(k, 64), 1)，且不能为空。
-        - x2Scale：x1为FLOAT16/BFLOAT16时仅支持nullptr；pertensor场景shape为[1]，perblock场景shape为[ceilDiv(k, 128), ceilDiv(n, 128)]，这两类场景数据类型为FLOAT；mx场景数据类型为FLOAT8_E8M0，转置场景shape为(n, ceilDiv(k, 64), 2)、非转置场景shape为(ceilDiv(k, 64), n, 2)；HiF4场景（仅Ascend 960DT系列产品）数据类型为HIFLOAT4_SCALE，转置场景shape为(n, ceilDiv(k, 64), 1)、非转置场景shape为(ceilDiv(k, 64), n, 1)，且不能为空。
+        - x1、x2：数据类型支持FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1。
+        - bias：x1为FLOAT16/BFLOAT16时，bias数据类型必须为FLOAT16/BFLOAT16；x1为FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1时，在pertensor和mx量化场景下bias数据类型必须为FLOAT，perblock场景下仅支持nullptr。
+        - x1Scale：x1为FLOAT16/BFLOAT16时仅支持nullptr；pertensor场景shape为[1]，perblock场景shape为[ceilDiv(m, 128), ceilDiv(k, 128)]，这两类场景数据类型为FLOAT；mx场景数据类型为FLOAT8_E8M0，shape为(m, ceilDiv(k, 64), 2)。
+        - x2Scale：x1为FLOAT16/BFLOAT16时仅支持nullptr；pertensor场景shape为[1]，perblock场景shape为[ceilDiv(k, 128), ceilDiv(n, 128)]，这两类场景数据类型为FLOAT；mx场景数据类型为FLOAT8_E8M0，转置场景shape为(n, ceilDiv(k, 64), 2)、非转置场景shape为(ceilDiv(k, 64), n, 2)。
         - commMode：仅支持输入“ai_cpu”或“ccu”。
-        - output：x1为FLOAT16/BFLOAT16时output类型与x1保持一致；x1为FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1时支持FLOAT16、BFLOAT16、FLOAT；x1为HIFLOAT4时仅支持FLOAT16、BFLOAT16。
-        - gatherOut：数据类型支持FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1，以及Ascend 960DT系列产品的HIFLOAT4，且与x1保持一致。
+        - output：x1为FLOAT16/BFLOAT16时output类型与x1保持一致；x1为FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1时支持FLOAT16、BFLOAT16、FLOAT。
+        - gatherOut：数据类型支持FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1，且与x1保持一致。
         - groupSize：
             - 仅当x1Scale和x2Scale输入都是2维及以上数据时，groupSize取值有效，其他场景需传入0。
             - groupSize值支持公式推导：传入的groupSize内部会按如下公式分解得到groupSizeM、groupSizeN、groupSizeK，当其中有1个或多个为0，会根据x1/x2/x1Scale/x2Scale输入shape重新设置groupSizeM、groupSizeN、groupSizeK用于计算。设置原理：如果groupSizeM=0，表示m方向量化分组值由接口推导，推导公式为groupSizeM = m / scaleM（需保证m能被scaleM整除），其中m与x1 shape中的m一致，scaleM与x1Scale shape中的m一致；如果groupSizeK=0，表示k方向量化分组值由接口推导，推导公式为groupSizeK = k / scaleK（需保证k能被scaleK整除），其中k与x1 shape中的k一致，scaleK与x1Scale shape中的k一致；如果groupSizeN=0，表示n方向量化分组值由接口推导，推导公式为groupSizeN = n / scaleN（需保证n能被scaleN整除），其中n与x2 shape中的n一致，scaleN与x2Scale shape中的n一致。
@@ -361,29 +379,23 @@ aclnnStatus aclnnAllGatherMatmulV2(
             groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
             $$
             - 如果满足重新设置条件，一般情况下，当x1Scale、x2Scale输入都是2维，且数据类型都为FLOAT时，[groupSizeM, groupSizeN, groupSizeK]取值组合会推导为[128, 128, 128]，对应groupSize的值为549764202624；当x1Scale、x2Scale输入都是3维，且数据类型都为FLOAT8_E8M0时，[groupSizeM, groupSizeN, groupSizeK]取值组合会推导为[1, 1, 32]，对应groupSize的值为4295032864。
-            - HiF4场景（仅Ascend 960DT系列产品）下groupSize按字段拆分后仅支持M/N取0或1、K取0或64（补齐后为[1, 1, 64]，完整值4295032896，全0亦可）。
-        - HiF4场景（仅Ascend 960DT系列产品）下x1、x2、gatherOut数据类型必须均为HIFLOAT4，x1Scale、x2Scale必须均为HIFLOAT4_SCALE，禁止数据与scale混搭；x1仅支持不转置，x2支持转置/不转置；x2转置时k轴需为偶数，x2非转置时k轴和n轴均需为偶数，不要求k为64的倍数。
         - quantScale仅支持nullptr；amaxOut仅支持nullptr或空Tensor。
 
     <!-- end id10 -->
+
     <!-- npu="A3,910b" id9 -->
     - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
         - x1、x2：数据类型支持FLOAT16、BFLOAT16、INT8、INT4。
-        - x2：当x1和x2数据类型为INT4（A4W4）时，仅支持ND格式，不支持FRACTAL_NZ（NZ）格式。
-        - bias：在commMode为aiv时，当前版本仅支持输入nullptr。
-        - x1Scale：数据类型支持FLOAT。当x1和x2数据类型为FLOAT16/BFLOAT16时，仅支持输入为nullptr。当x1和x2数据类型为INT8/INT4时，传入nullptr使用perchannel量化；传入Tensor时使用pertoken量化，shape为(m, 1)。
+        - x2：当x1和x2数据类型为INT4（A4W4）时，仅支持ND格式，不支持FRACTAL_NZ（NZ）格式，且k与n必须为偶数。
+        - bias：当前版本仅支持传入空指针。
+        - x1Scale：数据类型支持FLOAT。当x1和x2数据类型为FLOAT16/BFLOAT16时，仅支持输入为nullptr。当x1和x2数据类型为INT8/INT4时，传入nullptr使用perchannel量化，此时不应用x1Scale缩放，仅使用x2Scale进行反量化；传入Tensor时使用pertoken量化，shape为(m, 1)。
         - x2Scale：数据类型支持FLOAT、INT64。INT64数据类型仅在output数据类型为FLOAT16场景支持。当x1和x2数据类型为FLOAT16/BFLOAT16时，仅支持输入为nullptr。当x1和x2数据类型为INT8/INT4时，x2Scale不能为空指针，shape为(1, n)。
         - groupSize：当前版本仅支持输入为0。
         - commMode：当前仅支持aiv模式。aiv模式下使用AI Vector核完成通信任务。当前版本仅支持输入“aiv”。
         - output：数据类型支持FLOAT16、BFLOAT16。如果x1类型为FLOAT16、BFLOAT16，则output类型与x1保持一致。
         - gatherOut：数据类型支持FLOAT16、BFLOAT16、INT8、INT4。
+        - 不支持空tensor。
     <!-- end id9 -->
-    <!-- npu="910b" id16 -->
-    - <term>Atlas A2系列产品</term>：
-        - bias：当前版本仅支持传入空指针。
-        - output：不支持空Tensor。
-        - gatherOut：不支持空Tensor。
-    <!-- end id16 -->
 
 - **返回值：**
 
@@ -406,26 +418,17 @@ aclnnStatus aclnnAllGatherMatmulV2(
     <tr>
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
-        <td>传入的x1、x2或output是空指针，或aiv模式下group是空指针。</td>
+        <td>入参中存在空指针。</td>
     </tr>
     <tr>
-        <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
-        <td rowspan="4">161002</td>
-        <td>传入的x1、x2、x1Scale、x2Scale、bias、quantScale、output、gatherOut或amaxOut的数据类型和shape（维度/尺寸）不在支持的范围内。</td>
-    </tr>
-    <tr>
-        <td>streamMode、commMode、gatherIndex取值不在合法范围内。</td>
-    </tr>
-    <tr>
-        <td>传入的x1、x2、output、bias、gatherOut或amaxOut的format不为ND，x1Scale、x2Scale的format不为ND/NCL（x2为INT4时format不支持FRACTAL_NZ），或非aiv量化场景下x1Scale或x2Scale为空指针，或aiv模式的INT8/INT4输入时x2Scale为空指针，非aiv的FLOAT16/BFLOAT16场景下amaxOut不为空指针。</td>
-    </tr>
-    <tr>
-        <td>Atlas A2/A3系列产品的aiv模式下，出现以下任一情况时，API阶段返回161002：bias不为空指针；m或n为负数，或k不大于0；output或已启用的gatherOut少于2维；output或已启用的gatherOut的首维小于m * rankSize；m * rankSize超过INT64_MAX。rankSize取自实际通信域。</td>
+        <td>ACLNN_ERR_PARAM_INVALID</td>
+        <td>161002</td>
+        <td>输入参数不合法，包括数据类型、shape/维度、数据格式、属性取值或参数组合不满足约束说明要求。</td>
     </tr>
     <tr>
         <td>ACLNN_ERR_INNER_TILING_ERROR</td>
         <td>561002</td>
-        <td>Tiling阶段校验失败。非aiv模式下的示例包括：commTurn取值非法（当前版本仅支持0），blockSize取值与量化场景不匹配，perblock量化场景下m轴不为128的倍数，mx量化场景下groupSize取值不为4295032864（即[1, 1, 32]），或output、gatherOut的shape与输入shape不匹配。</td>
+        <td>Tiling阶段校验失败，如属性取值、shape或量化相关参数不满足约束说明要求。</td>
     </tr>
     </tbody></table>
 
@@ -476,36 +479,35 @@ aclnnStatus aclnnAllGatherMatmulV2(
 - 确定性计算：
   - `aclnnAllGatherMatmulV2`默认确定性实现。
 
+<!-- npu="960" id23 -->
+- <term>Ascend 960DT系列产品</term>：
+    - HiF4场景支持2、4、8、16卡。
+    - 使用CCU通信引擎时，HiF4量化场景下x1Scale集合通信数据量同样不能超过256MB（x1Scale为一次性全量传输，超限时请减小m）；使用AICPU通信引擎时无单轮通信数据量限制。
+
+<!-- end id23 -->
 <!-- npu="960,950" id11 -->
 - <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
-    - 输入x1为2维，其维度为(m, k)。x2必须是2维，其维度为(k, n)，轴满足mm算子入参要求，k轴相等，且k轴取值范围为[256, 65535)。m和n的值不得超过2147483647（INT32_MAX）。
+    - 输入x1、x2的k轴相等，且k轴取值范围为[256, 65535)；m、n为非负整数，且m和n的值不得超过2147483647（INT32_MAX）。
     - x1/x2支持的空tensor场景，m和n可以为空，k不可为空，且需要满足以下条件：
         - m为空，k不为空，n不为空。
         - m不为空，k不为空，n为空。
         - m为空，k不为空，n为空。
-    - bias为1维，shape为(n,)。
+    - 当bias不为空时，bias为1维，shape为(n,)。
     - 输出output为2维，其维度为(m × rank_size, n)，rank\_size为卡数；输出gatherOut为2维，其维度为(m × rank_size, k)，rank\_size为卡数。
-    - 当x1、x2为FLOAT16/BFLOAT16时，output数据类型和x1、x2保持一致；当x1、x2为FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8时，output支持FLOAT16、BFLOAT16、FLOAT；当x1、x2为FLOAT4_E2M1时，output支持FLOAT16、BFLOAT16、FLOAT；当x1、x2为HIFLOAT4时，output仅支持FLOAT16、BFLOAT16。
     - 当x1、x2为FLOAT16/BFLOAT16/HIFLOAT8/FLOAT4_E2M1时，x1和x2数据类型需要保持一致；当x1、x2为FLOAT8_E4M3FN/FLOAT8_E5M2时，x1和x2数据类型可以为其中一种。
-    - 当x1、x2为FLOAT16/BFLOAT16/HIFLOAT8/FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT4时，x2矩阵支持转置/不转置场景，x1矩阵只支持不转置场景；当x1、x2为FLOAT4_E2M1时，x2矩阵支持转置/不转置场景，x1矩阵只支持不转置场景，k轴需要为偶数，且当x2矩阵非转置时，n轴也需要为偶数。
+    - 当x1、x2为FLOAT4_E2M1时，k轴需要为偶数，且当x2矩阵非转置时，n轴也需要为偶数。
     - 当groupSize取值为549764202624（perblock量化场景），bias必须为空，且m轴需为128的倍数。
-    - mx量化场景（x1Scale、x2Scale为3维FLOAT8_E8M0）下，groupSize推导为[1, 1, 32]，对应取值4295032864。
     - 支持2、4、8、16、32、64卡。
+    - MX量化场景仅支持2、4、8、16卡。
     - 支持CCU通信引擎和AI CPU通信引擎，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
-    - 使用CCU通信引擎时，任意两卡之间单轮AllGather(x1)传输数据量不能超过256MB，单轮传输数据量为tileM \* k \* sizeof(x1_dtype)（tileM为算子按该约束自动切分的块大小）；等价地，单卡x1数据量m \* k \* sizeof(x1_dtype)不能超过62 \* 256MB，集合通信总轮次不超过62（63个通信任务上限，MX量化等场景预留1个任务给x1Scale）。MX量化、PerBlock量化及HiF4量化场景下，x1Scale集合通信数据量同样不能超过256MB（x1Scale为一次性全量传输，超限时请减小m）。由于shape不同，算子内部实现可能存在差异，实际支持的约束边界可能与上述值存在细微差异。
-    - <term>Ascend 960DT系列产品</term>HiF4场景：x1、x2、gatherOut数据类型必须均为HIFLOAT4，x1Scale、x2Scale数据类型必须均为HIFLOAT4_SCALE，禁止数据与scale混搭；x1仅支持不转置，x2支持转置/不转置；x2转置时k轴需为偶数，x2非转置时k轴和n轴均需为偶数，不要求k为64的倍数；支持2、4、8、16卡。
+    - 使用CCU通信引擎时，任意两卡之间单轮AllGather(x1)传输数据量不能超过256MB，单轮传输数据量为tileM \* k \* sizeof(x1_dtype)（tileM为算子按该约束自动切分的块大小）；等价地，单卡x1数据量m \* k \* sizeof(x1_dtype)不能超过62 \* 256MB，集合通信总轮次不超过62（63个通信任务上限，MX量化等场景预留1个任务给x1Scale）。使用AICPU通信引擎时无单轮通信数据量限制。MX量化、PerBlock量化场景下，x1Scale集合通信数据量同样不能超过256MB（x1Scale为一次性全量传输，超限时请减小m）。由于shape不同，算子内部实现可能存在差异，实际支持的约束边界可能与上述值存在细微差异。
 
 <!-- end id11 -->
 <!-- npu="A3,910b" id12 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-    - 只支持x2矩阵转置/不转置，x1矩阵仅支持不转置场景。
-    - 输入x1必须是2维，其shape为(m, k)。
-    - 输入x2必须是2维，其shape为(k, n)，轴满足mm算子入参要求，k轴相等，且k轴取值范围为[256, 65535)。
-    - bias仅支持输入nullptr。
-    - 输出为2维，其shape为(m × rank_size, n)，rank\_size为卡数。
-    - 不支持空tensor。
+    - 输入x1和x2的k轴相等，且k轴取值范围为[256, 65535)；m、n为非负整数。
+    - output、gatherOut均为2维，首维不小于m × rank_size，且m × rank_size不得超过INT64_MAX；output第二维为n，gatherOut第二维为k。rank\_size为卡数。
     - x1和x2的数据类型需要保持一致。
-    - x1和x2数据类型为INT4（A4W4）时，k与n必须为偶数；x2仅支持ND格式，不支持FRACTAL_NZ（NZ）格式。
     - 支持2、4、8卡。
     - 通信缓冲区大于等于200MB。
 

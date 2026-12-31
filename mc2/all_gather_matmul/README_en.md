@@ -141,7 +141,7 @@ English | [简体中文](./README.md)
 * The output is 2D with shape (m*rank_size, n), where rank_size is the number of cards.
 * gather_index supports only input 0 in the current version.
 * commTurn supports only input 0 in the current version.
-* <term>Ascend 960DT products</term>:
+* <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
     * Only FLOAT16/BFLOAT16 is supported, commMode supports only "ai_cpu", groupSize is 0, and no quantization parameters are used.
     * Supports 2, 4, 8, 16, 32, and 64 cards.
 * <term>Atlas A3 products</term>:

@@ -139,7 +139,7 @@
 * 输出为2维，其shape为(m*rank_size, n), rank_size为卡数。
 * gather_index当前版本仅支持输入0。
 * commTurn当前版本仅支持输入0。
-* <term>Ascend 960DT系列产品</term>：
+* <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
     * 仅支持FLOAT16/BFLOAT16，通信模式仅支持“ai_cpu”，groupSize为0，无量化参数。
     * 支持2、4、8、16、32、64卡。
 * <term>Atlas A3系列产品</term>  ：

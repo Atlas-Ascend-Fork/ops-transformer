@@ -305,15 +305,11 @@ aclnnStatus aclnnAllGatherMatmul(
     - m is null, k is not null, and n is null.
 - The output is 2-dimensional, with a shape of (m*rank_size, n), where rank_size is the number of cards.
 
-<!-- npu="960" id15 -->
-- <term>Ascend 960DT products</term>:
+<!-- npu="960,950" id15 -->
+- <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
   - Only FLOAT16/BFLOAT16 is supported, commMode supports only "ai_cpu", groupSize is 0, and no quantization parameters are used.
   - Supports 2, 4, 8, 16, 32, and 64 cards.
 <!-- end id15 -->
-<!-- npu="950" id11 -->
-- <term>Ascend 950PR&950DT products</term>:
-  - Supports 2, 4, 8, 16, 32, and 64 cards, and only supports HCCS link full mesh networking.
-<!-- end id11 -->
 <!-- npu="A3" id10 -->
 - <term>Atlas A3 products</term>: supports 2, 4, 8, 16, and 32 devices, and only supports double ring networking over HCCS links.
 <!-- end id10 -->
