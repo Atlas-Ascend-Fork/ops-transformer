@@ -23,9 +23,9 @@
 
 ## 功能说明
 
-- 接口功能：MegaMhc默认依次执行MhcPost、MhcPre和RmsNorm，更新残差和混合系数，生成下一子层的输入。`outputMode=0`时返回原精度结果，`outputMode=1`时返回MXFP8量化结果和量化尺度。
+- 接口功能：MegaMhc默认依次执行MhcPost、MhcPre和RmsNorm，更新残差和混合系数，生成下一子层的输入。`outputMode = 0`时返回原精度结果，`outputMode = 1`时返回MXFP8量化结果和量化尺度，`outputMode = 2`时同时返回原精度结果以及MXFP8量化结果和量化尺度。
 
-  输入归一化（`rms_norm_0`）和中间归一化（`rms_norm_mid`）默认不开启。默认路径将`rmsNorm0WeightOptional`和`rmsNormMidWeightOptional`设为`nullptr`。传入对应权重可开启相应阶段。当前版本取`numSinkhornIters=0`，跳过Sinkhorn迭代。
+  输入归一化（`rms_norm_0`）和中间归一化（`rms_norm_mid`）默认不开启。默认路径将`rmsNorm0WeightOptional`和`rmsNormMidWeightOptional`设为`nullptr`。传入对应权重可开启相应阶段。`numSinkhornIters = 0`时跳过Sinkhorn迭代，`numSinkhornIters = 20`时对Res分支执行20轮Sinkhorn归一化。
 
 - 计算公式：
 
@@ -91,7 +91,7 @@
      \end{aligned}
      $$
 
-     矩阵乘$x\_2\_rs\cdot proj\_w$在`opImplMode=0`时采用FLOAT32计算，在`opImplMode=1`时采用HF32计算。再将投影结果乘以$inv\_rms\_pre$。该缩放不改变后续加权合并使用的`x_2`。将投影结果和偏置分别按`[N,N,N*N]`切分。
+     矩阵乘$x\_2\_rs\cdot proj\_w$在`opImplMode = 0`时采用FLOAT32计算，在`opImplMode = 1`时采用HF32/2BF16计算，在`opImplMode = 2`时采用3BF16计算（支持在线拆分的2D FLOAT32 `fn`，以及BFLOAT16激活+FLOAT32 RMS权重场景下的3D BFLOAT16离线预打包`fn`）。再将投影结果乘以$inv\_rms\_pre$。该缩放不改变后续加权合并使用的`x_2`。将投影结果和偏置分别按`[N,N,N*N]`切分。
 
      $$
      (x\_pre,x\_post,x\_comb)=\operatorname{split}(x\_hat,[N,N,N^2]),
@@ -101,7 +101,7 @@
      (bias\_pre,bias\_post,bias\_res)=\operatorname{split}(mix\_bases,[N,N,N^2]).
      $$
 
-     计算Pre、Post和Res三个分支的混合系数。Res分支直接输出`comb_logits`。
+     计算Pre、Post和Res三个分支的混合系数。`numSinkhornIters = 0`时Res分支直接输出`comb_logits`；`numSinkhornIters = 20`时对`comb_logits`执行20轮Sinkhorn迭代并输出归一化后的系数。
 
      $$
      \begin{aligned}
@@ -110,7 +110,7 @@
      x\_comb &= \operatorname{reshape}(x\_comb,[B,S,N,N]), \\
      bias\_res &= \operatorname{reshape}(bias\_res,[N,N]), \\
      comb\_logits_{b,s,i,j} &= mix\_scales_2\cdot x\_comb_{b,s,i,j}+bias\_res_{i,j}, \\
-     new\_comb\_res\_mix &= comb\_logits.
+     new\_comb\_res\_mix &= \begin{cases}comb\_logits, & numSinkhornIters = 0,\\ \operatorname{Sinkhorn}_{20}(comb\_logits, sinkhornEps), & numSinkhornIters = 20.\end{cases}
      \end{aligned}
      $$
 
@@ -135,15 +135,15 @@
      \end{aligned}
      $$
 
-     当`outputMode=0`时，直接返回原精度结果。
+     当`outputMode = 0`或`outputMode = 2`时，返回原精度结果。
 
      $$
-     y=y\_rms.
+     y = y\_rms.
      $$
 
   6. **MXFP8量化（可选）**
 
-     仅当`outputMode=1`时，对$y\_rms$沿D轴进行动态MX量化，返回量化结果`yQuantOut`和量化尺度`yScaleOut`。量化方式固定为OCP，目标类型为FLOAT8_E4M3FN，舍入方式为`rint`。
+     当`outputMode = 1`或`outputMode = 2`时，对$y\_rms$沿D轴进行动态MX量化，返回量化结果`yQuantOut`和量化尺度`yScaleOut`（`outputMode = 2`时同时返回原精度`yOut`）。量化方式固定为OCP，目标类型为FLOAT8_E4M3FN，舍入方式为`rint`。
 
      将每个token的$y\_rms$沿尾轴按$k=32$个连续元素分组，一组输入$\{V_i\}_{i=1}^{k}$量化为$\{mxscale,\{P_i\}_{i=1}^{k}\}$。对于最大绝对值非零、有限且未触及尺度编码边界的分组，共享指数与量化尺度计算如下：
 
@@ -266,10 +266,10 @@ aclnnStatus aclnnMegaMhc(
     <td>fn（const aclTensor*）</td>
     <td>输入</td>
     <td>MhcPre算子的投影阶段权重，对应公式中的fn，分量顺序为Pre、Post、Res。</td>
-    <td>不支持空Tensor。</td>
-    <td>FLOAT32</td>
+    <td>不支持空Tensor。当x为BFLOAT16、rmsNorm1Weight为FLOAT32且opImplMode为1或2时，也支持3D离线预打包BFLOAT16输入（离线2BF16需满足编译宽度D ∈ {2560, 3584, 5120, 6144, 7168}）。</td>
+    <td>FLOAT32、BFLOAT16（仅离线预打包）</td>
     <td>ND</td>
-    <td>[Q,K]</td>
+    <td>[Q,K]、[2,Q,K]或[3,Q,K]</td>
     <td>√</td>
   </tr>
   <tr>
@@ -376,7 +376,7 @@ aclnnStatus aclnnMegaMhc(
     <td>opImplMode（int64_t）</td>
     <td>输入</td>
     <td>MhcPre算子的矩阵乘阶段的计算模式，作用于公式中的x_2_rs与proj_w相乘。</td>
-    <td>0：FLOAT32计算；1：HF32计算。2（3BF16）为预留取值，本版不支持。</td>
+    <td>0：FLOAT32计算；1：HF32/2BF16计算；2：3BF16计算（仅支持BFLOAT16激活）。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -405,8 +405,8 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>sinkhornEps（double）</td>
     <td>输入</td>
-    <td>当前版本不参与计算。</td>
-    <td>建议传入1e-6。转换为FLOAT32后仍须有限且大于0。</td>
+    <td>Sinkhorn迭代数值稳定项。</td>
+    <td>建议传入1e-6。转换为FLOAT32后须有限且大于0。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -416,7 +416,7 @@ aclnnStatus aclnnMegaMhc(
     <td>numSinkhornIters（int64_t）</td>
     <td>输入</td>
     <td>Sinkhorn迭代次数。</td>
-    <td>当前版本仅支持0，直接输出comb_logits。</td>
+    <td>支持0（跳过迭代，直接输出comb_logits）和20（执行20轮Sinkhorn归一化）。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -435,8 +435,8 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>outputMode（int64_t）</td>
     <td>输入</td>
-    <td>指定输出模式。0：仅输出原精度结果yOut；1：仅输出MXFP8量化结果yQuantOut及量化尺度yScaleOut。</td>
-    <td>本版仅支持0和1；2（同时输出量化和非量化结果）为预留取值；其他取值非法。</td>
+    <td>指定输出模式。0：仅输出原精度结果yOut；1：仅输出MXFP8量化结果yQuantOut及量化尺度yScaleOut；2：同时输出yOut以及yQuantOut、yScaleOut。</td>
+    <td>支持0、1和2，其他取值不支持。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -465,7 +465,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>newCombResMixOut（aclTensor*）</td>
     <td>输出</td>
-    <td>MhcPre的Res分支输出，对应公式中的new_comb_res_mix，值为comb_logits。</td>
+    <td>MhcPre的Res分支输出，对应公式中的new_comb_res_mix；numSinkhornIters = 0时为comb_logits，numSinkhornIters = 20时为Sinkhorn归一化结果。</td>
     <td>不支持空Tensor。</td>
     <td>FLOAT32</td>
     <td>ND</td>
@@ -486,7 +486,7 @@ aclnnStatus aclnnMegaMhc(
     <td>yOut（aclTensor*）</td>
     <td>可选输出</td>
     <td>RmsNorm算子的rms_norm_1阶段计算并应用倍率后的原精度结果，对应公式中的y。</td>
-    <td>outputMode=0时必须提供非空Tensor；outputMode=1时必须为nullptr。</td>
+    <td>outputMode = 0或2时必须提供非空Tensor；outputMode = 1时必须为nullptr。</td>
     <td>与x相同</td>
     <td>ND</td>
     <td>[B,S,D]或[T,D]</td>
@@ -496,7 +496,7 @@ aclnnStatus aclnnMegaMhc(
     <td>yQuantOut（aclTensor*）</td>
     <td>可选输出</td>
     <td>MXFP8 E4M3FN量化结果，对应公式中的y_quant，由各组P_i按原顺序组成。</td>
-    <td>outputMode=1时必须提供非空Tensor；outputMode=0时必须为nullptr。</td>
+    <td>outputMode = 1或2时必须提供非空Tensor；outputMode = 0时必须为nullptr。</td>
     <td>FLOAT8_E4M3FN</td>
     <td>ND</td>
     <td>[B,S,D]或[T,D]</td>
@@ -506,7 +506,7 @@ aclnnStatus aclnnMegaMhc(
     <td>yScaleOut（aclTensor*）</td>
     <td>可选输出</td>
     <td>各32元素分组量化尺度mxscale的E8M0编码，对应公式中的y_scale；相邻两组的scale成对存储。</td>
-    <td>outputMode=1时必须提供非空Tensor；outputMode=0时必须为nullptr。</td>
+    <td>outputMode = 1或2时必须提供非空Tensor；outputMode = 0时必须为nullptr。</td>
     <td>FLOAT8_E8M0</td>
     <td>ND</td>
     <td>[B,S,ceil(D/64),2]或[T,ceil(D/64),2]</td>
@@ -552,12 +552,12 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>ACLNN_ERR_PARAM_NULLPTR</td>
     <td>161001</td>
-    <td>七个必选输入、combResMixOptional、三个必选输出、workspaceSize或executor存在空指针；outputMode=0时yOut为空指针，或outputMode=1时yQuantOut或yScaleOut为空指针；shiftedPrevMixOptional非空时newPrevMixOut为空指针。</td>
+    <td>七个必选输入、combResMixOptional、三个必选输出、workspaceSize或executor存在空指针；outputMode = 0或2时yOut为空指针，或outputMode = 1或2时yQuantOut或yScaleOut为空指针；shiftedPrevMixOptional非空时newPrevMixOut为空指针。</td>
   </tr>
   <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>输入输出的形状、数据类型、格式或输出指针组合不符合要求。hcMult不为4，opImplMode或outputMode不为0或1，rmsNormScale不为1.0，或numSinkhornIters取值非法。任一epsilon转换为FLOAT32后非有限或不大于0，或hcPostScale转换为FLOAT32后非有限。</td>
+    <td>输入输出的形状、数据类型、格式或输出指针组合不符合要求。hcMult不为4，opImplMode或outputMode不为0、1或2，rmsNormScale不为1.0，或numSinkhornIters不为0且不为20。任一epsilon转换为FLOAT32后非有限或不大于0，或hcPostScale转换为FLOAT32后非有限。</td>
   </tr>
   </tbody>
   </table>
@@ -593,10 +593,10 @@ aclnnStatus aclnnMegaMhc(
 - `x`与`residual`须同为FLOAT16或同为BFLOAT16。`rmsNorm1Weight`的数据类型须与`x`相同或为FLOAT32。
 - `combResMixOptional`必须传入。
 - 默认路径中，`rmsNorm0WeightOptional`和`rmsNormMidWeightOptional`均传`nullptr`，跳过对应阶段。传入时，shape分别为`[D]`和`[K]`，且数据类型须与`rmsNorm1Weight`一致。
-- `hcMult`和`residual`的head维分别校验，均须为4。`opImplMode`仅支持0（FLOAT32）和1（HF32）。`rmsNormScale`仅支持1.0。
-- `numSinkhornIters`仅支持0。`sinkhornEps`不参与计算，仍须与`rmsNormEps`、`hcNormEps`、`hcPreEps`一样，在转换为FLOAT32后有限且大于0。`hcPostScale`转换为FLOAT32后须有限。
+- `hcMult`和`residual`的head维分别校验，均须为4。`opImplMode`支持0（FLOAT32）、1（HF32/2BF16）和2（3BF16，需`x`为BFLOAT16）。当`x`为BFLOAT16、`rmsNorm1Weight`为FLOAT32且`opImplMode`为1或2时，`fn`支持3D离线预打包BFLOAT16输入（shape为`[2,Q,K]`或`[3,Q,K]`，其中离线2BF16需满足编译宽度`D∈{2560,3584,5120,6144,7168}`）。`rmsNormScale`仅支持1.0。
+- `numSinkhornIters`支持0和20。`sinkhornEps`须与`rmsNormEps`、`hcNormEps`、`hcPreEps`一样，在转换为FLOAT32后有限且大于0。`hcPostScale`转换为FLOAT32后须有限。
 - `newResidualOut`、`newPostMixOut`和`newCombResMixOut`必须传入。传入`shiftedPrevMixOptional`时，须提供`newPrevMixOut`以接收本次计算的`pre_mix`。否则两者均传`nullptr`。
-- `outputMode`仅支持0和1。取0时须提供`yOut`，`yQuantOut`和`yScaleOut`传`nullptr`。取1时须提供`yQuantOut`和`yScaleOut`，`yOut`传`nullptr`。
+- `outputMode`支持0、1和2。取0时须提供`yOut`，`yQuantOut`和`yScaleOut`传`nullptr`；取1时须提供`yQuantOut`和`yScaleOut`，`yOut`传`nullptr`；取2时须同时提供`yOut`、`yQuantOut`和`yScaleOut`。
 - 算子默认采用确定性实现。默认不保证Batch一致性，且不支持通过`aclrtSetSysParamOpt`开启Batch一致性。
 
 ## 调用示例

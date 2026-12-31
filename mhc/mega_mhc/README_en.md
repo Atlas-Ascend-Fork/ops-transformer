@@ -16,9 +16,9 @@ English | [简体中文](./README.md)
 ## Function Description
 
 - Operator function:
-  By default, MegaMhc runs MhcPost, MhcPre, and RmsNorm in sequence to update the residuals and mixing coefficients and produce the input to the next sublayer. It returns the result at its original precision by default (`output_mode=0`). With `output_mode=1`, it returns the MXFP8 quantized result and its scales.
+  By default, MegaMhc runs MhcPost, MhcPre, and RmsNorm in sequence to update the residuals and mixing coefficients and produce the input to the next sublayer. It returns the result at its original precision by default (`output_mode=0`). With `output_mode=1`, it returns the MXFP8 quantized result and its scales. With `output_mode=2`, it returns both the original-precision result and the MXFP8 quantized result and scales simultaneously.
 
-  Input normalization (`rms_norm_0`) and intermediate normalization (`rms_norm_mid`) are disabled by default. `rms_norm_0_weight` and `rms_norm_mid_weight` are unset (`nullptr` in aclnn, `None` in PyTorch). Supplying either weight enables the corresponding stage. The current version uses `num_sinkhorn_iters=0` and skips Sinkhorn iterations.
+  Input normalization (`rms_norm_0`) and intermediate normalization (`rms_norm_mid`) are disabled by default. `rms_norm_0_weight` and `rms_norm_mid_weight` are unset (`nullptr` in aclnn, `None` in PyTorch). Supplying either weight enables the corresponding stage. `num_sinkhorn_iters` defaults to `0` (skipping Sinkhorn iterations); setting it to `20` runs 20 Sinkhorn normalization iterations on the Res branch.
 
 - Computation formula:
 
@@ -84,7 +84,7 @@ English | [简体中文](./README.md)
      \end{aligned}
      $$
 
-     The matrix multiplication $x\_2\_rs\cdot proj\_w$ uses FLOAT32 for `op_impl_mode=0` and HF32 for `op_impl_mode=1`. Multiply the result by $inv\_rms\_pre$. This scaling leaves `x_2` intact for the weighted sum. Split the scaled projection and bias into sections of length `[N,N,N*N]`.
+     The matrix multiplication $x\_2\_rs\cdot proj\_w$ uses FLOAT32 for `op_impl_mode=0`, HF32/2BF16 for `op_impl_mode=1`, and 3BF16 for `op_impl_mode=2` (supporting online 2D FLOAT32 `fn`, as well as offline 3D BFLOAT16 pre-packed `fn` when `x` is BFLOAT16 and RMS weights are FLOAT32). Multiply the result by $inv\_rms\_pre$. This scaling leaves `x_2` intact for the weighted sum. Split the scaled projection and bias into sections of length `[N,N,N*N]`.
 
      $$
      (x\_pre,x\_post,x\_comb)=\operatorname{split}(x\_hat,[N,N,N^2]),
@@ -94,7 +94,7 @@ English | [简体中文](./README.md)
      (bias\_pre,bias\_post,bias\_res)=\operatorname{split}(mix\_bases,[N,N,N^2]).
      $$
 
-     Compute the Pre, Post, and Res mixing coefficients. The Res branch returns `comb_logits` directly.
+     Compute the Pre, Post, and Res mixing coefficients. When `num_sinkhorn_iters=0`, the Res branch returns `comb_logits` directly; when `num_sinkhorn_iters=20`, it performs 20 Sinkhorn iterations (max-shifted exponential followed by alternating row and column normalization with `sinkhorn_eps`) and returns the normalized coefficients.
 
      $$
      \begin{aligned}
@@ -103,7 +103,7 @@ English | [简体中文](./README.md)
      x\_comb &= \operatorname{reshape}(x\_comb,[B,S,N,N]), \\
      bias\_res &= \operatorname{reshape}(bias\_res,[N,N]), \\
      comb\_logits_{b,s,i,j} &= mix\_scales_2\cdot x\_comb_{b,s,i,j}+bias\_res_{i,j}, \\
-     new\_comb\_res\_mix &= comb\_logits.
+     new\_comb\_res\_mix &= \begin{cases}comb\_logits, & num\_sinkhorn\_iters=0,\\ \operatorname{Sinkhorn}_{20}(comb\_logits, sinkhorn\_eps), & num\_sinkhorn\_iters=20.\end{cases}
      \end{aligned}
      $$
 
@@ -128,7 +128,7 @@ English | [简体中文](./README.md)
      \end{aligned}
      $$
 
-     With the default `output_mode=0`, return the result at its original precision.
+     With `output_mode=0` (default) or `output_mode=2`, return the result at its original precision.
 
      $$
      y=y\_rms.
@@ -136,7 +136,7 @@ English | [简体中文](./README.md)
 
   6. **MXFP8 quantization (optional)**
 
-     Only when `output_mode=1`, apply dynamic MX quantization to $y\_rms$ along D and return the quantized values `y_quant` and scales `y_scale`. The quantization algorithm is OCP, the destination type is FLOAT8_E4M3FN, and the rounding mode is `rint`.
+     When `output_mode=1` or `output_mode=2`, apply dynamic MX quantization to $y\_rms$ along D and return the quantized values `y_quant` and scales `y_scale` (`output_mode=2` also returns `y`). The quantization algorithm is OCP, the destination type is FLOAT8_E4M3FN, and the rounding mode is `rint`.
 
      For each token, divide $y\_rms$ along the last axis into groups of $k=32$ consecutive elements. Each input group $\{V_i\}_{i=1}^{k}$ is quantized to $\{mxscale,\{P_i\}_{i=1}^{k}\}$. For nonzero finite groups away from the scale encoding limits, compute the shared exponent and quantization scale as follows:
 
@@ -167,7 +167,7 @@ English | [简体中文](./README.md)
 | x | Input | Attention/MLP output, corresponding to x in the formula. The shape is [B,S,D] or [T,D]. | FLOAT16, BFLOAT16 | ND |
 | residual | Input | Multi-head residual input, corresponding to residual in the formula. The shape is [B,S,N,D] or [T,N,D]. | Same as x | ND |
 | post_mix | Input | Input coefficient of the output fusion stage of the MhcPost operator, corresponding to post_mix in the formula. The shape is [B,S,N,1] or [T,N,1]. | FLOAT32 | ND |
-| fn | Input | Weight of the projection stage of the MhcPre operator, corresponding to fn in the formula. The component order is Pre, Post, and Res. The shape is [Q,K], where Q=N*(N+2) and K=N*D. | FLOAT32 | ND |
+| fn | Input | Weight of the projection stage of the MhcPre operator, corresponding to fn in the formula. The component order is Pre, Post, and Res. Standard online input has shape [Q,K] (FLOAT32), where Q=N*(N+2) and K=N*D. When `x` is BFLOAT16, RMS weights are FLOAT32, and `op_impl_mode` is 1 or 2, offline 3D pre-packed BFLOAT16 input of shape [2,Q,K] or [3,Q,K] is also supported. | FLOAT32, BFLOAT16 (offline pre-packed only) | ND |
 | mix_scales | Input | Three-path scaling coefficients of the coefficient generation stage of the MhcPre operator, corresponding to mix_scales_0, mix_scales_1, and mix_scales_2 in the formula in sequence. The shape is [3]. | FLOAT32 | ND |
 | mix_bases | Input | Three-path biases of the coefficient generation stage of the MhcPre operator, corresponding to mix_bases in the formula, split into bias_pre, bias_post, and bias_res according to [N,N,N²]. The shape is [Q]. | FLOAT32 | ND |
 | rms_norm_1_weight | Input | Per-channel RmsNorm weight of shape [D]. | Same as x or FLOAT32 | ND |
@@ -177,21 +177,21 @@ English | [简体中文](./README.md)
 | rms_norm_mid_weight | Optional input | Unset by default. Supplying a weight enables `rms_norm_mid`. The shape is [K]. | Same as rms_norm_1_weight | ND |
 | new_residual | Output | Defaults to the fused MhcPost result. When `rms_norm_mid` is enabled, returns the normalized residual. Both correspond to `x_2`. The shape is [B,S,N,D] or [T,N,D]. | Same as x | ND |
 | new_post_mix | Output | New coefficient of the coefficient generation stage of the Post branch of the MhcPre operator, corresponding to new_post_mix in the formula. The shape is [B,S,N,1] or [T,N,1]. | FLOAT32 | ND |
-| new_comb_res_mix | Output | Res branch output of MhcPre. This release returns `comb_logits` directly with shape [B,S,N,N] or [T,N,N]. | FLOAT32 | ND |
+| new_comb_res_mix | Output | Res branch output of MhcPre. Returns `comb_logits` when `num_sinkhorn_iters=0` or 20-iteration Sinkhorn normalized coefficients when `num_sinkhorn_iters=20`, with shape [B,S,N,N] or [T,N,N]. | FLOAT32 | ND |
 | new_prev_mix | Optional output | Required only when `shifted_prev_mix` is supplied. Returns the computed `pre_mix` with the same shape as `post_mix`. Otherwise, this output is absent. | FLOAT32 | ND |
-| y | Optional output | Original-precision result of the weighted merging stage of MhcPre followed by the rms_norm_1 stage of RmsNorm, corresponding to y in the formula. The shape is [B,S,D] or [T,D]. Required when output_mode=0 and absent when output_mode=1. | Same as x | ND |
-| y_quant | Optional output | MXFP8 E4M3FN quantized result formed by each group's P_i in the original order, with the same shape as x. Required when output_mode=1 and absent when output_mode=0. | FLOAT8_E4M3FN | ND |
-| y_scale | Optional output | E8M0 encodings of the per-group mxscale, with shape [B,S,ceil(D/64),2] or [T,ceil(D/64),2]. Required when output_mode=1 and absent when output_mode=0. | FLOAT8_E8M0 | ND |
+| y | Optional output | Original-precision result of the weighted merging stage of MhcPre followed by the rms_norm_1 stage of RmsNorm, corresponding to y in the formula. The shape is [B,S,D] or [T,D]. Required when `output_mode` is 0 or 2, and absent when `output_mode=1`. | Same as x | ND |
+| y_quant | Optional output | MXFP8 E4M3FN quantized result formed by each group's P_i in the original order, with the same shape as x. Required when `output_mode` is 1 or 2, and absent when `output_mode=0`. | FLOAT8_E4M3FN | ND |
+| y_scale | Optional output | E8M0 encodings of the per-group mxscale, with shape [B,S,ceil(D/64),2] or [T,ceil(D/64),2]. Required when `output_mode` is 1 or 2, and absent when `output_mode=0`. | FLOAT8_E8M0 | ND |
 | rms_norm_eps | Optional attribute | Epsilon for all RMS normalization stages. It defaults to 1e-6 and must be finite and positive after conversion to FLOAT32. | FLOAT | - |
 | hc_norm_eps | Optional attribute | Default value: 1e-6. Used to calculate the RMS of the complete N*D row of `x_2` and scale the projection result, corresponding to hc_norm_eps in the formula. After conversion to FLOAT32, the value must be finite and greater than 0. | FLOAT | - |
 | hc_pre_eps | Optional attribute | Default value: 1e-6. It is the additional output term of the Sigmoid stage of the Pre branch of the MhcPre operator, corresponding to hc_pre_eps in the formula. After conversion to FLOAT32, the value must be finite and greater than 0. | FLOAT | - |
-| op_impl_mode | Optional attribute | Default value: 0. It selects the computation mode of the matrix multiplication stage of the MhcPre operator: 0 indicates FLOAT32 computation, and 1 indicates HF32 computation. 2 (3BF16) is a reserved value and is not supported in this version. | INT | - |
+| op_impl_mode | Optional attribute | Default value: 0. Selects the computation mode of the MhcPre matrix multiplication stage: 0 indicates FLOAT32, 1 indicates HF32/2BF16, and 2 indicates 3BF16 (BFLOAT16 activations only). | INT | - |
 | hc_mult | Optional attribute | Defaults to 4. The API checks `hc_mult` and the head dimension N of `residual` independently against the fixed value 4. Both must equal 4. | INT | - |
 | hc_post_scale | Optional attribute | Output scale factor of the Sigmoid stage of the Post branch of the MhcPre operator, corresponding to hc_post_scale in the formula. Default value: 2.0. After conversion to FLOAT32, the value must be finite. | FLOAT | - |
-| sinkhorn_eps | Optional attribute | Defaults to 1e-6. This value is unused in the computation but must be finite and positive after conversion to FLOAT32. | FLOAT | - |
-| num_sinkhorn_iters | Optional attribute | Number of Sinkhorn iterations. The only supported value is the default, 0, which returns `comb_logits` directly. | INT | - |
+| sinkhorn_eps | Optional attribute | Numerical stability epsilon for Sinkhorn normalization. Defaults to 1e-6 and must be finite and positive after conversion to FLOAT32. | FLOAT | - |
+| num_sinkhorn_iters | Optional attribute | Number of Sinkhorn iterations. Defaults to 0. Supports 0 (skip Sinkhorn, return `comb_logits` directly) and 20 (perform 20 Sinkhorn normalization iterations). | INT | - |
 | rms_norm_scale | Optional attribute | Reserved parameter. Default value: 1.0. Only 1.0 is supported in this version. | FLOAT | - |
-| output_mode | Optional attribute | Specifies the output mode. Default value: 0. 0: outputs only the original-precision y. 1: outputs only the MXFP8 y_quant and y_scale. 2 (both quantized and non-quantized results) is reserved and unsupported in this version. Other values are invalid. | INT | - |
+| output_mode | Optional attribute | Specifies the output mode. Default value: 0. 0: outputs only the original-precision y. 1: outputs only the MXFP8 y_quant and y_scale. 2: outputs both original-precision y and MXFP8 y_quant and y_scale simultaneously. Other values are invalid. | INT | - |
 
 ## Constraints
 
@@ -206,7 +206,7 @@ English | [简体中文](./README.md)
 | `x` | Required | `[...,D]` | FLOAT16 or BFLOAT16 |
 | `residual` | Required | `[...,4,D]` | Same as `x` |
 | `post_mix` | Required | `[...,4,1]` | FLOAT32 |
-| `fn` | Required | `[24,4D]` | FLOAT32 |
+| `fn` | Required; offline pre-packed mode requires BFLOAT16 `x`, FLOAT32 RMS weights, and `op_impl_mode` in {1, 2} (offline 2BF16 requires compiled widths `D ∈ {2560, 3584, 5120, 6144, 7168}`) | `[24,4D]` (online), or `[2,24,4D]` / `[3,24,4D]` (offline pre-packed) | FLOAT32 (online) or BFLOAT16 (offline pre-packed) |
 | `mix_scales` | Required | `[3]` | FLOAT32 |
 | `mix_bases` | Required | `[24]` | FLOAT32 |
 | `rms_norm_1_weight` | Required | `[D]` | Same as `x` or FLOAT32 |
@@ -220,19 +220,19 @@ English | [简体中文](./README.md)
 | Attribute | Default | Supported values |
 | --- | --- | --- |
 | `rms_norm_eps`, `hc_norm_eps`, `hc_pre_eps` | `1e-6` | Must be finite and positive after conversion to FLOAT32 |
-| `op_impl_mode` (`inner_precise` in PyTorch) | `0` | Only `0` (FLOAT32) and `1` (HF32) are supported. Mode `2` (3BF16) is unsupported |
+| `op_impl_mode` (`inner_precise` in PyTorch) | `0` | Supports `0` (FLOAT32), `1` (HF32/2BF16), and `2` (3BF16, requires BFLOAT16 `x`). Offline pre-packed 3D `fn` stores `plane0=BF16(fn)`, `plane1=BF16((fn-FP32(plane0))*2^8)`, and `plane2=BF16((fn-FP32(plane0)-FP32(plane1)*2^-8)*2^16)` |
 | `hc_mult` | `4` | Only `4` is supported. The API checks this attribute and the head dimension of `residual` independently. Both must equal 4 |
 | `hc_post_scale` | `2.0` | Must be finite after conversion to FLOAT32 |
-| `num_sinkhorn_iters` | `0` | Only `0` is supported. `new_comb_res_mix` returns `comb_logits` directly without Sinkhorn iterations |
-| `sinkhorn_eps` | `1e-6` | Unused in the computation but must be finite and positive after conversion to FLOAT32 |
+| `num_sinkhorn_iters` | `0` | Supports `0` (skip Sinkhorn, return `comb_logits` directly) and `20` (perform 20 Sinkhorn normalization iterations) |
+| `sinkhorn_eps` | `1e-6` | Must be finite and positive after conversion to FLOAT32 |
 | `rms_norm_scale` | `1.0` | Only `1.0` is supported |
-| `output_mode` | `0` | Only `0` (original precision) and `1` (MXFP8 quantization) are supported. Mode `2` (both formats) is unsupported |
+| `output_mode` | `0` | Supports `0` (original precision `y` only), `1` (MXFP8 `y_quant` and `y_scale` only), and `2` (both original precision `y` and MXFP8 `y_quant` and `y_scale`) |
 
 ### Output and Execution Constraints
 
 - `new_residual`, `new_post_mix`, and `new_comb_res_mix` are always returned. Their shapes and data types match `residual`, `post_mix`, and `comb_res_mix`, respectively.
 - `new_prev_mix` is returned only when `shifted_prev_mix` is supplied. It contains the computed `pre_mix` and has the same shape and data type as `post_mix`.
-- With `output_mode=0`, the operator returns `y` with the same shape and data type as `x`. With `output_mode=1`, it returns `y_quant` (same shape as `x`, FLOAT8_E4M3FN) and `y_scale` (`[...,ceil(D/64),2]`, FLOAT8_E8M0).
+- With `output_mode=0`, the operator returns `y` only (same shape and data type as `x`). With `output_mode=1`, it returns `y_quant` (same shape as `x`, FLOAT8_E4M3FN) and `y_scale` (`[...,ceil(D/64),2]`, FLOAT8_E8M0) only. With `output_mode=2`, it returns `y`, `y_quant`, and `y_scale` simultaneously.
 - The aclnn API supports non-contiguous output tensors. Supply all active output tensors and pass `nullptr` for each unused output.
 - In PyTorch, pass `comb_res_mix` and all subsequent arguments by keyword. The API always returns `(new_residual, new_post_mix, new_comb_res_mix, new_prev_mix, y, y_quant, y_scale)` with `None` in each unused position. The data types of `y_quant` and `y_scale` are `torch.float8_e4m3fn` and `torch.float8_e8m0fnu`, respectively.
 - Computation is deterministic by default. Batch consistency is not guaranteed by default and cannot be enabled via `aclrtSetSysParamOpt`.

@@ -14,9 +14,9 @@
 ## 功能说明
 
 - 算子功能：
-  MegaMhc默认依次执行MhcPost、MhcPre和RmsNorm，更新残差和混合系数，生成下一子层的输入。默认返回原精度结果（`output_mode=0`），设置`output_mode=1`时返回MXFP8量化结果和量化尺度。
+  MegaMhc默认依次执行MhcPost、MhcPre和RmsNorm，更新残差和混合系数，生成下一子层的输入。默认返回原精度结果（`output_mode = 0`），设置`output_mode = 1`时返回MXFP8量化结果和量化尺度，设置`output_mode = 2`时同时返回原精度结果以及MXFP8量化结果和量化尺度。
 
-  输入归一化（`rms_norm_0`）和中间归一化（`rms_norm_mid`）默认不开启。`rms_norm_0_weight`和`rms_norm_mid_weight`默认为空值（aclnn为`nullptr`，PyTorch为`None`）。传入对应权重可开启相应阶段。当前版本取`num_sinkhorn_iters=0`，跳过Sinkhorn迭代。
+  输入归一化（`rms_norm_0`）和中间归一化（`rms_norm_mid`）默认不开启。`rms_norm_0_weight`和`rms_norm_mid_weight`默认为空值（aclnn为`nullptr`，PyTorch为`None`）。传入对应权重可开启相应阶段。`num_sinkhorn_iters`默认取`0`（跳过Sinkhorn迭代），设为`20`时对Res分支执行20轮Sinkhorn归一化。
 
 - 计算公式：
 
@@ -82,7 +82,7 @@
      \end{aligned}
      $$
 
-     矩阵乘$x\_2\_rs\cdot proj\_w$在`op_impl_mode=0`时采用FLOAT32计算，在`op_impl_mode=1`时采用HF32计算。再将投影结果乘以$inv\_rms\_pre$。该缩放不改变后续加权合并使用的`x_2`。将投影结果和偏置分别按`[N,N,N*N]`切分。
+     矩阵乘$x\_2\_rs\cdot proj\_w$在`op_impl_mode = 0`时采用FLOAT32计算，在`op_impl_mode = 1`时采用HF32/2BF16计算，在`op_impl_mode = 2`时采用3BF16计算（支持在线拆分的2D FLOAT32 `fn`，以及BFLOAT16激活+FLOAT32 RMS权重场景下的3D BFLOAT16离线预打包`fn`）。再将投影结果乘以$inv\_rms\_pre$。该缩放不改变后续加权合并使用的`x_2`。将投影结果和偏置分别按`[N,N,N*N]`切分。
 
      $$
      (x\_pre,x\_post,x\_comb)=\operatorname{split}(x\_hat,[N,N,N^2]),
@@ -92,7 +92,7 @@
      (bias\_pre,bias\_post,bias\_res)=\operatorname{split}(mix\_bases,[N,N,N^2]).
      $$
 
-     计算Pre、Post和Res三个分支的混合系数。Res分支直接输出`comb_logits`。
+     计算Pre、Post和Res三个分支的混合系数。`num_sinkhorn_iters = 0`时Res分支直接输出`comb_logits`；`num_sinkhorn_iters = 20`时对`comb_logits`执行20轮Sinkhorn迭代（先逐矩阵减去最大值再取指数，随后交替按行、列除以各自和与`sinkhorn_eps`之和）并输出归一化后的系数。
 
      $$
      \begin{aligned}
@@ -101,7 +101,7 @@
      x\_comb &= \operatorname{reshape}(x\_comb,[B,S,N,N]), \\
      bias\_res &= \operatorname{reshape}(bias\_res,[N,N]), \\
      comb\_logits_{b,s,i,j} &= mix\_scales_2\cdot x\_comb_{b,s,i,j}+bias\_res_{i,j}, \\
-     new\_comb\_res\_mix &= comb\_logits.
+     new\_comb\_res\_mix &= \begin{cases}comb\_logits, & num\_sinkhorn\_iters = 0,\\ \operatorname{Sinkhorn}_{20}(comb\_logits, sinkhorn\_eps), & num\_sinkhorn\_iters = 20.\end{cases}
      \end{aligned}
      $$
 
@@ -126,15 +126,15 @@
      \end{aligned}
      $$
 
-     当`output_mode=0`（默认值）时，直接返回原精度结果。
+     当`output_mode = 0`（默认值）或`output_mode = 2`时，返回原精度结果。
 
      $$
-     y=y\_rms.
+     y = y\_rms.
      $$
 
   6. **MXFP8量化（可选）**
 
-     仅当`output_mode=1`时，对$y\_rms$沿D轴进行动态MX量化，返回量化结果`y_quant`和量化尺度`y_scale`。量化方式固定为OCP，目标类型为FLOAT8_E4M3FN，舍入方式为`rint`。
+     当`output_mode = 1`或`output_mode = 2`时，对$y\_rms$沿D轴进行动态MX量化，返回量化结果`y_quant`和量化尺度`y_scale`（`output_mode = 2`时同时返回原精度`y`）。量化方式固定为OCP，目标类型为FLOAT8_E4M3FN，舍入方式为`rint`。
 
      将每个token的$y\_rms$沿尾轴按$k=32$个连续元素分组，一组输入$\{V_i\}_{i=1}^{k}$量化为$\{mxscale,\{P_i\}_{i=1}^{k}\}$。对于最大绝对值非零、有限且未触及尺度编码边界的分组，共享指数与量化尺度计算如下：
 
@@ -165,7 +165,7 @@
 | x | 输入 | Attention/MLP输出，对应公式中的x；shape为[B,S,D]或[T,D]。 | FLOAT16、BFLOAT16 | ND |
 | residual | 输入 | 多head残差输入，对应公式中的residual；shape为[B,S,N,D]或[T,N,D]。 | 与x相同 | ND |
 | post_mix | 输入 | MhcPost算子的输出融合阶段的输入系数，对应公式中的post_mix；shape为[B,S,N,1]或[T,N,1]。 | FLOAT32 | ND |
-| fn | 输入 | MhcPre算子的投影阶段权重，对应公式中的fn，分量顺序为Pre、Post、Res；shape为[Q,K]，Q=N*(N+2)、K=N*D。 | FLOAT32 | ND |
+| fn | 输入 | MhcPre算子的投影阶段权重，对应公式中的fn，分量顺序为Pre、Post、Res；标准在线输入shape为[Q,K]（FLOAT32），Q = N*(N+2)、K = N*D；当`x`为BFLOAT16、RMS权重为FLOAT32且`op_impl_mode`为1或2时，也支持3D离线预打包BFLOAT16输入，shape分别为[2,Q,K]或[3,Q,K]。 | FLOAT32、BFLOAT16（仅离线预打包） | ND |
 | mix_scales | 输入 | MhcPre算子的系数生成阶段的三路缩放系数，依次对应公式中的mix_scales_0、mix_scales_1、mix_scales_2；shape为[3]。 | FLOAT32 | ND |
 | mix_bases | 输入 | MhcPre算子的系数生成阶段的三路偏置，对应公式中的mix_bases，按[N,N,N²]切分为bias_pre、bias_post、bias_res；shape为[Q]。 | FLOAT32 | ND |
 | rms_norm_1_weight | 输入 | RmsNorm的逐通道权重，shape为[D]。 | 与x相同或FLOAT32 | ND |
@@ -175,21 +175,21 @@
 | rms_norm_mid_weight | 可选输入 | 默认留空。传入权重时开启`rms_norm_mid`。shape为[K]。 | 与rms_norm_1_weight相同 | ND |
 | new_residual | 输出 | 默认返回MhcPost融合结果。开启`rms_norm_mid`时，返回归一化后的残差。两种情况下均对应`x_2`。shape为[B,S,N,D]或[T,N,D]。 | 与x相同 | ND |
 | new_post_mix | 输出 | MhcPre算子的Post分支系数生成阶段的新系数，对应公式中的new_post_mix；shape为[B,S,N,1]或[T,N,1]。 | FLOAT32 | ND |
-| new_comb_res_mix | 输出 | MhcPre的Res分支输出。本版直接返回`comb_logits`，shape为[B,S,N,N]或[T,N,N]。 | FLOAT32 | ND |
+| new_comb_res_mix | 输出 | MhcPre的Res分支输出。`num_sinkhorn_iters = 0`时返回`comb_logits`，`num_sinkhorn_iters = 20`时返回20轮Sinkhorn归一化结果，shape为[B,S,N,N]或[T,N,N]。 | FLOAT32 | ND |
 | new_prev_mix | 可选输出 | 仅当`shifted_prev_mix`非空时必须输出，返回本次计算的`pre_mix`，形状与`post_mix`相同。 | FLOAT32 | ND |
-| y | 可选输出 | MhcPre算子的加权合并阶段与RmsNorm算子的rms_norm_1阶段计算后的原精度结果，对应公式中的y；shape为[B,S,D]或[T,D]。output_mode=0时必须输出，output_mode=1时不输出。 | 与x相同 | ND |
-| y_quant | 可选输出 | output_mode=1时必须输出MXFP8 E4M3FN量化结果，由公式中各组的P_i按原顺序组成，shape与x相同；output_mode=0时不输出。 | FLOAT8_E4M3FN | ND |
-| y_scale | 可选输出 | output_mode=1时必须输出各分组mxscale的E8M0编码，shape为[B,S,ceil(D/64),2]或[T,ceil(D/64),2]；output_mode=0时不输出。 | FLOAT8_E8M0 | ND |
+| y | 可选输出 | MhcPre算子的加权合并阶段与RmsNorm算子的rms_norm_1阶段计算后的原精度结果，对应公式中的y；shape为[B,S,D]或[T,D]。`output_mode = 0`或`2`时必须输出，`output_mode = 1`时不输出。 | 与x相同 | ND |
+| y_quant | 可选输出 | `output_mode = 1`或`2`时必须输出MXFP8 E4M3FN量化结果，由公式中各组的P_i按原顺序组成，shape与x相同；`output_mode = 0`时不输出。 | FLOAT8_E4M3FN | ND |
+| y_scale | 可选输出 | `output_mode = 1`或`2`时必须输出各分组mxscale的E8M0编码，shape为[B,S,ceil(D/64),2]或[T,ceil(D/64),2]；`output_mode = 0`时不输出。 | FLOAT8_E8M0 | ND |
 | rms_norm_eps | 可选属性 | 各均方根归一化阶段使用的epsilon，默认值为1e-6，转换为FLOAT32后须有限且大于0。 | FLOAT | - |
 | hc_norm_eps | 可选属性 | 默认值为1e-6，用于计算`x_2`完整N*D行的均方根并缩放投影结果，对应公式中的hc_norm_eps；转换为FLOAT32后须有限且大于0。 | FLOAT | - |
 | hc_pre_eps | 可选属性 | 默认值为1e-6，MhcPre算子的Pre分支Sigmoid阶段的输出附加项，对应公式中的hc_pre_eps；转换为FLOAT32后须有限且大于0。 | FLOAT | - |
-| op_impl_mode | 可选属性 | 默认值为0，选择MhcPre算子的矩阵乘阶段的计算模式：0表示FLOAT32计算，1表示HF32计算；2（3BF16）为预留取值，本版不支持。 | INT | - |
+| op_impl_mode | 可选属性 | 默认值为0，选择MhcPre算子的矩阵乘阶段的计算模式：0表示FLOAT32计算，1表示HF32/2BF16计算，2表示3BF16计算（仅支持BFLOAT16激活）。 | INT | - |
 | hc_mult | 可选属性 | 默认值为4。接口分别校验`hc_mult`和`residual`的head维N，两者均须为4，不做联动校验。 | INT | - |
 | hc_post_scale | 可选属性 | MhcPre算子的Post分支Sigmoid阶段的输出倍率，对应公式中的hc_post_scale；默认值为2.0，转换为FLOAT32后须有限。 | FLOAT | - |
-| sinkhorn_eps | 可选属性 | 默认值为1e-6。当前版本不参与计算，转换为FLOAT32后仍须有限且大于0。 | FLOAT | - |
-| num_sinkhorn_iters | 可选属性 | Sinkhorn迭代次数，默认值为0。当前版本仅支持0，直接输出`comb_logits`。 | INT | - |
+| sinkhorn_eps | 可选属性 | Sinkhorn迭代数值稳定项，默认值为1e-6。转换为FLOAT32后须有限且大于0。 | FLOAT | - |
+| num_sinkhorn_iters | 可选属性 | Sinkhorn迭代次数，默认值为0。支持0（跳过迭代，直接输出`comb_logits`）和20（执行20轮Sinkhorn归一化）。 | INT | - |
 | rms_norm_scale | 可选属性 | 预留参数，默认值为1.0，本版仅支持1.0。 | FLOAT | - |
-| output_mode | 可选属性 | 指定输出模式，默认值为0。0：仅输出原精度y；1：仅输出MXFP8的y_quant和y_scale。2（同时输出量化和非量化结果）为预留取值，本版不支持；其他取值非法。 | INT | - |
+| output_mode | 可选属性 | 指定输出模式，默认值为0。0：仅输出原精度y；1：仅输出MXFP8的y_quant和y_scale；2：同时输出原精度y以及MXFP8的y_quant和y_scale；其他取值不支持。 | INT | - |
 
 ## 约束说明
 
@@ -204,7 +204,7 @@
 | `x` | 必传 | `[...,D]` | FLOAT16或BFLOAT16 |
 | `residual` | 必传 | `[...,4,D]` | 与`x`相同 |
 | `post_mix` | 必传 | `[...,4,1]` | FLOAT32 |
-| `fn` | 必传 | `[24,4D]` | FLOAT32 |
+| `fn` | 必传；离线预打包模式需满足`x`为BFLOAT16、RMS权重为FLOAT32且`op_impl_mode`为1或2（离线2BF16需满足编译宽度`D∈{2560,3584,5120,6144,7168}`） | `[24,4D]`（在线），或`[2,24,4D]`/`[3,24,4D]`（离线预打包） | FLOAT32（在线）或BFLOAT16（离线预打包） |
 | `mix_scales` | 必传 | `[3]` | FLOAT32 |
 | `mix_bases` | 必传 | `[24]` | FLOAT32 |
 | `rms_norm_1_weight` | 必传 | `[D]` | 与`x`相同或为FLOAT32 |
@@ -218,19 +218,19 @@
 | 属性 | 默认值 | 当前版本支持的取值 |
 | --- | --- | --- |
 | `rms_norm_eps`、`hc_norm_eps`、`hc_pre_eps` | `1e-6` | 转换为FLOAT32后须有限且大于0 |
-| `op_impl_mode`（PyTorch中为`inner_precise`） | `0` | 仅支持`0`（FLOAT32）和`1`（HF32），不支持`2`（3BF16） |
+| `op_impl_mode`（PyTorch中为`inner_precise`） | `0` | 支持`0`（FLOAT32）、`1`（HF32/2BF16）和`2`（3BF16，需`x`为BFLOAT16）；3D离线预打包`fn`按`plane0 = BF16(fn)`、`plane1 = BF16((fn - FP32(plane0)) * 2^8)`、`plane2 = BF16((fn - FP32(plane0) - FP32(plane1) * 2^-8) * 2^16)`格式组织 |
 | `hc_mult` | `4` | 仅支持`4`。接口分别校验该属性和`residual`的head维，两者均须为4 |
 | `hc_post_scale` | `2.0` | 转换为FLOAT32后须有限 |
-| `num_sinkhorn_iters` | `0` | 仅支持`0`，不执行Sinkhorn迭代，`new_comb_res_mix`直接输出`comb_logits` |
-| `sinkhorn_eps` | `1e-6` | 当前版本不参与计算，转换为FLOAT32后仍须有限且大于0 |
+| `num_sinkhorn_iters` | `0` | 支持`0`（跳过Sinkhorn迭代，直接输出`comb_logits`）和`20`（执行20轮Sinkhorn归一化） |
+| `sinkhorn_eps` | `1e-6` | 转换为FLOAT32后须有限且大于0 |
 | `rms_norm_scale` | `1.0` | 仅支持`1.0` |
-| `output_mode` | `0` | 仅支持`0`（原精度）和`1`（MXFP8量化），不支持`2`（同时输出两种结果） |
+| `output_mode` | `0` | 支持`0`（仅原精度`y`）、`1`（仅MXFP8 `y_quant`与`y_scale`）和`2`（同时输出原精度`y`以及MXFP8 `y_quant`与`y_scale`） |
 
 ### 输出与执行约束
 
 - `new_residual`、`new_post_mix`和`new_comb_res_mix`始终输出，shape和数据类型分别与`residual`、`post_mix`和`comb_res_mix`一致。
 - 仅当传入`shifted_prev_mix`时输出`new_prev_mix`，其shape和数据类型与`post_mix`一致，值为本次计算的`pre_mix`。
-- `output_mode=0`时输出`y`，shape和数据类型与`x`一致。`output_mode=1`时输出`y_quant`（与`x`同形状，FLOAT8_E4M3FN）和`y_scale`（`[...,ceil(D/64),2]`，FLOAT8_E8M0）。
+- `output_mode = 0`时仅输出`y`（shape和数据类型与`x`一致）；`output_mode = 1`时仅输出`y_quant`（shape与`x`一致，数据类型为FLOAT8_E4M3FN）和`y_scale`（shape为`[...,ceil(D/64),2]`，数据类型为FLOAT8_E8M0）；`output_mode = 2`时同时输出`y`、`y_quant`和`y_scale`。
 - aclnn接口支持非连续输出Tensor。须传入所有启用的输出Tensor，其余输出传`nullptr`。
 - PyTorch接口从`comb_res_mix`起的参数均须按关键字传入。接口固定返回七元组`(new_residual, new_post_mix, new_comb_res_mix, new_prev_mix, y, y_quant, y_scale)`，未启用的输出以`None`占位。`y_quant`和`y_scale`的数据类型分别为`torch.float8_e4m3fn`和`torch.float8_e8m0fnu`。
 - 算子默认采用确定性实现。默认不保证Batch一致性，且不支持通过`aclrtSetSysParamOpt`开启Batch一致性。

@@ -25,9 +25,9 @@
 
 ## Function
 
-- Description: By default, MegaMhc runs MhcPost, MhcPre, and RmsNorm in sequence to update the residuals and mixing coefficients and produce the input to the next sublayer. With `outputMode=0`, it returns the result at its original precision. With `outputMode=1`, it returns the MXFP8 quantized result and its scales.
+- Description: By default, MegaMhc runs MhcPost, MhcPre, and RmsNorm in sequence to update the residuals and mixing coefficients and produce the input to the next sublayer. With `outputMode=0`, it returns the result at its original precision. With `outputMode=1`, it returns the MXFP8 quantized result and its scales. With `outputMode=2`, it returns both the original-precision result and the MXFP8 quantized result and scales simultaneously.
 
-  Input normalization (`rms_norm_0`) and intermediate normalization (`rms_norm_mid`) are disabled by default. `rmsNorm0WeightOptional` and `rmsNormMidWeightOptional` are `nullptr` for the default path. Supplying either weight enables the corresponding stage. The current version uses `numSinkhornIters=0` and skips Sinkhorn iterations.
+  Input normalization (`rms_norm_0`) and intermediate normalization (`rms_norm_mid`) are disabled by default. `rmsNorm0WeightOptional` and `rmsNormMidWeightOptional` are `nullptr` for the default path. Supplying either weight enables the corresponding stage. `numSinkhornIters=0` skips Sinkhorn iterations, and `numSinkhornIters=20` runs 20 Sinkhorn normalization iterations on the Res branch.
 
 - Formula:
 
@@ -93,7 +93,7 @@
      \end{aligned}
      $$
 
-     The matrix multiplication $x\_2\_rs\cdot proj\_w$ uses FLOAT32 for `opImplMode=0` and HF32 for `opImplMode=1`. Multiply the result by $inv\_rms\_pre$. This scaling leaves `x_2` intact for the weighted sum. Split the scaled projection and bias into sections of length `[N,N,N*N]`.
+     The matrix multiplication $x\_2\_rs\cdot proj\_w$ uses FLOAT32 for `opImplMode=0`, HF32/2BF16 for `opImplMode=1`, and 3BF16 for `opImplMode=2` (supporting online 2D FLOAT32 `fn`, as well as offline 3D BFLOAT16 pre-packed `fn` when `x` is BFLOAT16 and RMS weights are FLOAT32). Multiply the result by $inv\_rms\_pre$. This scaling leaves `x_2` intact for the weighted sum. Split the scaled projection and bias into sections of length `[N,N,N*N]`.
 
      $$
      (x\_pre,x\_post,x\_comb)=\operatorname{split}(x\_hat,[N,N,N^2]),
@@ -103,7 +103,7 @@
      (bias\_pre,bias\_post,bias\_res)=\operatorname{split}(mix\_bases,[N,N,N^2]).
      $$
 
-     Compute the Pre, Post, and Res mixing coefficients. The Res branch returns `comb_logits` directly.
+     Compute the Pre, Post, and Res mixing coefficients. When `numSinkhornIters=0`, the Res branch returns `comb_logits` directly; when `numSinkhornIters=20`, it performs 20 Sinkhorn normalization iterations and returns the normalized coefficients.
 
      $$
      \begin{aligned}
@@ -112,7 +112,7 @@
      x\_comb &= \operatorname{reshape}(x\_comb,[B,S,N,N]), \\
      bias\_res &= \operatorname{reshape}(bias\_res,[N,N]), \\
      comb\_logits_{b,s,i,j} &= mix\_scales_2\cdot x\_comb_{b,s,i,j}+bias\_res_{i,j}, \\
-     new\_comb\_res\_mix &= comb\_logits.
+     new\_comb\_res\_mix &= \begin{cases}comb\_logits, & numSinkhornIters=0,\\ \operatorname{Sinkhorn}_{20}(comb\_logits, sinkhornEps), & numSinkhornIters=20.\end{cases}
      \end{aligned}
      $$
 
@@ -137,7 +137,7 @@
      \end{aligned}
      $$
 
-     With `outputMode=0`, return the result at its original precision.
+     With `outputMode=0` or `outputMode=2`, return the result at its original precision.
 
      $$
      y=y\_rms.
@@ -145,7 +145,7 @@
 
   6. **MXFP8 quantization (optional)**
 
-     Only when `outputMode=1`, apply dynamic MX quantization to $y\_rms$ along D and return the quantized values `yQuantOut` and scales `yScaleOut`. The quantization algorithm is OCP, the destination type is FLOAT8_E4M3FN, and the rounding mode is `rint`.
+     When `outputMode=1` or `outputMode=2`, apply dynamic MX quantization to $y\_rms$ along D and return the quantized values `yQuantOut` and scales `yScaleOut` (`outputMode=2` also returns `yOut`). The quantization algorithm is OCP, the destination type is FLOAT8_E4M3FN, and the rounding mode is `rint`.
 
      For each token, divide $y\_rms$ along the last axis into groups of $k=32$ consecutive elements. Each input group $\{V_i\}_{i=1}^{k}$ is quantized to $\{mxscale,\{P_i\}_{i=1}^{k}\}$. For nonzero finite groups away from the scale encoding limits, compute the shared exponent and quantization scale as follows:
 
@@ -268,10 +268,10 @@ aclnnStatus aclnnMegaMhc(
     <td>fn (const aclTensor*)</td>
     <td>Input</td>
     <td>Projection phase weight of the MhcPre operator, corresponding to fn in the formula. The component order is Pre, Post, Res.</td>
-    <td>Does not support empty tensor.</td>
-    <td>FLOAT32</td>
+    <td>Does not support empty tensor. When x is BFLOAT16, rmsNorm1Weight is FLOAT32, and opImplMode is 1 or 2, offline 3D pre-packed BFLOAT16 input is also supported (offline 2BF16 requires compiled widths D∈{2560,3584,5120,6144,7168}).</td>
+    <td>FLOAT32, BFLOAT16 (offline pre-packed only)</td>
     <td>ND</td>
-    <td>[Q,K]</td>
+    <td>[Q,K] or [2,Q,K]/[3,Q,K]</td>
     <td>√</td>
   </tr>
   <tr>
@@ -378,7 +378,7 @@ aclnnStatus aclnnMegaMhc(
     <td>opImplMode (int64_t)</td>
     <td>Input</td>
     <td>The calculation mode of the matrix multiplication phase of the MhcPre operator, applied to the multiplication of x_2_rs and proj_w in the formula.</td>
-    <td>0: FLOAT32 calculation. 1: HF32 calculation. 2 (3BF16) is a reserved value and is not supported in this version.</td>
+    <td>0: FLOAT32 calculation. 1: HF32/2BF16 calculation. 2: 3BF16 calculation (BFLOAT16 activations only).</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -407,7 +407,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>sinkhornEps (double)</td>
     <td>Input</td>
-    <td>Unused in this version.</td>
+    <td>Numerical stability epsilon for Sinkhorn normalization.</td>
     <td>Use 1e-6 by default. The value must be finite and positive after conversion to FLOAT32.</td>
     <td>-</td>
     <td>-</td>
@@ -418,7 +418,7 @@ aclnnStatus aclnnMegaMhc(
     <td>numSinkhornIters (int64_t)</td>
     <td>Input</td>
     <td>Sinkhorn iteration count.</td>
-    <td>Only 0 is supported. The Res branch returns comb_logits directly.</td>
+    <td>Supports 0 (skip Sinkhorn, return comb_logits directly) and 20 (perform 20 Sinkhorn normalization iterations).</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -437,8 +437,8 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>outputMode (int64_t)</td>
     <td>Input</td>
-    <td>Specifies the output mode. 0: outputs only the original-precision result yOut. 1: outputs only the MXFP8 quantization result yQuantOut and the quantization scale yScaleOut.</td>
-    <td>This version only supports 0 and 1. 2 (outputs both quantized and non-quantized results) is a reserved value. Other values are invalid.</td>
+    <td>Specifies the output mode. 0: outputs only the original-precision result yOut. 1: outputs only the MXFP8 quantization result yQuantOut and the quantization scale yScaleOut. 2: outputs both yOut and MXFP8 yQuantOut/yScaleOut simultaneously.</td>
+    <td>Supports 0, 1, and 2. Other values are invalid.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -467,7 +467,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>newCombResMixOut (aclTensor*)</td>
     <td>Output</td>
-    <td>Res branch output of MhcPre, corresponding to new_comb_res_mix. Returns comb_logits directly.</td>
+    <td>Res branch output of MhcPre, corresponding to new_comb_res_mix. Returns comb_logits when numSinkhornIters=0, or 20-iteration Sinkhorn normalized coefficients when numSinkhornIters=20.</td>
     <td>Does not support empty Tensor.</td>
     <td>FLOAT32</td>
     <td>ND</td>
@@ -488,7 +488,7 @@ aclnnStatus aclnnMegaMhc(
     <td>yOut (aclTensor*)</td>
     <td>Optional output</td>
     <td>The original precision result after the rms_norm_1 phase of the RmsNorm operator computes and applies the magnification, corresponding to y in the formula.</td>
-    <td>When outputMode=0, must provide a non-empty Tensor; when outputMode=1, must be nullptr.</td>
+    <td>When outputMode=0 or 2, must provide a non-empty Tensor; when outputMode=1, must be nullptr.</td>
     <td>Same as x</td>
     <td>ND</td>
     <td>[B,S,D] or [T,D]</td>
@@ -498,7 +498,7 @@ aclnnStatus aclnnMegaMhc(
     <td>yQuantOut (aclTensor*)</td>
     <td>Optional output</td>
     <td>The MXFP8 E4M3FN quantization result, corresponding to y_quant in the formula, composed of each group P_i in the original order.</td>
-    <td>When outputMode=1, must provide a non-empty Tensor; when outputMode=0, must be nullptr.</td>
+    <td>When outputMode=1 or 2, must provide a non-empty Tensor; when outputMode=0, must be nullptr.</td>
     <td>FLOAT8_E4M3FN</td>
     <td>ND</td>
     <td>[B,S,D] or [T,D]</td>
@@ -508,7 +508,7 @@ aclnnStatus aclnnMegaMhc(
     <td>yScaleOut (aclTensor*)</td>
     <td>Optional output</td>
     <td>The E8M0 encoding of the quantization scale mxscale for each 32-element group, corresponding to y_scale in the formula; the scales of two adjacent groups are stored pairwise.</td>
-    <td>When outputMode=1, must provide a non-empty Tensor; when outputMode=0, must be nullptr.</td>
+    <td>When outputMode=1 or 2, must provide a non-empty Tensor; when outputMode=0, must be nullptr.</td>
     <td>FLOAT8_E8M0</td>
     <td>ND</td>
     <td>[B,S,ceil(D/64),2] or [T,ceil(D/64),2]</td>
@@ -554,12 +554,12 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>ACLNN_ERR_PARAM_NULLPTR</td>
     <td>161001</td>
-    <td>A null pointer exists in the seven required inputs, combResMixOptional, the three required outputs, workspaceSize, or executor; when outputMode=0, yOut is a null pointer, or when outputMode=1, yQuantOut or yScaleOut is a null pointer; when shiftedPrevMixOptional is non-empty, newPrevMixOut is a null pointer.</td>
+    <td>A null pointer exists in the seven required inputs, combResMixOptional, the three required outputs, workspaceSize, or executor; when outputMode is 0 or 2, yOut is a null pointer, or when outputMode is 1 or 2, yQuantOut or yScaleOut is a null pointer; when shiftedPrevMixOptional is non-empty, newPrevMixOut is a null pointer.</td>
   </tr>
   <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>Invalid tensor shape, data type, format, or combination of output pointers. Invalid hcMult, opImplMode, outputMode, rmsNormScale, or numSinkhornIters. After conversion to FLOAT32, an epsilon is non-finite or non-positive, or hcPostScale is non-finite.</td>
+    <td>Invalid tensor shape, data type, format, or combination of output pointers. Invalid hcMult, opImplMode (not in {0, 1, 2}), outputMode (not in {0, 1, 2}), rmsNormScale, or numSinkhornIters (not in {0, 20}). After conversion to FLOAT32, an epsilon is non-finite or non-positive, or hcPostScale is non-finite.</td>
   </tr>
   </tbody>
   </table>
@@ -595,10 +595,10 @@ aclnnStatus aclnnMegaMhc(
 - `x` and `residual` must both be FLOAT16 or both be BFLOAT16. The data type of `rmsNorm1Weight` must match `x` or be FLOAT32.
 - Supply `combResMixOptional`.
 - For the default path, pass `nullptr` for both `rmsNorm0WeightOptional` and `rmsNormMidWeightOptional` to skip the corresponding stages. If supplied, their shapes must be `[D]` and `[K]`, respectively, and their data types must match `rmsNorm1Weight`.
-- The API checks `hcMult` and the head dimension of `residual` independently. Both must equal 4. Only 0 (FLOAT32) and 1 (HF32) are supported for `opImplMode`. Set `rmsNormScale` to 1.0.
-- Set `numSinkhornIters` to 0. Although unused in the computation, `sinkhornEps` must be finite and positive after conversion to FLOAT32, as must `rmsNormEps`, `hcNormEps`, and `hcPreEps`. The converted `hcPostScale` must be finite.
+- The API checks `hcMult` and the head dimension of `residual` independently. Both must equal 4. `opImplMode` supports 0 (FLOAT32), 1 (HF32/2BF16), and 2 (3BF16, requires BFLOAT16 `x`). When `x` is BFLOAT16, `rmsNorm1Weight` is FLOAT32, and `opImplMode` is 1 or 2, `fn` also accepts 3D offline pre-packed BFLOAT16 tensors of shape `[2,Q,K]` or `[3,Q,K]` (offline 2BF16 requires compiled widths `D ∈ {2560, 3584, 5120, 6144, 7168}`). Set `rmsNormScale` to 1.0.
+- `numSinkhornIters` supports 0 and 20. `sinkhornEps` must be finite and positive after conversion to FLOAT32, as must `rmsNormEps`, `hcNormEps`, and `hcPreEps`. The converted `hcPostScale` must be finite.
 - Always supply `newResidualOut`, `newPostMixOut`, and `newCombResMixOut`. When supplying `shiftedPrevMixOptional`, also supply `newPrevMixOut` to receive the computed `pre_mix`. Otherwise, pass `nullptr` for both.
-- Only 0 and 1 are supported for `outputMode`. For mode 0, supply `yOut` and pass `nullptr` for `yQuantOut` and `yScaleOut`. For mode 1, supply `yQuantOut` and `yScaleOut` and pass `nullptr` for `yOut`.
+- `outputMode` supports 0, 1, and 2. For mode 0, supply `yOut` and pass `nullptr` for `yQuantOut` and `yScaleOut`. For mode 1, supply `yQuantOut` and `yScaleOut` and pass `nullptr` for `yOut`. For mode 2, supply all three of `yOut`, `yQuantOut`, and `yScaleOut`.
 - Computation is deterministic by default. Batch consistency is not guaranteed by default and cannot be enabled via `aclrtSetSysParamOpt`.
 
 ## Examples
