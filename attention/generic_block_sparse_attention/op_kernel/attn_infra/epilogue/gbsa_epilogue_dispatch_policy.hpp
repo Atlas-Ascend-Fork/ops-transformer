@@ -63,9 +63,16 @@ struct EpilogueOnlineSoftmaxBsa {
 };
 
 // Union (maskType=3) DN softmax over S^T. Separate type from EpilogueOnlineSoftmaxBsa.
+template <bool COMPACT_OFFSETS_ = false, bool PIPELINE_OPT_ = false, bool PAGE_RING_ = false>
 struct EpilogueOnlineSoftmaxUnion {
     using ArchTag = Arch::AtlasA5;
+    static constexpr bool COMPACT_OFFSETS = COMPACT_OFFSETS_;
+    static constexpr bool PIPELINE_OPT = PIPELINE_OPT_;
+    static constexpr bool PAGE_RING = PAGE_RING_;
 };
+
+template <bool EnableUniformMasks>
+struct EpilogueOnlineSoftmaxUnionFp8 : EpilogueOnlineSoftmaxUnion<> {};
 
 // Shared rescale tag: SPLIT32 selects the sub-block row partition.
 // Bsa (=feat/lch ND) and Union (maskType=3 DN) are distinct aliases so the

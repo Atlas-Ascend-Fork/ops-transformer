@@ -139,9 +139,6 @@ public:
 
 #ifdef __DAV_CUBE__
         coreIdx = AscendC::GetBlockIdx();
-#endif
-        AscendC::SyncAll<false>();
-#ifdef __DAV_CUBE__
         BlockMmadQK blockMmadQK(resource, mm1L1TileHelper_);
         BlockMmadPV blockMmadPV(resource, mm2L1AddrStart_, mm2L1TileHelper_);
 #endif

@@ -138,7 +138,7 @@ TILING_DATA_FIELD_DEF(uint32_t, maskType);
 // Arch22 layout strides: 0=TND/PA_BBND, 1=BSND, 2=BNSD, 3=PA_BNBD.
 TILING_DATA_FIELD_DEF(uint32_t, qLayout);
 TILING_DATA_FIELD_DEF(uint32_t, kvLayout);
-// Union packed O/LSE scratch (per AIC) when multi-token GQA rows are non-contiguous in GM.
+// Reserved: Union writes O/LSE directly.
 TILING_DATA_FIELD_DEF(uint64_t, unionIoPackOffset);
 TILING_DATA_FIELD_DEF(uint32_t, unionIoPackORowStride);
 // KV scale first-axis stride in elements (INT8 paged: K per page, V per head).
@@ -202,6 +202,7 @@ private:
     ge::graphStatus ParseInt8KvScaleStride0(gert::TilingContext* context, uint32_t index);
     void CalcBaseTileTilingParams950();
     void CalcMatmulPhaseL1TileInfo950();
+    void TryWidenUnionTile950();
     bool IsMxfp4() const
     {
         return quantType_ == GBSA_QUANT_TYPE_A4C4 && dataType_ == ge::DT_FLOAT4_E2M1;
@@ -309,8 +310,6 @@ private:
     uint32_t fdPartialCapacity_ = 0;
     uint64_t fdPartialLseOffset_ = 0;
     uint64_t fdPartialOOffset_ = 0;
-    uint64_t unionIoPackOffset_ = 0;
-    uint32_t unionIoPackORowStride_ = 0;
 
     GenericBlockSparseAttentionTilingData* tilingData_ = nullptr;
 };

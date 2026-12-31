@@ -63,12 +63,15 @@ struct MmadAtlasA5BsaQK : public MmadAtlasA5 {
 
 // Union (maskType=3) QK: K * Q^T = S^T. Independent of MmadAtlasA5BsaQK so
 // union can evolve without touching the lch A5 ND template.
-template <bool PAGED_CACHE_FLAG_ = false, bool HAS_RESIDUAL_BLOCK_ = false, bool PRECOMPUTE_SPARSE_ = false>
+template <bool PAGED_CACHE_FLAG_ = false, bool HAS_RESIDUAL_BLOCK_ = false, bool PRECOMPUTE_SPARSE_ = false,
+          bool COMPACT_OFFSETS_ = false, bool PAGE_RING_ = false>
 struct MmadAtlasA5UnionQK : public MmadAtlasA5 {
     static constexpr uint32_t L0_STAGES = 2;
     static constexpr bool PAGED_CACHE_FLAG = PAGED_CACHE_FLAG_;
     static constexpr bool HAS_RESIDUAL_BLOCK = HAS_RESIDUAL_BLOCK_;
     static constexpr bool PRECOMPUTE_SPARSE = PRECOMPUTE_SPARSE_;
+    static constexpr bool COMPACT_OFFSETS = COMPACT_OFFSETS_;
+    static constexpr bool PAGE_RING = PAGE_RING_;
 };
 
 template <bool PAGED_CACHE_FLAG_ = false, bool HAS_RESIDUAL_BLOCK_ = false, bool PRECOMPUTE_SPARSE_ = false>

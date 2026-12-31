@@ -276,6 +276,57 @@ GBSA_LAYOUT_INLINE constexpr UbLayout MakeUbLayout(uint32_t qTile, uint32_t kvTi
     return b;
 }
 
+// Union-specific UB packing shared by Union host widening and GbsaUnionKernelArch35.
+struct UnionUbLayout : UbLayout {
+    uint32_t sBuffers;
+    uint32_t pBuffers;
+};
+
+GBSA_LAYOUT_INLINE constexpr UnionUbLayout MakeUnionUbLayout(uint32_t qTile, uint32_t kvTile, uint32_t dim,
+                                                             uint32_t l1KvTile, uint32_t blockY, bool paged, bool fp8,
+                                                             bool pipelineOpt = false)
+{
+    UnionUbLayout b{};
+    b.qRows = AlignUp(qTile / 2U, 16U);
+    b.kvRows = AlignUp(kvTile, 32U);
+    b.dimRows = AlignUp(dim, 32U);
+    b.loBuffers = (qTile > 64U && (dim > 128U || (fp8 && kvTile >= 256U))) ? 1U : 2U;
+    b.s = 0U;
+    // A pipeline tile spanning multiple L1 groups reuses S after Softmax.
+    const bool wideTile = pipelineOpt && !fp8 && kvTile > l1KvTile;
+    b.sBuffers = wideTile ? 1U : 2U;
+    b.p = b.qRows * b.kvRows * sizeof(float) * b.sBuffers;
+    const uint32_t pStageBytes = fp8 ? (b.kvRows / 4U + 1U) * 256U : (b.kvRows / 2U + 1U) * 256U;
+    uint32_t records = (l1KvTile + 2U * blockY - 2U) / blockY;
+    if (paged)
+        records = records * 2U < l1KvTile ? records * 2U : l1KvTile;
+    const uint32_t descriptorBytes = AlignUp(8U + records * 4U, 8U) * sizeof(uint64_t);
+    const uint32_t maskBytes = EXACT_MASK_STAGES * b.kvRows * sizeof(int32_t);
+    const uint32_t scratchBytes = STATS_ROWS * sizeof(float) + (fp8 ? 256U : 0U);
+
+    // Reserve the complete tail, including at least one descriptor slot, before
+    // deciding whether a second P stage fits. Keep the fallback layout unchanged.
+    const uint32_t outputBytes = (b.loBuffers + 1U) * b.qRows * b.dimRows * sizeof(float);
+    const uint32_t statsBytes = STATS_ROWS * (7U * sizeof(float) + 32U);
+    const uint32_t minTail = outputBytes + statsBytes + descriptorBytes + maskBytes + scratchBytes;
+    b.pBuffers = wideTile && b.p + 2U * pStageBytes + minTail > USABLE_UB_BYTES ? 1U : 2U;
+    const uint32_t pBytes = pStageBytes * b.pBuffers;
+    b.lo = b.p + pBytes;
+    b.go = b.lo + b.qRows * b.dimRows * sizeof(float) * b.loBuffers;
+    b.lm = b.go + b.qRows * b.dimRows * sizeof(float);
+    b.gm = b.lm + STATS_ROWS * sizeof(float);
+    b.dm = b.gm + STATS_ROWS * sizeof(float);
+    b.ll = b.dm + STATS_ROWS * sizeof(float) * 3U;
+    b.gl = b.ll + STATS_ROWS * sizeof(float);
+    b.lse = b.gl + STATS_ROWS * sizeof(float);
+    b.descriptors = b.lse + STATS_ROWS * 32U;
+    b.descriptorBuffers = b.descriptors + 2U * descriptorBytes + maskBytes + scratchBytes <= USABLE_UB_BYTES ? 2U : 1U;
+    b.exactMask = b.descriptors + b.descriptorBuffers * descriptorBytes;
+    b.partialMax = b.exactMask + maskBytes;
+    b.end = b.partialMax + scratchBytes;
+    return b;
+}
+
 } // namespace GbsaKernelArch35
 
 #endif // GBSA_ARCH35_LAYOUT_UTILS_HPP

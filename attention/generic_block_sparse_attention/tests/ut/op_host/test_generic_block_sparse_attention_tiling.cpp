@@ -2321,6 +2321,189 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_mxfp4_paged_tiles)
     }
 }
 
+TEST_F(generic_block_sparse_attention_tiling_ut, union_wide_tile_reserves_complete_ub_tail)
+{
+    using namespace GbsaKernelArch35;
+    for (uint32_t dim : {192U, 256U}) {
+        for (uint32_t y = 1U; y < 128U; y *= 2U) {
+            const auto layout = MakeUnionUbLayout(128U, 256U, dim, 128U, y, true, false, true);
+            EXPECT_EQ(layout.sBuffers, 1U);
+            EXPECT_EQ(layout.pBuffers, dim == 192U ? 2U : 1U);
+            EXPECT_EQ(layout.partialMax - layout.exactMask, EXACT_MASK_STAGES * 256U * sizeof(int32_t));
+            EXPECT_LE(layout.end, USABLE_UB_BYTES);
+            const auto fallback = MakeUnionUbLayout(128U, 128U, dim, 128U, y, true, false, false);
+            EXPECT_EQ(fallback.sBuffers, 2U);
+            EXPECT_EQ(fallback.pBuffers, 2U);
+        }
+    }
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, union_wide_tile_host_selects_and_falls_back)
+{
+    constexpr size_t kQTileOffset = 176U;
+    constexpr size_t kKvTileOffset = 180U;
+    constexpr size_t kMm1L1TileNOffset = 188U;
+    constexpr size_t kMm2L1TileKLeftOffset = 208U;
+    constexpr size_t kMm2L1TileKRightOffset = 212U;
+    constexpr size_t kVL1BufNumOffset = 224U;
+    constexpr size_t kUnionIoPackOffset = 264U;
+    constexpr size_t kUnionIoPackORowStrideOffset = 272U;
+    constexpr int64_t kWideHeads = 16;
+    auto checkPackReserved = [&](const TilingInfo& info) {
+        EXPECT_GE(info.tilingDataSize, kUnionIoPackORowStrideOffset + sizeof(uint32_t));
+        EXPECT_EQ(ReadTilingU64(info, kUnionIoPackOffset), 0U);
+        EXPECT_EQ(ReadTilingU32(info, kUnionIoPackORowStrideOffset), 0U);
+    };
+    auto expectWide = [&](const TilingInfo& info) {
+        EXPECT_EQ(ReadTilingU32(info, kQTileOffset), 128U);
+        EXPECT_EQ(ReadTilingU32(info, kKvTileOffset), 256U);
+        EXPECT_EQ(ReadTilingU32(info, kMm1L1TileNOffset), 128U);
+        EXPECT_EQ(ReadTilingU32(info, kMm2L1TileKLeftOffset), 256U);
+        EXPECT_EQ(ReadTilingU32(info, kMm2L1TileKRightOffset), 256U);
+        EXPECT_EQ(ReadTilingU32(info, kVL1BufNumOffset), 1U);
+        checkPackReserved(info);
+    };
+    auto expectNarrow = [&](const TilingInfo& info, uint32_t kvTile) {
+        EXPECT_EQ(ReadTilingU32(info, kQTileOffset), 128U);
+        EXPECT_EQ(ReadTilingU32(info, kKvTileOffset), kvTile);
+        EXPECT_EQ(ReadTilingU32(info, kMm2L1TileKLeftOffset), kvTile);
+        checkPackReserved(info);
+    };
+
+    for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+        for (int64_t dim : {192, 256}) {
+            for (int64_t y : {1, 8, 32, 64}) {
+                SCOPED_TRACE(testing::Message() << "widen TND D=" << dim << " Y=" << y);
+                GenericBlockSparseAttentionCompileInfo compileInfo;
+                gert::TilingContextPara ctx(
+                    "GenericBlockSparseAttention", MakeUnionInputs(dtype, dim, kWideHeads, y),
+                    MakeOutputs(dtype, false, dim, kWideHeads),
+                    MakeAttrs(3, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {kUnionBlockShapeX, y}),
+                    &compileInfo, "Ascend950", 56, 262144);
+                TilingInfo info;
+                ASSERT_TRUE(ExecuteTiling(ctx, info));
+                expectWide(info);
+            }
+        }
+    }
+
+    {
+        // D=128 keeps the original 128-token KV tile; q tile 128 is still required to enter the second check.
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", MakeUnionInputs(ge::DT_FLOAT16, 128, kWideHeads, 64),
+            MakeOutputs(ge::DT_FLOAT16, false, 128, kWideHeads),
+            MakeAttrs(3, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {kUnionBlockShapeX, 64}), &compileInfo,
+            "Ascend950", 56, 262144);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        expectNarrow(info, 128U);
+        EXPECT_EQ(ReadTilingU32(info, kVL1BufNumOffset), 2U);
+    }
+    {
+        // Y=128 fills one L1 group, so the wide 256-token tile is not selected.
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", MakeUnionInputs(ge::DT_BF16, 256, kWideHeads, 128),
+            MakeOutputs(ge::DT_BF16, false, 256, kWideHeads),
+            MakeAttrs(3, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, kUnionBlockShape), &compileInfo,
+            "Ascend950", 56, 262144);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        expectNarrow(info, 128U);
+    }
+    {
+        // D=160 is inside the 950 range but is not a 64-element PV fragment.
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", MakeUnionInputs(ge::DT_FLOAT16, 160, kWideHeads, 8),
+            MakeOutputs(ge::DT_FLOAT16, false, 160, kWideHeads),
+            MakeAttrs(3, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {kUnionBlockShapeX, 8}), &compileInfo,
+            "Ascend950", 56, 262144);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        expectNarrow(info, 128U);
+    }
+    {
+        // 950 non-quant Union accepts Y=3, but 128 is not divisible by 3.
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", MakeUnionInputs(ge::DT_BF16, 192, kWideHeads, 3),
+            MakeOutputs(ge::DT_BF16, false, 192, kWideHeads),
+            MakeAttrs(3, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {kUnionBlockShapeX, 3}), &compileInfo,
+            "Ascend950", 56, 262144);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        expectNarrow(info, 128U);
+    }
+    {
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        auto inputs = MakeUnionInputs(ge::DT_FLOAT16, 256, kWideHeads, 8);
+        inputs[1] = {
+            {{kMaxBlocks, 1, kBlockSize, 256}, {kMaxBlocks, 1, kBlockSize, 256}}, ge::DT_FLOAT16, ge::FORMAT_ND};
+        inputs[2] = inputs[1];
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", inputs, MakeOutputs(ge::DT_FLOAT16, false, 256, kWideHeads),
+            MakeAttrs(3, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BNBD", 0, false, {kUnionBlockShapeX, 8}), &compileInfo,
+            "Ascend950", 56, 262144);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        expectNarrow(info, 128U);
+    }
+    {
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", MakeUnionInputs(ge::DT_FLOAT8_E4M3FN, 128, kWideHeads, 64),
+            MakeOutputs(ge::DT_FLOAT16, false, 128, kWideHeads),
+            MakeAttrs(3, 5, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {kUnionBlockShapeX, 64}), &compileInfo,
+            "Ascend950", 56, 262144);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        EXPECT_EQ(ReadTilingU32(info, kQTileOffset), 128U);
+        checkPackReserved(info);
+    }
+    {
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", MakeUnionInputs(ge::DT_FLOAT16, 256, kWideHeads, 8),
+            MakeOutputs(ge::DT_FLOAT16, false, 256, kWideHeads),
+            MakeAttrs(3, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {kUnionBlockShapeX, 8}), &compileInfo,
+            "Ascend910B", 40, 196608);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        checkPackReserved(info);
+        EXPECT_NE(ReadTilingU32(info, kKvTileOffset), 256U);
+    }
+
+    for (bool returnLse : {false, true}) {
+        SCOPED_TRACE(testing::Message() << "BSND LSE=" << returnLse);
+        auto inputs = MakeUnionInputs(ge::DT_BF16, 256, kWideHeads, 8);
+        inputs[0] = {{{2, 17, kWideHeads, 256}, {2, 17, kWideHeads, 256}}, ge::DT_BF16, ge::FORMAT_ND};
+        inputs[1] = {{{4, kBlockSize, 1, 256}, {4, kBlockSize, 1, 256}}, ge::DT_BF16, ge::FORMAT_ND};
+        inputs[2] = inputs[1];
+        inputs[11] = inputs[12] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+        inputs[13] = inputs[14] = {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND};
+        inputs[15] = {{{2, 2}, {2, 2}}, ge::DT_INT32, ge::FORMAT_ND};
+        auto outputs = MakeOutputs(ge::DT_BF16, returnLse, 256, kWideHeads);
+        outputs[0] = {{{2, 17, kWideHeads, 256}, {2, 17, kWideHeads, 256}}, ge::DT_BF16, ge::FORMAT_ND};
+        if (returnLse) {
+            outputs[1] = {{{2, kWideHeads, 17, 1}, {2, kWideHeads, 17, 1}}, ge::DT_FLOAT, ge::FORMAT_ND};
+        }
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx(
+            "GenericBlockSparseAttention", inputs, outputs,
+            MakeAttrs(3, 0, 0, returnLse, 0.0f, -1, -1, 4, "BSND", "PA_BBND", 0, false, {kUnionBlockShapeX, 8}),
+            &compileInfo, "Ascend950", 56, 262144);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        if (returnLse) {
+            expectNarrow(info, 128U);
+        } else {
+            expectWide(info);
+        }
+    }
+}
+
 TEST_F(generic_block_sparse_attention_tiling_ut, union_ub_budget_includes_exact_mask)
 {
     const auto unsafe = GbsaKernelArch35::MakeUbLayout(32, 512, 256, 128, 1, true, false);

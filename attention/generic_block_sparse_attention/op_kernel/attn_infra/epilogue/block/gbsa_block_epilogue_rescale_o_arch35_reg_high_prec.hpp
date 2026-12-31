@@ -749,6 +749,9 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
     }
 
+    // Union rescaleO entry points are defined in the companion Union header.
+#include "gbsa_block_epilogue_rescale_o_arch35_reg_high_prec_union.hpp"
+
 private:
     uint32_t loUbBufNum;
     uint32_t loUbRowNum;

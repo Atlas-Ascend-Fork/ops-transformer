@@ -586,12 +586,23 @@ __global__ __aicore__ void GbsaInferIntfUnion(GM_ADDR q, GM_ADDR k, GM_ADDR v, G
     using LayoutO = layout::RowMajor;
     using LayoutOTmp = layout::RowMajor;
 
+    // Non-quant TND/BSND PA_BBND Union keys select compact offsets and/or
+    // pipeline+page-ring through template flags. Regular bindings keep defaults.
+    constexpr bool kHalfOrBf16 =
+        AscendC::IsSameType<InDtype, half>::value || AscendC::IsSameType<InDtype, bfloat16_t>::value;
+    constexpr bool kPaBbnd = isPaged && kvFormat == Format::BSND;
+    constexpr bool kCompactOffsets =
+        kHalfOrBf16 && kPaBbnd && qFormat == Format::TND && lseMode == Epilogue::LseMode::NONE;
+    constexpr bool kPipelineOpt =
+        kHalfOrBf16 && kPaBbnd &&
+        (qFormat == Format::TND || (qFormat == Format::BSND && lseMode == Epilogue::LseMode::NONE));
+
     using DispatchPolicyPrepareKvOffsets = Epilogue::EpilogueAtlasA5PrepareKvOffsets<isPaged, false, sizeof(ElementK)>;
     using EpiloguePrepareKvOffsets = Epilogue::Block::BlockEpilogue<DispatchPolicyPrepareKvOffsets>;
 
     using L1TileShapeQK = Shape<Int<128>, Int<128>, Int<128>>;
     using L0TileShapeQK = Shape<Int<128>, Int<128>, Int<128>>;
-    using DispatchPolicyQK = Gemm::MmadAtlasA5UnionQK<isPaged, false, true>;
+    using DispatchPolicyQK = Gemm::MmadAtlasA5UnionQK<isPaged, false, true, kCompactOffsets, kPipelineOpt>;
     using TileCopyQK = Gemm::Tile::PackedTileCopyTlaToUB<ArchTag, ElementQ, LayoutQ, ElementK, LayoutK, ElementS,
                                                          LayoutS, void, Gemm::Tile::CopyL0CToUBMode::SPLIT_N>;
     using BlockMmadQK = Gemm::Block::BlockMmadTla<DispatchPolicyQK, L1TileShapeQK, L0TileShapeQK, ElementQ, ElementK,
@@ -599,7 +610,8 @@ __global__ __aicore__ void GbsaInferIntfUnion(GM_ADDR q, GM_ADDR k, GM_ADDR v, G
 
     using PType = Gemm::GemmType<ElementP, LayoutPDummy>;
     using SType = Gemm::GemmType<ElementS, LayoutS>;
-    using DispatchPolicyOnlineSoftmax = Epilogue::EpilogueOnlineSoftmaxUnion;
+    using DispatchPolicyOnlineSoftmax =
+        Epilogue::EpilogueOnlineSoftmaxUnion<kCompactOffsets, kPipelineOpt, kPipelineOpt>;
     using EpilogueOnlineSoftmax = Epilogue::Block::BlockEpilogue<DispatchPolicyOnlineSoftmax, PType, SType>;
 
     using L1TileShapePV = Shape<Int<128>, Int<128>, Int<128>>;
@@ -612,12 +624,14 @@ __global__ __aicore__ void GbsaInferIntfUnion(GM_ADDR q, GM_ADDR k, GM_ADDR v, G
                                                   ElementOTmp, void, TileCopyPV>;
 
     using DispatchPolicyRescaleO = Epilogue::EpilogueAtlasA5UnionRescaleO<lseMode, lseFormat>;
-    using TileCopyRescaleO = Epilogue::Tile::TileCopyRescaleO<ArchTag, ElementO, LayoutO, LayoutOTmp>;
+    using OutputCopy = Epilogue::Tile::TileCopyRescaleO<ArchTag, ElementO, LayoutO, LayoutOTmp>;
+    using TileCopyRescaleO = Epilogue::Tile::TileCopyUnionRescaleO<OutputCopy>;
     using EpilogueRescaleO = Epilogue::Block::BlockEpilogue<DispatchPolicyRescaleO, ElementO, ElementOTmp, ElementS,
                                                             ElementK, TileCopyRescaleO, Arch::PositionL0C>;
 
     using GbsaKernel = GbsaUnionKernelArch35<EpiloguePrepareKvOffsets, BlockMmadQK, EpilogueOnlineSoftmax, BlockMmadPV,
-                                             EpilogueRescaleO, qFormat, kvFormat, isPaged, false>;
+                                             EpilogueRescaleO, qFormat, kvFormat, isPaged, false, kCompactOffsets,
+                                             kPipelineOpt, kPipelineOpt>;
 
     GbsaKernelParamsArch35 params{
         q,         k,          v, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
@@ -628,13 +642,9 @@ __global__ __aicore__ void GbsaInferIntfUnion(GM_ADDR q, GM_ADDR k, GM_ADDR v, G
 
 // maskType=3 + quantType=5: same Union DN / exactMask path as IntfUnion, but FP8
 // QKV/P with SoftmaxUnion ×448 and Rescale ÷448. O is SMDtype (fp16/bf16).
-template <class InDtype, class SMDtype, class REDtype, Format qFormat, Format kvFormat, bool isPaged,
-          Epilogue::LseMode lseMode = Epilogue::LseMode::NONE, Epilogue::LseFormat lseFormat = Epilogue::LseFormat::TN1>
-__global__ __aicore__ void GbsaInferIntfUnionFp8(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR sparseBlockIdx,
-                                                 GM_ADDR sparseBlockCount, GM_ADDR metaData, GM_ADDR cuSeqLengths,
-                                                 GM_ADDR cuSeqLengthsKv, GM_ADDR sequsedQ, GM_ADDR sequsedKv,
-                                                 GM_ADDR blockTable, GM_ADDR o, GM_ADDR softmaxLse, GM_ADDR workspace,
-                                                 GM_ADDR tiling, GM_ADDR attenMask)
+template <bool EnableUniformMasks, class InDtype, class SMDtype, class REDtype, Format qFormat, Format kvFormat,
+          bool isPaged, Epilogue::LseMode lseMode, Epilogue::LseFormat lseFormat>
+__aicore__ inline void RunGbsaUnionFp8(GbsaKernelParamsArch35 const& params)
 {
     using ArchTag = Arch::AtlasA5;
     using ElementQ = InDtype;
@@ -667,7 +677,7 @@ __global__ __aicore__ void GbsaInferIntfUnionFp8(GM_ADDR q, GM_ADDR k, GM_ADDR v
 
     using PType = Gemm::GemmType<ElementP, LayoutPDummy>;
     using SType = Gemm::GemmType<ElementS, LayoutS>;
-    using DispatchPolicyOnlineSoftmax = Epilogue::EpilogueOnlineSoftmaxUnion;
+    using DispatchPolicyOnlineSoftmax = Epilogue::EpilogueOnlineSoftmaxUnionFp8<EnableUniformMasks>;
     using EpilogueOnlineSoftmax = Epilogue::Block::BlockEpilogue<DispatchPolicyOnlineSoftmax, PType, SType>;
 
     using L1TileShapePV = Shape<Int<128>, Int<128>, Int<128>>;
@@ -680,18 +690,46 @@ __global__ __aicore__ void GbsaInferIntfUnionFp8(GM_ADDR q, GM_ADDR k, GM_ADDR v
                                                   ElementOTmp, void, TileCopyPV>;
 
     using DispatchPolicyRescaleO = Epilogue::EpilogueAtlasA5UnionRescaleO<lseMode, lseFormat>;
-    using TileCopyRescaleO = Epilogue::Tile::TileCopyRescaleO<ArchTag, ElementO, LayoutO, LayoutOTmp>;
-    using EpilogueRescaleO = Epilogue::Block::BlockEpilogue<DispatchPolicyRescaleO, ElementO, ElementOTmp, ElementS,
-                                                            ElementK, TileCopyRescaleO, Arch::PositionL0C>;
+    using OutputCopy = Epilogue::Tile::TileCopyRescaleO<ArchTag, ElementO, LayoutO, LayoutOTmp>;
+    using TileCopyRescaleO = Epilogue::Tile::TileCopyUnionRescaleO<OutputCopy>;
+    using EpilogueRescaleO =
+        Epilogue::Block::BlockEpilogue<DispatchPolicyRescaleO, ElementO, ElementOTmp, ElementS, ElementK,
+                                       Epilogue::Tile::Fp8UnionOutputCopy<TileCopyRescaleO>, Arch::PositionL0C>;
 
     using GbsaKernel = GbsaUnionKernelArch35<EpiloguePrepareKvOffsets, BlockMmadQK, EpilogueOnlineSoftmax, BlockMmadPV,
                                              EpilogueRescaleO, qFormat, kvFormat, isPaged, true>;
 
+    GbsaKernel gbsaKernel;
+    gbsaKernel(params);
+}
+
+template <class InDtype, class SMDtype, class REDtype, Format qFormat, Format kvFormat, bool isPaged,
+          Epilogue::LseMode lseMode = Epilogue::LseMode::NONE, Epilogue::LseFormat lseFormat = Epilogue::LseFormat::TN1>
+__global__ __aicore__ void GbsaInferIntfUnionFp8(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR sparseBlockIdx,
+                                                 GM_ADDR sparseBlockCount, GM_ADDR metaData, GM_ADDR cuSeqLengths,
+                                                 GM_ADDR cuSeqLengthsKv, GM_ADDR sequsedQ, GM_ADDR sequsedKv,
+                                                 GM_ADDR blockTable, GM_ADDR o, GM_ADDR softmaxLse, GM_ADDR workspace,
+                                                 GM_ADDR tiling, GM_ADDR attenMask)
+{
     GbsaKernelParamsArch35 params{
         q,         k,          v, sparseBlockIdx, sparseBlockCount, metaData, cuSeqLengths, cuSeqLengthsKv, sequsedQ,
         sequsedKv, blockTable, o, softmaxLse,     workspace,        tiling,   attenMask};
-    GbsaKernel gbsaKernel;
-    gbsaKernel(params);
+#ifdef __DAV_VEC__
+    // The VF checks active lanes and actual mask values. Physical KV layout
+    // and the number of KV heads do not affect the logical mask stripes.
+    if constexpr (isPaged) {
+        GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData, data, tiling);
+        // One 64-lane vector per AIV. Partial rows cannot use this VF.
+        constexpr uint32_t fullRows = 2U * 64U;
+        constexpr uint32_t stripe = 128U;
+        if (data.blockShapeY == stripe && data.baseTileInfo.kvBaseTile == 2U * stripe &&
+            data.groupSize * data.blockShapeX == fullRows) {
+            RunGbsaUnionFp8<true, InDtype, SMDtype, REDtype, qFormat, kvFormat, isPaged, lseMode, lseFormat>(params);
+            return;
+        }
+    }
+#endif
+    RunGbsaUnionFp8<false, InDtype, SMDtype, REDtype, qFormat, kvFormat, isPaged, lseMode, lseFormat>(params);
 }
 
 template <class InDtype, class SMDtype, class REDtype, Format qFormat, Format kvFormat, bool isPaged,

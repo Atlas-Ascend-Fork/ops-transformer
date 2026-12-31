@@ -529,6 +529,9 @@ public:
         SetCrossCoreSync<4, PIPE_FIX>(mm2ToReFlag);
     }
 
+    // Union PV entry points are defined in the companion Union header.
+#include "gbsa_block_mmad_pv_arch35_ABf16_C_to_UB_union.hpp"
+
 protected:
     /// Data members
     AscendC::LocalTensor<ElementA> l1ATensor[MAX_L1_STAGES];

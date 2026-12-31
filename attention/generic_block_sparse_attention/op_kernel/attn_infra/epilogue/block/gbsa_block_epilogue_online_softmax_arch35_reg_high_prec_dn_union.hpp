@@ -8,8 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef GBSA_BLOCK_EPILOGUE_ONLINE_SOFTMAX_ARCH35_REG_HIGH_PREC_DN_HPP
-#define GBSA_BLOCK_EPILOGUE_ONLINE_SOFTMAX_ARCH35_REG_HIGH_PREC_DN_HPP
+#ifndef GBSA_BLOCK_EPILOGUE_ONLINE_SOFTMAX_ARCH35_REG_HIGH_PREC_DN_UNION_HPP
+#define GBSA_BLOCK_EPILOGUE_ONLINE_SOFTMAX_ARCH35_REG_HIGH_PREC_DN_UNION_HPP
 
 #include "../../../attn_infra/gbsa_base_defs.hpp"
 #include "../../../attn_infra/arch/gbsa_resource.hpp"
@@ -31,10 +31,13 @@ namespace NpuArch::Epilogue::Block {
 // (strided block stores) that two DataCopy calls move to L1. The GBSA union
 // exact mask is folded into pass 1: scores are scaled, masked to MIN_VALUE
 // and written back, so pass 2 needs no selects.
-template <class OutputType_, class LayoutS_>
-class BlockEpilogue<EpilogueOnlineSoftmaxUnion, OutputType_, Gemm::GemmType<float, LayoutS_>> {
+template <bool COMPACT_OFFSETS_, bool PIPELINE_OPT_, bool PAGE_RING_, class OutputType_, class LayoutS_>
+class BlockEpilogue<EpilogueOnlineSoftmaxUnion<COMPACT_OFFSETS_, PIPELINE_OPT_, PAGE_RING_>, OutputType_,
+                    Gemm::GemmType<float, LayoutS_>> {
 public:
-    using DispatchPolicy = EpilogueOnlineSoftmaxUnion;
+    using DispatchPolicy = EpilogueOnlineSoftmaxUnion<COMPACT_OFFSETS_, PIPELINE_OPT_, PAGE_RING_>;
+    static constexpr bool PAGE_MASK_CHECK = DispatchPolicy::COMPACT_OFFSETS;
+    static constexpr bool PIPELINE_OPT = DispatchPolicy::PIPELINE_OPT;
     using ArchTag = typename DispatchPolicy::ArchTag;
     using ElementOutput = typename OutputType_::Element;
     using ElementInput = float;
@@ -49,7 +52,7 @@ public:
     static constexpr float MIN_VALUE = -3.402823466e+38F;
 
     __aicore__ inline BlockEpilogue(Arch::Resource<ArchTag>& resource, float scaleValue_,
-                                    UBufTileHelper& uBufTileHelper)
+                                    UnionUBufTileHelper& uBufTileHelper)
         : scaleValue(scaleValue_)
     {
         subBlockIdx_ = AscendC::GetSubBlockIdx();
@@ -58,20 +61,23 @@ public:
         // strided-store pitch plus the second copy's source offset); this
         // must match the kernel's CalcUBufTileInfo stage sizing.
         const uint32_t pStageElemNum = (uBufTileHelper.kvBaseTilePerSubCore / 2U + 1U) * 128U;
+        const bool singleS = PIPELINE_OPT && uBufTileHelper.sUbBufNum == 1U;
+        singlePStaging_ = uBufTileHelper.pUbBufNum == 1U;
         for (uint32_t i = 0; i < UB_S_P_BUF_STAGES; ++i) {
             lsUbTensor[i] = resource.ubBuf.template GetBufferByByte<float>(
-                uBufTileHelper.sStartOffset +
-                uBufTileHelper.qBaseTilePerSubCore * uBufTileHelper.kvBaseTilePerSubCore * sizeof(float) * i);
+                uBufTileHelper.sStartOffset + uBufTileHelper.qBaseTilePerSubCore * uBufTileHelper.kvBaseTilePerSubCore *
+                                                  sizeof(float) * (singleS ? 0U : i));
             lpUbTensor[i] = resource.ubBuf.template GetBufferByByte<ElementOutput>(
-                uBufTileHelper.pStartOffset + pStageElemNum * sizeof(ElementOutput) * i);
+                uBufTileHelper.pStartOffset + pStageElemNum * sizeof(ElementOutput) * (singlePStaging_ ? 0U : i));
         }
         for (uint32_t i = 0; i < UB_DM_BUF_MAX_STAGES; ++i) {
             dmUbTensor[i] = resource.ubBuf.template GetBufferByByte<float>(
                 uBufTileHelper.dmStartOffset + UBufTileHelper::STATS_ROW_NUM * sizeof(float) * i);
         }
-        lmUbTensor = resource.ubBuf.template GetBufferByByte<float>(uBufTileHelper.lmStartOffset);
+        // The DN epilogue does not store local max or local sum in UB.
+        const uint32_t slotOffset = subBlockIdx_ == 0U ? uBufTileHelper.lmStartOffset : uBufTileHelper.llStartOffset;
+        slotBitsUbTensor = resource.ubBuf.template GetBufferByByte<int32_t>(slotOffset);
         gmUbTensor = resource.ubBuf.template GetBufferByByte<float>(uBufTileHelper.gmStartOffset);
-        llUbTensor = resource.ubBuf.template GetBufferByByte<float>(uBufTileHelper.llStartOffset);
         glUbTensor = resource.ubBuf.template GetBufferByByte<float>(uBufTileHelper.glStartOffset);
         // UB is shared between the two vector sub-blocks, and both issue the
         // exact-mask copy for their row half. Give each sub-block a private
@@ -89,10 +95,17 @@ public:
     // Union exact-mask mode: gExactMask holds one int32 bitmask per KV token
     // (bit `slot` = visibility of the slot-th query of the group). Query rows
     // are laid out [slot][head], so each slot owns groupSize consecutive lanes.
+    __aicore__ inline void BindUnionStatistics(Arch::Resource<ArchTag>& resource, uint32_t max, uint32_t sum)
+    {
+        gmUbTensor = resource.ubBuf.template GetBufferByByte<float>(max);
+        glUbTensor = resource.ubBuf.template GetBufferByByte<float>(sum);
+    }
+
     __aicore__ inline void SetExactMask(AscendC::GlobalTensor<int32_t>& exactMask, uint32_t groupSize)
     {
         gExactMask_ = exactMask;
         exactMaskGroupSize_ = groupSize;
+        cachedSlotBase_ = ~0U;
         exactMaskEnabled_ = true;
         // Prime both stages' read-done events: neither stage has been read
         // yet, so the first refill of each must not block. From then on the
@@ -172,6 +185,31 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(ExactMaskEventId(stage));
     }
 
+    static __simd_vf__ inline void ComputeUniformMaskSignature(__ubuf__ uint32_t* out, __ubuf__ uint32_t* mask)
+    {
+        using namespace AscendC::Reg;
+        RegTensor<uint32_t> first, a, b;
+        auto full = CreateMask<uint32_t, MaskPattern::ALL>();
+        uint32_t oneElement = 1U;
+        auto single = UpdateMask<uint32_t>(oneElement);
+        LoadAlign<uint32_t, LoadDist::DIST_BRC_B32>(first, mask);
+        LoadAlign(a, mask);
+        LoadAlign(b, mask + 64U);
+        Xor(a, a, first, full);
+        Xor(b, b, first, full);
+        Or(a, a, b, full);
+        ReduceMax(b, a, full);
+        StoreAlign<uint32_t, StoreDist::DIST_NORM_B32>(out, b, single);
+    }
+
+    __aicore__ inline void IssueUniformMaskSignature(uint32_t stage)
+    {
+        auto signature = partialMaxUbTensor.template ReinterpretCast<uint32_t>()[subBlockIdx_ * 8U];
+        ComputeUniformMaskSignature((__ubuf__ uint32_t*)signature.GetPhyAddr(),
+                                    (__ubuf__ uint32_t*)exactMaskUbTensor[stage].GetPhyAddr());
+        AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID1);
+    }
+
     template <class TensorP>
     __aicore__ inline void operator()(TensorP& l1PTensorTla, GemmCoord actualBlockShape, uint32_t isFirstKvSTile,
                                       uint32_t ubSBufId, uint32_t l1PBufId, Arch::CrossCoreFlag mm1ToSmFlag,
@@ -196,17 +234,26 @@ public:
         const uint32_t blockStride = mRound / 2 + 1;
 
         __ubuf__ float* sUbAddr = (__ubuf__ float*)lsUbTensor[ubSBufId].GetPhyAddr();
-        __ubuf__ ElementOutput* pUbAddr = (__ubuf__ ElementOutput*)lpUbTensor[ubSBufId].GetPhyAddr();
+        // Protect the physical P staging slot until its previous MTE3 copy completes.
+        const uint32_t pStageId = PIPELINE_OPT && singlePStaging_ ? 0U : ubSBufId;
+        __ubuf__ ElementOutput* pUbAddr = (__ubuf__ ElementOutput*)lpUbTensor[pStageId].GetPhyAddr();
         __ubuf__ float* gmUbAddr = (__ubuf__ float*)gmUbTensor.GetPhyAddr();
         __ubuf__ float* glUbAddr = (__ubuf__ float*)glUbTensor.GetPhyAddr();
         __ubuf__ float* dmUbAddr = (__ubuf__ float*)dmUbTensor[l1PBufId].GetPhyAddr();
 
-        WaitCrossCoreSync<4, PIPE_V>(mm1ToSmFlag);
+        if constexpr (!PAGE_MASK_CHECK) {
+            WaitCrossCoreSync<4, PIPE_V>(mm1ToSmFlag);
+        }
         __ubuf__ int32_t* maskUbAddr = nullptr;
         uint32_t maskReadStage = 0;
+        // Row layout and scale are invariant within a Q group. The preceding tile
+        // checks each eligible full mask except the first, which has no predecessor.
+        const bool checkPageMask = PAGE_MASK_CHECK && exactMaskEnabled_ && n == FLOAT_VECTOR_SIZE &&
+                                   sPitch_ == FLOAT_VECTOR_SIZE && scaleValue > 0.0f;
+        const bool checkCurrent = checkPageMask && m == 128U;
         if (exactMaskEnabled_) {
-            // The mask copies below are issued by the scalar side, which the
-            // V-pipe cross-core wait above does not stall: on long tile
+            // The mask copies below are issued by the scalar side, independently
+            // of the QK handoff. On long tile
             // streams it can lap the V pipe and overwrite a stage whose
             // prescale has not run yet. Gate every refill on the read-done
             // event the prescale raises after consuming a stage (primed in
@@ -222,7 +269,9 @@ public:
                 IssueExactMaskCopy(exactMaskStage_, exactMaskTileOffset, m);
             }
             maskReadStage = exactMaskStage_;
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(ExactMaskEventId(maskReadStage));
+            if (isFirstKvSTile || !checkCurrent) {
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(ExactMaskEventId(maskReadStage));
+            }
             maskUbAddr = (__ubuf__ int32_t*)exactMaskUbTensor[maskReadStage].GetPhyAddr();
             if (exactMaskNextCols != 0U) {
                 const uint32_t nextStage = maskReadStage ^ 1U;
@@ -232,13 +281,35 @@ public:
             }
         }
         const uint32_t rowBase = subBlockIdx_ == 0 ? 0U : nCopyOffset;
+        if constexpr (PIPELINE_OPT) {
+            auto slotBitsUb = (__ubuf__ int32_t*)slotBitsUbTensor.GetPhyAddr();
+            if (exactMaskEnabled_ && rowBase != cachedSlotBase_) {
+                BuildSlotBits(slotBitsUb, rowBase, exactMaskGroupSize_);
+                AscendC::PipeBarrier<PIPE_V>();
+                cachedSlotBase_ = rowBase;
+            }
+        }
         // S^T rows are pitched by the UB S layout's column count
         // (RoundUp(qBaseTile / 2, 16) floats of the tiling, not of this
         // task's actual row count), not by the vector width: GBSA tiles
         // can give each sub-block fewer than 64 query columns.
         const uint32_t sPitch = sPitch_;
 
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(ubSBufId + 2);
+        // The signature only reads the ready mask stage and writes private scratch.
+        // Let QK finish and P drain while the vector core checks the mask.
+        bool uniformTile = false;
+        if constexpr (PAGE_MASK_CHECK) {
+            if (checkCurrent) {
+                if (isFirstKvSTile) {
+                    IssueUniformMaskSignature(maskReadStage);
+                }
+                AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID1);
+                auto signature = partialMaxUbTensor.template ReinterpretCast<uint32_t>()[subBlockIdx_ * 8U];
+                uniformTile = signature.GetValue(0) == 0U;
+            }
+            WaitCrossCoreSync<4, PIPE_V>(mm1ToSmFlag);
+        }
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(pStageId + 2);
         uint32_t mAlignedTile = mRound / 4;
         uint32_t mFirstTile = m % mAlignedTile;
         uint32_t mAlignedTileNum = m / mAlignedTile;
@@ -249,11 +320,11 @@ public:
             if (isFirstKvSTile) {
                 ComputeSoftmaxDnDispatch<true, true>(mAlignedTileNum, sUbAddr, maskUbAddr, pUbAddr, gmUbAddr, dmUbAddr,
                                                      glUbAddr, m, n, mRound, blockStride, rowBase, exactMaskGroupSize_,
-                                                     sPitch);
+                                                     sPitch, uniformTile);
             } else {
                 ComputeSoftmaxDnDispatch<false, true>(mAlignedTileNum, sUbAddr, maskUbAddr, pUbAddr, gmUbAddr, dmUbAddr,
                                                       glUbAddr, m, n, mRound, blockStride, rowBase, exactMaskGroupSize_,
-                                                      sPitch);
+                                                      sPitch, uniformTile);
             }
         } else {
             if (isFirstKvSTile) {
@@ -273,8 +344,8 @@ public:
             AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(ExactMaskReadDoneEventId(maskReadStage));
         }
 
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(ubSBufId);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(ubSBufId);
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(pStageId);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(pStageId);
         SetCrossCoreSync<4, PIPE_V>(mm1ToSmFlag);
 
         WaitCrossCoreSync<4, PIPE_MTE3>(smToMm2Flag);
@@ -283,23 +354,48 @@ public:
         dataCopyParams.blockLen = mRound / 2;
         dataCopyParams.srcStride = 1;
         dataCopyParams.dstStride = mRound / 2;
-        AscendC::DataCopy(l1PTensorTla.data()[subBlockIdx_ * mRound * nCopyOffset], lpUbTensor[ubSBufId],
+        AscendC::DataCopy(l1PTensorTla.data()[subBlockIdx_ * mRound * nCopyOffset], lpUbTensor[pStageId],
                           dataCopyParams);
         AscendC::DataCopy(l1PTensorTla.data()[mRound * 8 + subBlockIdx_ * mRound * nCopyOffset],
-                          lpUbTensor[ubSBufId][blockStride * 64], dataCopyParams);
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(ubSBufId + 2);
+                          lpUbTensor[pStageId][blockStride * 64], dataCopyParams);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(pStageId + 2);
         SetCrossCoreSync<4, PIPE_MTE3>(smToMm2Flag);
         AscendC::PipeBarrier<PIPE_V>();
+        // Check the already prefetched mask in parallel with the current PV.
+        // Consume its MTE2 event once here and leave V_S for the next tile.
+        if (checkPageMask && exactMaskNextCols == 128U) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(ExactMaskEventId(exactMaskStage_));
+            IssueUniformMaskSignature(exactMaskStage_);
+        }
     }
 
 private:
+    // The per-lane query bit is constant while the query row layout is unchanged.
+    static __simd_vf__ inline void BuildSlotBits(__ubuf__ int32_t* dst, uint32_t rowBase, uint32_t groupSize)
+    {
+        using namespace AscendC::Reg;
+        RegTensor<int32_t> slotBitVreg;
+        MakeUnionSlotBits<FLOAT_VECTOR_SIZE>(slotBitVreg, rowBase, groupSize);
+        MaskReg full = CreateMask<int32_t, MaskPattern::ALL>();
+        StoreAlign(dst, slotBitVreg, full);
+    }
+
     template <bool IsFirstKvSTile, bool Masked>
     __aicore__ inline void ComputeSoftmaxDnDispatch(uint32_t mAlignedTileNum, __ubuf__ float* sUb,
                                                     __ubuf__ int32_t* maskUb, __ubuf__ ElementOutput* pUb,
                                                     __ubuf__ float* gmUb, __ubuf__ float* dmUb, __ubuf__ float* glUb,
                                                     uint32_t m, uint32_t n, uint16_t mRound, uint32_t blockStride,
-                                                    uint32_t rowBase, uint32_t groupSize, uint32_t sPitch)
+                                                    uint32_t rowBase, uint32_t groupSize, uint32_t sPitch,
+                                                    bool uniformTile = false)
     {
+        if constexpr (Masked) {
+            if (uniformTile && sPitch == 64U && scaleValue > 0.0f) {
+                RunSoftmaxDn<IsFirstKvSTile, true, 4U, true, true, true>(sUb, maskUb, pUb, gmUb, dmUb, glUb, m, n,
+                                                                         mRound, blockStride, rowBase, groupSize,
+                                                                         scaleValue, sPitch);
+                return;
+            }
+        }
         // Scaling after centering avoids cancellation at large score offsets.
         // Retain the established signed-scale path for nonpositive scales.
         if (scaleValue > 0.0f) {
@@ -323,24 +419,24 @@ private:
         // Non-quant union default tile is kvBaseTile=128 with qBase/2=64 lanes
         // (FP8 raises kv to 256; do not copy that geometry here).
         if (m == 128U && n == 64U && sPitch == 64U) {
-            ComputeSoftmaxDn<IsFirstKvSTile, Masked, 4U, true, StableCenter>(
+            RunSoftmaxDn<IsFirstKvSTile, Masked, 4U, true, StableCenter>(
                 sUb, maskUb, pUb, gmUb, dmUb, glUb, m, n, mRound, blockStride, rowBase, groupSize, scaleValue, sPitch);
             return;
         }
         if (mAlignedTileNum == 0U) {
-            ComputeSoftmaxDn<IsFirstKvSTile, Masked, 0U, false, StableCenter>(
+            RunSoftmaxDn<IsFirstKvSTile, Masked, 0U, false, StableCenter>(
                 sUb, maskUb, pUb, gmUb, dmUb, glUb, m, n, mRound, blockStride, rowBase, groupSize, scaleValue, sPitch);
         } else if (mAlignedTileNum == 1U) {
-            ComputeSoftmaxDn<IsFirstKvSTile, Masked, 1U, false, StableCenter>(
+            RunSoftmaxDn<IsFirstKvSTile, Masked, 1U, false, StableCenter>(
                 sUb, maskUb, pUb, gmUb, dmUb, glUb, m, n, mRound, blockStride, rowBase, groupSize, scaleValue, sPitch);
         } else if (mAlignedTileNum == 2U) {
-            ComputeSoftmaxDn<IsFirstKvSTile, Masked, 2U, false, StableCenter>(
+            RunSoftmaxDn<IsFirstKvSTile, Masked, 2U, false, StableCenter>(
                 sUb, maskUb, pUb, gmUb, dmUb, glUb, m, n, mRound, blockStride, rowBase, groupSize, scaleValue, sPitch);
         } else if (mAlignedTileNum == 3U) {
-            ComputeSoftmaxDn<IsFirstKvSTile, Masked, 3U, false, StableCenter>(
+            RunSoftmaxDn<IsFirstKvSTile, Masked, 3U, false, StableCenter>(
                 sUb, maskUb, pUb, gmUb, dmUb, glUb, m, n, mRound, blockStride, rowBase, groupSize, scaleValue, sPitch);
         } else {
-            ComputeSoftmaxDn<IsFirstKvSTile, Masked, 4U, false, StableCenter>(
+            RunSoftmaxDn<IsFirstKvSTile, Masked, 4U, false, StableCenter>(
                 sUb, maskUb, pUb, gmUb, dmUb, glUb, m, n, mRound, blockStride, rowBase, groupSize, scaleValue, sPitch);
         }
     }
@@ -350,17 +446,18 @@ private:
                                                       AscendC::Reg::RegTensor<float>& src,
                                                       AscendC::Reg::RegTensor<float>& maximum,
                                                       AscendC::Reg::RegTensor<float>& rawMaximum,
-                                                      AscendC::Reg::RegTensor<float>& offset, float scale,
+                                                      AscendC::Reg::RegTensor<float>& maxGap, float scale,
                                                       AscendC::Reg::MaskReg& mask)
     {
         using namespace AscendC::Reg;
         if constexpr (StableCenter) {
             Sub(dst, src, rawMaximum, mask);
             Muls(dst, dst, scale, mask);
-            if constexpr (!IsFirstKvSTile) {
-                Add(dst, dst, offset, mask);
+            if constexpr (IsFirstKvSTile) {
+                Exp(dst, dst, mask);
+            } else {
+                FusedExpSub(dst, dst, maxGap, mask);
             }
-            Exp(dst, dst, mask);
         } else {
             FusedExpSub(dst, src, maximum, mask);
         }
@@ -377,13 +474,26 @@ private:
     // Pass-1 only rewrites [0, m); rows [m, mRound) are filled with MIN_VALUE
     // so pass-2's unguarded P stores exp to 0 instead of leaking prior-tile
     // residue into MM2's fractal-aligned K.
-    template <bool IsFirstKvSTile, bool Masked, uint32_t MTileNum, bool FullTile = false, bool StableCenter = false>
+    template <bool IsFirstKvSTile, bool Masked, uint32_t MTileNum, bool FullTile = false, bool StableCenter = false,
+              bool UniformMask = false>
+    __aicore__ inline void RunSoftmaxDn(__ubuf__ float* sUb, __ubuf__ int32_t* maskUb, __ubuf__ ElementOutput* pUb,
+                                        __ubuf__ float* gmUb, __ubuf__ float* dmUb, __ubuf__ float* glUb, uint32_t mArg,
+                                        uint32_t nArg, uint16_t mRoundArg, uint32_t blockStride, uint32_t rowBase,
+                                        uint32_t groupSize, float scaleValue, uint32_t sPitchArg)
+    {
+        ComputeSoftmaxDn<IsFirstKvSTile, Masked, MTileNum, FullTile, StableCenter, UniformMask>(
+            sUb, maskUb, pUb, gmUb, dmUb, glUb, mArg, nArg, mRoundArg, blockStride, rowBase, groupSize,
+            (__ubuf__ int32_t*)slotBitsUbTensor.GetPhyAddr(), scaleValue, sPitchArg);
+    }
+
+    template <bool IsFirstKvSTile, bool Masked, uint32_t MTileNum, bool FullTile = false, bool StableCenter = false,
+              bool UniformMask = false>
     static __simd_vf__ inline void ComputeSoftmaxDn(__ubuf__ float* sUb, __ubuf__ int32_t* maskUb,
                                                     __ubuf__ ElementOutput* pUb, __ubuf__ float* gmUb,
                                                     __ubuf__ float* dmUb, __ubuf__ float* glUb, uint32_t mArg,
                                                     uint32_t nArg, uint16_t mRoundArg, uint32_t blockStride,
-                                                    uint32_t rowBase, uint32_t groupSize, float scaleValue,
-                                                    uint32_t sPitchArg)
+                                                    uint32_t rowBase, uint32_t groupSize, __ubuf__ int32_t* slotBitsUb,
+                                                    float scaleValue, uint32_t sPitchArg)
     {
         const uint32_t m = FullTile ? 128U : mArg;
         uint32_t n = FullTile ? 64U : nArg;
@@ -396,43 +506,32 @@ private:
         RegTensor<float> exp0Vreg, exp1Vreg, exp2Vreg, exp3Vreg;
         RegTensor<float> max0Vreg, max1Vreg, max2Vreg, max3Vreg;
         RegTensor<float> sum0Vreg, sum1Vreg, sum2Vreg, sum3Vreg;
-        RegTensor<float> hmVreg, gmVreg, dmVreg, glVreg, rawMaxVreg, offsetVreg;
+        RegTensor<float> hmVreg, gmVreg, dmVreg, glVreg, rawMaxVreg, maxGapVreg;
         RegTensor<float> minVreg, hugeVreg;
         RegTensor<ElementOutput> expHalf0Vreg, expHalf1Vreg, expHalf2Vreg, expHalf3Vreg;
         RegTensor<ElementOutput> deInterleave0Vreg, deInterleave1Vreg, deInterleave2Vreg, deInterleave3Vreg;
-        RegTensor<int32_t> wordVreg, slotVreg, idxVreg, boundVreg, oneVreg, slotBitVreg, zeroVreg;
+        RegTensor<int32_t> wordVreg, slotBitVreg;
         MaskReg pregFull = CreateMask<float, MaskPattern::ALL>();
         MaskReg pregTailN = UpdateMask<float>(n);
         uint32_t vlHalf = 2U * FLOAT_VECTOR_SIZE;
         MaskReg pregFp16VL128 = UpdateMask<ElementOutput>(vlHalf);
-        MaskReg visPreg, boundPreg, pregEmpty, vis0, vis1, vis2, vis3;
+        MaskReg visPreg, pregEmpty, vis0, vis1, vis2, vis3;
         RegTensor<int32_t> mask0, mask1, mask2, mask3;
         MaskReg fullInt = CreateMask<int32_t, MaskPattern::ALL>();
         Duplicate(minVreg, MIN_VALUE);
         Duplicate(hugeVreg, 1.0e30F);
         if constexpr (Masked) {
-            // slot(lane) = (rowBase + lane) / groupSize, built exactly by
-            // stepping over the slot boundaries (lanes are [slot][head]).
-            Arange<int32_t>(idxVreg, 0);
-            Duplicate(oneVreg, 1);
-            if (groupSize == 1U) {
-                Adds(slotVreg, idxVreg, static_cast<int32_t>(rowBase), fullInt);
+            if constexpr (PIPELINE_OPT) {
+                LoadAlign(slotBitVreg, slotBitsUb);
             } else {
-                const uint32_t slot0 = rowBase / groupSize;
-                Duplicate(slotVreg, static_cast<int32_t>(slot0));
-                for (uint32_t boundary = (slot0 + 1U) * groupSize - rowBase; boundary < FLOAT_VECTOR_SIZE;
-                     boundary += groupSize) {
-                    Duplicate(boundVreg, static_cast<int32_t>(boundary));
-                    Compare<int32_t, AscendC::CMPMODE::GE>(boundPreg, idxVreg, boundVreg, fullInt);
-                    Add<int32_t, MaskMergeMode::MERGING>(slotVreg, slotVreg, oneVreg, boundPreg);
-                }
+                MakeUnionSlotBits<FLOAT_VECTOR_SIZE>(slotBitVreg, rowBase, groupSize);
             }
         }
-
-        if constexpr (Masked) {
-            // Decode each visibility word with a precomputed query bit.
-            ShiftLeft(slotBitVreg, oneVreg, slotVreg, fullInt);
-            Duplicate(zeroVreg, 0);
+        MaskReg probabilityMask = pregTailN;
+        if constexpr (UniformMask) {
+            LoadAlign<int32_t, LoadDist::DIST_BRC_B32>(wordVreg, maskUb);
+            And(wordVreg, wordVreg, slotBitVreg, fullInt);
+            Compares<int32_t, AscendC::CMPMODE::NE>(probabilityMask, wordVreg, 0, pregTailN);
         }
         // ---- Pass 1: mask, store scores and reduce the per-query max ----
         Duplicate(max0Vreg, MIN_VALUE);
@@ -445,7 +544,7 @@ private:
             LoadAlign(src1Vreg, row0 + sPitch);
             LoadAlign(src2Vreg, row0 + 2U * sPitch);
             LoadAlign(src3Vreg, row0 + 3U * sPitch);
-            if constexpr (Masked) {
+            if constexpr (Masked && !UniformMask) {
                 // Keep four mask dependency chains independent so loads and
                 // predicate generation overlap across the four score vectors.
                 LoadAlign<int32_t, LoadDist::DIST_BRC_B32>(mask0, maskUb + i * 4U + 0U);
@@ -456,10 +555,10 @@ private:
                 And(mask1, mask1, slotBitVreg, fullInt);
                 And(mask2, mask2, slotBitVreg, fullInt);
                 And(mask3, mask3, slotBitVreg, fullInt);
-                Compare<int32_t, AscendC::CMPMODE::NE>(vis0, mask0, zeroVreg, fullInt);
-                Compare<int32_t, AscendC::CMPMODE::NE>(vis1, mask1, zeroVreg, fullInt);
-                Compare<int32_t, AscendC::CMPMODE::NE>(vis2, mask2, zeroVreg, fullInt);
-                Compare<int32_t, AscendC::CMPMODE::NE>(vis3, mask3, zeroVreg, fullInt);
+                Compares<int32_t, AscendC::CMPMODE::NE>(vis0, mask0, 0, fullInt);
+                Compares<int32_t, AscendC::CMPMODE::NE>(vis1, mask1, 0, fullInt);
+                Compares<int32_t, AscendC::CMPMODE::NE>(vis2, mask2, 0, fullInt);
+                Compares<int32_t, AscendC::CMPMODE::NE>(vis3, mask3, 0, fullInt);
                 if constexpr (!StableCenter) {
                     Muls(src0Vreg, src0Vreg, scaleValue, pregTailN);
                     Muls(src1Vreg, src1Vreg, scaleValue, pregTailN);
@@ -478,10 +577,12 @@ private:
                     Muls(src3Vreg, src3Vreg, scaleValue, pregTailN);
                 }
             }
-            StoreAlign(row0, src0Vreg, pregTailN);
-            StoreAlign(row0 + sPitch, src1Vreg, pregTailN);
-            StoreAlign(row0 + 2U * sPitch, src2Vreg, pregTailN);
-            StoreAlign(row0 + 3U * sPitch, src3Vreg, pregTailN);
+            if constexpr (!UniformMask) {
+                StoreAlign(row0, src0Vreg, pregTailN);
+                StoreAlign(row0 + sPitch, src1Vreg, pregTailN);
+                StoreAlign(row0 + 2U * sPitch, src2Vreg, pregTailN);
+                StoreAlign(row0 + 3U * sPitch, src3Vreg, pregTailN);
+            }
             Max(max0Vreg, max0Vreg, src0Vreg, pregTailN);
             Max(max1Vreg, max1Vreg, src1Vreg, pregTailN);
             Max(max2Vreg, max2Vreg, src2Vreg, pregTailN);
@@ -490,10 +591,10 @@ private:
         for (uint32_t i = 0; i < m % 4U; ++i) {
             __ubuf__ float* row = sUb + (m / 4U) * sPitch * 4U + i * sPitch;
             LoadAlign(src4Vreg, row);
-            if constexpr (Masked) {
+            if constexpr (Masked && !UniformMask) {
                 LoadAlign<int32_t, LoadDist::DIST_BRC_B32>(wordVreg, maskUb + (m / 4U) * 4U + i);
                 And(wordVreg, wordVreg, slotBitVreg, fullInt);
-                Compare<int32_t, AscendC::CMPMODE::NE>(visPreg, wordVreg, zeroVreg, fullInt);
+                Compares<int32_t, AscendC::CMPMODE::NE>(visPreg, wordVreg, 0, fullInt);
                 if constexpr (!StableCenter) {
                     Muls(src4Vreg, src4Vreg, scaleValue, pregTailN);
                 }
@@ -511,10 +612,14 @@ private:
         for (uint32_t i = m; i < static_cast<uint32_t>(mRound); ++i) {
             StoreAlign(sUb + i * sPitch, minVreg, pregTailN);
         }
+        // The probability pass reloads the scores stored by the max pass.
         LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
         Max(max0Vreg, max0Vreg, max2Vreg, pregTailN);
         Max(max1Vreg, max1Vreg, max3Vreg, pregTailN);
         Max(max0Vreg, max0Vreg, max1Vreg, pregTailN);
+        if constexpr (UniformMask) {
+            Select(max0Vreg, max0Vreg, minVreg, probabilityMask);
+        }
 
         if constexpr (StableCenter) {
             rawMaxVreg = max0Vreg;
@@ -541,7 +646,7 @@ private:
         if constexpr (StableCenter) {
             Select(rawMaxVreg, hugeVreg, rawMaxVreg, pregEmpty);
             if constexpr (!IsFirstKvSTile) {
-                Sub(offsetVreg, max0Vreg, hmVreg, pregFull);
+                Sub(maxGapVreg, hmVreg, max0Vreg, pregFull);
             }
         }
 
@@ -562,14 +667,14 @@ private:
             LoadAlign(src1Vreg, sUb + (mRound / 4U) * sPitch + i * sPitch);
             LoadAlign(src2Vreg, sUb + (mRound / 2U) * sPitch + i * sPitch);
             LoadAlign(src3Vreg, sUb + (mRound / 2U + mRound / 4U) * sPitch + i * sPitch);
-            ExpProbability<IsFirstKvSTile, StableCenter>(exp0Vreg, src0Vreg, hmVreg, rawMaxVreg, offsetVreg, scaleValue,
-                                                         pregTailN);
-            ExpProbability<IsFirstKvSTile, StableCenter>(exp1Vreg, src1Vreg, hmVreg, rawMaxVreg, offsetVreg, scaleValue,
-                                                         pregTailN);
-            ExpProbability<IsFirstKvSTile, StableCenter>(exp2Vreg, src2Vreg, hmVreg, rawMaxVreg, offsetVreg, scaleValue,
-                                                         pregTailN);
-            ExpProbability<IsFirstKvSTile, StableCenter>(exp3Vreg, src3Vreg, hmVreg, rawMaxVreg, offsetVreg, scaleValue,
-                                                         pregTailN);
+            ExpProbability<IsFirstKvSTile, StableCenter>(exp0Vreg, src0Vreg, hmVreg, rawMaxVreg, maxGapVreg, scaleValue,
+                                                         probabilityMask);
+            ExpProbability<IsFirstKvSTile, StableCenter>(exp1Vreg, src1Vreg, hmVreg, rawMaxVreg, maxGapVreg, scaleValue,
+                                                         probabilityMask);
+            ExpProbability<IsFirstKvSTile, StableCenter>(exp2Vreg, src2Vreg, hmVreg, rawMaxVreg, maxGapVreg, scaleValue,
+                                                         probabilityMask);
+            ExpProbability<IsFirstKvSTile, StableCenter>(exp3Vreg, src3Vreg, hmVreg, rawMaxVreg, maxGapVreg, scaleValue,
+                                                         probabilityMask);
             Cast<ElementOutput, float, castTraitZeroRound>(expHalf0Vreg, exp0Vreg, pregTailN);
             Cast<ElementOutput, float, castTraitZeroRound>(expHalf2Vreg, exp2Vreg, pregTailN);
             DeInterleave(deInterleave0Vreg, deInterleave1Vreg, expHalf0Vreg, expHalf2Vreg);
@@ -599,13 +704,13 @@ private:
                 LoadAlign(src1Vreg, sUb + (mRound / 4U) * sPitch + i * sPitch);
                 LoadAlign(src2Vreg, sUb + (mRound / 2U) * sPitch + i * sPitch);
                 LoadAlign(src3Vreg, sUb + (mRound / 2U + mRound / 4U) * sPitch + i * sPitch);
-                ExpProbability<IsFirstKvSTile, StableCenter>(exp0Vreg, src0Vreg, hmVreg, rawMaxVreg, offsetVreg,
+                ExpProbability<IsFirstKvSTile, StableCenter>(exp0Vreg, src0Vreg, hmVreg, rawMaxVreg, maxGapVreg,
                                                              scaleValue, pregTailN);
-                ExpProbability<IsFirstKvSTile, StableCenter>(exp1Vreg, src1Vreg, hmVreg, rawMaxVreg, offsetVreg,
+                ExpProbability<IsFirstKvSTile, StableCenter>(exp1Vreg, src1Vreg, hmVreg, rawMaxVreg, maxGapVreg,
                                                              scaleValue, pregTailN);
-                ExpProbability<IsFirstKvSTile, StableCenter>(exp2Vreg, src2Vreg, hmVreg, rawMaxVreg, offsetVreg,
+                ExpProbability<IsFirstKvSTile, StableCenter>(exp2Vreg, src2Vreg, hmVreg, rawMaxVreg, maxGapVreg,
                                                              scaleValue, pregTailN);
-                ExpProbability<IsFirstKvSTile, StableCenter>(exp3Vreg, src3Vreg, hmVreg, rawMaxVreg, offsetVreg,
+                ExpProbability<IsFirstKvSTile, StableCenter>(exp3Vreg, src3Vreg, hmVreg, rawMaxVreg, maxGapVreg,
                                                              scaleValue, pregTailN);
                 Cast<ElementOutput, float, castTraitZeroRound>(expHalf0Vreg, exp0Vreg, pregTailN);
                 Cast<ElementOutput, float, castTraitZeroRound>(expHalf2Vreg, exp2Vreg, pregTailN);
@@ -671,12 +776,13 @@ private:
 
 private:
     float scaleValue;
+    bool singlePStaging_{false};
     AscendC::LocalTensor<float> lsUbTensor[UB_S_P_BUF_STAGES];
     AscendC::LocalTensor<ElementOutput> lpUbTensor[UB_S_P_BUF_STAGES];
-    AscendC::LocalTensor<float> lmUbTensor;
+    AscendC::LocalTensor<int32_t> slotBitsUbTensor;
+    uint32_t cachedSlotBase_ = ~0U;
     AscendC::LocalTensor<float> gmUbTensor;
     AscendC::LocalTensor<float> dmUbTensor[UB_DM_BUF_MAX_STAGES];
-    AscendC::LocalTensor<float> llUbTensor;
     AscendC::LocalTensor<float> glUbTensor;
     AscendC::LocalTensor<int32_t> exactMaskUbTensor[2];
     AscendC::LocalTensor<float> partialMaxUbTensor;
@@ -690,4 +796,4 @@ private:
 
 } // namespace NpuArch::Epilogue::Block
 
-#endif // GBSA_BLOCK_EPILOGUE_ONLINE_SOFTMAX_ARCH35_REG_HIGH_PREC_DN_HPP
+#endif // GBSA_BLOCK_EPILOGUE_ONLINE_SOFTMAX_ARCH35_REG_HIGH_PREC_DN_UNION_HPP

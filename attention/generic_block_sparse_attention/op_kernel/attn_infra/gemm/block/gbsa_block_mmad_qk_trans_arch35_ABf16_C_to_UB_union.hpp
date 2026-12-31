@@ -14,8 +14,8 @@
  * the A matrix one by one. S^T leaves L0C through a SPLIT_N fixpipe, so each
  * vector sub-block receives [kvTile, qPerSubCore] row-major in its UB.
  */
-#ifndef GEMM_BLOCK_QK_TRANS_ARCH35_ABF16_C2UB_HPP
-#define GEMM_BLOCK_QK_TRANS_ARCH35_ABF16_C2UB_HPP
+#ifndef GEMM_BLOCK_QK_TRANS_ARCH35_ABF16_C2UB_UNION_HPP
+#define GEMM_BLOCK_QK_TRANS_ARCH35_ABF16_C2UB_UNION_HPP
 
 #include "../../../attn_infra/gbsa_base_defs.hpp"
 #include "../../../attn_infra/arch/gbsa_resource.hpp"
@@ -35,16 +35,20 @@
 namespace NpuArch::Gemm::Block {
 ////////////////////////////////////////////////////////////////////
 
-template <bool PAGED_CACHE_FLAG_, bool HAS_RESIDUAL_BLOCK_, bool PRECOMPUTE_SPARSE_, class L1TileShape_,
-          class L0TileShape_, class ElementA_, class ElementB_, class ElementC_, class ElementBias_, class TileCopy_,
-          class TileMmad_>
-struct BlockMmadTla<MmadAtlasA5UnionQK<PAGED_CACHE_FLAG_, HAS_RESIDUAL_BLOCK_, PRECOMPUTE_SPARSE_>, L1TileShape_,
-                    L0TileShape_, ElementA_, ElementB_, ElementC_, ElementBias_, TileCopy_, TileMmad_> {
+template <bool PAGED_CACHE_FLAG_, bool HAS_RESIDUAL_BLOCK_, bool PRECOMPUTE_SPARSE_, bool COMPACT_OFFSETS_,
+          bool PAGE_RING_, class L1TileShape_, class L0TileShape_, class ElementA_, class ElementB_, class ElementC_,
+          class ElementBias_, class TileCopy_, class TileMmad_>
+struct BlockMmadTla<
+    MmadAtlasA5UnionQK<PAGED_CACHE_FLAG_, HAS_RESIDUAL_BLOCK_, PRECOMPUTE_SPARSE_, COMPACT_OFFSETS_, PAGE_RING_>,
+    L1TileShape_, L0TileShape_, ElementA_, ElementB_, ElementC_, ElementBias_, TileCopy_, TileMmad_> {
 public:
-    using DispatchPolicy = MmadAtlasA5UnionQK<PAGED_CACHE_FLAG_, HAS_RESIDUAL_BLOCK_, PRECOMPUTE_SPARSE_>;
+    using DispatchPolicy =
+        MmadAtlasA5UnionQK<PAGED_CACHE_FLAG_, HAS_RESIDUAL_BLOCK_, PRECOMPUTE_SPARSE_, COMPACT_OFFSETS_, PAGE_RING_>;
     static constexpr bool PAGED_CACHE_FLAG = DispatchPolicy::PAGED_CACHE_FLAG;
     static constexpr bool HAS_RESIDUAL_BLOCK = DispatchPolicy::HAS_RESIDUAL_BLOCK;
     static constexpr bool PRECOMPUTE_SPARSE = DispatchPolicy::PRECOMPUTE_SPARSE;
+    static constexpr bool COMPACT_OFFSETS = DispatchPolicy::COMPACT_OFFSETS;
+    static constexpr bool PAGE_RING = DispatchPolicy::PAGE_RING;
     using ArchTag = typename DispatchPolicy::ArchTag;
     using TileCopy = TileCopy_;
     // ElementA_/ElementB_ keep the interface meaning (Q / K); the cube operands
@@ -205,12 +209,16 @@ public:
         using CopyGmToL1A = typename TileCopy_::template CopyGmToL1A<TensorK>;
         CopyGmToL1A copyGmToL1A;
         if constexpr (PRECOMPUTE_SPARSE) {
-            constexpr uint32_t recordWords = PAGED_CACHE_FLAG ? 4U : 2U;
+            constexpr uint32_t defaultRecordWords = PAGED_CACHE_FLAG ? 4U : 2U;
             auto groupInfo = kvOffsetInfo[kvSBaseTileInnerOffset / l1ATileM * kvOffsetGroupWords];
             // Headers and first record lines are refreshed/prefetched after V0 Ready.
             // Extract the physical base once, not on every scalar descriptor load.
             const __gm__ uint64_t* records = groupInfo.GetPhyAddr();
             const uint32_t blockCount = records[0];
+            uint32_t recordWords = defaultRecordWords;
+            if constexpr (COMPACT_OFFSETS) {
+                recordWords = PAGED_CACHE_FLAG ? static_cast<uint32_t>(records[1]) : defaultRecordWords;
+            }
             constexpr uint32_t cacheLineWords = 8U;
             const uint32_t recordEnd = 8U + blockCount * recordWords;
             if (embedInnerOffset == 0U) {
@@ -224,25 +232,79 @@ public:
                     AscendC::DataCachePreload(groupInfo[word], static_cast<int64_t>(0));
                 }
             }
-            const auto& srcData = gKTensor.data();
-            uint32_t dealtLenAccum = 0;
-            for (uint32_t i = 0; i < blockCount; ++i) {
-                const uint32_t word = 8U + i * recordWords;
-                const uint64_t sourceOffset = records[word];
-                const uint64_t lengthOrMeta = records[word + (PAGED_CACHE_FLAG ? 2U : 1U)];
-                const uint32_t curDealtLen = static_cast<uint32_t>(lengthOrMeta) >> 1U;
-                const uint32_t ndNum = 1U + static_cast<uint32_t>(lengthOrMeta & 1U);
-                const uint64_t srcMatrixStride = lengthOrMeta >> 32U;
-                for (uint32_t r = 0; r < ndNum; ++r) {
-                    auto l1ATensorTlaTile = GetTile(l1ATensorTla, tla::MakeCoord(dealtLenAccum, 0U),
-                                                    tla::MakeShape(curDealtLen, l1ATileKAct));
-                    auto gKSourceTensor =
-                        tla::MakeTensor(srcData[sourceOffset + r * srcMatrixStride + embedInnerOffset],
-                                        gKTensor.layout(), Arch::PositionGM{});
-                    auto gKTensorTlaTile =
-                        GetTile(gKSourceTensor, tla::MakeCoord(0, 0), tla::MakeShape(curDealtLen, l1ATileKAct));
-                    copyGmToL1A(l1ATensorTlaTile, gKTensorTlaTile);
-                    dealtLenAccum += curDealtLen;
+            if constexpr (COMPACT_OFFSETS) {
+                static_assert(PAGED_CACHE_FLAG && sizeof(ElementB) == 2U && std::is_same_v<LayoutTagL1A, layout::zN>,
+                              "Compact K records require a paged two-byte zN destination");
+                constexpr uint32_t elementsPerC0 = BYTE_PER_C0 / sizeof(ElementB);
+                const auto& srcData = gKTensor.data();
+                const auto& dstStorage = l1ATensorTla.data();
+                // Bind the A1 view once, as in SparseVGroupL1Load.
+                // Subtract the L1 base so the address is relative in CPU debug as well.
+                const AscendC::LocalTensor<ElementB> l1Base(AscendC::TPosition::A1, 0,
+                                                            ArchTag::L1_SIZE / sizeof(ElementB));
+                const uint32_t dstAddr =
+                    static_cast<uint32_t>((uint64_t)dstStorage.GetPhyAddr() - (uint64_t)l1Base.GetPhyAddr());
+                const AscendC::LocalTensor<ElementB> dstData(AscendC::TPosition::A1, dstAddr, dstStorage.GetSize());
+                const uint32_t dstRowStride = tla::get<0, 0>(l1ATensorTla.stride());
+                const auto dstBase = l1ATensorTla.layout()(l1ATensorTla.coord());
+                AscendC::Nd2NzParams copyParams;
+                copyParams.dValue = l1ATileKAct;
+                copyParams.srcDValue = tla::get<0>(gKTensor.stride());
+                copyParams.dstNzC0Stride = tla::get<1, 1>(l1ATensorTla.stride()) / elementsPerC0;
+                copyParams.dstNzNStride = dstRowStride / elementsPerC0;
+                uint32_t rowOffset = 0;
+                // Single and paired records differ only in the ND fields.
+                for (uint32_t i = 0; i < blockCount; ++i) {
+                    const uint32_t word = 8U + i * recordWords;
+                    const uint64_t sourceOffset = records[word];
+                    const uint64_t lengthOrMeta = records[word + recordWords / 2U];
+                    const uint32_t curDealtLen = static_cast<uint32_t>(lengthOrMeta) >> 1U;
+                    const uint32_t ndNum = 1U + static_cast<uint32_t>(lengthOrMeta & 1U);
+                    const uint64_t srcMatrixStride = lengthOrMeta >> 32U;
+                    copyParams.ndNum = ndNum;
+                    copyParams.nValue = curDealtLen;
+                    copyParams.srcNdMatrixStride = static_cast<uint32_t>(srcMatrixStride);
+                    copyParams.dstNzMatrixStride = curDealtLen * dstRowStride;
+                    AscendC::DataCopy(dstData[dstBase + rowOffset * dstRowStride],
+                                      srcData[sourceOffset + embedInnerOffset], copyParams);
+                    rowOffset += ndNum * curDealtLen;
+                }
+            } else {
+                const auto& srcData = gKTensor.data();
+                uint32_t dealtLenAccum = 0;
+                for (uint32_t i = 0; i < blockCount; ++i) {
+                    const uint32_t word = 8U + i * recordWords;
+                    const uint64_t sourceOffset = records[word];
+                    const uint64_t lengthOrMeta = records[word + recordWords / 2U];
+                    const uint32_t curDealtLen = static_cast<uint32_t>(lengthOrMeta) >> 1U;
+                    const uint32_t ndNum = 1U + static_cast<uint32_t>(lengthOrMeta & 1U);
+                    const uint64_t srcMatrixStride = lengthOrMeta >> 32U;
+                    if constexpr (PAGED_CACHE_FLAG && sizeof(ElementB) == 2U &&
+                                  std::is_same_v<LayoutTagL1A, layout::zN>) {
+                        if (ndNum == 2U) {
+                            auto dst = GetTile(l1ATensorTla, tla::MakeCoord(dealtLenAccum, 0U),
+                                               tla::MakeShape(curDealtLen, l1ATileKAct));
+                            auto src = tla::MakeTensor(srcData[sourceOffset + embedInnerOffset], gKTensor.layout(),
+                                                       Arch::PositionGM{});
+                            auto srcTile = GetTile(src, tla::MakeCoord(0, 0), tla::MakeShape(curDealtLen, l1ATileKAct));
+                            // Consecutive rows in the zN K tile advance by one C0.
+                            const uint32_t dstStride = curDealtLen * tla::get<0, 0>(l1ATensorTla.stride());
+                            copyGmToL1A(dst, srcTile, ndNum, static_cast<uint32_t>(srcMatrixStride), dstStride);
+                            dealtLenAccum += 2U * curDealtLen;
+                            continue;
+                        }
+                    }
+                    for (uint32_t r = 0; r < ndNum; ++r) {
+                        auto l1ATensorTlaTile = GetTile(l1ATensorTla, tla::MakeCoord(dealtLenAccum, 0U),
+                                                        tla::MakeShape(curDealtLen, l1ATileKAct));
+                        auto gKSourceTensor =
+                            tla::MakeTensor(srcData[sourceOffset + r * srcMatrixStride + embedInnerOffset],
+                                            gKTensor.layout(), Arch::PositionGM{});
+                        auto gKTensorTlaTile =
+                            GetTile(gKSourceTensor, tla::MakeCoord(0, 0), tla::MakeShape(curDealtLen, l1ATileKAct));
+                        copyGmToL1A(l1ATensorTlaTile, gKTensorTlaTile);
+                        dealtLenAccum += curDealtLen;
+                    }
                 }
             }
             return;
@@ -314,7 +376,8 @@ public:
                                       AscendC::GlobalTensor<int32_t> gBlockTable = {}, uint32_t blockSize = 0,
                                       uint64_t pageStride = 0, uint32_t localExplicitBlockCount = 0,
                                       uint32_t residualBlockId = 0, AscendC::GlobalTensor<uint64_t> kvOffsetInfo = {},
-                                      uint32_t kvOffsetGroupWords = 0, uint32_t sparseReadyFlag = 0)
+                                      uint32_t kvOffsetGroupWords = 0, uint32_t sparseReadyFlag = 0,
+                                      bool singlePage = false)
     {
         uint32_t qSTile = actualOriShape[0];
         uint32_t embed = actualOriShape[2];
@@ -335,13 +398,18 @@ public:
 
         const bool l1ToL0BNoRepeatFlag = PRECOMPUTE_SPARSE || ((nL0LoopNum == 1U) && (totalKL0LoopNum <= L0_STAGES));
 
+        if constexpr (!PAGE_RING) {
+            singlePage = false;
+        }
         if constexpr (PRECOMPUTE_SPARSE) {
-            // Consume round 0 once per attention tile, outside the L1/D loops.
-            const uint32_t readyFlag =
-                mL1LoopNum > 2U ? sparseReadyFlag + GbsaKernelArch35::KV_OFFSET_STAGES : sparseReadyFlag;
-            AscendC::CrossCoreWaitFlag<4, PIPE_S>(readyFlag);
-            AscendC::CrossCoreWaitFlag<4, PIPE_S>(readyFlag + V0_V1_FLAG_ID_OFFSET);
-            PrefetchKvOffsetGroups(kvOffsetInfo, kvOffsetGroupWords, 0U, min(2U, mL1LoopNum));
+            if (!singlePage) {
+                // Consume round 0 once per attention tile, outside the L1/D loops.
+                const uint32_t readyFlag =
+                    mL1LoopNum > 2U ? sparseReadyFlag + GbsaKernelArch35::KV_OFFSET_STAGES : sparseReadyFlag;
+                AscendC::CrossCoreWaitFlag<4, PIPE_S>(readyFlag);
+                AscendC::CrossCoreWaitFlag<4, PIPE_S>(readyFlag + V0_V1_FLAG_ID_OFFSET);
+                PrefetchKvOffsetGroups(kvOffsetInfo, kvOffsetGroupWords, 0U, min(2U, mL1LoopNum));
+            }
         }
 
         // while splitting the base tile S to 2 AIVs,
@@ -361,12 +429,27 @@ public:
                 auto l1ALayoutTla = tla::MakeLayout<ElementB, LayoutTagL1A>(l1TileMAct, l1TileKAct);
                 auto l1ATensorTla = tla::MakeTensor(l1KTensor[l1ABufId], l1ALayoutTla, Arch::PositionL1{});
                 AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1AEventId);
-                SparseKL1TileMLoad(gKTensor, l1ATensorTla, gSparseBlockIdx, gatheredKvSTileIdx, kvSBaseTile,
-                                   blockShapeY, l1TileMAct, l1TileKAct, mL1Itr * l1ATileM, kL1Itr * l1ATileK,
-                                   gBlockTable, blockSize, pageStride, tokenStride, localExplicitBlockCount,
-                                   residualBlockId, kvOffsetInfo, kvOffsetGroupWords);
+                bool loadedDirectPage = false;
+                if constexpr (PAGE_RING) {
+                    if (singlePage) {
+                        using CopyGmToL1A = typename TileCopy_::template CopyGmToL1A<TensorK>;
+                        CopyGmToL1A copy;
+                        const uint64_t offset =
+                            static_cast<uint64_t>(mL1Itr) * l1ATileM * tokenStride + kL1Itr * l1ATileK;
+                        auto gm = tla::MakeTensor(gKTensor.data()[offset], gKTensor.layout(), Arch::PositionGM{});
+                        auto src = GetTile(gm, tla::MakeCoord(0U, 0U), tla::MakeShape(l1TileMAct, l1TileKAct));
+                        copy(l1ATensorTla, src);
+                        loadedDirectPage = true;
+                    }
+                }
+                if (!loadedDirectPage) {
+                    SparseKL1TileMLoad(gKTensor, l1ATensorTla, gSparseBlockIdx, gatheredKvSTileIdx, kvSBaseTile,
+                                       blockShapeY, l1TileMAct, l1TileKAct, mL1Itr * l1ATileM, kL1Itr * l1ATileK,
+                                       gBlockTable, blockSize, pageStride, tokenStride, localExplicitBlockCount,
+                                       residualBlockId, kvOffsetInfo, kvOffsetGroupWords);
+                }
                 if constexpr (PRECOMPUTE_SPARSE) {
-                    if (mL1LoopNum > 2U && mL1Itr == 1U && kL1Itr == kL1LoopNum - 1U) {
+                    if (!singlePage && mL1LoopNum > 2U && mL1Itr == 1U && kL1Itr == kL1LoopNum - 1U) {
                         // Round 0's K copies are already submitted. Prefetch round 1
                         // during their transfer/compute instead of on group 2's load path.
                         AscendC::CrossCoreWaitFlag<4, PIPE_S>(sparseReadyFlag);

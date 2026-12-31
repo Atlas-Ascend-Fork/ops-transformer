@@ -70,6 +70,42 @@ struct UBufTileHelper {
     {}
 };
 
+struct UnionUBufTileHelper : UBufTileHelper {
+    __aicore__ inline UnionUBufTileHelper() {}
+    uint32_t sUbBufNum = 2U;
+    uint32_t pUbBufNum = 2U;
+};
+
+template <uint32_t Lanes>
+static __simd_callee__ inline void MakeUnionSlotBits(AscendC::Reg::RegTensor<int32_t>& slotBitVreg, uint32_t rowBase,
+                                                     uint32_t groupSize)
+{
+    using namespace AscendC::Reg;
+    RegTensor<int32_t> slotVreg, idxVreg, boundVreg, oneVreg;
+    MaskReg boundPreg;
+    MaskReg fullInt = CreateMask<int32_t, MaskPattern::ALL>();
+    Arange<int32_t>(idxVreg, 0);
+    Duplicate(oneVreg, 1);
+    // The host guarantees a nonzero group size. A slot covers groupSize adjacent heads.
+    if ((groupSize & (groupSize - 1U)) == 0U) {
+        Adds(slotVreg, idxVreg, static_cast<int32_t>(rowBase), fullInt);
+        int16_t shift = 0;
+        for (uint32_t heads = groupSize; heads > 1U; heads >>= 1U) {
+            ++shift;
+        }
+        ShiftRights(slotVreg, slotVreg, shift, fullInt);
+    } else {
+        const uint32_t slot0 = rowBase / groupSize;
+        Duplicate(slotVreg, static_cast<int32_t>(slot0));
+        for (uint32_t boundary = (slot0 + 1U) * groupSize - rowBase; boundary < Lanes; boundary += groupSize) {
+            Duplicate(boundVreg, static_cast<int32_t>(boundary));
+            Compare<int32_t, AscendC::CMPMODE::GE>(boundPreg, idxVreg, boundVreg, fullInt);
+            Add<int32_t, MaskMergeMode::MERGING>(slotVreg, slotVreg, oneVreg, boundPreg);
+        }
+    }
+    ShiftLeft(slotBitVreg, oneVreg, slotVreg, fullInt);
+}
+
 } // namespace NpuArch::Epilogue::Block
 
 #endif // GBSA_BLOCK_EPILOGUE_ARCH35_UTILS_HPP

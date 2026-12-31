@@ -1085,29 +1085,9 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
         tilingData_->set_kvOffsetTileWords(static_cast<uint32_t>(tileWords));
         pipelineWorkspaceSize = offset + offsetBytes;
     }
-    // Union packed O/LSE when a task's GQA rows are non-contiguous in GM
-    // (kvHeads>1 with UNION_SIZE>1). Always reserved so the device path can
-    // choose contiguous vs gather/scatter without a second tiling signature.
-    // MXFP4/MXFP8 Union write O/LSE directly without this pack buffer.
-    if (!IsMxfp4() && quantType_ != GBSA_QUANT_TYPE_MXFP8 && socVer_ == SOC_VER_950_CODE &&
-        maskType_ == GBSA_MASK_TYPE_UNION) {
-        unionIoPackORowStride_ = AlignUp(embeddingSize_, 16U);
-        const uint64_t oBytes = static_cast<uint64_t>(qBaseTile_) * unionIoPackORowStride_ * sizeof(uint16_t);
-        const uint64_t lseBytes = static_cast<uint64_t>(AlignUp(qBaseTile_, 8U)) * sizeof(float);
-        const uint64_t perCore = AlignUp(oBytes + lseBytes, GSA_FD_WORKSPACE_ALIGNMENT);
-        const uint64_t offset = AlignUp(pipelineWorkspaceSize, GSA_FD_WORKSPACE_ALIGNMENT);
-        if (offset > std::numeric_limits<uint64_t>::max() - static_cast<uint64_t>(blockDim_) * perCore) {
-            OPS_REPORT_VECTOR_INNER_ERR("GenericBlockSparseAttention", "Union I/O pack workspace size overflow.");
-            return ge::GRAPH_FAILED;
-        }
-        unionIoPackOffset_ = offset;
-        tilingData_->set_unionIoPackOffset(offset);
-        tilingData_->set_unionIoPackORowStride(unionIoPackORowStride_);
-        pipelineWorkspaceSize = offset + static_cast<uint64_t>(blockDim_) * perCore;
-    } else {
-        tilingData_->set_unionIoPackOffset(0U);
-        tilingData_->set_unionIoPackORowStride(0U);
-    }
+    // Union writes O/LSE directly; these fields stay reserved in the tiling layout.
+    tilingData_->set_unionIoPackOffset(0U);
+    tilingData_->set_unionIoPackORowStride(0U);
     uint64_t userWorkspaceSize = pipelineWorkspaceSize;
     if (fdStaticEnabled_) {
         if (isArch92_) {
@@ -2500,6 +2480,40 @@ ge::graphStatus GBSATiling::CheckArch92TileCapacity(gert::TilingContext* context
     return ge::GRAPH_SUCCESS;
 }
 
+// A wide tile uses a single V slot in L1 and compact UB staging.
+// The original Union entry reads these dimensions from the tiling data.
+void GBSATiling::TryWidenUnionTile950()
+{
+    const bool tokenMajor = layoutQ_ == "TND" || (layoutQ_ == "BSND" && !returnSoftmaxlse_);
+    if (socVer_ != SOC_VER_950_CODE || maskType_ != GBSA_MASK_TYPE_UNION || quantType_ != GBSA_QUANT_TYPE_NONE ||
+        (dataType_ != ge::DT_BF16 && dataType_ != ge::DT_FLOAT16) || !tokenMajor || layoutKv_ != "PA_BBND" ||
+        qBaseTile_ != GBSA_TILE_SIZE_128 || kvBaseTile_ != mm1L1TileN_) {
+        return;
+    }
+
+    // Two L1 groups share one attention tile only if PV spans multiple
+    // fragments and each sparse block fits within a group.
+    if (embeddingSize_ <= GBSA_TILE_SIZE_128 || embeddingSize_ > mm1L1TileKRight_ ||
+        embeddingSize_ % GBSA_TILE_SIZE_64 != 0U || blockShapeY_ == 0U || blockShapeY_ >= mm1L1TileN_ ||
+        mm1L1TileN_ % blockShapeY_ != 0U) {
+        return;
+    }
+    const uint32_t wideKv = 2U * mm1L1TileN_;
+    constexpr uint64_t l1Bytes = 512ULL * 1024U;
+    const uint64_t qkElements = static_cast<uint64_t>(mm1L1TileM_) * mm1L1TileKLeft_ * qL1BufNum_ +
+                                static_cast<uint64_t>(mm1L1TileN_) * mm1L1TileKRight_ * kL1BufNum_;
+    const uint64_t pvElements = static_cast<uint64_t>(wideKv) * (mm2L1TileM_ * pL1BufNum_ + mm2L1TileN_);
+    const auto ub = GbsaKernelArch35::MakeUnionUbLayout(qBaseTile_, wideKv, embeddingSize_, mm1L1TileN_, blockShapeY_,
+                                                        true, false, true);
+    if ((qkElements + pvElements) * sizeof(uint16_t) > l1Bytes || ub.end > GbsaKernelArch35::USABLE_UB_BYTES) {
+        return;
+    }
+    kvBaseTile_ = wideKv;
+    mm2L1TileKLeft_ = wideKv;
+    mm2L1TileKRight_ = wideKv;
+    vL1BufNum_ = 1U;
+}
+
 ge::graphStatus GBSATiling::FillTilingData(gert::TilingContext* context)
 {
     tilingData_->set_batch(batch_);
@@ -2577,8 +2591,8 @@ ge::graphStatus GBSATiling::FillTilingData(gert::TilingContext* context)
     tilingData_->set_kvSeqCapacity(kvSeqCapacity_);
     tilingData_->set_qLayout(layoutQ_ == "TND" ? 0U : layoutQ_ == "BSND" ? 1U : 2U);
     tilingData_->set_kvLayout(isPaBnbd_ ? 3U : layoutKv_ == "BNSD" ? 2U : layoutKv_ == "BSND" ? 1U : 0U);
-    tilingData_->set_unionIoPackOffset(unionIoPackOffset_);
-    tilingData_->set_unionIoPackORowStride(unionIoPackORowStride_);
+    tilingData_->set_unionIoPackOffset(0U);
+    tilingData_->set_unionIoPackORowStride(0U);
     tilingData_->set_totalQTokens(totalQTokens_);
     tilingData_->set_totalKvTokens(totalKvTokens_);
     tilingData_->set_maskType(static_cast<uint32_t>(maskType_));
@@ -2700,7 +2714,7 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
     }
     // SoftmaxUnion adds exact-mask UB cost beyond regular 950 packing. Keep the
     // shared 950 tile table, then dynamically shrink kvBaseTile when D is wide
-    // enough that kv>256 would overflow device UB. No op_kernel header on host.
+    // enough that kv>256 would overflow device UB.
     if (socVer_ == SOC_VER_950_CODE && maskType_ == GBSA_MASK_TYPE_UNION) {
         if (kvBaseTile_ > GBSA_TILE_SIZE_256 && embeddingSize_ > GBSA_TILE_SIZE_128) {
             kvBaseTile_ /= 2U;
@@ -2717,6 +2731,9 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
         qL1BufNum_ = 1;
         kL1BufNum_ = vL1BufNum_ = 2;
         pL1BufNum_ = 3;
+    }
+    if (maskType_ == GBSA_MASK_TYPE_UNION) {
+        TryWidenUnionTile950();
     }
     ret = CalculateWorkSpace(context);
     if (ret != ge::GRAPH_SUCCESS) {
