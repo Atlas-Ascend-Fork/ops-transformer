@@ -380,7 +380,7 @@ int main() {
                         &permuted_output_grad);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  std::vector<int> sortedIndicesData = {0, 1};
+  std::vector<int32_t> sortedIndicesData = {0, 1};
   std::vector<int64_t> sortedIndicesShape = {2};
   void *sortedIndicesAddr = nullptr;
   aclTensor *sortedIndices = nullptr;

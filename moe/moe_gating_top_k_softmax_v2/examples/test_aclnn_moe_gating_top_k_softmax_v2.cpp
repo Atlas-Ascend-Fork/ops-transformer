@@ -96,7 +96,7 @@ int main()
     std::vector<float> inputHostData = {0.1, 1.1, 2.1, 3.1, 4.1, 5.1, 6.1, 7.1, 8.1, 9.1, 10.1, 11.1};
     std::vector<float> outHostData = {0.1, 1.1, 2.1, 3.1, 4.1, 5.1};
     std::vector<int32_t> expertIdOutHostData = {1, 1, 1, 1, 1, 1};
-    std::vector<int32_t> softmaxResultOutOptionalHostData = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    std::vector<float> softmaxResultOutOptionalHostData = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
     // 创建expandedPermutedRows aclTensor
     ret = CreateAclTensor(inputHostData, inputShape, &inputAddr, aclDataType::ACL_FLOAT, &input);
