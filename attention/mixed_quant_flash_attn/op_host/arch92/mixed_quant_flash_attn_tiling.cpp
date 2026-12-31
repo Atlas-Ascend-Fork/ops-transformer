@@ -476,7 +476,7 @@ void MixedQuantFlashAttnTilingImpl::PrintAllTilingData()
     OP_LOGD(faInfo_->opName, "quantComputeMode:%d", mixedQuantFlashAttnQuantParams.quantComputeMode);
 
     int64_t cap = context_->GetRawTilingData()->GetCapacity();
-    OP_LOGD(faInfo_->opName, "Tiling Data context_ GetCapacity: %lu.", cap);
+    OP_LOGD(faInfo_->opName, "tiling data capacity: %lu.", cap);
 }
 
 } // namespace mixed_quant_flash_attn

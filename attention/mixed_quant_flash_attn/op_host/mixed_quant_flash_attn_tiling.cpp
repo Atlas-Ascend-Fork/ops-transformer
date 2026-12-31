@@ -76,7 +76,7 @@ static ge::graphStatus TilingEmptyInput(gert::TilingContext* context, const FaTi
 
 ASCENDC_EXTERN_C ge::graphStatus TilingMixedQuantFlashAttn(gert::TilingContext* context)
 {
-    OP_LOGW(context, "MixedQuantFlashAttn TilingMixedQuantFlashAttn start.");
+    OP_LOGD(context, "MixedQuantFlashAttn TilingMixedQuantFlashAttn start.");
 
     auto platformInfoPtr = context->GetPlatformInfo();
     OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE(context, "platformInfoPtr is null"), return ge::GRAPH_FAILED);
