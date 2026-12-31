@@ -16,7 +16,8 @@ namespace optiling::mega_mhc {
 
 enum class ProjectionMode : uint32_t {
     FP32 = 0,
-    HF32 = 1
+    HF32 = 1,
+    THREE_BF16 = 2
 };
 
 enum class ScheduleMode : uint32_t {
@@ -32,6 +33,7 @@ struct CubeTilingParams {
     uint32_t d = 0U;
     uint64_t ubBytes = 0U;
     bool packedNz = false;
+    uint64_t wavePartialK = 0U;
     uint64_t aicCount = 0;
     uint64_t aivCount = 0;
     uint64_t l1ABytes = 0;
@@ -40,8 +42,13 @@ struct CubeTilingParams {
     uint64_t l0BBytes = 0;
     uint64_t l0CBytes = 0;
     uint32_t maxReuseMStages = 1U;
+    uint32_t fixedMidWaveMTile = 0U;
+    uint32_t fixedMidWaveKGrid = 0U;
+    bool allowPartialMidWaveGrid = false;
     bool wavePipeline = false;
+    bool allowSingleWave = false;
     bool preferCompleteWaves = true;
+    bool quantOutput = false;
     ProjectionMode mode = ProjectionMode::FP32;
 };
 

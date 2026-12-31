@@ -19,6 +19,17 @@
 namespace MegaMhc::Kernel {
 constexpr uint32_t kOutputModeUnquantized = 0U;
 constexpr uint32_t kOutputModeMxFp8 = 1U;
+constexpr uint32_t kOutputModeDual = 2U;
+
+__aicore__ inline constexpr bool HasUnquantizedOutput(uint32_t outputMode)
+{
+    return outputMode == kOutputModeUnquantized || outputMode == kOutputModeDual;
+}
+
+__aicore__ inline constexpr bool HasMxFp8Output(uint32_t outputMode)
+{
+    return outputMode == kOutputModeMxFp8 || outputMode == kOutputModeDual;
+}
 constexpr uint32_t kUbAlignmentBytes = 256U;
 constexpr uint32_t kUbAlignmentRounding = 255U;
 constexpr uint32_t kFp32VectorElements = 64U;
@@ -29,8 +40,12 @@ constexpr uint32_t kRowInputSlots = QuantOutput::kOutputSlots;
 constexpr uint32_t kRowHeadSlots = 8U;
 constexpr uint32_t kRowGammaSlots = 2U;
 constexpr uint32_t kCoefficientTileElements = 256U;
+constexpr uint32_t kNativeCoefficientTileElements = 64U;
 constexpr uint32_t kRmsStatElements = 8U;
 constexpr uint32_t kAivPerAic = 2U;
+constexpr uint32_t kQuadA1MinTiles = 4U;
+constexpr uint32_t kQuadA1FirstWaveStartTick = 2U;
+constexpr uint32_t kQuadA1SteadyWaveStartTick = 3U;
 
 using namespace AscendC;
 
@@ -47,6 +62,8 @@ struct Tensors {
     GlobalTensor<float> hPost;
     GlobalTensor<float> hRes;
     GlobalTensor<float> phi;
+    GlobalTensor<bfloat16_t> packedPhiIn;
+    GlobalTensor<bfloat16_t> packedPhi;
     GlobalTensor<float> alpha;
     GlobalTensor<float> bias;
     GlobalTensor<Compute::RmsWeightType> gamma1;
@@ -97,6 +114,15 @@ __aicore__ inline void CopyGlobalToUb(const LocalTensor<T>& destination, const G
     WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
 }
 
+/** Enqueue UB -> GM; the caller manages V_MTE3 readiness and reuse events. */
+template <typename T>
+__aicore__ inline void EnqueueUbToGlobal(const GlobalTensor<T>& destination, uint64_t destinationOffset,
+                                         const LocalTensor<T>& source, uint32_t elementCount)
+{
+    DataCopyExtParams copyParams{1, static_cast<uint32_t>(elementCount * sizeof(T)), 0, 0, 0};
+    DataCopyPad(destination[destinationOffset], source, copyParams);
+}
+
 /** Copy UB -> GM and wait for MTE3 completion. */
 template <typename T>
 __aicore__ inline void CopyUbToGlobal(const GlobalTensor<T>& destination, uint64_t destinationOffset,
@@ -104,32 +130,32 @@ __aicore__ inline void CopyUbToGlobal(const GlobalTensor<T>& destination, uint64
 {
     SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
     WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
-    DataCopyExtParams copyParams{1, static_cast<uint32_t>(elementCount * sizeof(T)), 0, 0, 0};
-    DataCopyPad(destination[destinationOffset], source, copyParams);
+    EnqueueUbToGlobal(destination, destinationOffset, source, elementCount);
     SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
     WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
 }
 
-/** Write only the selected final output while RMS1's result is still resident in UB. */
+/** Write the selected final output(s) while RMS1's result is still resident in UB. */
 template <typename T>
 __aicore__ inline void WriteFinalOutput(Tensors<T>& tensors, const MegaMhcTilingData& tiling, uint64_t row,
                                         uint32_t offset, const LocalTensor<T>& normalized, uint32_t count,
                                         bool asyncOutput = false, uint32_t outputSlot = 0U)
 {
-    if (tiling.outputMode == kOutputModeMxFp8) {
+    if (HasUnquantizedOutput(tiling.outputMode)) {
+        CopyUbToGlobal(tensors.hInPrime, row * tiling.d + offset, normalized, count);
+    }
+    if (HasMxFp8Output(tiling.outputMode)) {
         const uint32_t scalesPerRow =
             (tiling.d + QuantOutput::kPairElements - 1U) / QuantOutput::kPairElements * QuantOutput::kScalesPerPair;
         tensors.quantOutput.Write(normalized, count, tensors.yQuant, row * tiling.d + offset, tensors.yScale,
                                   row * scalesPerRow + offset / QuantOutput::kGroupElements, asyncOutput, outputSlot);
-    } else {
-        CopyUbToGlobal(tensors.hInPrime, row * tiling.d + offset, normalized, count);
     }
 }
 
 /** One B16 compute buffer plus two FP8 destinations occupy the original two B16 allocations. */
 __aicore__ inline bool CanSeparateQuantOutput(const MegaMhcTilingData& tiling)
 {
-    return tiling.outputMode == kOutputModeMxFp8 && tiling.rowTileMode == 0U &&
+    return HasMxFp8Output(tiling.outputMode) && tiling.rowTileMode == 0U &&
            tiling.d % Compute::kQuantTileElements == 0U;
 }
 
@@ -139,6 +165,9 @@ __aicore__ inline void WriteSeparateQuantOutput(Tensors<T>& tensors, const MegaM
                                                 const LocalTensor<T>& normalized, const LocalTensor<uint8_t>& output,
                                                 uint32_t count, uint32_t outputSlot)
 {
+    if (HasUnquantizedOutput(tiling.outputMode)) {
+        CopyUbToGlobal(tensors.hInPrime, row * tiling.d, normalized, count);
+    }
     const uint32_t scalesPerRow = tiling.d / QuantOutput::kGroupElements;
     tensors.quantOutput.WriteSeparate(normalized, output, count, tensors.yQuant, row * tiling.d, tensors.yScale,
                                       row * scalesPerRow, outputSlot);

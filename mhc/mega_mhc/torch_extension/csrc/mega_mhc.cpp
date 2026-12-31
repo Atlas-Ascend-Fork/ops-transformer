@@ -16,6 +16,7 @@ namespace {
 // Public output modes and OCP scale packing; this wrapper is packaged as an independent source file.
 constexpr int64_t kOutputModeUnquantized = 0;
 constexpr int64_t kOutputModeMxFp8 = 1;
+constexpr int64_t kOutputModeDual = 2;
 constexpr int64_t kQuantGroupElements = 32;
 constexpr int64_t kQuantScalesPerPair = 2;
 constexpr int64_t kQuantPairElements = kQuantGroupElements * kQuantScalesPerPair;
@@ -34,8 +35,9 @@ mega_mhc(const at::Tensor& x, const at::Tensor& residual, const at::Tensor& post
     constexpr int64_t HEADS = 4;
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "x must be an NPU tensor");
     TORCH_CHECK(x.dim() == 2 || x.dim() == 3, "x must be [T,D] or [B,S,D]");
-    TORCH_CHECK(output_mode == kOutputModeUnquantized || output_mode == kOutputModeMxFp8,
-                "output_mode must be 0 or 1; mode 2 is reserved");
+    TORCH_CHECK(
+        output_mode == kOutputModeUnquantized || output_mode == kOutputModeMxFp8 || output_mode == kOutputModeDual,
+        "output_mode must be 0, 1 or 2");
     const int64_t d = x.size(-1);
     // Device ownership is a Torch concern; tensor metadata and attributes are checked by Host.
     const auto checkDevice = [&](const at::Tensor& value) {
@@ -65,9 +67,10 @@ mega_mhc(const at::Tensor& x, const at::Tensor& residual, const at::Tensor& post
     c10::optional<at::Tensor> h_pre_new = c10::nullopt;
     {
         const c10::OptionalDeviceGuard guard(x.device());
-        if (output_mode == kOutputModeUnquantized) {
+        if (output_mode == kOutputModeUnquantized || output_mode == kOutputModeDual) {
             h_in_prime = at::empty(x.sizes(), x.options());
-        } else {
+        }
+        if (output_mode == kOutputModeMxFp8 || output_mode == kOutputModeDual) {
             auto scale_shape = leading;
             scale_shape.push_back((d + kQuantPairElements - 1) / kQuantPairElements);
             scale_shape.push_back(kQuantScalesPerPair);

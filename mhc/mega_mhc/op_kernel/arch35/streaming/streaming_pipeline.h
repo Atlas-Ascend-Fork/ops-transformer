@@ -605,7 +605,7 @@ public:
             WaitFlag<HardEvent::V_MTE3>(VectorEvent::kTransient);
             CopyOut(tensors.x2Out, row * t_->k + h, output, rows * kRoutes, count * sizeof(T),
                     uint64_t(t_->d) * sizeof(T), kHiddenTile * sizeof(T), CacheMode::CACHE_MODE_DISABLE);
-            const auto& dst = t_->outputMode == Kernel::kOutputModeMxFp8 ? tensors.rms1Input : tensors.hInPrime;
+            const auto& dst = Kernel::HasMxFp8Output(t_->outputMode) ? tensors.rms1Input : tensors.hInPrime;
             CopyOut(dst, row * t_->d + h, MakeUbTensor<T>(B::kY + slot * B::kXBytes, Rows * kHiddenTile), rows,
                     count * sizeof(T), uint64_t(t_->d) * sizeof(T), kHiddenTile * sizeof(T),
                     CacheMode::CACHE_MODE_LAST);

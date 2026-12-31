@@ -74,8 +74,8 @@ __aicore__ inline void RunTiledResidentProducer(Kernel::Tensors<T>& tensors, con
     if ASCEND_IS_AIV {
         Kernel::TiledRowBuffers<T> buffer;
         buffer.Init(pipe, tiling);
-        tensors.quantOutput.Init(pipe, tiling.outputMode == Kernel::kOutputModeMxFp8, tiling.dTile, tiling.dTileTail);
-        const auto& rms1Input = tiling.outputMode == Kernel::kOutputModeMxFp8 ? tensors.rms1Input : tensors.hInPrime;
+        tensors.quantOutput.Init(pipe, Kernel::HasMxFp8Output(tiling.outputMode), tiling.dTile, tiling.dTileTail);
+        const auto& rms1Input = Kernel::HasMxFp8Output(tiling.outputMode) ? tensors.rms1Input : tensors.hInPrime;
         auto stats = reinterpret_cast<__ubuf__ float*>(buffer.stats.GetPhyAddr());
         for (uint64_t row = GetBlockIdx(); row < tiling.totalRows; row += tiling.activeAiv) {
             Kernel::ZeroFp32Values(stats, Kernel::kRmsStatElements);
@@ -107,7 +107,7 @@ __aicore__ inline void RunTiledResidentProducer(Kernel::Tensors<T>& tensors, con
                 StoreResidentTile(tensors, tiling, buffer, rms1Input, row, tile);
             }
             Compute::FinalizeInverseRms(stats, tiling.d, tiling.normEps, stats + kResidentInverseRmsIndex);
-            if (tiling.outputMode == Kernel::kOutputModeMxFp8) {
+            if (Kernel::HasMxFp8Output(tiling.outputMode)) {
                 NormalizeQuantizedResidentRow(tensors, tiling, buffer, row, stats + kResidentInverseRmsIndex);
             } else {
                 Kernel::ApplyTiledNormalization(buffer, tiling, rms1Input, tensors.hInPrime, row * tiling.d,

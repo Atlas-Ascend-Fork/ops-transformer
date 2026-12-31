@@ -82,14 +82,19 @@ template <typename T>
 __aicore__ inline void StoreResidentOutput(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling, uint64_t row,
                                            const LocalTensor<T>& normalized, uint32_t slot)
 {
-    if (tiling.outputMode == Kernel::kOutputModeMxFp8) {
+    if (Kernel::HasUnquantizedOutput(tiling.outputMode)) {
+        DataCopyExtParams copy{1U, static_cast<uint32_t>(tiling.d * sizeof(T)), 0U, 0U, 0U};
+        DataCopyPad(tensors.hInPrime[row * tiling.d], normalized, copy);
+    }
+    if (Kernel::HasMxFp8Output(tiling.outputMode)) {
+        if (Kernel::HasUnquantizedOutput(tiling.outputMode)) {
+            SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
+            WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
+        }
         const uint32_t scalesPerRow =
             (tiling.d + QuantOutput::kPairElements - 1U) / QuantOutput::kPairElements * QuantOutput::kScalesPerPair;
         tensors.quantOutput.Write(normalized, tiling.d, tensors.yQuant, row * tiling.d, tensors.yScale,
                                   row * scalesPerRow, true, slot);
-    } else {
-        DataCopyExtParams copy{1U, static_cast<uint32_t>(tiling.d * sizeof(T)), 0U, 0U, 0U};
-        DataCopyPad(tensors.hInPrime[row * tiling.d], normalized, copy);
     }
 }
 
@@ -105,7 +110,7 @@ __aicore__ inline void RunNoMidSingleRowProducer(Kernel::Tensors<T>& tensors, co
     Kernel::InitUbBuffer(pipe, gammaBuffer, tiling.d * sizeof(float));
     Kernel::InitUbBuffer(pipe, coefficientBuffer, kProducerCoefficientBufferElements * sizeof(float));
     Kernel::InitUbBuffer(pipe, statsBuffer, kProducerStatsElements * sizeof(float));
-    tensors.quantOutput.Init(pipe, tiling.outputMode == Kernel::kOutputModeMxFp8, tiling.d, tiling.d);
+    tensors.quantOutput.Init(pipe, Kernel::HasMxFp8Output(tiling.outputMode), tiling.d, tiling.d);
     auto input = inputBuffer.Get<T>();
     auto residual = residualBuffer.Get<T>();
 
@@ -159,7 +164,7 @@ __aicore__ inline void RunNoMidStagedProducer(Kernel::Tensors<T>& tensors, const
         Kernel::InitUbBuffer(pipe, gammaBuffer, tiling.d * sizeof(float));
         Kernel::InitUbBuffer(pipe, coefficientBuffer, Kernel::kCoefficientTileElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, statsBuffer, kProducerStatsElements * sizeof(float));
-        tensors.quantOutput.Init(pipe, tiling.outputMode == Kernel::kOutputModeMxFp8, tiling.d, tiling.d);
+        tensors.quantOutput.Init(pipe, Kernel::HasMxFp8Output(tiling.outputMode), tiling.d, tiling.d);
         auto input = inputBuffer.Get<T>();
         auto residual = residualBuffer.Get<T>();
 
@@ -237,7 +242,7 @@ public:
         Kernel::InitUbBuffer(pipe, gammaBuffer_, tiling.d * sizeof(float));
         Kernel::InitUbBuffer(pipe, coefficientsBuffer_, Kernel::kCoefficientTileElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, statsBuffer_, kProducerStatsElements * sizeof(float));
-        tensors.quantOutput.Init(pipe, tiling.outputMode == Kernel::kOutputModeMxFp8, tiling.d, tiling.d);
+        tensors.quantOutput.Init(pipe, Kernel::HasMxFp8Output(tiling.outputMode), tiling.d, tiling.d);
         input_ = inputBuffer_.template Get<T>();
         residual_ = residualBuffer_.template Get<T>();
         gamma_ = gammaBuffer_.template Get<Compute::RmsWeightType>();
@@ -384,7 +389,7 @@ __aicore__ inline void RunBsNoMidProducer(Kernel::Tensors<T>& tensors, const Meg
         Kernel::InitUbBuffer(pipe, gammaBuffer, tiling.d * sizeof(float));
         Kernel::InitUbBuffer(pipe, coefficientBuffer, Kernel::kCoefficientTileElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, statsBuffer, kProducerStatsElements * sizeof(float));
-        tensors.quantOutput.Init(pipe, tiling.outputMode == Kernel::kOutputModeMxFp8, tiling.d, tiling.d);
+        tensors.quantOutput.Init(pipe, Kernel::HasMxFp8Output(tiling.outputMode), tiling.d, tiling.d);
         auto input = inputBuffer.Get<T>();
         auto residual = residualBuffer.Get<T>();
 

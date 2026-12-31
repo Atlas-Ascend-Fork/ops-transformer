@@ -133,6 +133,9 @@ TEST(MegaMhcInferShape, QuantizedOutputsBothLayoutsAndPartialGroups)
                 {"output_mode", AnyValue::CreateFrom<int64_t>(1)}};
             gert::InfershapeContextPara para("MegaMhc", inputs, outputs, attrs);
             ExecuteTestCase(para, ge::GRAPH_SUCCESS, {residual, post, comb, {0}, {0}, x, scale});
+            attrs.back() = {"output_mode", AnyValue::CreateFrom<int64_t>(2)};
+            gert::InfershapeContextPara dualPara("MegaMhc", inputs, outputs, attrs);
+            ExecuteTestCase(dualPara, ge::GRAPH_SUCCESS, {residual, post, comb, {0}, x, x, scale});
         }
     }
 }

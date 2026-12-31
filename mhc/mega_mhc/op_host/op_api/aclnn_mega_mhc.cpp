@@ -29,6 +29,7 @@ namespace {
 constexpr const char* ACLNN_OP_NAME = "aclnnMegaMhcGetWorkspaceSize";
 constexpr size_t INPUT_COUNT = 11;
 constexpr size_t OUTPUT_COUNT = 7;
+constexpr size_t FN_INDEX = 3;
 constexpr size_t PRE_OUTPUT_INDEX = 3;
 constexpr size_t MID_INDEX = 10;
 constexpr size_t PRE_MIX_INDEX = 8;
@@ -36,12 +37,15 @@ constexpr size_t RMS0_INDEX = 9;
 constexpr size_t RMS1_INDEX = 6;
 constexpr int64_t HEADS = 4;
 constexpr int64_t PROJECTION = 24;
+constexpr int64_t kPackedTwoBf16Parts = 2;
+constexpr int64_t kPackedThreeBf16Parts = 3;
 // OCP uses one scale per 32 values; the output stores two scales per pair.
 constexpr int64_t kQuantGroupElements = 32;
 constexpr int64_t kQuantScalesPerPair = 2;
 constexpr int64_t kQuantPairElements = kQuantGroupElements * kQuantScalesPerPair;
 constexpr int64_t kOutputModeUnquantized = 0;
-constexpr int64_t kOutputModeReserved = 2;
+constexpr int64_t kOutputModeMxFp8 = 1;
+constexpr int64_t kOutputModeDual = 2;
 constexpr size_t kNewResidualOutputIndex = 0;
 constexpr size_t kYOutputIndex = 4;
 constexpr size_t kYQuantOutputIndex = 5;
@@ -52,9 +56,11 @@ using Outputs = std::array<const aclTensor*, OUTPUT_COUNT>;
 /** External mixing also exposes this invocation's newly generated pre coefficients. */
 bool IsActiveOutput(size_t index, bool hasShiftedPrevMix, int64_t outputMode)
 {
+    const bool hasUnquant = outputMode == kOutputModeUnquantized || outputMode == kOutputModeDual;
+    const bool hasQuant = outputMode == kOutputModeMxFp8 || outputMode == kOutputModeDual;
     return index < PRE_OUTPUT_INDEX || (index == PRE_OUTPUT_INDEX && hasShiftedPrevMix) ||
-           (outputMode == kOutputModeUnquantized ? index == kYOutputIndex :
-                                                   index == kYQuantOutputIndex || index == kYScaleOutputIndex);
+           (hasUnquant && index == kYOutputIndex) ||
+           (hasQuant && (index == kYQuantOutputIndex || index == kYScaleOutputIndex));
 }
 
 /** Format expected dimensions for diagnostics. */
@@ -109,13 +115,8 @@ aclnnStatus CheckContract(const Inputs& inputs, const Outputs& outputs, double n
                           double hcEps, int64_t mode, int64_t hcMult, double hcPostScale, double sinkhornEps,
                           int64_t numSinkhornIters, double rmsNormScale, int64_t outputMode)
 {
-    if (outputMode < kOutputModeUnquantized || outputMode > kOutputModeReserved) {
+    if (outputMode < kOutputModeUnquantized || outputMode > kOutputModeDual) {
         OP_LOGE_FOR_INVALID_VALUE(ACLNN_OP_NAME, "outputMode", std::to_string(outputMode).c_str(), "0, 1 or 2");
-        return ACLNN_ERR_PARAM_INVALID;
-    }
-    if (outputMode == kOutputModeReserved) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ACLNN_OP_NAME, "outputMode", std::to_string(outputMode).c_str(),
-                                              "output mode 2 is reserved in this version");
         return ACLNN_ERR_PARAM_INVALID;
     }
     for (size_t i = 0; i < MID_INDEX; ++i) {
@@ -139,7 +140,7 @@ aclnnStatus CheckContract(const Inputs& inputs, const Outputs& outputs, double n
     const float preNorm = static_cast<float>(mhcPreNormEps);
     const float hc = static_cast<float>(hcEps);
     CHECK_RET(std::isfinite(norm) && norm > 0 && std::isfinite(preNorm) && preNorm > 0 && std::isfinite(hc) && hc > 0 &&
-                  (mode == 0 || mode == 1),
+                  (mode == 0 || mode == 1 || mode == 2),
               ACLNN_ERR_PARAM_INVALID);
     const auto& shape = inputs[0]->GetViewShape();
     const auto rank = shape.GetDimNum();
@@ -189,13 +190,23 @@ aclnnStatus CheckContract(const Inputs& inputs, const Outputs& outputs, double n
                            "rms_norm_mid_weight"};
     const auto weightType = inputs[RMS1_INDEX]->GetDataType();
     CHECK_RET(weightType == op::DataType::DT_FLOAT || weightType == dtype, ACLNN_ERR_PARAM_INVALID);
+    const bool packedFn =
+        (mode == 1 || mode == 2) && dtype == op::DataType::DT_BF16 && weightType == op::DataType::DT_FLOAT &&
+        inputs[FN_INDEX]->GetDataType() == op::DataType::DT_BF16 && inputs[FN_INDEX]->GetViewShape().GetDimNum() == 3U;
+    const int64_t packedParts = mode == 1 ? kPackedTwoBf16Parts : kPackedThreeBf16Parts;
+    const std::vector<int64_t> fnShape = packedFn ? std::vector<int64_t>{packedParts, PROJECTION, HEADS * d} :
+                                                    std::vector<int64_t>{PROJECTION, HEADS * d};
     for (size_t i = 0; i < INPUT_COUNT; ++i) {
         if ((i == PRE_MIX_INDEX || i == RMS0_INDEX || i == MID_INDEX) && inputs[i] == nullptr) {
             continue;
         }
         const bool rmsWeight = i == RMS1_INDEX || i == RMS0_INDEX || i == MID_INDEX;
-        const auto expectedType = i < 2 ? dtype : (rmsWeight ? weightType : op::DataType::DT_FLOAT);
-        CHECK_RET(CheckTensor(inputs[i], names[i], shapes[i], expectedType), ACLNN_ERR_PARAM_INVALID);
+        const auto expectedType =
+            i < 2 ?
+                dtype :
+                (i == FN_INDEX && packedFn ? op::DataType::DT_BF16 : (rmsWeight ? weightType : op::DataType::DT_FLOAT));
+        const auto& expectedShape = i == FN_INDEX ? fnShape : shapes[i];
+        CHECK_RET(CheckTensor(inputs[i], names[i], expectedShape, expectedType), ACLNN_ERR_PARAM_INVALID);
     }
     const size_t outputSources[] = {1, 2, 7, 2, 0, 0, 0};
     const char* outputNames[] = {"new_residual", "new_post_mix", "new_comb_res_mix", "new_prev_mix", "y",

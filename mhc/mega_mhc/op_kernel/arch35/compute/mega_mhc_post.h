@@ -16,19 +16,24 @@
 namespace MegaMhc::Compute {
 using namespace AscendC;
 
-/** Accumulate one residual head: sum[n]=FP32(source[d])*weight[n] initially, then FP32 FMA.
- * Preserve source-head order 0,1,2,3. */
-template <typename T, bool INITIALIZE = false>
-__simd_callee__ inline void AccumulatePostSource(__ubuf__ T* source, Reg::RegTensor<float>& w0,
+__simd_callee__ inline void BroadcastPostWeights(__ubuf__ float* src, Reg::RegTensor<float>& w0,
                                                  Reg::RegTensor<float>& w1, Reg::RegTensor<float>& w2,
-                                                 Reg::RegTensor<float>& w3, Reg::RegTensor<float>& sum0,
-                                                 Reg::RegTensor<float>& sum1, Reg::RegTensor<float>& sum2,
-                                                 Reg::RegTensor<float>& sum3, Reg::MaskReg& mask)
+                                                 Reg::RegTensor<float>& w3)
 {
-    Reg::RegTensor<T> input;
-    Reg::RegTensor<float> value;
-    Reg::LoadAlign<T, Reg::LoadDist::DIST_UNPACK_B16>(input, source);
-    Reg::Cast<float, T, kCastInputToFloat>(value, input, mask);
+    Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w0, src);
+    Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w1, src + 1U);
+    Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w2, src + 2U);
+    Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w3, src + 3U);
+}
+
+/** One source contributes to four Post destinations, in source-head order. */
+template <bool INITIALIZE = false>
+__simd_callee__ __forceinline__ void AccumulatePostHeads(Reg::RegTensor<float> value, Reg::RegTensor<float> w0,
+                                                         Reg::RegTensor<float> w1, Reg::RegTensor<float> w2,
+                                                         Reg::RegTensor<float> w3, Reg::RegTensor<float>& sum0,
+                                                         Reg::RegTensor<float>& sum1, Reg::RegTensor<float>& sum2,
+                                                         Reg::RegTensor<float>& sum3, Reg::MaskReg mask)
+{
     if constexpr (INITIALIZE) {
         Reg::Mul(sum0, value, w0, mask);
         Reg::Mul(sum1, value, w1, mask);
@@ -42,28 +47,55 @@ __simd_callee__ inline void AccumulatePostSource(__ubuf__ T* source, Reg::RegTen
     }
 }
 
+/** Accumulate one residual head: sum[n]=FP32(source[d])*weight[n] initially, then FP32 FMA.
+ * Preserve source-head order 0,1,2,3. */
+template <typename T, bool INITIALIZE = false>
+__simd_callee__ inline void AccumulatePostSource(__ubuf__ T* source, Reg::RegTensor<float>& w0,
+                                                 Reg::RegTensor<float>& w1, Reg::RegTensor<float>& w2,
+                                                 Reg::RegTensor<float>& w3, Reg::RegTensor<float>& sum0,
+                                                 Reg::RegTensor<float>& sum1, Reg::RegTensor<float>& sum2,
+                                                 Reg::RegTensor<float>& sum3, Reg::MaskReg& mask)
+{
+    Reg::RegTensor<float> value;
+    LoadActivation<T>(value, source, mask);
+    AccumulatePostHeads<INITIALIZE>(value, w0, w1, w2, w3, sum0, sum1, sum2, sum3, mask);
+}
+
+/** Add hPost[n]*FP32(x1[d]) onto residual-accumulated sums (preserves FP16 residual-first rounding order). */
+__simd_callee__ inline void AddPostSourceTerm(Reg::RegTensor<float>& value, Reg::RegTensor<float>& post0,
+                                              Reg::RegTensor<float>& post1, Reg::RegTensor<float>& post2,
+                                              Reg::RegTensor<float>& post3, Reg::RegTensor<float>& sum0,
+                                              Reg::RegTensor<float>& sum1, Reg::RegTensor<float>& sum2,
+                                              Reg::RegTensor<float>& sum3, Reg::MaskReg& mask)
+{
+    Reg::RegTensor<float> term1;
+    Reg::Mul(term1, value, post0, mask);
+    Reg::Add(sum0, sum0, term1, mask);
+    Reg::Mul(term1, value, post1, mask);
+    Reg::Add(sum1, sum1, term1, mask);
+    Reg::Mul(term1, value, post2, mask);
+    Reg::Add(sum2, sum2, term1, mask);
+    Reg::Mul(term1, value, post3, mask);
+    Reg::Add(sum3, sum3, term1, mask);
+}
+
 /** Store one rounded Post head: output[d] = Cast<T>(sum[d]) for the active lanes. */
 template <typename T>
 __simd_callee__ inline void StorePostHead(__ubuf__ T* output, Reg::RegTensor<float>& sum, Reg::MaskReg& mask)
 {
-    Reg::RegTensor<T> result;
-    Reg::Cast<T, float, kCastFloatToInput>(result, sum, mask);
-    Reg::StoreAlign<T, Reg::StoreDist::DIST_PACK_B32>(output, result, mask);
+    StoreActivation<T>(output, sum, mask);
 }
 
 /** Store Cast<T>(sum) and reuse its consumed register for FP32(Cast<T>(sum)), the RMSMid input. */
 template <typename T>
 __simd_callee__ inline void StorePostHeadRounded(__ubuf__ T* output, Reg::RegTensor<float>& sum, Reg::MaskReg& mask)
 {
-    Reg::RegTensor<T> result;
-    Reg::Cast<T, float, kCastFloatToInput>(result, sum, mask);
-    Reg::StoreAlign<T, Reg::StoreDist::DIST_PACK_B32>(output, result, mask);
-    Reg::Cast<float, T, kCastInputToFloat>(sum, result, mask);
+    StoreActivation<T, true>(output, sum, mask);
 }
 
-/** Compute output[n,d]=Cast<T>(sum_j hRes[j,n]*FP32(residual[j,d])+hPost[n]*x1[d]).
- * Accumulate residual heads 0,1,2,3 first, then add the separately rounded hPost*x1 product.
- * For RMSMid, square the rounded output in independent head-pair chains (0/1 and 2/3). */
+/** Post[n] = Cast<T>(hPost[n] * x1 + sum_j hRes[j,n] * residual[j]).
+ * BF16 starts with hPost*x1 and FMAs heads 0..3. FP16 adds hPost*x1 last.
+ * Mid squares the rounded result in head pairs (0,1) and (2,3). */
 template <typename T, bool ACCUMULATE_SQUARES = false>
 __aicore__ inline void ComputePostFourHeads(__ubuf__ T* x1, __ubuf__ T* residual, __ubuf__ float* hPost,
                                             __ubuf__ float* hRes, __ubuf__ T* output, uint32_t rows, uint32_t d,
@@ -96,13 +128,11 @@ __aicore__ inline void ComputePostFourHeads(__ubuf__ T* x1, __ubuf__ T* residual
         Reg::RegTensor<float> w31;
         Reg::RegTensor<float> w32;
         Reg::RegTensor<float> w33;
-        Reg::RegTensor<T> input;
         Reg::RegTensor<float> value;
         Reg::RegTensor<float> sum0;
         Reg::RegTensor<float> sum1;
         Reg::RegTensor<float> sum2;
         Reg::RegTensor<float> sum3;
-        Reg::RegTensor<float> term1;
         Reg::RegTensor<float> reduced;
         Reg::MaskReg mask;
         for (uint16_t row = 0; row < rowCount; ++row) {
@@ -122,44 +152,28 @@ __aicore__ inline void ComputePostFourHeads(__ubuf__ T* x1, __ubuf__ T* residual
                 Reg::Duplicate(squares01, 0.0f, fullMask);
                 Reg::Duplicate(squares23, 0.0f, fullMask);
             }
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(post0, rowPost + 0U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(post1, rowPost + 1U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(post2, rowPost + 2U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(post3, rowPost + 3U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w00, rowRes + 0U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w01, rowRes + 1U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w02, rowRes + 2U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w03, rowRes + 3U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w10, rowRes + 4U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w11, rowRes + 5U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w12, rowRes + 6U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w13, rowRes + 7U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w20, rowRes + 8U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w21, rowRes + 9U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w22, rowRes + 10U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w23, rowRes + 11U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w30, rowRes + 12U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w31, rowRes + 13U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w32, rowRes + 14U);
-            Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(w33, rowRes + 15U);
+            BroadcastPostWeights(rowPost, post0, post1, post2, post3);
+            BroadcastPostWeights(rowRes, w00, w01, w02, w03);
+            BroadcastPostWeights(rowRes + 4U, w10, w11, w12, w13);
+            BroadcastPostWeights(rowRes + 8U, w20, w21, w22, w23);
+            BroadcastPostWeights(rowRes + 12U, w30, w31, w32, w33);
             uint32_t remaining = dCount;
             for (uint16_t repeat = 0; repeat < repeatTimes; ++repeat) {
                 const uint32_t column = repeat * kRegCastVectorLanes;
                 mask = Reg::UpdateMask<float>(remaining);
-                Reg::LoadAlign<T, Reg::LoadDist::DIST_UNPACK_B16>(input, rowX1 + column);
-                Reg::Cast<float, T, kCastInputToFloat>(value, input, mask);
-                AccumulatePostSource<T, true>(residual0 + column, w00, w01, w02, w03, sum0, sum1, sum2, sum3, mask);
+                LoadActivation<T>(value, rowX1 + column, mask);
+                constexpr bool postFirst = IsSameType<T, bfloat16_t>::value;
+                if constexpr (postFirst) {
+                    AccumulatePostHeads<true>(value, post0, post1, post2, post3, sum0, sum1, sum2, sum3, mask);
+                }
+                AccumulatePostSource<T, !postFirst>(residual0 + column, w00, w01, w02, w03, sum0, sum1, sum2, sum3,
+                                                    mask);
                 AccumulatePostSource<T>(residual1 + column, w10, w11, w12, w13, sum0, sum1, sum2, sum3, mask);
                 AccumulatePostSource<T>(residual2 + column, w20, w21, w22, w23, sum0, sum1, sum2, sum3, mask);
                 AccumulatePostSource<T>(residual3 + column, w30, w31, w32, w33, sum0, sum1, sum2, sum3, mask);
-                Reg::Mul(term1, value, post0, mask);
-                Reg::Add(sum0, sum0, term1, mask);
-                Reg::Mul(term1, value, post1, mask);
-                Reg::Add(sum1, sum1, term1, mask);
-                Reg::Mul(term1, value, post2, mask);
-                Reg::Add(sum2, sum2, term1, mask);
-                Reg::Mul(term1, value, post3, mask);
-                Reg::Add(sum3, sum3, term1, mask);
+                if constexpr (!postFirst) {
+                    AddPostSourceTerm(value, post0, post1, post2, post3, sum0, sum1, sum2, sum3, mask);
+                }
                 if constexpr (ACCUMULATE_SQUARES) {
                     StorePostHeadRounded<T>(output0 + column, sum0, mask);
                     Reg::Mul(sum0, sum0, sum0, fullMask);
@@ -179,8 +193,7 @@ __aicore__ inline void ComputePostFourHeads(__ubuf__ T* x1, __ubuf__ T* residual
                 }
             }
             if constexpr (ACCUMULATE_SQUARES) {
-                Reg::Add(squares01, squares01, squares23, fullMask);
-                Reg::Reduce<Reg::ReduceType::SUM>(reduced, squares01, fullMask);
+                reduced = ReduceSquarePair(squares01, squares23, fullMask);
                 Reg::Store<float>(sumSquares + row, reduced, 1U);
             }
         }

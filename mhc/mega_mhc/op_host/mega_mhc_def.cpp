@@ -11,17 +11,22 @@
 #include "register/op_def_registry.h"
 
 namespace ops {
-// Input and output dtype lists form four signatures by matching their indices.
-// (x, RMS weight): (FLOAT16, FLOAT), (BF16, FLOAT), (FLOAT16, FLOAT16), (BF16, BF16).
-static const std::vector<ge::DataType> kActivationTypes = {ge::DT_FLOAT16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16};
-static const std::vector<ge::DataType> kRmsWeightTypes = {ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_FLOAT16, ge::DT_BF16};
-static const std::vector<ge::DataType> kFloatTypes(4U, ge::DT_FLOAT);
-static const std::vector<ge::DataType> kQuantTypes(4U, ge::DT_FLOAT8_E4M3FN);
-static const std::vector<ge::DataType> kScaleTypes(4U, ge::DT_FLOAT8_E8M0);
-static const std::vector<ge::Format> kFormats(4U, ge::FORMAT_ND);
+// Input and output dtype lists form five signatures by matching their indices.
+// (x, fn, RMS weight): (FP16, FP32, FP32), (BF16, FP32, FP32), (FP16, FP32, FP16),
+// (BF16, FP32, BF16), and (BF16, BF16 packed, FP32).
+static const std::vector<ge::DataType> kActivationTypes = {ge::DT_FLOAT16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16,
+                                                           ge::DT_BF16};
+static const std::vector<ge::DataType> kFnTypes = {ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16};
+static const std::vector<ge::DataType> kRmsWeightTypes = {ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_FLOAT16, ge::DT_BF16,
+                                                          ge::DT_FLOAT};
+static const std::vector<ge::DataType> kFloatTypes(5U, ge::DT_FLOAT);
+static const std::vector<ge::DataType> kQuantTypes(5U, ge::DT_FLOAT8_E4M3FN);
+static const std::vector<ge::DataType> kScaleTypes(5U, ge::DT_FLOAT8_E8M0);
+static const std::vector<ge::Format> kFormats(5U, ge::FORMAT_ND);
 class MegaMhc : public OpDef {
 public:
-    explicit MegaMhc(const char *name) : OpDef(name)
+    explicit MegaMhc(const char* name)
+        : OpDef(name)
     {
         this->Input("x")
             .ParamType(REQUIRED)
@@ -43,7 +48,7 @@ public:
             .AutoContiguous();
         this->Input("fn")
             .ParamType(REQUIRED)
-            .DataType(kFloatTypes)
+            .DataType(kFnTypes)
             .Format(kFormats)
             .UnknownShapeFormat(kFormats)
             .AutoContiguous();
@@ -115,8 +120,11 @@ public:
         this->Output("y_scale").ParamType(OPTIONAL).DataType(kScaleTypes).Format(kFormats).UnknownShapeFormat(kFormats);
 
         OpAICoreConfig config;
-        config.DynamicCompileStaticFlag(true).DynamicFormatFlag(false).DynamicRankSupportFlag(true)
-            .DynamicShapeSupportFlag(true).NeedCheckSupportFlag(false)
+        config.DynamicCompileStaticFlag(true)
+            .DynamicFormatFlag(false)
+            .DynamicRankSupportFlag(true)
+            .DynamicShapeSupportFlag(true)
+            .NeedCheckSupportFlag(false)
             .ExtendCfgInfo("opFile.value", "mega_mhc_apt")
             .ExtendCfgInfo("opInterface.value", "mega_mhc");
         this->AICore().AddConfig("ascend950", config);
@@ -134,4 +142,4 @@ public:
 };
 
 OP_ADD(MegaMhc);
-}  // namespace ops
+} // namespace ops

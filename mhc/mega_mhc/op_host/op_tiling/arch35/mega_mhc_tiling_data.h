@@ -14,6 +14,23 @@
 
 namespace optiling {
 
+BEGIN_TILING_DATA_DEF(MegaMhcM16SplitKParams)
+TILING_DATA_FIELD_DEF(uint32_t, postGrid);
+TILING_DATA_FIELD_DEF(uint32_t, postSpan);
+TILING_DATA_FIELD_DEF(uint32_t, postTile);
+TILING_DATA_FIELD_DEF(uint32_t, postSteps);
+TILING_DATA_FIELD_DEF(uint32_t, preKSpan);
+TILING_DATA_FIELD_DEF(uint32_t, preKSteps);
+TILING_DATA_FIELD_DEF(uint32_t, panels);
+TILING_DATA_FIELD_DEF(uint32_t, postMainCols);
+TILING_DATA_FIELD_DEF(uint32_t, postTailTiles);
+TILING_DATA_FIELD_DEF(uint32_t, readRows);
+TILING_DATA_FIELD_DEF(uint32_t, sinkRows);
+TILING_DATA_FIELD_DEF(uint32_t, reserved);
+TILING_DATA_FIELD_DEF(uint64_t, partialMmOffset);
+END_TILING_DATA_DEF;
+REGISTER_TILING_DATA_CLASS(MegaMhcM16SplitKParamsOp, MegaMhcM16SplitKParams)
+
 BEGIN_TILING_DATA_DEF(MegaMhcTilingData)
 TILING_DATA_FIELD_DEF(uint32_t, totalRows);
 TILING_DATA_FIELD_DEF(uint32_t, d);
@@ -120,6 +137,12 @@ TILING_DATA_FIELD_DEF(uint64_t, normalizedInputOffset);
 TILING_DATA_FIELD_DEF(uint32_t, coefficientStages);
 TILING_DATA_FIELD_DEF(uint32_t, hiddenTile);
 TILING_DATA_FIELD_DEF(uint32_t, projectionMode);
+TILING_DATA_FIELD_DEF(uint32_t, reservedPad);
+TILING_DATA_FIELD_DEF(uint32_t, waveEpilogueInplace);
+TILING_DATA_FIELD_DEF(uint32_t, waveProducerResidualSlots);
+TILING_DATA_FIELD_DEF(uint32_t, phiPrePacked);
+TILING_DATA_FIELD_DEF(uint64_t, packedPhiOffset);
+TILING_DATA_FIELD_DEF_STRUCT(MegaMhcM16SplitKParams, m16SplitK);
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(MegaMhc, MegaMhcTilingData);

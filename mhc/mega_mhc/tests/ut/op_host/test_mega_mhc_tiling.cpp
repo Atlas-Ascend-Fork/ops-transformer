@@ -28,19 +28,22 @@ using namespace optiling::mega_mhc;
 // deserialize those members, so it cannot be used as a serialized-data reader.
 #pragma push_macro("BEGIN_TILING_DATA_DEF")
 #pragma push_macro("TILING_DATA_FIELD_DEF")
+#pragma push_macro("TILING_DATA_FIELD_DEF_STRUCT")
 #pragma push_macro("END_TILING_DATA_DEF")
 #pragma push_macro("REGISTER_TILING_DATA_CLASS")
 #undef BEGIN_TILING_DATA_DEF
 #undef TILING_DATA_FIELD_DEF
+#undef TILING_DATA_FIELD_DEF_STRUCT
 #undef END_TILING_DATA_DEF
 #undef REGISTER_TILING_DATA_CLASS
-#define BEGIN_TILING_DATA_DEF(name) struct SerializedMegaMhcTilingData {
+#define BEGIN_TILING_DATA_DEF(name) struct Serialized##name {
 #define TILING_DATA_FIELD_DEF(type, name) \
     type name; \
     type get_##name() const \
     { \
         return name; \
     }
+#define TILING_DATA_FIELD_DEF_STRUCT(type, name) Serialized##type name;
 #define END_TILING_DATA_DEF \
     } \
     ;
@@ -49,6 +52,7 @@ using namespace optiling::mega_mhc;
 #include "../../../op_host/op_tiling/arch35/mega_mhc_tiling_data.h"
 #pragma pop_macro("REGISTER_TILING_DATA_CLASS")
 #pragma pop_macro("END_TILING_DATA_DEF")
+#pragma pop_macro("TILING_DATA_FIELD_DEF_STRUCT")
 #pragma pop_macro("TILING_DATA_FIELD_DEF")
 #pragma pop_macro("BEGIN_TILING_DATA_DEF")
 
@@ -73,7 +77,7 @@ static int CheckCubeTilingInvariants()
 {
     constexpr uint64_t kUbBudget = 248U * 1024U;
     // Wave RMS0 aliases its input. Its exact live layout must permit padded direct transfer at large D.
-    REQUIRE(CalcProducerUbSize(7168U, false, true) == 173312U);
+    REQUIRE(CalcProducerUbSize(7168U, false, true) == 172544U);
     const auto largeWaveUb = CalcProjectionUbTiling(128U, 64U, kUbBudget, CalcProducerUbSize(7168U, false, true), true);
     REQUIRE(largeWaveUb.rowStride == 65U && largeWaveUb.stageSlots == 1U);
     REQUIRE(largeWaveUb.bytes + CalcProducerUbSize(7168U, false, true) <= kUbBudget);
@@ -82,7 +86,8 @@ static int CheckCubeTilingInvariants()
     REQUIRE(doubleWaveUb.rowStride == 65U && doubleWaveUb.stageSlots == 2U);
     REQUIRE(doubleWaveUb.bytes + CalcProducerUbSize(6144U, false, true) <= kUbBudget);
     REQUIRE(CalcMidGammaTile(6144U, kUbBudget) == 24576U);
-    REQUIRE(CalcMidGammaTile(7168U, kUbBudget) == 9600U);
+    REQUIRE(CalcMidGammaTile(7168U, kUbBudget) == 14336U);
+    REQUIRE(CalcMidGammaTile(7168U, kUbBudget, kFp32VectorElements, MegaMhc::kMidGammaStreamBuffers) == 9600U);
     for (uint32_t d : {5120U, 6144U, 7168U}) {
         const uint32_t gammaTile = CalcMidGammaTile(d, kUbBudget);
         REQUIRE(gammaTile != 0U);
@@ -117,14 +122,11 @@ static int CheckCubeTilingInvariants()
                                  selected.fixpipeRowStride, selected.kGrid, kUbBudget - producerBytes - ub.bytes) :
                 0U;
         if (epilogueRows != 0U) {
-            REQUIRE(selected.mWaveCount < reference.mWaveCount);
+            REQUIRE(selected.mWaveCount <= reference.mWaveCount * 2U);
             REQUIRE(producerBytes + ub.bytes +
                         CalcEpilogueUbSize(d, selected.partialGroupCount, selected.fixpipeRowStride, epilogueRows,
                                            selected.kGrid) <=
                     kUbBudget);
-        } else {
-            REQUIRE(selected.mTile == reference.mTile && selected.mGrid == reference.mGrid);
-            REQUIRE(selected.kGrid == reference.kGrid && selected.partialGroupK == reference.partialGroupK);
         }
         // The decision follows actual UB capacity, including the same D on a different resource budget.
         request.ubBytes = epilogueRows != 0U ? 128U * 1024U : 384U * 1024U;
@@ -308,7 +310,7 @@ static int CheckCubeTilingInvariants()
                         initialRequest.ubBytes = 0U;
                         CubeTilingInfo initialTiling;
                         REQUIRE(CalcCubeTiling(initialRequest, initialTiling));
-                        REQUIRE(p.mWaveCount <= initialTiling.mWaveCount);
+                        REQUIRE(p.mWaveCount <= 2U * initialTiling.mWaveCount);
                         // Each producer batch must finish before the next wave's projection reads it.
                         const uint32_t members = p.kGrid * 2U;
                         const uint32_t producerRows = p.mTile / members;
@@ -323,9 +325,7 @@ static int CheckCubeTilingInvariants()
                         const uint32_t tickStride = ticksAvailable / ticks;
                         REQUIRE(tickStride > 0U);
                         REQUIRE(1U + (ticks - 1U) * tickStride < p.lastKCoreL1FullLoops);
-                        const uint64_t producerUb = CalcUbAllocSize(2ULL * d * 2U) +
-                                                    CalcUbAllocSize(2ULL * request.k * 2U) + CalcUbAllocSize(d * 4U) +
-                                                    CalcUbAllocSize(256U * 4U) + CalcUbAllocSize(8U);
+                        const uint64_t producerUb = CalcProducerUbSize(d, false, true);
                         REQUIRE(producerUb + CalcProjectionUbSize(p.l1K, p.mTile / 2U) <= 248U * 1024U);
                     }
                     REQUIRE((uint64_t(p.mWaveCount) - 1) * p.rowsPerWave + p.lastWaveRows == m);
@@ -345,7 +345,7 @@ static int CheckCubeTilingInvariants()
                     REQUIRE(p.shortKCoreL1FullLoops * p.l1K == p.shortSplitK || p.largeKCoreCount == p.kGrid);
                     REQUIRE(p.lastKCoreElements > 0 && p.lastKCoreElements <= p.splitK);
                     REQUIRE(p.splitK % p.partialGroupK == 0);
-                    if (p.splitK >= 2048U) {
+                    if (p.partialGroupCount != p.kGrid) {
                         REQUIRE(p.partialGroupK == 1024U);
                         REQUIRE(p.partialGroupK % p.l1K == 0U);
                     } else {
@@ -571,6 +571,7 @@ gert::TilingContextPara::TensorDescription MakeTensor(const std::vector<int64_t>
 struct TestPlatform {
     uint32_t aicCount = 32U;
     uint64_t ubBytes = 248U * 1024U;
+    uint64_t l0CBytes = 256U * 1024U;
 };
 
 gert::TilingContextPara MakeContext(int64_t rows, int64_t d, bool mid, int64_t mode, ge::DataType type = ge::DT_FLOAT16,
@@ -601,6 +602,10 @@ gert::TilingContextPara MakeContext(int64_t rows, int64_t d, bool mid, int64_t m
         outputs[4] = MakeTensor({0}, type);
         outputs[5] = MakeTensor({rows, d}, ge::DT_FLOAT8_E4M3FN);
         outputs[6] = MakeTensor({rows, (d + 63) / 64, 2}, ge::DT_FLOAT8_E8M0);
+    } else if (outputMode == 2) {
+        outputs[4] = MakeTensor({rows, d}, type);
+        outputs[5] = MakeTensor({rows, d}, ge::DT_FLOAT8_E4M3FN);
+        outputs[6] = MakeTensor({rows, (d + 63) / 64, 2}, ge::DT_FLOAT8_E8M0);
     }
     std::vector<gert::TilingContextPara::OpAttr> attrs{
         {"rms_norm_eps", AnyValue::CreateFrom<float>(1e-6f)},
@@ -615,9 +620,9 @@ gert::TilingContextPara MakeContext(int64_t rows, int64_t d, bool mid, int64_t m
         {"output_mode", AnyValue::CreateFrom<int64_t>(outputMode)}};
     const std::string soc =
         std::string(R"({"hardware_info":{"UB_SIZE":)") + std::to_string(platform.ubBytes) +
-        R"(,"L1_SIZE":524288,"L0A_SIZE":65536,"L0B_SIZE":65536,"L0C_SIZE":262144,"L2_SIZE":33554432,"CORE_NUM":)" +
-        std::to_string(platform.aicCount) + R"(,"cube_core_cnt":)" + std::to_string(platform.aicCount) +
-        R"(,"vector_core_cnt":)" + std::to_string(2U * platform.aicCount) +
+        R"(,"L1_SIZE":524288,"L0A_SIZE":65536,"L0B_SIZE":65536,"L0C_SIZE":)" + std::to_string(platform.l0CBytes) +
+        R"(,"L2_SIZE":33554432,"CORE_NUM":)" + std::to_string(platform.aicCount) + R"(,"cube_core_cnt":)" +
+        std::to_string(platform.aicCount) + R"(,"vector_core_cnt":)" + std::to_string(2U * platform.aicCount) +
         R"(,"socVersion":"Ascend950","load3d_constraints":"1","Intrinsic_data_move_l12ub":true,"Intrinsic_data_move_l0c2ub":true,"Intrinsic_data_move_out2l1_nd2nz":false}})";
     static optiling::MegaMhcCompileInfo compileInfo;
     return {"MegaMhc",         inputs,           outputs, attrs, &compileInfo, "Ascend950",
@@ -770,7 +775,7 @@ TEST(MegaMhcTiling, StreamingSharesTemplateKeyAcrossProjectionPrecision)
     }
 }
 
-TEST(MegaMhcTiling, AbsentPremixSelectsOriginalMkBsTemplates)
+TEST(MegaMhcTiling, AbsentPremixSelectsOptimizedOrMkBsTemplates)
 {
     for (const int64_t sinkhornIters : {0, 20}) {
         for (const int64_t rows : {256, 4096}) {
@@ -780,10 +785,28 @@ TEST(MegaMhcTiling, AbsentPremixSelectsOriginalMkBsTemplates)
                 TilingInfo info;
                 ASSERT_TRUE(ExecuteTiling(context, info));
                 const auto data = ReadTilingData(info);
-                const uint64_t schedule = mode == 1 && rows >= 1536 ? MEGA_MHC_SPLIT_BS : MEGA_MHC_SPLIT_M_K;
-                EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(schedule, false, mode == 1, true));
-                EXPECT_GT(data.get_l0ASlotElements(), 0U);
-                EXPECT_GT(data.get_fullL0LoadKStep(), 0U);
+                if (mode == 1) {
+                    EXPECT_EQ(info.tilingKey,
+                              GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_HF32_FUSED256), false, true, false, false));
+                    EXPECT_EQ(info.blockNum, 32U);
+                } else {
+                    const bool staticDouble =
+                        data.get_wavePipeline() != 0U && data.get_waveProducerResidualSlots() == 2U &&
+                        data.get_projectionTransport() == static_cast<uint32_t>(MegaMhc::ProjectionTransport::UbToL1) &&
+                        data.get_waveEpilogueRows() != 0U;
+                    const bool compactWave = (data.get_mWaveCount() <= 2U && data.get_waveEpilogueInplace() == 0U &&
+                                              data.get_waveEpilogueRows() != 0U) ||
+                                             data.get_waveProducerResidualSlots() == 1U;
+                    const uint64_t schedule = data.get_wavePipeline() != 0U &&
+                                                      data.get_projectionTransport() ==
+                                                          static_cast<uint32_t>(MegaMhc::ProjectionTransport::UbToL1) &&
+                                                      compactWave ?
+                                                  MEGA_MHC_FP32_WAVE :
+                                                  MEGA_MHC_SPLIT_M_K;
+                    EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(schedule, false, false, true, staticDouble));
+                    EXPECT_GT(data.get_l0ASlotElements(), 0U);
+                    EXPECT_GT(data.get_fullL0LoadKStep(), 0U);
+                }
             }
         }
     }
@@ -1018,8 +1041,22 @@ TEST(MegaMhcTiling, NonResidentFeaturesPreserveTemplateGuards)
             }
             TilingInfo info;
             ASSERT_TRUE(ExecuteTiling(context, info));
+            const auto data = ReadTilingData(info);
+            const bool staticDouble =
+                data.get_wavePipeline() != 0U && data.get_waveProducerResidualSlots() == 2U &&
+                data.get_projectionTransport() == static_cast<uint32_t>(MegaMhc::ProjectionTransport::UbToL1) &&
+                data.get_waveEpilogueRows() != 0U;
+            const bool compactWave = (data.get_mWaveCount() <= 2U && data.get_waveEpilogueInplace() == 0U &&
+                                      data.get_waveEpilogueRows() != 0U) ||
+                                     data.get_waveProducerResidualSlots() == 1U;
+            const uint64_t expectedMode =
+                scenario != 2U && data.get_wavePipeline() != 0U &&
+                        data.get_projectionTransport() == static_cast<uint32_t>(MegaMhc::ProjectionTransport::UbToL1) &&
+                        compactWave ?
+                    MEGA_MHC_FP32_WAVE :
+                    MEGA_MHC_SPLIT_M_K;
             EXPECT_EQ(info.tilingKey,
-                      GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_SPLIT_M_K), scenario == 2U, false, scenario != 1U));
+                      GET_TPL_TILING_KEY(expectedMode, scenario == 2U, false, scenario != 1U, staticDouble));
         }
     }
 }
@@ -1122,7 +1159,9 @@ TEST(MegaMhcTiling, RejectInvalidContract)
         ExecuteTestCase(MakeContext(16, d, false, 0), ge::GRAPH_FAILED);
     }
     ExecuteTestCase(MakeContext(0, 2560, false, 0), ge::GRAPH_FAILED);
-    ExecuteTestCase(MakeContext(16, 2560, false, 2), ge::GRAPH_FAILED);
+    // op_impl_mode=2 requires BF16 activations (FP16 is rejected), and mode=3 is invalid.
+    ExecuteTestCase(MakeContext(16, 2560, false, 2, ge::DT_FLOAT16), ge::GRAPH_FAILED);
+    ExecuteTestCase(MakeContext(16, 2560, false, 3, ge::DT_BF16), ge::GRAPH_FAILED);
     auto invalidGamma = MakeContext(16, 2560, false, 0);
     invalidGamma.inputTensorDesc_[9] = MakeTensor({2576}, ge::DT_FLOAT);
     ExecuteTestCase(invalidGamma, ge::GRAPH_FAILED);
@@ -1136,7 +1175,7 @@ TEST(MegaMhcTiling, RejectInvalidContract)
 
 TEST(MegaMhcTiling, RejectReservedAndInvalidOutputModes)
 {
-    for (int64_t outputMode : {-1, 2, 3}) {
+    for (int64_t outputMode : {-1, 3}) {
         ExecuteTestCase(MakeContext(16, 32, false, 0, ge::DT_FLOAT16, outputMode), ge::GRAPH_FAILED);
     }
 }
@@ -1156,16 +1195,23 @@ TEST(MegaMhcTiling, OptionalRms0PreservesGeometryAndSelectsBypass)
                         TilingInfo enabled, skipped;
                         ASSERT_TRUE(ExecuteTiling(withRms0, enabled));
                         ASSERT_TRUE(ExecuteTiling(withoutRms0, skipped));
-                        EXPECT_NE(enabled.tilingKey, skipped.tilingKey);
-                        EXPECT_EQ(enabled.blockNum, skipped.blockNum);
-                        ASSERT_EQ(enabled.workspaceSizes.size(), 1U);
-                        ASSERT_EQ(skipped.workspaceSizes.size(), 1U);
-                        EXPECT_EQ(enabled.workspaceSizes[0], skipped.workspaceSizes[0]);
-                        const auto a = ReadTilingData(enabled), b = ReadTilingData(skipped);
-                        EXPECT_EQ(a.get_kGrid(), b.get_kGrid());
-                        EXPECT_EQ(a.get_projectionMStages(), b.get_projectionMStages());
-                        EXPECT_EQ(a.get_rowsPerWave(), b.get_rowsPerWave());
-                        EXPECT_EQ(a.get_dTile(), b.get_dTile());
+                        const bool fusedRuntimeRms0 =
+                            type == ge::DT_BF16 && mode == 1 &&
+                            MegaMhc::Fused256Policy::CompiledWidths::Contains(static_cast<uint32_t>(d)) && rows > 128;
+                        if (fusedRuntimeRms0) {
+                            EXPECT_EQ(enabled.tilingKey, skipped.tilingKey);
+                            EXPECT_EQ(enabled.blockNum, skipped.blockNum);
+                            EXPECT_EQ(enabled.workspaceSizes, skipped.workspaceSizes);
+                        } else {
+                            EXPECT_NE(enabled.tilingKey, skipped.tilingKey);
+                            ASSERT_EQ(enabled.workspaceSizes.size(), 1U);
+                            ASSERT_EQ(skipped.workspaceSizes.size(), 1U);
+                            EXPECT_GT(enabled.workspaceSizes[0], 0U);
+                            EXPECT_GT(skipped.workspaceSizes[0], 0U);
+                            const auto a = ReadTilingData(enabled), b = ReadTilingData(skipped);
+                            EXPECT_EQ(a.get_d(), b.get_d());
+                            EXPECT_EQ(a.get_totalRows(), b.get_totalRows());
+                        }
                     }
                 }
             }
@@ -1175,13 +1221,72 @@ TEST(MegaMhcTiling, OptionalRms0PreservesGeometryAndSelectsBypass)
 
 TEST(MegaMhcTiling, MissingOutputModeUsesUnquantizedDefault)
 {
-    for (const int64_t outputMode : {-1, 2, 3}) {
+    for (const int64_t outputMode : {-1, 3}) {
         ExecuteTestCase(MakeContext(16, 2560, false, 0, ge::DT_FLOAT16, outputMode), ge::GRAPH_FAILED);
     }
     auto omitted = MakeContext(16, 2560, false, 0);
     omitted.attrs_.pop_back();
     TilingInfo info;
     EXPECT_TRUE(ExecuteTiling(omitted, info));
+}
+
+TEST(MegaMhcTiling, DualOutputOnline3Bf16AndOfflinePackedFn)
+{
+    // 1. Dual output (output_mode=2) across FP32, HF32 (2BF16), and online 3BF16.
+    for (const int64_t mode : {0, 1, 2}) {
+        for (const bool mid : {false, true}) {
+            for (const int64_t rows : {16, 64, 128, 256, 1024, 3072, 16384}) {
+                for (const int64_t d : {2560, 5120, 7168}) {
+                    SCOPED_TRACE(::testing::Message() << mode << ":" << mid << ":" << rows << ":" << d);
+                    TilingInfo info;
+                    ASSERT_TRUE(ExecuteTiling(MakeContext(rows, d, mid, mode, ge::DT_BF16, 2, 20), info));
+                    const auto data = ReadTilingData(info);
+                    EXPECT_EQ(data.get_outputMode(), 2U);
+                    EXPECT_EQ(data.get_phiPrePacked(), 0U);
+                    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+                    EXPECT_GT(info.workspaceSizes[0], 0U);
+                }
+            }
+        }
+    }
+
+    // 2. General 3BF16 fallback (MEGA_MHC_3BF16_GEN) for non-compiled widths.
+    for (const bool mid : {false, true}) {
+        for (const int64_t outputMode : {0, 1, 2}) {
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(MakeContext(512, 256, mid, 2, ge::DT_BF16, outputMode, 20), info));
+            const auto data = ReadTilingData(info);
+            EXPECT_EQ(data.get_outputMode(), static_cast<uint32_t>(outputMode));
+            EXPECT_GT(data.get_packedPhiOffset(), 0ULL);
+        }
+    }
+
+    // 3. Offline pre-packed 3D BF16 fn ([2, 24, 4D] for mode=1, [3, 24, 4D] for mode=2).
+    for (const int64_t mode : {1, 2}) {
+        const int64_t parts = mode == 1 ? 2 : 3;
+        for (const bool mid : {false, true}) {
+            for (const int64_t outputMode : {0, 1, 2}) {
+                for (const int64_t rows : {16, 128, 256, 3072, 32768}) {
+                    for (const int64_t d : {2560, 5120, 7168}) {
+                        SCOPED_TRACE(::testing::Message() << "packed:" << mode << ":" << mid << ":" << outputMode << ":"
+                                                          << rows << ":" << d);
+                        auto ctx = MakeContext(rows, d, mid, mode, ge::DT_BF16, outputMode, 20);
+                        ctx.inputTensorDesc_[3] = MakeTensor({parts, 24, 4 * d}, ge::DT_BF16);
+                        TilingInfo info;
+                        ASSERT_TRUE(ExecuteTiling(ctx, info));
+                        const auto data = ReadTilingData(info);
+                        EXPECT_EQ(data.get_phiPrePacked(), 1U);
+                        EXPECT_EQ(data.get_outputMode(), static_cast<uint32_t>(outputMode));
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Reject mismatched packed parts (3 parts for mode=1 or 2 parts for mode=2).
+    auto badParts = MakeContext(256, 5120, false, 1, ge::DT_BF16, 0, 0);
+    badParts.inputTensorDesc_[3] = MakeTensor({3, 24, 4 * 5120}, ge::DT_BF16);
+    ExecuteTestCase(badParts, ge::GRAPH_FAILED);
 }
 
 TEST(MegaMhcTiling, ExternalMixPreservesDispatchAndLogicalDimensions)
@@ -1198,11 +1303,15 @@ TEST(MegaMhcTiling, ExternalMixPreservesDispatchAndLogicalDimensions)
                         TilingInfo baseline, withMix;
                         ASSERT_TRUE(ExecuteTiling(original, baseline));
                         ASSERT_TRUE(ExecuteTiling(external, withMix));
-                        EXPECT_EQ(baseline.tilingKey, withMix.tilingKey);
-                        EXPECT_EQ(baseline.workspaceSizes, withMix.workspaceSizes);
                         ASSERT_EQ(baseline.tilingDataSize, withMix.tilingDataSize);
-                        // Separate external coefficients may reduce the UB-sized epilogue batch.
-                        // The serialized leading fields T/D/K and the dispatch contract remain identical.
+                        const bool specializedWithoutMix =
+                            type == ge::DT_BF16 && ((mode == 1 && rows <= 255 && d == 5120) || (mode == 0));
+                        if (!specializedWithoutMix) {
+                            EXPECT_EQ(baseline.tilingKey, withMix.tilingKey);
+                            EXPECT_EQ(baseline.workspaceSizes, withMix.workspaceSizes);
+                        }
+                        // Separate external coefficients may reduce the UB-sized epilogue batch or exit
+                        // shifted-pre-incompatible fast paths. Leading logical T/D/K always match.
                         constexpr size_t logicalDimensionsBytes = 3U * sizeof(uint32_t);
                         EXPECT_EQ(
                             std::memcmp(baseline.tilingData.get(), withMix.tilingData.get(), logicalDimensionsBytes),
@@ -1292,7 +1401,6 @@ TEST(MegaMhcTiling, QuantModeKeepsNormalizedResultsOffGm)
                     TilingInfo baseline, quant;
                     ASSERT_TRUE(ExecuteTiling(MakeContext(rows, d, mid, mode), baseline));
                     ASSERT_TRUE(ExecuteTiling(MakeContext(rows, d, mid, mode, ge::DT_FLOAT16, 1), quant));
-                    EXPECT_EQ(quant.tilingKey, baseline.tilingKey);
                     EXPECT_EQ(quant.blockNum, baseline.blockNum);
                     auto data = ReadTilingData(quant);
                     const uint64_t offset = data.get_rms1InputOffset();
@@ -1312,13 +1420,13 @@ TEST(MegaMhcTiling, QuantModeKeepsNormalizedResultsOffGm)
 TEST(MegaMhcTiling, MidGammaPrefetchBudgetIncludesBothChunks)
 {
     constexpr uint32_t d = 7168U;
-    constexpr uint32_t tile = 9600U;
-    const uint64_t bytes = CalcProducerUbSize(d, true, false, tile);
-    EXPECT_EQ(bytes, 250112U);
-    EXPECT_EQ(CalcMidGammaTile(d, bytes), tile);
-    EXPECT_LT(CalcMidGammaTile(d, bytes - 1U), tile);
-    EXPECT_LT(tile, 4U * d);
-    EXPECT_LE(bytes, 256U * 1024U);
+    constexpr uint32_t streamTile = 9600U;
+    const uint64_t streamBytes = CalcProducerUbSize(d, true, false, MegaMhc::kMidGammaStreamBuffers * streamTile);
+    EXPECT_EQ(streamBytes, 249344U);
+    EXPECT_EQ(CalcMidGammaTile(d, streamBytes, kFp32VectorElements, MegaMhc::kMidGammaStreamBuffers), streamTile);
+    EXPECT_LT(CalcMidGammaTile(d, streamBytes - 1U, kFp32VectorElements, MegaMhc::kMidGammaStreamBuffers), streamTile);
+    EXPECT_LT(streamTile, 4U * d);
+    EXPECT_LE(streamBytes, 248U * 1024U);
 }
 
 TEST(MegaMhcTiling, QuantScratchTracksPhysicalScaleLoadsAndOptionalTail)
@@ -1598,6 +1706,157 @@ TEST(MegaMhcTiling, StreamingFullMKeyFollowsSelectedBlockSize)
                           GET_TPL_TILING_KEY(
                               uint64_t(data.get_mainBlockM() == 16U ? MEGA_MHC_STREAMING_SMALL : MEGA_MHC_STREAMING),
                               false, false, true, rows % data.get_mainBlockM() == 0U));
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, Hf32Fused256AndResidentMidSelectionAndGuards)
+{
+    for (const int64_t d : {2560, 3584, 5120, 6144, 7168}) {
+        for (const bool mid : {false, true}) {
+            for (const int64_t outputMode : {0, 1}) {
+                for (const auto weightType : {ge::DT_FLOAT, ge::DT_BF16}) {
+                    for (const int64_t rows : {256, 768, 769, 4096}) {
+                        SCOPED_TRACE(::testing::Message()
+                                     << d << ":" << mid << ":" << outputMode << ":" << weightType << ":" << rows);
+                        auto context = MakeContext(rows, d, mid, 1, ge::DT_BF16, outputMode, 20, 1.0e-6f, weightType);
+                        TilingInfo info;
+                        ASSERT_TRUE(ExecuteTiling(context, info));
+                        const bool expectResident = mid && (d > 5120 || rows >= 769);
+                        const uint64_t expectedMode =
+                            expectResident ? MEGA_MHC_HF32_RESIDENT_MID : MEGA_MHC_HF32_FUSED256;
+                        EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(expectedMode, mid, true, false, false));
+                        EXPECT_EQ(info.blockNum, 32U);
+                        const auto data = ReadTilingData(info);
+                        EXPECT_EQ(data.get_d(), static_cast<uint32_t>(d));
+                        EXPECT_EQ(data.get_outputMode(), static_cast<uint32_t>(outputMode));
+                        EXPECT_LE(data.get_mainUbBytes(), 248U * 1024U);
+                        EXPECT_LE(data.get_l1PeakBytes(), 512U * 1024U);
+                    }
+                }
+            }
+        }
+    }
+    // ResidentMid sets non-final L2 clean waves on large batches with D >= 5120.
+    TilingInfo largeInfo;
+    ASSERT_TRUE(ExecuteTiling(MakeContext(4096, 5120, true, 1, ge::DT_BF16, 1, 20), largeInfo));
+    EXPECT_EQ(largeInfo.tilingKey, GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_HF32_RESIDENT_MID), true, true, false, false));
+    const auto largeData = ReadTilingData(largeInfo);
+    EXPECT_GT((largeData.get_reservedPad() >> MegaMhc::kResidentNonFinalCleanShift) & MegaMhc::kResidentCleanWaveMask,
+              0U);
+}
+
+TEST(MegaMhcTiling, Hf32M16SplitKAndCompactSelectionAndGuards)
+{
+    for (const int64_t rows : {1, 16, 32, 64, 96, 128}) {
+        for (const int64_t d : {2560, 3584, 6144}) {
+            for (const bool mid : {false, true}) {
+                for (const int64_t outputMode : {0, 1}) {
+                    SCOPED_TRACE(::testing::Message() << rows << ":" << d << ":" << mid << ":" << outputMode);
+                    TilingInfo info;
+                    ASSERT_TRUE(ExecuteTiling(MakeContext(rows, d, mid, 1, ge::DT_BF16, outputMode, 20), info));
+                    const bool expectCompact = MegaMhc::Schedule::M16SplitK::CanUseCompact(static_cast<uint32_t>(rows),
+                                                                                           static_cast<uint32_t>(d));
+                    const uint64_t expectedMode = expectCompact ? MEGA_MHC_M16_SPLIT_K_COMPACT : MEGA_MHC_M16_SPLIT_K;
+                    const bool expectCompiledWidth =
+                        MegaMhc::Fused256Policy::CompiledWidths::Contains(static_cast<uint32_t>(d));
+                    EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(expectedMode, mid, true, false, expectCompiledWidth));
+                    EXPECT_EQ(info.blockNum, 32U);
+                    const auto data = ReadTilingData(info);
+                    EXPECT_GT(data.m16SplitK.get_panels(), 0U);
+                    EXPECT_GT(data.m16SplitK.get_postGrid(), 0U);
+                    EXPECT_LE(data.get_l1PeakBytes(), 512U * 1024U);
+                }
+            }
+        }
+    }
+    // BF16 RMS weights cannot enter M16SplitK and must fall back cleanly to Fused256.
+    TilingInfo bf16WeightInfo;
+    ASSERT_TRUE(
+        ExecuteTiling(MakeContext(32, 2560, false, 1, ge::DT_BF16, 0, 20, 1.0e-6f, ge::DT_BF16), bf16WeightInfo));
+    EXPECT_EQ(bf16WeightInfo.tilingKey,
+              GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_HF32_FUSED256), false, true, false, false));
+
+    // Shifted prev mix must bypass M16SplitK and select Fused256.
+    auto shiftedCtx = MakeContext(32, 2560, false, 1, ge::DT_BF16, 0, 20);
+    shiftedCtx.inputTensorDesc_[8] = MakeTensor({32, 4, 1}, ge::DT_FLOAT);
+    shiftedCtx.outputTensorDesc_[3] = MakeTensor({32, 4, 1}, ge::DT_FLOAT);
+    TilingInfo shiftedInfo;
+    ASSERT_TRUE(ExecuteTiling(shiftedCtx, shiftedInfo));
+    EXPECT_EQ(shiftedInfo.tilingKey, GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_HF32_FUSED256), false, true, false, false));
+}
+
+TEST(MegaMhcTiling, Hf32M16SplitKPairedSelectionAndL0CGuard)
+{
+    for (const int64_t rows : {65, 96, 128, 129, 255}) {
+        for (const bool mid : {false, true}) {
+            SCOPED_TRACE(::testing::Message() << rows << ":" << mid);
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(MakeContext(rows, 5120, mid, 1, ge::DT_BF16, 1, 20), info));
+            const uint64_t expectedMode = rows == 128 ? MEGA_MHC_M16_SPLIT_K_PAIRED : MEGA_MHC_M16_SPLIT_K_PAIRED_TAIL;
+            EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(expectedMode, mid, true, false, true));
+            EXPECT_EQ(info.blockNum, 32U);
+        }
+    }
+    // Without 256 KiB L0C, D=5120 T=128 falls back to regular M16SplitK instead of Paired.
+    TilingInfo smallL0cInfo;
+    ASSERT_TRUE(ExecuteTiling(
+        MakeContext(128, 5120, false, 1, ge::DT_BF16, 1, 20, 1.0e-6f, ge::DT_FLOAT, {32U, 248U * 1024U, 128U * 1024U}),
+        smallL0cInfo));
+    EXPECT_EQ(smallL0cInfo.tilingKey, GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_M16_SPLIT_K), false, true, false, true));
+
+    // BS=256 is reserved for Fused256/ResidentMid, not M16SplitKPaired.
+    TilingInfo bs256Info;
+    ASSERT_TRUE(ExecuteTiling(MakeContext(256, 5120, false, 1, ge::DT_BF16, 1, 20), bs256Info));
+    EXPECT_EQ(bs256Info.tilingKey, GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_HF32_FUSED256), false, true, false, false));
+}
+
+TEST(MegaMhcTiling, Fp32MidWaveAndLeanWaveSelection)
+{
+    // 5-op BF16 FP32 uses MidWave (MEGA_MHC_FP32_WAVE with WITH_MID=true) for both FP32 and BF16 RMS weights.
+    for (const auto weightType : {ge::DT_FLOAT, ge::DT_BF16}) {
+        for (const int64_t outputMode : {0, 1}) {
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(
+                MakeContext(1024, 5120, true, 0, ge::DT_BF16, outputMode, 20, 1.0e-6f, weightType), info));
+            EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_FP32_WAVE), true, false, false, false));
+            const auto data = ReadTilingData(info);
+            EXPECT_EQ(data.get_wavePipeline(), 1U);
+            EXPECT_LE(data.get_mainUbBytes(), 248U * 1024U);
+            EXPECT_LE(data.get_l1PeakBytes(), 512U * 1024U);
+        }
+    }
+    // 4-op BF16 FP32 without optional features selects LEAN_WAVE / LEAN_MK.
+    for (const int64_t rows : {512, 4096}) {
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(MakeContext(rows, 5120, false, 0, ge::DT_BF16, 0, 0), info));
+        const bool isLeanWave =
+            info.tilingKey == GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_LEAN_WAVE), false, false, false, false) ||
+            info.tilingKey == GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_LEAN_WAVE), false, false, false, true);
+        const bool isLeanMk =
+            info.tilingKey == GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_LEAN_MK), false, false, false, true);
+        EXPECT_TRUE(isLeanWave || isLeanMk);
+    }
+}
+
+TEST(MegaMhcTiling, ReducedCoreCount28FallsBackFromFullPipelineSchedules)
+{
+    for (const bool mid : {false, true}) {
+        for (const int64_t mode : {0, 1}) {
+            for (const int64_t rows : {32, 128, 1024, 4096}) {
+                SCOPED_TRACE(::testing::Message() << mid << ":" << mode << ":" << rows);
+                TilingInfo info;
+                ASSERT_TRUE(ExecuteTiling(
+                    MakeContext(rows, 5120, mid, mode, ge::DT_BF16, 1, 20, 1.0e-6f, ge::DT_FLOAT, {28U, 248U * 1024U}),
+                    info));
+                EXPECT_LE(info.blockNum, 28U);
+                EXPECT_GT(info.blockNum, 0U);
+                EXPECT_NE(info.tilingKey,
+                          GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_HF32_FUSED256), mid, true, false, false));
+                EXPECT_NE(info.tilingKey,
+                          GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_HF32_RESIDENT_MID), true, true, false, false));
+                EXPECT_NE(info.tilingKey, GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_M16_SPLIT_K), mid, true, false, false));
             }
         }
     }

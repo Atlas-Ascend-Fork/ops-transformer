@@ -20,6 +20,7 @@ constexpr int64_t kQuantScalesPerPair = 2;
 constexpr int64_t kQuantPairElements = kQuantGroupElements * kQuantScalesPerPair;
 constexpr int64_t kOutputModeUnquantized = 0;
 constexpr int64_t kOutputModeMxFp8 = 1;
+constexpr int64_t kOutputModeDual = 2;
 
 /** Infer active shapes and retain empty launcher slots for reserved outputs. */
 ge::graphStatus InferShape(gert::InferShapeContext* context)
@@ -37,9 +38,11 @@ ge::graphStatus InferShape(gert::InferShapeContext* context)
     const auto* attrs = context->GetAttrs();
     const auto* mode = attrs == nullptr ? nullptr : attrs->GetAttrPointer<int64_t>(kOutputModeAttrIndex);
     const int64_t outputMode = mode == nullptr ? kOutputModeUnquantized : *mode;
-    if (outputMode != kOutputModeUnquantized && outputMode != kOutputModeMxFp8) {
+    if (outputMode < kOutputModeUnquantized || outputMode > kOutputModeDual) {
         return ge::GRAPH_FAILED;
     }
+    const bool hasUnquant = outputMode == kOutputModeUnquantized || outputMode == kOutputModeDual;
+    const bool hasQuant = outputMode == kOutputModeMxFp8 || outputMode == kOutputModeDual;
     auto scaleShape = *x;
     const size_t last = x->GetDimNum() - 1;
     const int64_t d = x->GetDim(last);
@@ -49,9 +52,9 @@ ge::graphStatus InferShape(gert::InferShapeContext* context)
                                    post,
                                    comb,
                                    hasShiftedPrevMix ? post : nullptr,
-                                   outputMode == kOutputModeUnquantized ? x : nullptr,
-                                   outputMode == kOutputModeMxFp8 ? x : nullptr,
-                                   outputMode == kOutputModeMxFp8 ? &scaleShape : nullptr};
+                                   hasUnquant ? x : nullptr,
+                                   hasQuant ? x : nullptr,
+                                   hasQuant ? &scaleShape : nullptr};
     for (uint32_t index = 0; index < kOutputCount; ++index) {
         auto* output = context->GetOutputShape(index);
         if (output == nullptr) {

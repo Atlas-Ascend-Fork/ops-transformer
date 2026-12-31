@@ -19,7 +19,7 @@ from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 # Public output contract, mirrored by the independently compiled ACLNN wrapper.
 _OUTPUT_MODE_UNQUANTIZED = 0
 _OUTPUT_MODE_MXFP8 = 1
-_OUTPUT_MODE_RESERVED = 2
+_OUTPUT_MODE_DUAL = 2
 _QUANT_GROUP_ELEMENTS = 32
 _QUANT_SCALES_PER_PAIR = 2
 _QUANT_PAIR_ELEMENTS = _QUANT_GROUP_ELEMENTS * _QUANT_SCALES_PER_PAIR
@@ -73,13 +73,9 @@ class MegaMhcOpBuilder(OpBuilder):
                 in (
                     _OUTPUT_MODE_UNQUANTIZED,
                     _OUTPUT_MODE_MXFP8,
-                    _OUTPUT_MODE_RESERVED,
+                    _OUTPUT_MODE_DUAL,
                 ),
                 lambda: "output_mode must be 0, 1 or 2",
-            )
-            torch._check(
-                output_mode != _OUTPUT_MODE_RESERVED,
-                lambda: "output_mode=2 is reserved in this version",
             )
             torch._check(x.dim() in (2, 3), lambda: "x must be [T,D] or [B,S,D]")
             torch._check(
@@ -106,10 +102,10 @@ class MegaMhcOpBuilder(OpBuilder):
                 if shifted_prev_mix is None
                 else x.new_empty((*leading, 4, 1), dtype=torch.float32),
                 x.new_empty(x.shape)
-                if output_mode == _OUTPUT_MODE_UNQUANTIZED
+                if output_mode in (_OUTPUT_MODE_UNQUANTIZED, _OUTPUT_MODE_DUAL)
                 else None,
                 x.new_empty(x.shape, dtype=torch.float8_e4m3fn)
-                if output_mode == _OUTPUT_MODE_MXFP8
+                if output_mode in (_OUTPUT_MODE_MXFP8, _OUTPUT_MODE_DUAL)
                 else None,
                 x.new_empty(
                     (
@@ -120,7 +116,7 @@ class MegaMhcOpBuilder(OpBuilder):
                     ),
                     dtype=torch.float8_e8m0fnu,
                 )
-                if output_mode == _OUTPUT_MODE_MXFP8
+                if output_mode in (_OUTPUT_MODE_MXFP8, _OUTPUT_MODE_DUAL)
                 else None,
             )
 
@@ -235,7 +231,8 @@ def mega_mhc(
     iterations and returns normalized Res coefficients.
     output_mode=0 returns y in the activation dtype, with y_quant and y_scale
     both None. output_mode=1 returns MXFP8 E4M3FN y_quant and E8M0 y_scale,
-    with y=None; mode 2 is reserved and unsupported.
+    with y=None. output_mode=2 returns y together with MXFP8 E4M3FN y_quant
+    and E8M0 y_scale.
     Quantization uses OCP scales per 32 values and rint rounding after the
     final activation-dtype cast. y_scale has shape [..., ceil(D/64), 2].
     Returns (new_residual, new_post_mix, new_comb_res_mix, new_prev_mix, y,

@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
@@ -15,15 +15,19 @@
 #include "arch35/streaming/streaming_pipeline.h"
 #include "arch35/schedule_mk.h"
 #include "arch35/schedule_bs.h"
+#include "arch35/schedule_3bf16_gen.h"
+#include "arch35/schedule_3bf16_fused256.h"
+#include "arch35/schedule_3bf16_resident_mid.h"
+#include "arch35/schedule_m16_split_k.h"
+#include "arch35/m16_split_k/paired/schedule.h"
 #include "arch35/producer_resident_external_mix/mega_mhc_resident_schedule_mk.h"
 #include "arch35/producer_resident_external_mix/mega_mhc_resident_schedule_bs.h"
 
 using namespace AscendC;
 using namespace MegaMhc;
 
-/** External-premix aligned BF16 inputs use the optimized streaming executor.
- * Eligible generic external-mix rows retain the resident Producer executor.
- * Other inputs, including absent premix, keep the original MK/BS executor.
+/** Dispatch Ascend 950 inference schedules while preserving streaming, resident external-mix,
+ * and generic MK/BS executors.
  */
 template <uint16_t TILING_MODE, bool WITH_MID, bool USE_HF32, bool SKIP_RMS0, bool FULL_M_BLOCKS>
 __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix, GM_ADDR fn, GM_ADDR mixScales,
@@ -32,17 +36,65 @@ __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix
                                     GM_ADDR newResidual, GM_ADDR newPostMix, GM_ADDR newCombResMix, GM_ADDR newPrevMix,
                                     GM_ADDR y, GM_ADDR yQuant, GM_ADDR yScale, GM_ADDR workspaceGM, GM_ADDR tilingGM)
 {
-    GET_TILING_DATA(tilingData, tilingGM);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     using T = DTYPE_X;
+    using FnT = DTYPE_FN;
 
+    if constexpr (TILING_MODE == MEGA_MHC_M16_SPLIT_K_PAIRED || TILING_MODE == MEGA_MHC_M16_SPLIT_K_PAIRED_TAIL) {
+        if constexpr (IsSameType<T, bfloat16_t>::value && IsSameType<Compute::RmsWeightType, float>::value &&
+                      (IsSameType<FnT, bfloat16_t>::value || IsSameType<FnT, float>::value)) {
+            Schedule::M16SplitKPaired::Run<FnT, TILING_MODE == MEGA_MHC_M16_SPLIT_K_PAIRED_TAIL, SKIP_RMS0,
+                                           FULL_M_BLOCKS, WITH_MID, USE_HF32>(
+                x, residual, postMix, fn, mixScales, mixBases, rmsNorm1Weight, combResMix, rmsNorm0Weight,
+                rmsNormMidWeight, newResidual, newPostMix, newCombResMix, y, yQuant, yScale, workspaceGM, tilingGM);
+        }
+        return;
+    }
+    if constexpr (TILING_MODE == MEGA_MHC_M16_SPLIT_K || TILING_MODE == MEGA_MHC_M16_SPLIT_K_COMPACT) {
+        if constexpr (IsSameType<T, bfloat16_t>::value && IsSameType<Compute::RmsWeightType, float>::value &&
+                      (TILING_MODE != MEGA_MHC_M16_SPLIT_K_COMPACT || USE_HF32 || IsSameType<FnT, bfloat16_t>::value)) {
+            Schedule::M16SplitK::Run<FnT, USE_HF32, TILING_MODE == MEGA_MHC_M16_SPLIT_K_COMPACT, WITH_MID, SKIP_RMS0,
+                                     FULL_M_BLOCKS>(
+                x, residual, postMix, fn, mixScales, mixBases, rmsNorm1Weight, combResMix, rmsNorm0Weight,
+                rmsNormMidWeight, newResidual, newPostMix, newCombResMix, y, yQuant, yScale, workspaceGM, tilingGM);
+        }
+        return;
+    }
+
+    GET_TILING_DATA(tilingData, tilingGM);
     __gm__ uint8_t* userWorkspace = GetUserWorkspace(workspaceGM);
+
+    if constexpr (TILING_MODE == MEGA_MHC_HF32_FUSED256 || TILING_MODE == MEGA_MHC_HF32_RESIDENT_MID) {
+        if constexpr (IsSameType<T, bfloat16_t>::value) {
+            constexpr bool kPhiPrePacked = IsSameType<FnT, bfloat16_t>::value;
+            Schedule::Fused256::PhiSource phi{fn};
+            if constexpr (TILING_MODE == MEGA_MHC_HF32_RESIDENT_MID) {
+                if constexpr (WITH_MID) {
+                    Schedule::Fused256::RunResidentMidSchedule<kPhiPrePacked, USE_HF32>(
+                        x, residual, postMix, phi, mixScales, mixBases, rmsNorm1Weight, combResMix, shiftedPrevMix,
+                        rmsNorm0Weight, rmsNormMidWeight, newResidual, newPostMix, newCombResMix, newPrevMix, y,
+                        userWorkspace, tilingData, yQuant, yScale);
+                }
+            } else {
+                Schedule::Fused256::RunFused256Schedule<WITH_MID, kPhiPrePacked, USE_HF32>(
+                    x, residual, postMix, phi, mixScales, mixBases, rmsNorm1Weight, combResMix, shiftedPrevMix,
+                    rmsNorm0Weight, rmsNormMidWeight, newResidual, newPostMix, newCombResMix, newPrevMix, y,
+                    userWorkspace, tilingData, yQuant, yScale);
+            }
+        }
+        return;
+    }
+
     Kernel::Tensors<T> tensors;
     tensors.hOut.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(x));
     tensors.residual.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(residual));
     tensors.hPost.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(postMix));
     tensors.hRes.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(combResMix));
-    tensors.phi.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(fn));
+    if constexpr (IsSameType<FnT, bfloat16_t>::value) {
+        tensors.packedPhiIn.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(fn));
+    } else {
+        tensors.phi.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(fn));
+    }
     tensors.alpha.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(mixScales));
     tensors.bias.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(mixBases));
     tensors.gamma1.SetGlobalBuffer(reinterpret_cast<__gm__ Compute::RmsWeightType*>(rmsNorm1Weight));
@@ -55,7 +107,7 @@ __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix
         tensors.gamma0.SetGlobalBuffer(reinterpret_cast<__gm__ Compute::RmsWeightType*>(rmsNorm0Weight));
     }
     tensors.hInPrime.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(y));
-    if (tilingData.outputMode == MegaMhc::Kernel::kOutputModeMxFp8) {
+    if (Kernel::HasMxFp8Output(tilingData.outputMode)) {
         tensors.yQuant.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(yQuant));
         tensors.yScale.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(yScale));
         if (tilingData.rowTileMode != 0U) {
@@ -71,6 +123,15 @@ __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix
     tensors.stage.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWorkspace + tilingData.stageOffset));
     if constexpr (WITH_MID) {
         tensors.gamma2.SetGlobalBuffer(reinterpret_cast<__gm__ Compute::RmsWeightType*>(rmsNormMidWeight));
+    }
+
+    if constexpr (TILING_MODE == MEGA_MHC_3BF16_GEN) {
+        if constexpr (IsSameType<T, bfloat16_t>::value && IsSameType<Compute::RmsWeightType, float>::value) {
+            tensors.packedPhi.SetGlobalBuffer(
+                reinterpret_cast<__gm__ bfloat16_t*>(userWorkspace + tilingData.packedPhiOffset));
+            Schedule::RunGeneral3Bf16Schedule<WITH_MID, !SKIP_RMS0>(tensors, tilingData);
+        }
+        return;
     }
 
     if constexpr (IsSameType<T, bfloat16_t>::value && !WITH_MID && SKIP_RMS0 &&
@@ -102,8 +163,28 @@ __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix
             return;
         }
     }
-    if constexpr (TILING_MODE == MEGA_MHC_SPLIT_M_K) {
-        Schedule::RunMkSchedule<T, WITH_MID, USE_HF32, !SKIP_RMS0>(tensors, tilingData);
+
+    if constexpr (TILING_MODE == MEGA_MHC_LEAN_WAVE || TILING_MODE == MEGA_MHC_LEAN_MK) {
+        if constexpr (FULL_M_BLOCKS) {
+            constexpr bool shortWave = TILING_MODE == MEGA_MHC_LEAN_WAVE;
+            Schedule::RunMkWaveSchedule<T, false, true, true, shortWave>(tensors, tilingData);
+        } else {
+            Schedule::RunMkSingleInplaceWaveSchedule<T, true>(tensors, tilingData);
+        }
+    } else if constexpr (TILING_MODE == MEGA_MHC_FP32_WAVE) {
+        if constexpr (WITH_MID) {
+            if constexpr (IsSameType<T, bfloat16_t>::value) {
+                Schedule::RunMidWave<T>(tensors, tilingData);
+            }
+        } else if constexpr (FULL_M_BLOCKS) {
+            Schedule::RunMkWaveSchedule<T, false, !SKIP_RMS0, true, true>(tensors, tilingData);
+        } else if (tilingData.outputMode != Kernel::kOutputModeUnquantized && tilingData.waveEpilogueInplace == 0U) {
+            Schedule::RunMkWaveSchedule<T, false, !SKIP_RMS0, false, true>(tensors, tilingData);
+        } else {
+            Schedule::RunMkSingleInplaceWaveSchedule<T, !SKIP_RMS0>(tensors, tilingData);
+        }
+    } else if constexpr (TILING_MODE == MEGA_MHC_SPLIT_M_K) {
+        Schedule::RunMkSchedule<T, WITH_MID, USE_HF32, !SKIP_RMS0, FULL_M_BLOCKS>(tensors, tilingData);
     } else if constexpr (TILING_MODE == MEGA_MHC_SPLIT_BS) {
         Schedule::RunBsSchedule<T, WITH_MID, USE_HF32, !SKIP_RMS0>(tensors, tilingData);
     }

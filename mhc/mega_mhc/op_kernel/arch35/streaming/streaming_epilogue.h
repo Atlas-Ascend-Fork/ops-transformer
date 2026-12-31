@@ -36,7 +36,7 @@ public:
                              kBufferStages * t.reduceRows * kProjectionColumns * sizeof(float));
         Kernel::InitUbBuffer(pipe, alphaBuffer, kFp32VectorElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, biasBuffer, kFp32VectorElements * sizeof(float));
-        tensors.quantOutput.Init(pipe, t.outputMode == Kernel::kOutputModeMxFp8, t.dTile, t.dTileTail);
+        tensors.quantOutput.Init(pipe, Kernel::HasMxFp8Output(t.outputMode), t.dTile, t.dTileTail);
         Kernel::CopyGlobalToUb(alphaBuffer.template Get<float>(), tensors.alpha, 0U, kMixScaleCount);
         Kernel::CopyGlobalToUb(biasBuffer.template Get<float>(), tensors.bias, 0U, kProjectionColumns);
         // Buffer IDs: Y[0..3], RMS[4..5], gamma[6], Mix input[7..8],
@@ -126,7 +126,7 @@ public:
             Mutex::Lock<PIPE_V>(static_cast<MutexID>(id));
             Mutex::Unlock<PIPE_V>(static_cast<MutexID>(id));
         }
-        if (t_.outputMode == Kernel::kOutputModeMxFp8) {
+        if (Kernel::HasMxFp8Output(t_.outputMode)) {
             for (uint32_t id = EpilogueMutex::kQuantOutputBase; id < EpilogueMutex::kBlockInput; ++id) {
                 Mutex::Lock<PIPE_V>(static_cast<MutexID>(id));
                 Mutex::Unlock<PIPE_V>(static_cast<MutexID>(id));
@@ -252,7 +252,7 @@ private:
         if (prefetchRow_ == 0U) {
             PrefetchNormStats(prefetchTask_);
         }
-        const auto& gm = t_.outputMode == Kernel::kOutputModeMxFp8 ? tensors_->rms1Input : tensors_->hInPrime;
+        const auto& gm = Kernel::HasMxFp8Output(t_.outputMode) ? tensors_->rms1Input : tensors_->hInPrime;
         const uint64_t row = Row(prefetchTask_, prefetchRow_);
         const uint32_t count = Count(prefetchTask_), h = prefetchTask_ % t_.dTileCount * t_.dTile;
         CopyIn(inputBuffer.template Get<T>()[slot * t_.dTile], gm, row * t_.d + h, 1U, count * sizeof(T),
@@ -340,7 +340,7 @@ private:
         const uint32_t h = normTask_ % t_.dTileCount * t_.dTile, count = Count(normTask_);
         auto input = inputBuffer.template Get<T>()[slot * t_.dTile];
         ApplyNorm<1U>(input, count, normRow_);
-        if (t_.outputMode == Kernel::kOutputModeMxFp8) {
+        if (Kernel::HasMxFp8Output(t_.outputMode)) {
             WriteQuantRow(input, row, h, count);
             FinishInput(slot);
         } else {
@@ -365,7 +365,7 @@ private:
     {
         const uint64_t row = Row(normTask_, 0U);
         const uint32_t count = Count(normTask_), h = normTask_ % t_.dTileCount * t_.dTile;
-        const auto& gm = t_.outputMode == Kernel::kOutputModeMxFp8 ? tensors_->rms1Input : tensors_->hInPrime;
+        const auto& gm = Kernel::HasMxFp8Output(t_.outputMode) ? tensors_->rms1Input : tensors_->hInPrime;
         LocalTensor<T> block(TPosition::VECCALC, 0U, t_.reduceRows * count);
         Mutex::Lock<PIPE_MTE2>(static_cast<MutexID>(EpilogueMutex::kBlockInput));
         PrefetchNormStats(normTask_);
