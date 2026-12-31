@@ -1473,25 +1473,10 @@ ge::graphStatus QuantChecker::CheckVTailFeature(const QfaTilingInfo& qfaInfo) co
                     "v_tail is only supported in PA scenario (paged KV cache layout)"),
                 return ge::GRAPH_FAILED);
     // BF16 PA_NZ requires a head dimension divisible by 16.
-    const std::vector<int64_t> supportedVTailDims =
-        (qfaInfo.npuArch == NpuArch::DAV_3510) ?
-            std::vector<int64_t>{DSIZE_64, DSIZE_72, DSIZE_128, DSIZE_192, DSIZE_256, DSIZE_512} :
-            std::vector<int64_t>{DSIZE_64, DSIZE_72, DSIZE_128, DSIZE_256};
-    const std::string supportedVTailDimsStr =
-        (qfaInfo.npuArch == NpuArch::DAV_3510) ? "{64, 72, 128, 192, 256, 512}" : "{64, 72, 128, 256}";
-    auto vtailDimOk = [&qfaInfo, &supportedVTailDims](int64_t d) {
-        if (std::find(supportedVTailDims.begin(), supportedVTailDims.end(), d) == supportedVTailDims.end()) {
-            return false;
-        }
-        return (qfaInfo.kvLayout != QfaLayout::PA_NZ) || (d % 16 == 0);
-    };
-    OP_CHECK_IF(!vtailDimOk(qfaInfo.qkHeadDim) || !vtailDimOk(qfaInfo.vHeadDim),
+    OP_CHECK_IF(qfaInfo.kvLayout == QfaLayout::PA_NZ && qfaInfo.vHeadDim % 16 != 0,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                    qfaInfo.opName, "v_tail",
-                    (std::to_string(qfaInfo.qkHeadDim) + "/" + std::to_string(qfaInfo.vHeadDim)).c_str(),
-                    ("v_tail is only supported with qk/v head dim in " + supportedVTailDimsStr +
-                     ", and requires dim %16 == 0 under PA_NZ layout (bf16 NZ fractal of inner dim 16)")
-                        .c_str()),
+                    qfaInfo.opName, "v_tail", std::to_string(qfaInfo.vHeadDim).c_str(),
+                    "v_tail requires dim %16 == 0 under PA_NZ layout (bf16 NZ fractal of inner dim 16)"),
                 return ge::GRAPH_FAILED);
     if (CheckVTailExistence(qfaInfo) != ge::GRAPH_SUCCESS || CheckVTailShape(qfaInfo) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;

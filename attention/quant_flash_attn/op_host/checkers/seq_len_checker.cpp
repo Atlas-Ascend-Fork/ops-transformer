@@ -204,7 +204,9 @@ ge::graphStatus SeqLenChecker::CheckCuSeqlensLayoutConsistency(const QfaTilingIn
     bool cuSeqlensQExists =
         (qfaInfo.opParamInfo.cuSeqlensQ.tensor != nullptr && qfaInfo.opParamInfo.cuSeqlensQ.desc != nullptr);
     if (qfaInfo.qLayout == QfaLayout::TND || qfaInfo.qLayout == QfaLayout::NTD) {
-        OP_CHECK_IF(!cuSeqlensQExists, OP_LOGE_WITH_INVALID_INPUT(qfaInfo.opName, CU_SEQLENS_Q_NAME.c_str()),
+        OP_CHECK_IF(!cuSeqlensQExists,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, CU_SEQLENS_Q_NAME.c_str(), "empty",
+                                                          "cu_seqlens_q must be provided when layout_q is TND or NTD"),
                     return ge::GRAPH_FAILED);
     } else {
         OP_CHECK_IF(cuSeqlensQExists,
@@ -219,7 +221,9 @@ ge::graphStatus SeqLenChecker::CheckCuSeqlensLayoutConsistency(const QfaTilingIn
     bool cuSeqlensKvExists =
         (qfaInfo.opParamInfo.cuSeqlensKv.tensor != nullptr && qfaInfo.opParamInfo.cuSeqlensKv.desc != nullptr);
     if (qfaInfo.kvLayout == QfaLayout::TND) {
-        OP_CHECK_IF(!cuSeqlensKvExists, OP_LOGE_WITH_INVALID_INPUT(qfaInfo.opName, CU_SEQLENS_KV_NAME.c_str()),
+        OP_CHECK_IF(!cuSeqlensKvExists,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, CU_SEQLENS_KV_NAME.c_str(), "empty",
+                                                          "cu_seqlens_kv must be provided when layout_kv is TND"),
                     return ge::GRAPH_FAILED);
     } else {
         OP_CHECK_IF(cuSeqlensKvExists,
