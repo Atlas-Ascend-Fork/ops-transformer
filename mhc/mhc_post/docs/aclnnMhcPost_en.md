@@ -137,7 +137,7 @@ aclnnStatus aclnnMhcPost(
       <td>out</td>
       <td>Output</td>
       <td>Output data of the mHC layer in the network, serving as the layer input of the next layer.</td>
-      <td>The data type is the same as that of x. Empty tensors are supported.</td>
+      <td>The data type and shape must be the same as those of x. Empty tensors are supported.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>[B,S,N,D], [T,N,D]</td>
@@ -199,6 +199,11 @@ aclnnStatus aclnnMhcPost(
           </tr>
           <tr>
               <td>The data type or shape of x, hRes (when non-null), hOut, hPost, or out does not match.</td>
+          </tr>
+          <tr>
+              <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+              <td>561002</td>
+              <td>An exception occurs during tiling.</td>
           </tr>
       </tbody>
   </table>

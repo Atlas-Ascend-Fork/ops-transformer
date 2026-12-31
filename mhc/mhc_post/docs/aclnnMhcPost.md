@@ -135,7 +135,7 @@ aclnnStatus aclnnMhcPost(
       <td>out</td>
       <td>输出</td>
       <td>网络中mHC层的输出数据，作为下一层的输入。</td>
-      <td>数据类型与x相同；支持空Tensor。</td>
+      <td>数据类型与x相同；shape需与x一致；支持空Tensor。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>[B,S,N,D]、[T,N,D]</td>
@@ -197,6 +197,11 @@ aclnnStatus aclnnMhcPost(
           </tr>
           <tr>
               <td>x、hRes（非nullptr时）、hOut、hPost、out的数据类型或shape不匹配。</td>
+          </tr>
+          <tr>
+              <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+              <td>561002</td>
+              <td>Tiling发生异常。</td>
           </tr>
       </tbody>
   </table>
