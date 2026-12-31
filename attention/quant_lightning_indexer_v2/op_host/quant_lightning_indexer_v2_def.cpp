@@ -16,11 +16,17 @@
 #include "register/op_def_registry.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 
+
 #if __has_include("version/asc_devkit_version.h")
-#include "version/asc_devkit_version.h"
-#if ASC_DEVKIT_MAJOR > 9 || (ASC_DEVKIT_MAJOR == 9 && ASC_DEVKIT_MINOR >= 3)
-#define ENABLE_DT_HIFLOAT4
-#endif
+    #include "version/asc_devkit_version.h"
+    // 旧版 CANN(如 9.2.0兼容性看护)的aclnn生成器不支持 DT_HIFLOAT4/Ascend960,
+    // 通过 devkit 版本宏守卫整段 960 配置: 90300000 表示 CANN包版本 >= 9.3.0 才注册
+    #if (ASC_DEVKIT_VERSION_NUM >= 90300000)
+        #define ENABLE_DT_HIFLOAT4
+    #endif
+#else
+    // 头文件不存在，认为是legacy编译，此时也认为支持HIFLOAT4
+    #define ENABLE_DT_HIFLOAT4
 #endif
 
 namespace ops {
