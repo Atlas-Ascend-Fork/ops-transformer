@@ -159,6 +159,7 @@
   - N：表示卡数，取值无限制。
   - E：表示卡上的专家数，取值无限制。
 - 输入值域限制
+  - expert_token_num_per_rank的元素取值大于等于0。
   - expert_token_num_type当前只支持为1（count模式）。
   - expert_topk_weight输入要求为2维，shape为[A, 1]，数据类型仅支持FLOAT。
 - 输出类型限制

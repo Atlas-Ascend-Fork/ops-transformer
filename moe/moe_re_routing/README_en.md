@@ -141,6 +141,7 @@ English | [简体中文](./README.md)
   - N: Number of devices. No value restriction.
   - E: Number of experts on a device. No value restriction.
 - Input value range restrictions
+  - The elements of expert_token_num_per_rank must be greater than or equal to 0.
   - expert_token_num_type, that is, the mode of the output expert_token_num. 0 indicates the cumsum mode, 1 indicates the count mode, and the default value is 1. Currently, only 1 is supported.
   - idx_type, that is, the index type of the output permute_token_idx. 0 indicates the gather index, 1 indicates the scatter index, and the default value is 0. Ascend 950PR&950DT products and Ascend 960DT products support 0 or 1, and other products support only 0.
 - Output type restrictions

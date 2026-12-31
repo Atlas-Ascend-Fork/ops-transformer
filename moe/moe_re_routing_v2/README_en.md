@@ -161,6 +161,7 @@ English | [简体中文](./README.md)
   - N: Number of devices. No value restriction.
   - E: Number of experts on a device. No value restriction.
 - Input value range restrictions
+  - The elements of expert_token_num_per_rank must be greater than or equal to 0.
   - expert_token_num_type supports only 1 (count mode) currently.
   - The input expert_topk_weight must be 2D with shape [A, 1], and only the FLOAT data type is supported.
 - Output type restrictions

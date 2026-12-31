@@ -74,7 +74,7 @@ cann_ops_transformer.moe_re_routing(
 |  参数名   | 参数类型 |  可选/必选 |    描述    |     数据类型    |   维度(shape)   |
 |---------|----------|----------|---------------|---------------|------------|
 |  tokens  |  Tensor |  必选  |  表示待重新排布的token。要求为2维，shape为[A, H]。  |   float16、bfloat16、int8、float8_e5m2、float8_e4m3fn、hifloat8、float4_e2m1、float4_e1m2   |  2  |
-|  expert_token_num_per_rank  |  Tensor |  必选  |  二维矩阵，矩阵中元素[i, j]表示当前卡上从卡i获取到的专家j处理的token数。要求为2维，shape为[N, E]，取值必须大于0。  |  int32、int64   | 2  |
+|  expert_token_num_per_rank  |  Tensor |  必选  |  二维矩阵，矩阵中元素[i, j]表示当前卡上从卡i获取到的专家j处理的token数。要求为2维，shape为[N, E]，取值必须大于等于0。  |  int32、int64   | 2  |
 |  per_token_scales  |  Tensor |  可选  |  表示每个token对应的scale，需要随token同样进行重新排布。默认值为None，不输入表示不使用scale，输出`permute_per_token_scales`中的值无意义。支持1维shape [A]（`float32`）、2维shape [A, S]（`float32`）、3维shape [A, K/64, 2]（`float8_e8m0`，用于FP8量化token）。  |  float32、float8_e8m0   | 1-3  |
 |  expert_topk_weight  |  Tensor |  可选  |  表示每个token对应的topk权重值，需要随token同样进行重新排布。默认值为None，不输入表示不输出`permute_topk_weight`。输入要求为2维，shape为[A, 1]，与`permute_topk_weight`联动：必须同时传入或同时不传入。  |  float32   | 2  |
 |  expert_token_num_type  |  int |  可选  |  表示输出`expert_token_num`的模式。默认值为1，0为cumsum模式，1为count模式。当前只支持为1。  |  -  | - |
