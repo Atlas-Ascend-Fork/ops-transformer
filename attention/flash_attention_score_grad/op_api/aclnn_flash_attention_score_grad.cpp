@@ -192,11 +192,9 @@ static aclnnStatus CheckAndNormalizeSparseModeAttributes(const aclTensor* attenM
                                                "sparseMode 5 does not support varlen (TND) inputLayout");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    if ((sparseMode == PREFIX || sparseMode == PREFIX_COMPRESS) &&
-        (prefixOptional == nullptr || prefixOptional->Size() == 0)) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-            "FlashAttentionScoreGrad", "sparseMode", std::to_string(sparseMode),
-            "prefixOptional must be provided and non-empty when sparseMode is 5 or 6");
+    if (sparseMode == PREFIX_COMPRESS && (prefixOptional == nullptr || prefixOptional->Size() == 0)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "sparseMode", std::to_string(sparseMode),
+                                              "prefixOptional must be provided and non-empty when sparseMode is 6");
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;

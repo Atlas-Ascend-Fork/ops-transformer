@@ -615,7 +615,7 @@ ASCENDC_EXTERN_C ge::graphStatus TilingFlashAttentionGradScore(gert::TilingConte
     auto npuArch = compilePtr->npuArch;
     if (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201) {
         OP_LOGW(context, "Current npu arch is dav-3510 or dav-9201.");
-        if (IsEmptyOutput(context)) {
+        if (IsEmptyOutput(context) || IsTndAllSeqLenZero(context)) {
             FlashAttentionScoreGradTiling flashAttentionScoreGradTiling;
             return flashAttentionScoreGradTiling.RunEmptyTilingRegbase(context, npuArch);
         }
