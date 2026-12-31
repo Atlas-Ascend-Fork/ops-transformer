@@ -386,11 +386,6 @@ bool ResolveSequences(gert::TilingContext* context, const ShapeInfo& shape, uint
     chunks = static_cast<uint32_t>(count);
     return ValidateChunkIndices(opName, indices, cu, seqNum, chunkSize, count);
 }
-
-void ReportInvalidChunkSize(const char* opName, int64_t chunkSize)
-{
-    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "chunk_size", std::to_string(chunkSize), "64 or 128");
-}
 } // namespace
 
 ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
@@ -438,7 +433,7 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
         return ge::GRAPH_FAILED;
     }
     if (*chunk != CHUNK_SIZE_64 && *chunk != CHUNK_SIZE_128) {
-        ReportInvalidChunkSize(opName, *chunk);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "chunk_size", std::to_string(*chunk), "64 or 128");
         return ge::GRAPH_FAILED;
     }
     ShapeInfo shape;
@@ -581,10 +576,6 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
     tiling.set_storeVNew(HasOutput(context, OUTPUT_V_NEW_IDX));
     tiling.set_storeH(HasOutput(context, OUTPUT_H_IDX));
     const uint64_t tilingKey = GET_TPL_TILING_KEY(static_cast<uint64_t>(*chunk));
-    if (tilingKey == INVALID_TILING_KEY) {
-        ReportInvalidChunkSize(opName, *chunk);
-        return ge::GRAPH_FAILED;
-    }
     context->SetBlockDim(groups);
     context->SetTilingKey(tilingKey);
     context->SetScheduleMode(BATCH_MODE);
