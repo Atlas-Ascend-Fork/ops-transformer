@@ -505,6 +505,26 @@
   </tr>
   <tr>
     <td>attention</td>
+    <td><a href="../../attention/mixed_quant_flash_attn/README.md">mixed_quant_flash_attn</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>基于FlashAttention算法实现混合量化self-attention（自注意力）的计算，支持MXFP4与HiFP4量化，需配合mixed_quant_flash_attn_metadata前置算子生成的分核metadata使用。</td>
+  </tr>
+  <tr>
+    <td>attention</td>
+    <td><a href="../../attention/mixed_quant_flash_attn_metadata/README.md">mixed_quant_flash_attn_metadata</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI CPU</td>
+    <td>mixed_quant_flash_attn算子的前置算子，用于计算mixed_quant_flash_attn的负载均衡并生成分核metadata。</td>
+  </tr>
+  <tr>
+    <td>attention</td>
     <td><a href="../../attention/mixed_quant_sparse_flash_mla/README.md">mixed_quant_sparse_flash_mla</a></td>
     <td>✓</td>
     <td>✓</td>

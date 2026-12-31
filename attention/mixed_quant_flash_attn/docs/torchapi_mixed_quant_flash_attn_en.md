@@ -18,13 +18,13 @@
 
 <!-- npu="A3" id3 -->
 
-- <term>Atlas A3 training products/Atlas A3 inference products</term>: Not supported
+- <term>Atlas A3 products</term>: Not supported
 
 <!-- end id3 -->
 
 <!-- npu="910b" id4 -->
 
-- <term>Atlas A2 training products/Atlas A2 inference products</term>: Not supported
+- <term>Atlas A2 products</term>: Not supported
 
 <!-- end id4 -->
 
@@ -851,6 +851,10 @@ For mixed_quant_flash_attn, the key and value inputs support only the PA_BBND/PA
         </tr>
     </tbody>
 </table>
+
+## Deterministic Computation
+
+Defaults to a deterministic implementation.
 
 ## Examples
 

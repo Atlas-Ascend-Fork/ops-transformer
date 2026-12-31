@@ -16,31 +16,31 @@
 
 <!-- npu="A3" id3 -->
 
-- <term>Atlas A3 训练系列产品/Atlas A3 推理系列产品</term>：不支持
+- <term>Atlas A3系列产品</term>：不支持
 
 <!-- end id3 -->
 
 <!-- npu="910b" id4 -->
 
-- <term>Atlas A2 训练系列产品/Atlas A2 推理系列产品</term>：不支持
+- <term>Atlas A2系列产品</term>：不支持
 
 <!-- end id4 -->
 
 <!-- npu="310b" id5 -->
 
-- <term>Atlas 200I/500 A2 推理产品</term>：不支持
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 
 <!-- end id5 -->
 
 <!-- npu="310p" id6 -->
 
-- <term>Atlas 推理系列产品</term>：不支持
+- <term>Atlas推理系列产品</term>：不支持
 
 <!-- end id6 -->
 
 <!-- npu="910" id7 -->
 
-- <term>Atlas 训练系列产品</term>：不支持
+- <term>Atlas训练系列产品</term>：不支持
 
 <!-- end id7 -->
 
@@ -849,6 +849,10 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
         </tr>
     </tbody>
 </table>
+
+## 确定性计算
+
+默认支持确定性计算。
 
 ## 调用示例
 
