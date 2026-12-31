@@ -48,7 +48,8 @@ struct GMMActivationQuantMMTiling {
     uint32_t scaleKBL1 = 0;
     uint8_t isBias = 0;
     uint8_t dbL0C = 0;
-    uint16_t reserved1 = 0;
+    uint8_t outputUbBufferCount = 1;
+    uint8_t reserved1 = 0;
     uint32_t reserved2 = 0;
 };
 #pragma pack(pop)

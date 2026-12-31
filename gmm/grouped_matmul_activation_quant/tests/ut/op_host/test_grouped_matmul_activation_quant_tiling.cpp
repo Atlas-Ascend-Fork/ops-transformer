@@ -19,6 +19,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,7 @@ constexpr size_t INPUT_TENSOR_COUNT = 6U;
 constexpr size_t OUTPUT_TENSOR_COUNT = 2U;
 constexpr size_t TENSOR_FIELD_COUNT = 4U;
 constexpr size_t SCALAR_FIELD_COUNT = 18U;
+constexpr size_t EXPECTED_TILE_FIELD_COUNT = 3U;
 constexpr size_t CSV_COLUMN_COUNT =
     SCALAR_FIELD_COUNT + (INPUT_TENSOR_COUNT + OUTPUT_TENSOR_COUNT) * TENSOR_FIELD_COUNT;
 constexpr uint32_t DEFAULT_L1_SIZE = 512288U;
@@ -103,6 +105,12 @@ struct GroupedMatmulActivationQuantTilingCase {
             reinterpret_cast<const GroupedMatmulActivationQuant::GMMActivationQuantTilingDataParams*>(
                 tilingInfo.tilingData.get());
         ASSERT_NE(tilingData, nullptr);
+        if (expectOutputUbBufferCount != 0) {
+            const auto& mm = tilingData->mmTilingData;
+            EXPECT_EQ(mm.baseM, expectBaseM) << "prefix=" << prefix;
+            EXPECT_EQ(mm.baseN, expectBaseN) << "prefix=" << prefix;
+            EXPECT_EQ(mm.outputUbBufferCount, expectOutputUbBufferCount) << "prefix=" << prefix;
+        }
         EXPECT_LE(((static_cast<uint64_t>(tilingData->mmTilingData.baseM) + MX_EPILOGUE_AIV_COUNT - 1) /
                    MX_EPILOGUE_AIV_COUNT) *
                       tilingData->mmTilingData.baseN,
@@ -116,6 +124,9 @@ struct GroupedMatmulActivationQuantTilingCase {
     string prefix;
     bool expectSuccess = false;
     int64_t expectTilingKey = 0;
+    uint32_t expectBaseM = 0;
+    uint32_t expectBaseN = 0;
+    uint32_t expectOutputUbBufferCount = 0;
     uint32_t aicNum = DEFAULT_AIC_NUM;
     uint32_t aivNum = DEFAULT_AIV_NUM;
     uint64_t ubSize = DEFAULT_UB_SIZE;
@@ -189,12 +200,14 @@ vector<GroupedMatmulActivationQuantTilingCase> LoadCases(const string& socVersio
         if (items.empty() || items[0] == "socVersion") {
             continue;
         }
-        if (items.size() != CSV_COLUMN_COUNT) {
+        const bool hasExpectedTile = items.size() == CSV_COLUMN_COUNT + EXPECTED_TILE_FIELD_COUNT;
+        if (items.size() != CSV_COLUMN_COUNT && !hasExpectedTile) {
             GroupedMatmulActivationQuantTilingCase tc;
             tc.caseName = "csv_parse_error_line_" + to_string(lineNo);
             tc.loadError = true;
             tc.loadErrorMsg = "Invalid CSV line " + to_string(lineNo) + ": expected " + to_string(CSV_COLUMN_COUNT) +
-                              " columns, got " + to_string(items.size());
+                              " or " + to_string(CSV_COLUMN_COUNT + EXPECTED_TILE_FIELD_COUNT) + " columns, got " +
+                              to_string(items.size());
             cases.push_back(tc);
             continue;
         }
@@ -237,6 +250,14 @@ vector<GroupedMatmulActivationQuantTilingCase> LoadCases(const string& socVersio
                 tc.outputs.push_back({ops::ut::ParseDims(Trim(items[idx++])), ops::ut::ParseDims(Trim(items[idx++])),
                                       ops::ut::ParseGeDtype(Trim(items[idx++])),
                                       ops::ut::ParseGeFormat(Trim(items[idx++]))});
+            }
+            if (hasExpectedTile) {
+                tc.expectBaseM = static_cast<uint32_t>(stoul(Trim(items[idx++])));
+                tc.expectBaseN = static_cast<uint32_t>(stoul(Trim(items[idx++])));
+                tc.expectOutputUbBufferCount = static_cast<uint32_t>(stoul(Trim(items[idx++])));
+                if (tc.expectBaseM == 0 || tc.expectBaseN == 0 || tc.expectOutputUbBufferCount == 0) {
+                    throw std::invalid_argument("Expected tile dimensions and UB buffer count must be positive.");
+                }
             }
             cases.push_back(tc);
         } catch (const std::exception& error) {

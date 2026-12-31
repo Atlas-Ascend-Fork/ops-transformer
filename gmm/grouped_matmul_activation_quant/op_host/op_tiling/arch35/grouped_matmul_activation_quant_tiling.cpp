@@ -75,6 +75,8 @@ constexpr uint64_t MX_EPILOGUE_AIV_COUNT = 2UL;
 constexpr uint32_t EPILOGUE_UB_SINGLE_BUFFER_COUNT = 1U;
 constexpr uint32_t EPILOGUE_UB_DOUBLE_BUFFER_COUNT = GroupedMatmul::QUEUE_DOUBLE_BUFFER;
 constexpr uint32_t EPILOGUE_SCALE_INTERMEDIATE_COUNT = 2U;
+// Matches WqgmmMxPrologueUbLayout::W4_BYTES in ops-tensor.
+constexpr uint64_t A8W4_EPILOGUE_INPUT_UB_OFFSET = 80UL * 1024UL;
 constexpr uint32_t EPILOGUE_BASE_M_SEARCH_STEP = GmmConstant::CUBE_BLOCK;
 constexpr uint32_t FP8_E4M3FN_VALUE = 36;
 constexpr uint32_t FP8_E5M2_VALUE = 35;
@@ -514,7 +516,7 @@ ge::graphStatus GroupedMatmulActivationQuantTiling950::DoLibApiTiling()
         mm.baseK = A8W4_BASE_K;
         // The mixed A8W4 kernel computes its L1 K windows per tile. These windows and
         // the L0C buffering mode do not come from the ordinary MX tiling fields.
-        return ge::GRAPH_SUCCESS;
+        return SelectEpilogueOutputBufferCount();
     }
     GroupedQmmTiling::CalBasicBlock();
     const uint64_t alignedBaseM = GroupedMatmul::CeilAlign(basicTiling_.baseM, GmmConstant::CUBE_BLOCK);
@@ -555,7 +557,7 @@ ge::graphStatus GroupedMatmulActivationQuantTiling950::DoLibApiTiling()
     tilingData_.mmTilingData.scaleKBL1 = static_cast<uint32_t>(scaleKL1);
     tilingData_.mmTilingData.isBias = 0;
     tilingData_.mmTilingData.dbL0C = basicTiling_.dbL0c;
-    return ge::GRAPH_SUCCESS;
+    return SelectEpilogueOutputBufferCount();
 }
 
 uint64_t GroupedMatmulActivationQuantTiling950::CalcEpilogueUbBytes(uint64_t baseM, uint64_t baseN,
@@ -565,12 +567,17 @@ uint64_t GroupedMatmulActivationQuantTiling950::CalcEpilogueUbBytes(uint64_t bas
     const uint64_t mPerVector = GroupedMatmul::CeilDiv(baseM, GroupedMatmul::QUEUE_DOUBLE_BUFFER);
     const uint64_t maxBlockCount = mPerVector * baseN;
     const uint64_t maxScaleCount = GroupedMatmul::CeilDiv(maxBlockCount, static_cast<uint64_t>(AscendC::ONE_BLK_SIZE));
-    const uint64_t afterIn = maxBlockCount * sizeof(float);
+    const uint64_t afterIn = (isA8W4_ ? A8W4_EPILOGUE_INPUT_UB_OFFSET : 0U) + maxBlockCount * sizeof(float);
+    const uint64_t outputBytes = IsFp4(yDtype_) ?
+                                     GroupedMatmul::CeilDiv(maxBlockCount, static_cast<uint64_t>(MXFP4_PACK_FACTOR)) :
+                                     maxBlockCount * sizeof(int8_t);
     const uint64_t scaleBlockBytes = mPerVector * AscendC::ONE_BLK_SIZE * sizeof(int8_t);
-    const uint64_t singleBufferBytes =
-        afterIn + maxBlockCount * sizeof(int8_t) + maxScaleCount * sizeof(int8_t) + maxBlockCount * sizeof(uint16_t) +
-        maxScaleCount * sizeof(uint16_t) * EPILOGUE_SCALE_INTERMEDIATE_COUNT + scaleBlockBytes;
-    const uint64_t extraBufferBytes = maxBlockCount * sizeof(int8_t) + scaleBlockBytes;
+    constexpr uint64_t ubBlockBytes = AscendC::ONE_BLK_SIZE;
+    const uint64_t scaleOutputBytes = GroupedMatmul::CeilAlign(maxScaleCount * sizeof(int8_t), ubBlockBytes);
+    const uint64_t exponentBytes = GroupedMatmul::CeilAlign(maxScaleCount * sizeof(uint16_t), ubBlockBytes);
+    const uint64_t singleBufferBytes = afterIn + outputBytes + scaleOutputBytes + maxBlockCount * sizeof(uint16_t) +
+                                       exponentBytes * EPILOGUE_SCALE_INTERMEDIATE_COUNT + scaleBlockBytes;
+    const uint64_t extraBufferBytes = outputBytes + scaleBlockBytes;
     return singleBufferBytes + (effectiveBufferCount - EPILOGUE_UB_SINGLE_BUFFER_COUNT) * extraBufferBytes;
 }
 
@@ -605,6 +612,27 @@ void GroupedMatmulActivationQuantTiling950::AdjustBasicBlockForEpilogueDoubleBuf
 uint64_t GroupedMatmulActivationQuantTiling950::GetTilingKey() const
 {
     return GET_TPL_TILING_KEY(static_cast<uint64_t>(inputParams_.transB), static_cast<uint64_t>(inputParams_.transA));
+}
+
+ge::graphStatus GroupedMatmulActivationQuantTiling950::SelectEpilogueOutputBufferCount()
+{
+    auto& mm = tilingData_.mmTilingData;
+    if (mm.baseM == 0 || mm.baseN == 0) {
+        return ge::GRAPH_SUCCESS;
+    }
+    if (CanEnableEpilogueDoubleBuffer(mm.baseM, mm.baseN)) {
+        mm.outputUbBufferCount = EPILOGUE_UB_DOUBLE_BUFFER_COUNT;
+        return ge::GRAPH_SUCCESS;
+    }
+    const uint64_t singleBufferBytes = CalcEpilogueUbBytes(mm.baseM, mm.baseN, EPILOGUE_UB_SINGLE_BUFFER_COUNT);
+    OP_CHECK_IF(
+        singleBufferBytes > aicoreParams_.ubSize,
+        OP_LOGE(inputParams_.opName,
+                "GMMAQ single-buffer epilogue layout exceeds UB capacity: required=%lu bytes, available=%lu bytes.",
+                singleBufferBytes, aicoreParams_.ubSize),
+        return ge::GRAPH_FAILED);
+    mm.outputUbBufferCount = EPILOGUE_UB_SINGLE_BUFFER_COUNT;
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus GroupedMatmulActivationQuantTiling950::GetWorkspaceSize()

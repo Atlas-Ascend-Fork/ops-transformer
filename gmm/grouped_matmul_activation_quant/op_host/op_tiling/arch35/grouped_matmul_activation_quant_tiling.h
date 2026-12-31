@@ -47,7 +47,8 @@ TILING_DATA_FIELD_DEF(uint32_t, scaleKAL1);
 TILING_DATA_FIELD_DEF(uint32_t, scaleKBL1);
 TILING_DATA_FIELD_DEF(uint8_t, isBias);
 TILING_DATA_FIELD_DEF(uint8_t, dbL0C);
-TILING_DATA_FIELD_DEF(uint16_t, reserved1);
+TILING_DATA_FIELD_DEF(uint8_t, outputUbBufferCount);
+TILING_DATA_FIELD_DEF(uint8_t, reserved1);
 TILING_DATA_FIELD_DEF(uint32_t, reserved2);
 END_TILING_DATA_DEF;
 REGISTER_TILING_DATA_CLASS(GMMActivationQuantMMTilingOp, GMMActivationQuantMMTiling)
@@ -102,6 +103,7 @@ private:
     uint64_t CalcEpilogueUbBytes(uint64_t baseM, uint64_t baseN, uint32_t bufferCount) const;
     bool CanEnableEpilogueDoubleBuffer(uint64_t baseM, uint64_t baseN) const;
     void AdjustBasicBlockForEpilogueDoubleBuffer();
+    ge::graphStatus SelectEpilogueOutputBufferCount();
 
     GroupedMatmulActivationQuant::GMMActivationQuantTilingDataParams tilingData_;
     uint8_t roundMode_ = DEFAULT_ROUND_MODE_RINT;

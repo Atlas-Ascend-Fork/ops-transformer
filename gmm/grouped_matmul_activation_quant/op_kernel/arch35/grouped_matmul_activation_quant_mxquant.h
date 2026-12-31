@@ -75,6 +75,7 @@ __aicore__ inline void GmmActivationWeightMxQuant(GM_ADDR x, GM_ADDR weight, GM_
                        data.mmTilingData.baseN,
                        data.gmmActivationQuantParams.scaleAlg,
                        data.gmmActivationQuantParams.dstTypeMax};
+    params.epilogue.outputUbBufferCount = data.mmTilingData.outputUbBufferCount;
     params.ptrGroupList = groupList;
     params.groupListType = data.gmmActivationQuantParams.groupListType;
     Op op;
@@ -134,6 +135,7 @@ __aicore__ inline void GmmActivationMxQuant(GM_ADDR x, GM_ADDR weight, GM_ADDR w
                       static_cast<uint32_t>(gmmActivationQuantParams_.scaleAlg), gmmActivationQuantParams_.dstTypeMax},
                      groupList,
                      gmmParams};
+    params.epilogueParams.outputUbBufferCount = mmTilingData_.outputUbBufferCount;
     QGmmKernel op;
     op(params);
 }
