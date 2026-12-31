@@ -17,10 +17,57 @@
 #define SPARSE_FLASH_ATTENTION_GRAD_BLOCK_VEC_H
 
 #include "sparse_flash_attention_grad_common.h"
+#include "c_api/vector_datamove/vector_datamove.h"
 #include "vector_api/cast_softmax_grad_sfag.h"
 #include "vector_api/pse_atten_mask_muls_simple_softmax_sfag.h"
 #include "vector_api/vf_broadcast_sub_mul_sfag.h"
 #include "vector_api/vf_cast_transdata_deconflict_sfag.h"
+
+namespace AscendC {
+#ifndef __CCE_KT_TEST__
+template <uint32_t InputStride = 128>
+__simd_vf__ inline void SfagFusedSoftmaxDsPCast(uint64_t dp, uint64_t qk, uint64_t delta, uint64_t sum, uint64_t max,
+                                                uint64_t dsOut, uint64_t pOut, uint32_t rows, uint32_t realN,
+                                                float scale)
+{
+    using namespace Reg;
+    RegTensor<float> dpReg, qkReg, grad, maxReg, sumReg, prob, ds;
+    RegTensor<bfloat16_t> dsCast, pCast;
+    RegTensor<uint16_t> dsPacked, pPacked, unused;
+    MaskReg valid = UpdateMask<float>(realN);
+    MaskReg allB16 = CreateMask<bfloat16_t, MaskPattern::ALL>();
+    uint32_t packedCount = 64;
+    MaskReg packedMask = UpdateMask<bfloat16_t>(packedCount);
+    const uint32_t blockStride = rows + 1;
+    for (uint16_t row = 0; row < static_cast<uint16_t>(rows); ++row) {
+        LoadAlign<float, PostLiteral::POST_MODE_UPDATE, LoadDist::DIST_BRC_B32>(grad, ((__ubuf__ float*&)delta), 1);
+        LoadAlign<float, PostLiteral::POST_MODE_UPDATE, LoadDist::DIST_BRC_B32>(maxReg, ((__ubuf__ float*&)max), 8);
+        LoadAlign<float, PostLiteral::POST_MODE_UPDATE, LoadDist::DIST_BRC_B32>(sumReg, ((__ubuf__ float*&)sum), 8);
+        // KV64 needs one full FP32 register, rather than two half-active registers.
+        LoadAlign<float, PostLiteral::POST_MODE_UPDATE>(qkReg, ((__ubuf__ float*&)qk), InputStride);
+        LoadAlign<float, PostLiteral::POST_MODE_UPDATE>(dpReg, ((__ubuf__ float*&)dp), InputStride);
+        Duplicate(prob, 0.0f);
+        Muls(prob, qkReg, scale, valid);
+        Sub(prob, prob, maxReg, valid);
+        Exp(prob, prob, valid);
+        Div(prob, prob, sumReg, valid);
+        Duplicate(ds, 0.0f);
+        Sub(ds, dpReg, grad, valid);
+        Mul(ds, ds, prob, valid);
+        Cast<bfloat16_t, float, castTraitFp322Fp16Even>(dsCast, ds, allB16);
+        Cast<bfloat16_t, float, castTraitFp322Fp16Even>(pCast, prob, allB16);
+        // Compress the valid even BF16 lanes; store only the first 64 values.
+        DeInterleave(dsPacked, unused, (RegTensor<uint16_t>&)dsCast, (RegTensor<uint16_t>&)dsCast);
+        DeInterleave(pPacked, unused, (RegTensor<uint16_t>&)pCast, (RegTensor<uint16_t>&)pCast);
+        StoreAlign<bfloat16_t, DataCopyMode::DATA_BLOCK_COPY, PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ bfloat16_t*&)dsOut), (RegTensor<bfloat16_t>&)dsPacked, blockStride, 1, packedMask);
+        StoreAlign<bfloat16_t, DataCopyMode::DATA_BLOCK_COPY, PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ bfloat16_t*&)pOut), (RegTensor<bfloat16_t>&)pPacked, blockStride, 1, packedMask);
+    }
+}
+#endif
+} // namespace AscendC
+
 namespace SfagBaseApi {
 constexpr uint32_t NUM_TWO = 2;
 constexpr uint32_t SYNC_V0_V1_DS_A_MAX_DONE_FLAG = 10;
@@ -54,6 +101,9 @@ private:
                                            bool useUbTopk, uint64_t topkGmOffset, int64_t blkCount,
                                            FagConstInfo& constInfo, int64_t rowCount, ScatterRowCursor& cursor,
                                            event_t eventIDVToMTE3, const FagRunInfo& runInfo);
+    template <uint32_t BATCH_ROWS>
+    __aicore__ inline void GatherKVBatch(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                         LocalTensor<INPUT_TYPE> directKvL1);
     __aicore__ inline void GatherKVSingleRow(const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm,
                                              FagConstInfo& constInfo, FagRunInfo& runInfo);
     __aicore__ inline void GatherKVMultiRow(const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm,
@@ -72,7 +122,7 @@ public:
     __aicore__ inline void InitCubeVecSharedParams(FagCVSharedParams& sharedParams, int32_t aicIdx, uint8_t subBlockIdx,
                                                    float qScaleDs);
     __aicore__ inline void GatherKV(const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm, FagConstInfo& constInfo,
-                                    FagRunInfo& runInfo);
+                                    FagRunInfo& runInfo, LocalTensor<INPUT_TYPE> directKvL1);
     __aicore__ inline void ProcessVec1(FagConstInfo& constInfo, FagRunInfo& runInfo);
     __aicore__ inline void ProcessVec2(LocalTensor<CALC_TYPE>& mm2ResTensor, FagConstInfo& constInfo,
                                        FagRunInfo& runInfo);
@@ -87,6 +137,10 @@ public:
                                       const GlobalTensor<CALC_TYPE>& dkWorkSpaceGm,
                                       const GlobalTensor<CALC_TYPE>& dvWorkSpaceGm, LocalTensor<CALC_TYPE>& dkInTensor,
                                       LocalTensor<CALC_TYPE>& dvInTensor, FagConstInfo& constInfo, FagRunInfo& runInfo);
+    __aicore__ inline void WriteResidentDv(const LocalTensor<CALC_TYPE>& partialK,
+                                           const GlobalTensor<CALC_TYPE>& targetK,
+                                           const GlobalTensor<CALC_TYPE>& targetV, const LocalTensor<CALC_TYPE>& dv,
+                                           uint32_t first, uint32_t rowOffset, uint32_t count);
     __aicore__ inline void ScatterAddHead64(const GlobalTensor<CALC_TYPE>& mm4ResWorkSpaceGm,
                                             const GlobalTensor<CALC_TYPE>& mm5ResWorkSpaceGm,
                                             const GlobalTensor<CALC_TYPE>& dkWorkSpaceGm,
@@ -119,7 +173,8 @@ public:
     constexpr static uint32_t INPUT_BLOCK_NUM = 32 / sizeof(INPUT_TYPE);
     constexpr static uint32_t FRACTAL_NZ_C0_SIZE = 32 / sizeof(INPUT_TYPE);
     constexpr static uint32_t DETER_EXCEED_USE_SIZE = 2 * 1024;
-    constexpr static uint32_t TOPK_UB_SIZE = SFAG_GATHER_S2_HEAD_N * sizeof(int32_t);
+    constexpr static uint32_t TOPK_UB_SIZE = CUBE_BASEN * sizeof(int32_t);
+    constexpr static uint32_t N96_GATHER_BUFFER_BYTES = 12 * 1024;
     // selectedBlockSize > 1 时 gather 一轮最多搬多少行。ping/pong 借用 dSOutQue / pOutQue，
     // 每个槽位要放下 GATHER_UB_ROWS 行 nope + 同样行数的 rope，即 GATHER_UB_ROWS * HEAD_DIM_ALIGN。
     constexpr static uint32_t GATHER_UB_ROWS = 8;
@@ -154,7 +209,9 @@ public:
     TQue<QuePosition::VECOUT, 1> pOutQue;
     TQue<QuePosition::VECIN, 1> maxSumQue[2];
     TBuf<> softmaxGradResBuf;
+    int64_t cachedSfmgT1 = -1;
     TBuf<> topkUbBuf;
+    bool cacheTopkQuery = false;
     TBuf<> dropMaskBuf;
     TBuf<> dropmaskIndexVecBuf;
     TQueBind<TPosition::VECIN, TPosition::VECOUT, 1> deterInOutQue;
@@ -197,6 +254,7 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::SetVecBlockParams(TPipe* pipe
     this->vBlockIdx = vBlockIdx;
     this->cBlockIdx = cBlockIdx;
     this->vSubBlockIdx = vSubBlockIdx;
+    cacheTopkQuery = constInfo.useN96Kernel && constInfo.selectedBlockCount == 2048;
     attenMaskInfoPtr = &attenMaskInfo;
     pseInfoPtr = &pseInfo;
 
@@ -265,15 +323,20 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitUbBuffer()
      * dropMaskBuf: for dropMask
      * maxSumQue: for max sum double buffer
      **/
-    pipe->InitBuffer(attenMaskOrYInQue, 1, VECTOR_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
-    pipe->InitBuffer(pseOrDyInQue, 1, VECTOR_BASEM * VECTOR_BASEN * sizeof(OUTDTYPE));
-    pipe->InitBuffer(softmaxGradResBuf, VECTOR_BASEM * sizeof(CALC_TYPE));
+    const bool localGrad = tilingData->baseParams.g == 96 && tilingData->baseParams.isHeadNLe64;
+    pipe->InitBuffer(attenMaskOrYInQue, 1,
+                     localGrad ? 4 * 512 * sizeof(INPUT_TYPE) : VECTOR_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
+    pipe->InitBuffer(pseOrDyInQue, 1,
+                     localGrad ? 4 * 512 * sizeof(INPUT_TYPE) : VECTOR_BASEM * VECTOR_BASEN * sizeof(OUTDTYPE));
+    pipe->InitBuffer(softmaxGradResBuf, VECTOR_BASEM * sizeof(CALC_TYPE) * (tilingData->baseParams.g == 96 ? 2 : 1));
     pipe->InitBuffer(maxSumQue[0], 1, VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE * NUM_TWO);
     pipe->InitBuffer(maxSumQue[1], 1, VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE * NUM_TWO);
 
-    pipe->InitBuffer(dSOutQue, 1, VECTOR_BASEM * VREG_SIZE + VREG_SIZE + DETER_EXCEED_USE_SIZE);
-    pipe->InitBuffer(pOutQue, 1, VECTOR_BASEM * VREG_SIZE + VREG_SIZE);
-    pipe->InitBuffer(topkUbBuf, TOPK_UB_SIZE);
+    pipe->InitBuffer(
+        dSOutQue, 1,
+        localGrad ? N96_GATHER_BUFFER_BYTES : VECTOR_BASEM * VREG_SIZE + VREG_SIZE + DETER_EXCEED_USE_SIZE);
+    pipe->InitBuffer(pOutQue, 1, localGrad ? N96_GATHER_BUFFER_BYTES : VECTOR_BASEM * VREG_SIZE + VREG_SIZE);
+    pipe->InitBuffer(topkUbBuf, cacheTopkQuery ? 2048 * sizeof(int32_t) : TOPK_UB_SIZE);
 
     // dSinkAcc 跨 S1 循环累加，需清零
     if constexpr (IS_SINKS) {
@@ -291,6 +354,9 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitUbBuffer()
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline LocalTensor<int32_t> FAGBlockVec<TEMPLATE_ARGS>::LoadTopkToUb(uint64_t gmIndex, uint32_t count)
 {
+    if (cacheTopkQuery) {
+        return topkUbBuf.Get<int32_t>()[static_cast<uint32_t>(gmIndex & 2047)];
+    }
     constexpr uint32_t INT32_PER_BLK = 8; // 32B
     uint32_t copyCnt = (count + INT32_PER_BLK - 1) / INT32_PER_BLK * INT32_PER_BLK;
     LocalTensor<int32_t> topkUb = topkUbBuf.Get<int32_t>();
@@ -317,11 +383,26 @@ __aicore__ inline int32_t FAGBlockVec<TEMPLATE_ARGS>::GetTopkIdx(const LocalTens
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::GatherKV(const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm,
-                                                            FagConstInfo& constInfo, FagRunInfo& runInfo)
+                                                            FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                            LocalTensor<INPUT_TYPE> directKvL1)
 {
+    if (cacheTopkQuery && !runInfo.isS1IdxNoChange) {
+        auto queryIndices = topkUbBuf.Get<int32_t>();
+        DataCopy(queryIndices, topkIndicesGm[runInfo.t1Index * 2048], 2048);
+        const auto ready = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
+        SetFlag<HardEvent::MTE2_S>(ready);
+        WaitFlag<HardEvent::MTE2_S>(ready);
+    }
+
     // blockSize=1 时一个 block 就是一行，沿用成对合并搬运；blockSize>=8 时一个 block 的
     // blockSize 行在 UB 里放不下成对的量，改成按行分块搬。
     if (constInfo.selectedBlockSize == 1) {
+        if constexpr (!IS_DETER && IS_ROPE && HEAD_DIM_ALIGN == 576 && sizeof(INPUT_TYPE) == 2) {
+            if (constInfo.useN96Kernel) {
+                GatherKVBatch<8>(constInfo, runInfo, directKvL1);
+                return;
+            }
+        }
         GatherKVSingleRow(selectedKWorkSpaceGm, constInfo, runInfo);
     } else {
         GatherKVMultiRow(selectedKWorkSpaceGm, constInfo, runInfo);
@@ -412,6 +493,123 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::GatherKVMultiRow(
     }
     dSOutQue.FreeTensor(gatherTensorPing);
     pOutQue.FreeTensor(gatherTensorPong);
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <uint32_t BATCH_ROWS>
+__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::GatherKVBatch(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                 LocalTensor<INPUT_TYPE> directKvL1)
+{
+    constexpr uint32_t D = 512;
+    constexpr uint32_t R = 64;
+    static_assert(BATCH_ROWS * (D + R) * sizeof(INPUT_TYPE) <= N96_GATHER_BUFFER_BYTES);
+    const uint32_t cubeRows = runInfo.actualSelCntOffset == 64 ? SFAG_AIC_GATHER_ROWS : 0;
+    const uint32_t firstEnd = cubeRows + (runInfo.actualSelCntOffset - cubeRows + 1) / 2;
+    const uint32_t begin = vSubBlockIdx == 0 ? cubeRows : firstEnd;
+    const uint32_t rowEnd = vSubBlockIdx == 0 ? firstEnd : runInfo.actualSelCntOffset;
+    if (begin >= rowEnd && !(vSubBlockIdx == 1 && runInfo.commonRunInfo.s2RealSize % 16 != 0)) {
+        return;
+    }
+    const uint64_t gmOffset = runInfo.t1Index * (constInfo.n2Size * constInfo.selectedBlockCount) +
+                              runInfo.n2Index * constInfo.selectedBlockCount + runInfo.blkCntOffset;
+    LocalTensor<int32_t> indices = LoadTopkToUb(gmOffset, runInfo.actualSelCntOffset);
+    LocalTensor<INPUT_TYPE> ping = dSOutQue.AllocTensor<INPUT_TYPE>();
+    LocalTensor<INPUT_TYPE> pong = pOutQue.AllocTensor<INPUT_TYPE>();
+    const uint64_t kStride = constInfo.n2Size * D;
+    const uint64_t rStride = constInfo.n2Size * R;
+    // Pack [D/16, batch-row, 16] while gathering GM -> UB. The direct
+    // write can then transfer all valid batch rows with two MTE3 commands.
+    const uint32_t ubKRowStride = 16;
+    const uint32_t ubRRowStride = 16;
+    const uint32_t loadKCount = D / 16;
+    const uint32_t loadRCount = R / 16;
+    const uint32_t loadKBytes = 32;
+    const uint32_t loadRBytes = 32;
+    const uint32_t ubGap = BATCH_ROWS - 1;
+    GlobalTensor<INPUT_TYPE> kBase = keyGm[runInfo.keyOffsetWithRopeForMm12];
+    GlobalTensor<INPUT_TYPE> rBase = keyRopeGm[runInfo.commonRunInfo.kRopeOffset];
+#if (!defined(ASCENDC_CPU_DEBUG) || ASCENDC_CPU_DEBUG != 1) && (!defined(ASCENDC_OOM) || ASCENDC_OOM != 1) && \
+    !defined(ASCENDC_TIME_STAMP_ON)
+    __gm__ INPUT_TYPE* kRaw = const_cast<__gm__ INPUT_TYPE*>(kBase.GetPhyAddr());
+    __gm__ INPUT_TYPE* rRaw = const_cast<__gm__ INPUT_TYPE*>(rBase.GetPhyAddr());
+    const auto kCache = static_cast<asc_load_l2_cache_mode>(AscendC::ExtractCacheMode(kBase));
+    const auto rCache = static_cast<asc_load_l2_cache_mode>(AscendC::ExtractCacheMode(rBase));
+    const bool rawSafe = reinterpret_cast<uint64_t>(kRaw) <=
+                             AscendC::L2_CACHE_OFFSET_MASK - (uint64_t(1) << 31) * kStride * sizeof(INPUT_TYPE) &&
+                         reinterpret_cast<uint64_t>(rRaw) <=
+                             AscendC::L2_CACHE_OFFSET_MASK - (uint64_t(1) << 31) * rStride * sizeof(INPUT_TYPE);
+#endif
+    auto ready0 = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>();
+    auto ready1 = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>();
+    uint32_t slot = 0;
+    for (uint32_t first = begin; first < rowEnd; first += BATCH_ROWS) {
+        const uint32_t rows = Min<uint32_t>(BATCH_ROWS, rowEnd - first);
+        auto back = slot == 0 ? EVENT_ID0 : EVENT_ID1;
+        auto ready = slot == 0 ? ready0 : ready1;
+        LocalTensor<INPUT_TYPE> ub = slot == 0 ? ping : pong;
+        LocalTensor<INPUT_TYPE> rope = ub[BATCH_ROWS * D];
+        WaitFlag<HardEvent::MTE3_MTE2>(back);
+        for (uint32_t row = 0; row < rows; ++row) {
+            const int64_t key = indices.GetValue(first + row);
+            // Every row and both widths are 32B aligned; no strided-pair setup.
+#if (!defined(ASCENDC_CPU_DEBUG) || ASCENDC_CPU_DEBUG != 1) && (!defined(ASCENDC_OOM) || ASCENDC_OOM != 1) && \
+    !defined(ASCENDC_TIME_STAMP_ON)
+            if (rawSafe) {
+                ::asc_copy_gm2ub_align(reinterpret_cast<__ubuf__ INPUT_TYPE*>(ub.GetPhyAddr()) + row * ubKRowStride,
+                                       kRaw + key * kStride, loadKCount, loadKBytes, uint8_t(0), uint8_t(0), false,
+                                       kCache, uint64_t(32), uint32_t(BATCH_ROWS * 32));
+                ::asc_copy_gm2ub_align(reinterpret_cast<__ubuf__ INPUT_TYPE*>(rope.GetPhyAddr()) + row * ubRRowStride,
+                                       rRaw + key * rStride, loadRCount, loadRBytes, uint8_t(0), uint8_t(0), false,
+                                       rCache, uint64_t(32), uint32_t(BATCH_ROWS * 32));
+            } else
+#endif
+            {
+                DataCopy(ub[row * ubKRowStride], kBase[key * kStride],
+                         DataCopyParams{uint16_t(loadKCount), uint16_t(loadKBytes / 32), 0, uint16_t(ubGap)});
+                DataCopy(rope[row * ubRRowStride], rBase[key * rStride],
+                         DataCopyParams{uint16_t(loadRCount), uint16_t(loadRBytes / 32), 0, uint16_t(ubGap)});
+            }
+        }
+        SetFlag<HardEvent::MTE2_MTE3>(ready);
+        WaitFlag<HardEvent::MTE2_MTE3>(ready);
+        // NZ address: [d / 16][row][d % 16]. Each 32-byte burst
+        // is placed directly into the corresponding NZ column block.
+        const uint32_t nzRows = AlignTo16(runInfo.commonRunInfo.s2RealSize);
+        __cbuf__ INPUT_TYPE* l1 = reinterpret_cast<__cbuf__ INPUT_TYPE*>(directKvL1.GetPhyAddr());
+        __ubuf__ INPUT_TYPE* noPe = reinterpret_cast<__ubuf__ INPUT_TYPE*>(ub.GetPhyAddr());
+        __ubuf__ INPUT_TYPE* roPe = reinterpret_cast<__ubuf__ INPUT_TYPE*>(rope.GetPhyAddr());
+        ::asc_copy_ub2l1(l1 + first * 16, noPe, uint16_t(D / 16), uint16_t(rows), uint16_t(BATCH_ROWS - rows),
+                         uint16_t(nzRows - rows));
+        ::asc_copy_ub2l1(l1 + nzRows * D + first * 16, roPe, uint16_t(R / 16), uint16_t(rows),
+                         uint16_t(BATCH_ROWS - rows), uint16_t(nzRows - rows));
+        SetFlag<HardEvent::MTE3_MTE2>(back);
+        slot ^= 1;
+    }
+    // The GM ND2NZ path used to zero the padded NZ rows. Preserve that
+    // behavior, including short causal prefixes and tails below 16 rows.
+    if (vSubBlockIdx == 1) {
+        const uint32_t validRows = runInfo.commonRunInfo.s2RealSize;
+        const uint32_t nzRows = AlignTo16(validRows);
+        if (validRows < nzRows) {
+            WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+            const auto freeUb = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V));
+            SetFlag<HardEvent::MTE3_V>(freeUb);
+            WaitFlag<HardEvent::MTE3_V>(freeUb);
+            Duplicate(ping.template ReinterpretCast<uint16_t>(), uint16_t(0), D + R);
+            const auto zeroReady = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE3));
+            SetFlag<HardEvent::V_MTE3>(zeroReady);
+            WaitFlag<HardEvent::V_MTE3>(zeroReady);
+            __cbuf__ INPUT_TYPE* l1 = reinterpret_cast<__cbuf__ INPUT_TYPE*>(directKvL1.GetPhyAddr());
+            __ubuf__ INPUT_TYPE* zero = reinterpret_cast<__ubuf__ INPUT_TYPE*>(ping.GetPhyAddr());
+            for (uint32_t row = validRows; row < nzRows; ++row) {
+                ::asc_copy_ub2l1(l1 + row * 16, zero, uint16_t((D + R) / 16), uint16_t(1), uint16_t(0),
+                                 uint16_t(nzRows - 1));
+            }
+            SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+        }
+    }
+    dSOutQue.FreeTensor(ping);
+    pOutQue.FreeTensor(pong);
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -578,6 +776,21 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVec1(FagConstInfo& con
         return;
     }
     LocalTensor<CALC_TYPE> softmaxGradResTensor = softmaxGradResBuf.Get<CALC_TYPE>();
+    if (constInfo.useN96Kernel) {
+        if (cachedSfmgT1 == runInfo.t1Index) {
+            return;
+        }
+        cachedSfmgT1 = runInfo.t1Index;
+        const int64_t len = constInfo.commonConstInfo.s1Size;
+        const int64_t offset = len * (2048 + 136) + len / 32 * 40 + 64 * 16;
+        const int64_t head =
+            runInfo.t1Index * constInfo.commonConstInfo.gSize + runInfo.firstHalfGRealSize * GetSubBlockIdx();
+        auto source = topkIndicesGm.template ReinterpretCast<float>();
+        DataCopy(softmaxGradResTensor, source[offset + head], runInfo.halfGRealSize);
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        return;
+    }
     uint32_t loopNum = Ceil<uint32_t>(runInfo.halfGRealSize, constInfo.sfmgMaxLoopSize);
     uint32_t loopSize = Ceil<uint32_t>(runInfo.halfGRealSize, loopNum);
     uint32_t tailLoopSize = runInfo.halfGRealSize - (loopNum - 1) * loopSize;
@@ -710,7 +923,8 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::CopyUB2L1(FagConstInfo& const
     dataCopyParams.blockCount = copyN / FRACTAL_NZ_C0_SIZE;
     dataCopyParams.blockLen = (uint16_t)(runInfo.halfGRealSize * FRACTAL_NZ_C0_SIZE / INPUT_BLOCK_NUM);
     dataCopyParams.srcStride =
-        (uint16_t)((VECTOR_BASEM + 1 - runInfo.halfGRealSize) * FRACTAL_NZ_C0_SIZE / INPUT_BLOCK_NUM);
+        (uint16_t)(((constInfo.useN96Kernel ? runInfo.halfGRealSize : VECTOR_BASEM) + 1 - runInfo.halfGRealSize) *
+                   FRACTAL_NZ_C0_SIZE / INPUT_BLOCK_NUM);
     uint32_t s1RealSizeAlignTo16 = AlignTo16(constInfo.commonConstInfo.gSize);
     dataCopyParams.dstStride = (s1RealSizeAlignTo16 - runInfo.halfGRealSize) * FRACTAL_NZ_C0_SIZE / INPUT_BLOCK_NUM;
     DataCopy(dstTensor[scmOffset], srcTensor, dataCopyParams);
@@ -720,6 +934,15 @@ TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVec2(LocalTensor<CALC_TYPE>& mm2ResTensor,
                                                                FagConstInfo& constInfo, FagRunInfo& runInfo)
 {
+#if !defined(__CCE_KT_TEST__) && (!defined(ASCENDC_CPU_DEBUG) || ASCENDC_CPU_DEBUG != 1)
+    const bool fusedHead96 = constInfo.useN96Kernel && !IS_SINKS && IsSameType<INPUT_TYPE, bfloat16_t>::value;
+#else
+    const bool fusedHead96 = false;
+#endif
+    if (fusedHead96) {
+        return;
+    }
+
     ///////////////////////////////////////////////////////////////
     // VF2: pse + attenMask + muls + simpleSoftmax copyIn+calculate
     ///////////////////////////////////////////////////////////////
@@ -778,19 +1001,41 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVec3(Buffer<BufferType
             Add(dSinkAccTensor, dSinkAccTensor, sinkPkTensor, runInfo.halfGRealSize);
         }
     }
-    if (runInfo.commonRunInfo.s2RealSize > static_cast<uint32_t>(S2TemplateType::Aligned64)) {
-        BroadcastSubMul<CALC_TYPE, static_cast<uint32_t>(S2TemplateType::Aligned128), 0>(
-            mm1ResTensor, mm1ResTensor, softmaxGradResTensor, mm2ResTensor, runInfo.halfGRealSize,
-            runInfo.commonRunInfo.s2RealSize);
-    } else {
-        BroadcastSubMul<CALC_TYPE, static_cast<uint32_t>(S2TemplateType::Aligned64), 0>(
-            mm1ResTensor, mm1ResTensor, softmaxGradResTensor, mm2ResTensor, runInfo.halfGRealSize,
-            runInfo.commonRunInfo.s2RealSize);
-    }
 
-    LocalTensor<uint8_t> selrIndexesTensor;
-    CastTransdataDeconflict<INPUT_TYPE, CALC_TYPE, VECTOR_BASEN>(vecOutBuffer, mm1ResTensor, selrIndexesTensor,
-                                                                 VECTOR_BASEM);
+#if !defined(__CCE_KT_TEST__) && (!defined(ASCENDC_CPU_DEBUG) || ASCENDC_CPU_DEBUG != 1)
+    const bool fusedHead96 = constInfo.useN96Kernel && !IS_SINKS && IsSameType<INPUT_TYPE, bfloat16_t>::value;
+#else
+    const bool fusedHead96 = false;
+#endif
+    if (fusedHead96) {
+        LocalTensor<INPUT_TYPE> packedP = pOutQue.AllocTensor<INPUT_TYPE>();
+#ifndef __CCE_KT_TEST__
+        LocalTensor<CALC_TYPE> fusedMaxSum = maxSumQue[runInfo.commonRunInfo.taskIdMod2].DeQue<CALC_TYPE>();
+        AscendC::SfagFusedSoftmaxDsPCast<64>(
+            mm1ResTensor.GetPhyAddr(), mm2ResTensor.GetPhyAddr(), softmaxGradResTensor.GetPhyAddr(),
+            fusedMaxSum.GetPhyAddr(),
+            fusedMaxSum[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(CALC_TYPE)].GetPhyAddr(),
+            vecOutBuffer.GetPhyAddr(), packedP.GetPhyAddr(), runInfo.halfGRealSize, runInfo.commonRunInfo.s2RealSize,
+            constInfo.scaleValue);
+        maxSumQue[runInfo.commonRunInfo.taskIdMod2].FreeTensor(fusedMaxSum);
+#endif
+        pOutQue.EnQue(packedP);
+    } else {
+        if (runInfo.commonRunInfo.s2RealSize > static_cast<uint32_t>(S2TemplateType::Aligned64)) {
+            BroadcastSubMul<CALC_TYPE, static_cast<uint32_t>(S2TemplateType::Aligned128), 0>(
+                mm1ResTensor, mm1ResTensor, softmaxGradResTensor, mm2ResTensor, runInfo.halfGRealSize,
+                runInfo.commonRunInfo.s2RealSize);
+        } else {
+            BroadcastSubMul<CALC_TYPE, static_cast<uint32_t>(S2TemplateType::Aligned64), 0>(
+                mm1ResTensor, mm1ResTensor, softmaxGradResTensor, mm2ResTensor, runInfo.halfGRealSize,
+                runInfo.commonRunInfo.s2RealSize);
+        }
+
+        LocalTensor<uint8_t> selrIndexesTensor;
+        CastTransdataDeconflict<INPUT_TYPE, CALC_TYPE, VECTOR_BASEN>(
+            vecOutBuffer, mm1ResTensor, selrIndexesTensor,
+            constInfo.useN96Kernel ? runInfo.halfGRealSize : VECTOR_BASEM);
+    }
     dSOutQue.EnQue(vecOutBuffer);
     dSOutQue.DeQue<INPUT_TYPE>();
 
@@ -809,12 +1054,24 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVec4(Buffer<BufferType
     ///////////////////////////////////////////////////////////////
     // VF5: cast + nd2nz
     ///////////////////////////////////////////////////////////////
-    LocalTensor<uint8_t> selrIndexesTensor;
-    LocalTensor<INPUT_TYPE> vecOutBuffer1 = pOutQue.AllocTensor<INPUT_TYPE>();
-    CastTransdataDeconflict<INPUT_TYPE, CALC_TYPE, VECTOR_BASEN>(vecOutBuffer1, mm2ResTensor, selrIndexesTensor,
-                                                                 VECTOR_BASEM);
-    pOutQue.EnQue(vecOutBuffer1);
-    pOutQue.DeQue<INPUT_TYPE>();
+
+#if !defined(__CCE_KT_TEST__) && (!defined(ASCENDC_CPU_DEBUG) || ASCENDC_CPU_DEBUG != 1)
+    const bool fusedHead96 = constInfo.useN96Kernel && !IS_SINKS && IsSameType<INPUT_TYPE, bfloat16_t>::value;
+#else
+    const bool fusedHead96 = false;
+#endif
+    LocalTensor<INPUT_TYPE> vecOutBuffer1;
+    if (fusedHead96) {
+        vecOutBuffer1 = pOutQue.DeQue<INPUT_TYPE>();
+    } else {
+        LocalTensor<uint8_t> selrIndexesTensor;
+        vecOutBuffer1 = pOutQue.AllocTensor<INPUT_TYPE>();
+        CastTransdataDeconflict<INPUT_TYPE, CALC_TYPE, VECTOR_BASEN>(
+            vecOutBuffer1, mm2ResTensor, selrIndexesTensor,
+            constInfo.useN96Kernel ? runInfo.halfGRealSize : VECTOR_BASEM);
+        pOutQue.EnQue(vecOutBuffer1);
+        pOutQue.DeQue<INPUT_TYPE>();
+    }
 
     // copy p from ub to l1
     LocalTensor<INPUT_TYPE> pL1Tensor = dstBuffer.GetTensor<INPUT_TYPE>();
@@ -889,6 +1146,29 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterRowsToGm(
             }
         }
     }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::WriteResidentDv(const LocalTensor<CALC_TYPE>& partialK,
+                                                                   const GlobalTensor<CALC_TYPE>& targetK,
+                                                                   const GlobalTensor<CALC_TYPE>& targetV,
+                                                                   const LocalTensor<CALC_TYPE>& dv, uint32_t first,
+                                                                   uint32_t rowOffset, uint32_t count)
+{
+    auto keys = topkUbBuf.Get<int32_t>()[first];
+    SetAtomicAdd<CALC_TYPE>();
+    for (uint32_t j = 0; j < count;) {
+        const int key = keys.GetValue(j);
+        uint32_t run = 1;
+        while (j + run < count && key >= 0 && keys.GetValue(j + run) == key + static_cast<int32_t>(run))
+            ++run;
+        if (key >= 0) {
+            DataCopy(targetK[static_cast<int64_t>(key) * 576], partialK[(rowOffset + j) * 576], run * 576);
+            DataCopy(targetV[static_cast<int64_t>(key) * 512], dv[(rowOffset + j) * 512], run * 512);
+        }
+        j += run;
+    }
+    SetAtomicNone();
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -1294,7 +1574,7 @@ public:
                                              uint32_t cBlockIdx, uint32_t vSubBlockIdx, FagConstInfo& constInfo,
                                              AttenMaskInfo& attenMaskInfo, PseInfo& pseInfo) {};
     __aicore__ inline void GatherKV(const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm, FagConstInfo& constInfo,
-                                    FagRunInfo& runInfo) {};
+                                    FagRunInfo& runInfo, LocalTensor<INPUT_TYPE> directKvL1) {};
     __aicore__ inline void ScatterAdd(const GlobalTensor<CALC_TYPE>& mm4ResWorkSpaceGm,
                                       const GlobalTensor<CALC_TYPE>& mm5ResWorkSpaceGm,
                                       const GlobalTensor<CALC_TYPE>& dkWorkSpaceGm,
@@ -1310,6 +1590,11 @@ public:
     __aicore__ inline void ProcessVec4(Buffer<BufferType::L1, SyncType::NO_SYNC>& dstBuffer,
                                        LocalTensor<CALC_TYPE>& mm2ResTensor, FagConstInfo& constInfo,
                                        FagRunInfo& runInfo) {};
+    __aicore__ inline void WriteResidentDv(const LocalTensor<CALC_TYPE>& partialK,
+                                           const GlobalTensor<CALC_TYPE>& targetK,
+                                           const GlobalTensor<CALC_TYPE>& targetV, const LocalTensor<CALC_TYPE>& dv,
+                                           uint32_t first, uint32_t rowOffset, uint32_t count)
+    {}
     __aicore__ inline void ScatterAddHead64(const GlobalTensor<CALC_TYPE>& mm4ResWorkSpaceGm,
                                             const GlobalTensor<CALC_TYPE>& mm5ResWorkSpaceGm,
                                             const GlobalTensor<CALC_TYPE>& dkWorkSpaceGm,

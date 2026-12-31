@@ -21,6 +21,11 @@
 using namespace fa_base_matmul;
 using namespace commondef;
 
+// Ordered three-slot KV ring: initial credit = 3, one credit returned after
+// each paired-head dQ. Both AIVs follow the same FIFO order as AIC.
+// Flag 15 avoids the SyncAll reserved range; final credits are drained.
+constexpr uint8_t SYNC_KV_L1_FREE_FLAG[3] = {15, 15, 15};
+constexpr uint32_t SFAG_AIC_GATHER_ROWS = 32;
 constexpr uint8_t SYNC_C3_TO_V0_FLAG[2] = {7, 9};
 constexpr uint8_t SYNC_V0_TO_C1_FLAG[2] = {0, 1};
 constexpr uint8_t SYNC_C1_TO_V2_FLAG[2] = {0, 1};

@@ -14,6 +14,7 @@
  */
 #ifndef SPARSE_FLASH_ATTENTION_GRAD_POST_KERNEL_REGBASE_H_
 #define SPARSE_FLASH_ATTENTION_GRAD_POST_KERNEL_REGBASE_H_
+#include "sparse_flash_attention_grad_arch35_common.h"
 #include "kernel_operator.h"
 
 using namespace AscendC;
@@ -103,6 +104,65 @@ __aicore__ inline void SparseFlashAttentionGradPostRegbase<T1, T2, OUTDTYPE, IS_
     constexpr int QKV_NUM = KV_MERGE ? 2 : 3;
     constexpr uint32_t packedDim = 64 + 512; // ROPE_DIM + VALUE_DIM
     for (int qkvIdx = 0; qkvIdx < QKV_NUM; qkvIdx++) {
+        if (qkvIdx > 0 && tilingData->baseParams.isHeadNLe64 && SfagBaseApi::HasCompactDqWorkspace(tilingData)) {
+            const bool isKey = qkvIdx == 1;
+            const uint32_t columns = isKey ? tilingData->baseParams.d : tilingData->baseParams.d1;
+            const int64_t length = tilingData->baseParams.s2;
+            constexpr uint32_t rows = 4;
+            const uint32_t count = rows * columns;
+            for (int64_t row = vBlockIdx * rows; row < length; row += 64 * rows) {
+                auto sum = inQueuePing.AllocTensor<float>();
+                DataCopy(sum, dqkvWorkspace[qkvIdx][row * columns], count);
+                inQueuePing.EnQue(sum);
+                sum = inQueuePing.DeQue<float>();
+                for (uint32_t plane = 1; plane < SfagBaseApi::GetOrderedGradPlanes(tilingData); ++plane) {
+                    auto extra = inQueuePong.AllocTensor<float>();
+                    DataCopy(extra, dqkvWorkspace[qkvIdx][(plane * length + row) * columns], count);
+                    inQueuePong.EnQue(extra);
+                    extra = inQueuePong.DeQue<float>();
+                    Add(sum, sum, extra, count);
+                    PipeBarrier<PIPE_V>();
+                    inQueuePong.FreeTensor(extra);
+                }
+                if (isKey) {
+                    Muls(sum, sum, static_cast<float>(tilingData->baseParams.scaleValue), count);
+                    PipeBarrier<PIPE_V>();
+                }
+                auto out = outQueuePing.AllocTensor<OUTDTYPE>();
+                Cast(out, sum, RoundMode::CAST_ROUND, count);
+                outQueuePing.EnQue(out);
+                inQueuePing.FreeTensor(sum);
+                out = outQueuePing.DeQue<OUTDTYPE>();
+                if (isKey) {
+                    DataCopy(dqkv[1][row * 512], out, DataCopyParams{rows, 32, 4, 0});
+                    DataCopy(dqkRope[1][row * 64], out[512], DataCopyParams{rows, 4, 32, 0});
+                } else {
+                    DataCopy(dqkv[2][row * 512], out, count);
+                }
+                outQueuePing.FreeTensor(out);
+            }
+            continue;
+        }
+        if (qkvIdx == 0 && SfagBaseApi::HasCompactDqWorkspace(tilingData)) {
+            constexpr uint32_t chunk = 1024;
+            const int64_t total = tilingData->baseParams.s1 * tilingData->baseParams.g * ROPE_DIM;
+            for (int64_t pos = static_cast<int64_t>(vBlockIdx) * chunk; pos < total; pos += 64 * chunk) {
+                auto input = inQueuePing.AllocTensor<float>();
+                DataCopy(input, dqkvWorkspace[0][pos], chunk);
+                inQueuePing.EnQue(input);
+                input = inQueuePing.DeQue<float>();
+                Muls(input, input, static_cast<float>(tilingData->baseParams.scaleValue), chunk);
+                PipeBarrier<PIPE_V>();
+                auto output = outQueuePing.AllocTensor<OUTDTYPE>();
+                Cast(output, input, RoundMode::CAST_ROUND, chunk);
+                outQueuePing.EnQue(output);
+                inQueuePing.FreeTensor(input);
+                output = outQueuePing.DeQue<OUTDTYPE>();
+                DataCopy(dqkRope[0][pos], output, chunk);
+                outQueuePing.FreeTensor(output);
+            }
+            continue;
+        }
         if (qkvIdx == 0) {
             REGBASE_POST_BASE = tilingData->postTilingData.qPostBaseNum;
         } else if (qkvIdx == 1) {

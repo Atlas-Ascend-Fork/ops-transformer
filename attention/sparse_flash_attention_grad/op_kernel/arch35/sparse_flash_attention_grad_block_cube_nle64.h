@@ -26,6 +26,65 @@ using namespace commondef;
 
 namespace SfagBaseApi {
 
+template <typename A, typename B, typename C, uint32_t baseM, uint32_t baseN, uint32_t baseK, ABLayout AL, ABLayout BL,
+          typename L0AType, typename L0BType, typename AScaleType = fp8_e8m0_t, typename BScaleType = fp8_e8m0_t,
+          typename L0ADType = A, typename L0BDType = B>
+__aicore__ inline void SfagMatmulFullOneFence(const LocalTensor<A>& aL1Tensor, const LocalTensor<B>& bL1Tensor,
+                                              L0AType& aL0BuffsDb, L0BType& bL0BuffsDb, const LocalTensor<C>& cL0Tensor,
+                                              struct MMParam& param,
+                                              const LocalTensor<AScaleType>& aScaleL1Tensor = LocalTensor<AScaleType>(),
+                                              const LocalTensor<BScaleType>& bScaleL1Tensor = LocalTensor<BScaleType>())
+{
+    auto l0aBuffer = aL0BuffsDb.Get();
+    l0aBuffer.template Wait<HardEvent::M_MTE1>();
+    LocalTensor<L0ADType> L0ATensor = l0aBuffer.template GetTensor<L0ADType>();
+#if (__NPU_ARCH__ != 2201)
+    if constexpr (IsSameType<L0ADType, mx_fp8_e4m3_t>::value) {
+        LoadDataToL0AMx<A, L0ADType, baseK>(L0ATensor, aL1Tensor, aScaleL1Tensor, param, 0, param.singleK,
+                                            param.singleM); // d,s2
+    } else
+#endif
+    {
+        LoadDataToL0A(L0ATensor, aL1Tensor, param, 0, GetLoadK(param), param.singleM); // s2*d,d,s2
+    }
+    // Both loads use MTE1; the B completion flag orders A and B before MMAD.
+
+    auto l0bBuffer = bL0BuffsDb.Get();
+    l0bBuffer.template Wait<HardEvent::M_MTE1>();
+    LocalTensor<L0BDType> L0BTensor = l0bBuffer.template GetTensor<L0BDType>();
+#if (__NPU_ARCH__ != 2201) && (__NPU_ARCH__ != 5102)
+    if constexpr (IsSameType<L0BDType, mx_fp8_e4m3_t>::value || IsSameType<L0BDType, fp4x2_e2m1_t>::value ||
+                  IsSameType<L0BDType, hifloat4x2_t>::value) {
+        LoadDataToL0BMx<B, L0BDType>(L0BTensor, bL1Tensor, bScaleL1Tensor, param, 0, param.singleK, param.singleN);
+    } else
+#endif
+    {
+        LoadDataToL0B(L0BTensor, bL1Tensor, param, 0, GetLoadK(param), GetLoadN(param));
+    }
+    l0bBuffer.template Set<HardEvent::MTE1_M>();
+
+    l0bBuffer.template Wait<HardEvent::MTE1_M>();
+
+    MmadParams mmadParams;
+    mmadParams.m = param.singleM;
+    if (param.realM != 0) {
+        mmadParams.m = param.realM;
+    }
+    mmadParams.n = param.singleN;
+    mmadParams.k = param.singleK;
+    mmadParams.cmatrixInitVal = param.isOutKFisrt;
+    mmadParams.cmatrixSource = false;
+    mmadParams.unitFlag = param.unitFlag;
+    if (mmadParams.m == 1) {
+        mmadParams.m = 16;
+    }
+
+    Mmad(cL0Tensor, L0ATensor, L0BTensor, mmadParams);
+
+    l0aBuffer.template Set<HardEvent::M_MTE1>();
+    l0bBuffer.template Set<HardEvent::M_MTE1>();
+}
+
 TEMPLATES_DEF
 class FAGBlockCubeNLe64 {
 public:
@@ -53,6 +112,8 @@ public:
 
     // output global mmemory
     GlobalTensor<float> dqWorkSpaceGm, dkWorkSpaceGm, dvWorkSpaceGm;
+    GlobalTensor<bfloat16_t> dqBodyGm;
+    bool compactQueryOutput = false;
     // GlobalTensor<INPUT_TYPE> dqGm, dkGm, dvGm;
 
     TPipe* pipe;
@@ -65,7 +126,7 @@ public:
     // Q/Dy 按 S1 ping-pong 双槽；K 按 taskId%2 双槽。切 S1 时 mm12 写新槽、mm345 读旧槽
     BuffersPolicySingleBuffer<BufferType::L1> qL1Buf[2];
     BuffersPolicySingleBuffer<BufferType::L1> dYL1Buf[2];
-    BuffersPolicySingleBuffer<BufferType::L1> kvL1Buf[2];
+    BuffersPolicySingleBuffer<BufferType::L1> kvL1Buf[3];
 
     // l0ab buffer manage, double buffer
     BufferManager<BufferType::L0A> l0aBufferManager;
@@ -78,6 +139,55 @@ public:
     // N<=64 + Rope：dq 的 512 nope 常驻；mm1/2/4/5 与 dq-rope/dk 走 work ping-pong
     BuffersPolicySingleBuffer<BufferType::L0C> dqNopeL0CBuf;
     BuffersPolicyDB<BufferType::L0C> workL0CBuf;
+    template <typename T, bool IS_WRITE_UB>
+    __aicore__ inline void TxPairedGradient(typename DqkvResPos<T, IS_WRITE_UB>::PosType dst,
+                                            const LocalTensor<INPUT_TYPE>& left, const LocalTensor<INPUT_TYPE>& right,
+                                            uint32_t m, uint32_t width)
+    {
+        constexpr uint32_t heads = 96;
+        constexpr uint32_t columnTile = 128;
+        constexpr static FixpipeConfig config = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
+        MMParam part = {m, columnTile, heads, true, false, true, true};
+        auto ab = l0aBuf.Get();
+        ab.template Wait<HardEvent::M_MTE1>();
+        auto a0 = ab.template GetTensor<INPUT_TYPE>();
+        LoadDataToL0A(a0, left, part, 0, heads, m);
+        for (uint32_t col = 0; col < width; col += columnTile) {
+            uint32_t n = Min<uint32_t>(columnTile, width - col);
+            part.singleN = n;
+            auto bb = l0bBuf.Get();
+            bb.template Wait<HardEvent::M_MTE1>();
+            auto b0 = bb.template GetTensor<INPUT_TYPE>();
+            LoadDataToL0B(b0, right, part, col * heads, heads, n);
+            bb.template Set<HardEvent::MTE1_M>();
+            bb.template Wait<HardEvent::MTE1_M>();
+            auto cb = GetWorkL0CBuffer();
+            cb.template Wait<HardEvent::FIX_M>();
+            auto accum = cb.template GetTensor<CALC_TYPE>();
+            MmadParams mm{};
+            mm.m = m == 1 ? 16 : m;
+            mm.n = n;
+            mm.k = heads;
+            mm.cmatrixInitVal = true;
+            mm.cmatrixSource = false;
+            Mmad(accum, a0, b0, mm);
+            bb.template Set<HardEvent::M_MTE1>();
+            cb.template Set<HardEvent::M_FIX>();
+            cb.template Wait<HardEvent::M_FIX>();
+            FixpipeParamsC310<CO2Layout::ROW_MAJOR> fp;
+            fp.nSize = n;
+            fp.mSize = IS_WRITE_UB ? (m + 1) / 2 * 2 : m;
+            fp.srcStride = AlignTo16(m);
+            fp.dstStride = width;
+            fp.dualDstCtl = IS_WRITE_UB ? 1 : 0;
+            fp.params.ndNum = 1;
+            fp.params.srcNdStride = 0;
+            fp.params.dstNdStride = 0;
+            Fixpipe<T, CALC_TYPE, config>(dst[col], accum, fp);
+            cb.template Set<HardEvent::FIX_M>();
+        }
+        ab.template Set<HardEvent::M_MTE1>();
+    }
 
     bool isDkvL0CResidentForD192Dv128 = false;
     MutexID vL1BufMutexId;
@@ -89,6 +199,8 @@ public:
     __aicore__ inline void InitGlobalBuffer(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR dy, GM_ADDR queryRope,
                                             GM_ADDR keyRope, GM_ADDR dq, GM_ADDR dk, GM_ADDR dv, GM_ADDR workspace);
     __aicore__ inline void InitCubeBuffer(FagConstInfo& constInfo);
+    __aicore__ inline void GatherKVShare(const GlobalTensor<int32_t>& indices, FagConstInfo& constInfo,
+                                         FagRunInfo& runInfo);
     __aicore__ inline void IterateMmDyV(LocalTensor<CALC_TYPE>& mm1ResTensor,
                                         const GlobalTensor<INPUT_TYPE>& selectedVWorkSpaceGm, FagConstInfo& constInfo,
                                         FagRunInfo& runInfo); // mm1
@@ -162,6 +274,7 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::InitGlobalBuffer(GM_ADD
                                                                           GM_ADDR keyRope, GM_ADDR dq, GM_ADDR dk,
                                                                           GM_ADDR dv, GM_ADDR workspace)
 {
+    dqBodyGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(dq));
     queryGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)query);
     keyGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)key);
     valueGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)value);
@@ -204,10 +317,39 @@ __aicore__ inline Buffer<BufferType::L0C> FAGBlockCubeNLe64<TEMPLATE_ARGS>::GetW
 }
 
 TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::GatherKVShare(const GlobalTensor<int32_t>& indices,
+                                                                       FagConstInfo& constInfo, FagRunInfo& runInfo)
+{
+    if (!constInfo.useN96Kernel || constInfo.selectedBlockCount != 2048) {
+        return;
+    }
+    auto kv = kvL1Buf[runInfo.kvL1Slot].Get();
+    // dQ releases the KV slot after its final L1 read.
+    // Consume on tail tiles too, keeping the three-buffer lifecycle balanced.
+    kv.Wait<HardEvent::MTE1_MTE2>();
+    if (runInfo.actualSelCntOffset == 64) {
+        auto dst = kv.GetTensor<INPUT_TYPE>();
+        const uint64_t indexBase = runInfo.t1Index * constInfo.selectedBlockCount + runInfo.blkCntOffset;
+        auto keyBase = keyGm[runInfo.keyOffsetWithRopeForMm12];
+        auto ropeBase = keyRopeGm[runInfo.commonRunInfo.kRopeOffset];
+        // Plain strided copies fill one NZ row without zeroing its neighbouring rows.
+        const DataCopyParams copyK{32, 1, 0, 63};
+        const DataCopyParams copyR{4, 1, 0, 63};
+        for (uint32_t row = 0; row < (SFAG_AIC_GATHER_ROWS); ++row) {
+            const int64_t index = indices.GetValue(indexBase + row);
+            DataCopy(dst[row * 16], keyBase[index * 512], copyK);
+            DataCopy(dst[64 * 512 + row * 16], ropeBase[index * 64], copyR);
+        }
+    }
+    kv.Set<HardEvent::MTE2_MTE1>();
+}
+
+TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::CopyKVToL1(
     const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm, FagConstInfo& constInfo, FagRunInfo& runInfo)
 {
-    Buffer<BufferType::L1> kvL1Buffer = kvL1Buf[runInfo.commonRunInfo.taskIdMod2].Get();
+    Buffer<BufferType::L1> kvL1Buffer =
+        kvL1Buf[constInfo.useN96Kernel ? runInfo.kvL1Slot : runInfo.commonRunInfo.taskIdMod2].Get();
     LocalTensor<INPUT_TYPE> kvL1Tensor = kvL1Buffer.GetTensor<INPUT_TYPE>();
     Nd2NzParams nd2NzParams;
     nd2NzParams.ndNum = 1;
@@ -218,6 +360,9 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::CopyKVToL1(
     nd2NzParams.dstNzC0Stride = GetKvNzC0Stride(runInfo);
     nd2NzParams.dstNzNStride = 1;
     nd2NzParams.dstNzMatrixStride = 0;
+    if (constInfo.useN96Kernel) {
+        kvL1Buffer.Wait<HardEvent::MTE1_MTE2>();
+    }
     DataCopy(kvL1Tensor, selectedKWorkSpaceGm[runInfo.kSelectedWsAddr], nd2NzParams);
     kvL1Buffer.Set<HardEvent::MTE2_MTE1>();
 }
@@ -236,16 +381,22 @@ __aicore__ inline uint32_t FAGBlockCubeNLe64<TEMPLATE_ARGS>::GetLoopTileSize(uin
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::InitCubeBuffer(FagConstInfo& constInfo)
 {
+    compactQueryOutput = SfagBaseApi::HasCompactDqWorkspace(tilingData);
     uint32_t gAlign = AlignTo16(constInfo.commonConstInfo.gSize);
     uint32_t qL1Size = gAlign * constInfo.dTotalSize * sizeof(INPUT_TYPE);
     uint32_t dyL1Size = gAlign * constInfo.commonConstInfo.dSizeV * sizeof(INPUT_TYPE);
     qL1Buf[0].Init(*l1BufferManagerPtr, qL1Size);
-    qL1Buf[1].Init(*l1BufferManagerPtr, qL1Size);
+    if (!constInfo.useN96Kernel)
+        qL1Buf[1].Init(*l1BufferManagerPtr, qL1Size);
     dYL1Buf[0].Init(*l1BufferManagerPtr, dyL1Size);
-    dYL1Buf[1].Init(*l1BufferManagerPtr, dyL1Size);
+    if (!constInfo.useN96Kernel)
+        dYL1Buf[1].Init(*l1BufferManagerPtr, dyL1Size);
     uint32_t kvL1Size = SFAG_GATHER_S2_HEAD_N * constInfo.dTotalSize * sizeof(INPUT_TYPE);
     kvL1Buf[0].Init(*l1BufferManagerPtr, kvL1Size);
     kvL1Buf[1].Init(*l1BufferManagerPtr, kvL1Size);
+    if (constInfo.useN96Kernel) {
+        kvL1Buf[2].Init(*l1BufferManagerPtr, kvL1Size);
+    }
 
     l0aBufferManager.Init(pipe, L0_MAX_SIZE);
     l0bBufferManager.Init(pipe, L0_MAX_SIZE);
@@ -268,9 +419,14 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDyV(
     LocalTensor<CALC_TYPE>& mm1ResTensor, const GlobalTensor<INPUT_TYPE>& selectedVWorkSpaceGm, FagConstInfo& constInfo,
     FagRunInfo& runInfo)
 {
+    const uint32_t mm12K = constInfo.useN96Kernel ? 128 : CUBE_BASEK;
+
     Buffer<BufferType::L1> dyL1Buffer = dYL1Buf[GetQDySlot(runInfo)].Get();
     Nd2NzParams nd2NzParams;
     if (!runInfo.isS1IdxNoChange) {
+        if (constInfo.useN96Kernel) {
+            dyL1Buffer.Wait<HardEvent::MTE1_MTE2>();
+        }
         LocalTensor<INPUT_TYPE> dyL1Tensor = dyL1Buffer.GetTensor<INPUT_TYPE>();
         nd2NzParams.ndNum = 1;
         nd2NzParams.nValue = constInfo.commonConstInfo.gSize;
@@ -283,20 +439,27 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDyV(
         DataCopy(dyL1Tensor, this->dyGm[runInfo.dyOffset], nd2NzParams);
         dyL1Buffer.Set<HardEvent::MTE2_MTE1>();
     }
-    uint32_t kLoops = Ceil<int64_t>(constInfo.commonConstInfo.dSizeV, CUBE_BASEK);
-    CopyKVToL1(selectedVWorkSpaceGm, constInfo, runInfo);
-    kvL1Buf[runInfo.commonRunInfo.taskIdMod2].Get().Wait<HardEvent::MTE2_MTE1>();
+    uint32_t kLoops = Ceil<int64_t>(constInfo.commonConstInfo.dSizeV, mm12K);
+    if (!constInfo.useN96Kernel) {
+        CopyKVToL1(selectedVWorkSpaceGm, constInfo, runInfo);
+        kvL1Buf[constInfo.useN96Kernel ? runInfo.kvL1Slot : runInfo.commonRunInfo.taskIdMod2]
+            .Get()
+            .Wait<HardEvent::MTE2_MTE1>();
+    } else if (constInfo.selectedBlockCount == 2048) {
+        kvL1Buf[runInfo.kvL1Slot].Get().Wait<HardEvent::MTE2_MTE1>();
+    }
     if (!runInfo.isS1IdxNoChange) {
         dyL1Buffer.Wait<HardEvent::MTE2_MTE1>();
     }
     Buffer<BufferType::L0C> mm1L0CBuffer = GetWorkL0CBuffer();
     mm1L0CBuffer.Wait<HardEvent::FIX_M>();
-    uint32_t realK = CUBE_BASEK;
-    Buffer<BufferType::L1> vL1Buffer = kvL1Buf[runInfo.commonRunInfo.taskIdMod2].Get();
+    uint32_t realK = mm12K;
+    Buffer<BufferType::L1> vL1Buffer =
+        kvL1Buf[constInfo.useN96Kernel ? runInfo.kvL1Slot : runInfo.commonRunInfo.taskIdMod2].Get();
     const uint32_t kvNzC0Stride = GetKvNzC0Stride(runInfo);
     for (uint32_t k = 0; k < kLoops; ++k) {
-        realK = GetLoopTileSize(k, kLoops, constInfo.commonConstInfo.dSizeV, CUBE_BASEK);
-        LocalTensor<INPUT_TYPE> vL1Tensor = vL1Buffer.template GetTensor<INPUT_TYPE>()[kvNzC0Stride * k * CUBE_BASEK];
+        realK = GetLoopTileSize(k, kLoops, constInfo.commonConstInfo.dSizeV, mm12K);
+        LocalTensor<INPUT_TYPE> vL1Tensor = vL1Buffer.template GetTensor<INPUT_TYPE>()[kvNzC0Stride * k * mm12K];
         MMParam param = {(uint32_t)constInfo.commonConstInfo.gSize,
                          (uint32_t)runInfo.commonRunInfo.s2RealSize,
                          (uint32_t)realK,
@@ -304,9 +467,16 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDyV(
                          true,
                          true,
                          k == 0};
-        MatmulBase<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, CUBE_BASEK, ABLayout::MK, ABLayout::KN>(
-            dyL1Buffer.GetTensor<INPUT_TYPE>()[AlignTo16(constInfo.commonConstInfo.gSize) * k * CUBE_BASEK], vL1Tensor,
-            l0aBuf, l0bBuf, mm1L0CBuffer.GetTensor<CALC_TYPE>(), param);
+        if (constInfo.useN96Kernel && sizeof(INPUT_TYPE) == 2) {
+            SfagMatmulFullOneFence<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, 64, 256, ABLayout::MK, ABLayout::KN>(
+                dyL1Buffer.GetTensor<INPUT_TYPE>()[AlignTo16(constInfo.commonConstInfo.gSize) * k * mm12K], vL1Tensor,
+                l0aBuf, l0bBuf, mm1L0CBuffer.GetTensor<CALC_TYPE>(), param);
+        } else {
+            MatmulBase<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, CUBE_BASEK, ABLayout::MK,
+                       ABLayout::KN>(
+                dyL1Buffer.GetTensor<INPUT_TYPE>()[AlignTo16(constInfo.commonConstInfo.gSize) * k * mm12K], vL1Tensor,
+                l0aBuf, l0bBuf, mm1L0CBuffer.GetTensor<CALC_TYPE>(), param);
+        }
     }
     mm1L0CBuffer.Set<HardEvent::M_FIX>();
     mm1L0CBuffer.Wait<HardEvent::M_FIX>();
@@ -315,7 +485,7 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDyV(
     fixpipeParams.nSize = runInfo.commonRunInfo.s2RealSize;
     fixpipeParams.mSize = (constInfo.commonConstInfo.gSize + 1) >> 1 << 1;
     fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
-    fixpipeParams.dstStride = CUBE_BASEN;
+    fixpipeParams.dstStride = constInfo.useN96Kernel ? 64 : CUBE_BASEN;
     fixpipeParams.dualDstCtl = 1;
     fixpipeParams.params.ndNum = 1;
     fixpipeParams.params.srcNdStride = 0;
@@ -330,6 +500,8 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmQK(
     LocalTensor<CALC_TYPE>& mm2ResTensor, const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm, FagConstInfo& constInfo,
     FagRunInfo& runInfo)
 {
+    const uint32_t mm12K = constInfo.useN96Kernel ? 128 : CUBE_BASEK;
+
     (void)selectedKWorkSpaceGm;
     Buffer<BufferType::L1> qL1Buffer = qL1Buf[GetQDySlot(runInfo)].Get();
     Nd2NzParams nd2NzParams;
@@ -337,6 +509,9 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmQK(
     // copy current, when IS_L1_PRELOAD=true, only first loop copy current
     nd2NzParams.dstNzC0Stride = AlignTo16(constInfo.commonConstInfo.gSize);
     if (!runInfo.isS1IdxNoChange) {
+        if (constInfo.useN96Kernel) {
+            qL1Buffer.Wait<HardEvent::MTE1_MTE2>();
+        }
         LocalTensor<INPUT_TYPE> qL1Tensor = qL1Buffer.GetTensor<INPUT_TYPE>();
         nd2NzParams.ndNum = 1;
         nd2NzParams.nValue = constInfo.commonConstInfo.gSize;
@@ -356,18 +531,19 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmQK(
         }
         qL1Buffer.Set<HardEvent::MTE2_MTE1>();
     }
-    uint32_t kLoops = Ceil<int64_t>(constInfo.dTotalSize, CUBE_BASEK);
+    uint32_t kLoops = Ceil<int64_t>(constInfo.dTotalSize, mm12K);
     Buffer<BufferType::L0C> mm2L0CBuffer = GetWorkL0CBuffer();
     mm2L0CBuffer.Wait<HardEvent::FIX_M>();
     if (!runInfo.isS1IdxNoChange) {
         qL1Buffer.Wait<HardEvent::MTE2_MTE1>();
     }
-    uint32_t realK = CUBE_BASEK;
-    Buffer<BufferType::L1> kL1Buffer = kvL1Buf[runInfo.commonRunInfo.taskIdMod2].Get();
+    uint32_t realK = mm12K;
+    Buffer<BufferType::L1> kL1Buffer =
+        kvL1Buf[constInfo.useN96Kernel ? runInfo.kvL1Slot : runInfo.commonRunInfo.taskIdMod2].Get();
     const uint32_t kvNzC0Stride = GetKvNzC0Stride(runInfo);
     for (uint32_t k = 0; k < kLoops; ++k) {
-        realK = GetLoopTileSize(k, kLoops, constInfo.dTotalSize, CUBE_BASEK);
-        LocalTensor<INPUT_TYPE> kL1Tensor = kL1Buffer.GetTensor<INPUT_TYPE>()[kvNzC0Stride * k * CUBE_BASEK];
+        realK = GetLoopTileSize(k, kLoops, constInfo.dTotalSize, mm12K);
+        LocalTensor<INPUT_TYPE> kL1Tensor = kL1Buffer.GetTensor<INPUT_TYPE>()[kvNzC0Stride * k * mm12K];
         MMParam param = {(uint32_t)constInfo.commonConstInfo.gSize,
                          (uint32_t)runInfo.commonRunInfo.s2RealSize,
                          (uint32_t)realK,
@@ -375,10 +551,16 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmQK(
                          true,
                          true,
                          k == 0};
-        MatmulBase<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN,
-                   L0_SINGLE_BUFFER_SIZE / CUBE_BASEN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
-            qL1Buffer.GetTensor<INPUT_TYPE>()[AlignTo16(constInfo.commonConstInfo.gSize) * k * CUBE_BASEK], kL1Tensor,
-            l0aBuf, l0bBuf, mm2L0CBuffer.GetTensor<CALC_TYPE>(), param);
+        if (constInfo.useN96Kernel && sizeof(INPUT_TYPE) == 2) {
+            SfagMatmulFullOneFence<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, 64, 256, ABLayout::MK, ABLayout::KN>(
+                qL1Buffer.GetTensor<INPUT_TYPE>()[AlignTo16(constInfo.commonConstInfo.gSize) * k * mm12K], kL1Tensor,
+                l0aBuf, l0bBuf, mm2L0CBuffer.GetTensor<CALC_TYPE>(), param);
+        } else {
+            MatmulBase<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN,
+                       L0_SINGLE_BUFFER_SIZE / CUBE_BASEN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
+                qL1Buffer.GetTensor<INPUT_TYPE>()[AlignTo16(constInfo.commonConstInfo.gSize) * k * mm12K], kL1Tensor,
+                l0aBuf, l0bBuf, mm2L0CBuffer.GetTensor<CALC_TYPE>(), param);
+        }
     }
     mm2L0CBuffer.Set<HardEvent::M_FIX>();
     mm2L0CBuffer.Wait<HardEvent::M_FIX>();
@@ -393,7 +575,7 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmQK(
     // 源Nz矩阵中相邻大Z排布的起始地址偏移
     fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
     // mmResUb上两行之间的间隔，单位：element。
-    fixpipeParams.dstStride = CUBE_BASEN;
+    fixpipeParams.dstStride = constInfo.useN96Kernel ? 64 : CUBE_BASEN;
     // 双目标模式，按M维度拆分，M / 2 * N写入每个UB, M必须为2的倍数
     fixpipeParams.dualDstCtl = 1;
     fixpipeParams.params.ndNum = 1;
@@ -410,8 +592,9 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDsKNopeRope(
     typename DqkvResPos<T, IS_WRITE_UB>::PosType outTensor, BuffersPolicyDB<BufferType::L1, SyncType::NO_SYNC>& dSL1Buf,
     FagConstInfo& constInfo, FagRunInfo& runInfo)
 {
-    Buffer<BufferType::L1, SyncType::NO_SYNC> dSL1Buffer = dSL1Buf.Get();
-    Buffer<BufferType::L1> kL1Buffer = kvL1Buf[runInfo.commonRunInfo.taskIdMod2].Get();
+    Buffer<BufferType::L1, SyncType::NO_SYNC> dSL1Buffer = constInfo.useN96Kernel ? dSL1Buf.GetPre() : dSL1Buf.Get();
+    Buffer<BufferType::L1> kL1Buffer =
+        kvL1Buf[constInfo.useN96Kernel ? runInfo.kvL1Slot : runInfo.commonRunInfo.taskIdMod2].Get();
     LocalTensor<INPUT_TYPE> kL1Tensor = kL1Buffer.GetTensor<INPUT_TYPE>();
     const uint32_t kvNzC0Stride = GetKvNzC0Stride(runInfo);
     const uint32_t nopeN = constInfo.commonConstInfo.dSize;
@@ -428,9 +611,35 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDsKNopeRope(
                          false,
                          true,
                          !runInfo.isS1IdxNoChange};
-    MatmulBase<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK, ABLayout::KN>(
-        dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf, dqNopeBuf.GetTensor<CALC_TYPE>(), nopeParam);
-    if (!runInfo.isNextS1IdxNoChange) {
+    // Keep dS resident in L0A across both N tiles, and retain the RoPE path below.
+    if (constInfo.useN96Kernel && sizeof(INPUT_TYPE) == 2) {
+        MatmulBase<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, 256, DQ_L0_SPLIT_K, ABLayout::MK, ABLayout::KN>(
+            dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf, dqNopeBuf.GetTensor<CALC_TYPE>(), nopeParam);
+    } else {
+        MatmulBase<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
+                   ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
+                                 dqNopeBuf.GetTensor<CALC_TYPE>(), nopeParam);
+    }
+    if (compactQueryOutput) {
+        if (!runInfo.isNextS1IdxNoChange) {
+            dqNopeBuf.Set<HardEvent::M_FIX>();
+            dqNopeBuf.Wait<HardEvent::M_FIX>();
+            FixpipeParamsC310<CO2Layout::ROW_MAJOR> params{};
+            params.nSize = nopeN;
+            params.mSize = constInfo.commonConstInfo.gSize;
+            params.srcStride = AlignTo16(params.mSize);
+            params.dstStride = nopeN;
+            params.params.ndNum = 1;
+            params.quantPre = QuantMode_t::QF322BF16_PRE;
+            const float scale = constInfo.scaleValue;
+            params.deqScalar = *reinterpret_cast<const uint32_t*>(&scale);
+            constexpr static FixpipeConfig config = {CO2Layout::ROW_MAJOR, false};
+            auto source = dqNopeBuf.GetTensor<CALC_TYPE>();
+            const uint64_t head = runInfo.queryOffsetWithRope / constInfo.dTotalSize;
+            Fixpipe<bfloat16_t, CALC_TYPE, config>(dqBodyGm[head * nopeN], source, params);
+            dqNopeBuf.Set<HardEvent::FIX_M>();
+        }
+    } else if (!runInfo.isNextS1IdxNoChange) {
         dqNopeBuf.Set<HardEvent::M_FIX>();
         dqNopeBuf.Wait<HardEvent::M_FIX>();
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
@@ -456,23 +665,30 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDsKNopeRope(
                          false,
                          true,
                          true};
-    MatmulBase<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK, ABLayout::KN>(
-        dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor[kvNzC0Stride * nopeN], l0aBuf, l0bBuf,
-        ropeBuf.GetTensor<CALC_TYPE>(), ropeParam);
+    if (constInfo.useN96Kernel && CUBE_BASEN == 128 && DQ_L0_SPLIT_K == 128) {
+        SfagMatmulFullOneFence<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
+                               ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor[kvNzC0Stride * nopeN],
+                                             l0aBuf, l0bBuf, ropeBuf.GetTensor<CALC_TYPE>(), ropeParam);
+    } else {
+        MatmulBase<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
+                   ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor[kvNzC0Stride * nopeN], l0aBuf, l0bBuf,
+                                 ropeBuf.GetTensor<CALC_TYPE>(), ropeParam);
+    }
     ropeBuf.Set<HardEvent::M_FIX>();
     ropeBuf.Wait<HardEvent::M_FIX>();
     FixpipeParamsC310<CO2Layout::ROW_MAJOR> ropeFixpipe;
     ropeFixpipe.nSize = ROPE_D_64;
     ropeFixpipe.mSize = constInfo.commonConstInfo.gSize;
     ropeFixpipe.srcStride = AlignTo16(ropeFixpipe.mSize);
-    ropeFixpipe.dstStride = constInfo.dTotalSize;
+    ropeFixpipe.dstStride = compactQueryOutput ? 64 : constInfo.dTotalSize;
     ropeFixpipe.dualDstCtl = 0;
     ropeFixpipe.params.ndNum = 1;
     ropeFixpipe.params.srcNdStride = 0;
     ropeFixpipe.params.dstNdStride = 0;
     SetAtomicAdd<CALC_TYPE>();
-    Fixpipe<T, CALC_TYPE, DQ_FIXPIPE_CONFIG>(outTensor[runInfo.queryOffsetWithRope + nopeN],
-                                             ropeBuf.GetTensor<CALC_TYPE>(), ropeFixpipe);
+    const uint64_t ropeOffset = compactQueryOutput ? (runInfo.queryOffsetWithRope / constInfo.dTotalSize) * ROPE_D_64 :
+                                                     runInfo.queryOffsetWithRope + nopeN;
+    Fixpipe<T, CALC_TYPE, DQ_FIXPIPE_CONFIG>(outTensor[ropeOffset], ropeBuf.GetTensor<CALC_TYPE>(), ropeFixpipe);
     SetAtomicNone();
     ropeBuf.Set<HardEvent::FIX_M>();
 }
@@ -543,9 +759,15 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDsQNopeRope(
     typename DqkvResPos<T, IS_WRITE_UB>::PosType outTensor, BuffersPolicyDB<BufferType::L1, SyncType::NO_SYNC>& dSL1Buf,
     FagConstInfo& constInfo, FagRunInfo& runInfo)
 {
-    Buffer<BufferType::L1, SyncType::NO_SYNC> dSL1Buffer = dSL1Buf.GetPre();
+    Buffer<BufferType::L1, SyncType::NO_SYNC> dSL1Buffer = constInfo.useN96Kernel ? dSL1Buf.Get() : dSL1Buf.GetPre();
     Buffer<BufferType::L1> qL1Buffer = qL1Buf[GetQDySlot(runInfo)].Get();
     LocalTensor<INPUT_TYPE> qL1Tensor = qL1Buffer.GetTensor<INPUT_TYPE>();
+    if (constInfo.useN96Kernel) {
+        auto destination = outTensor[IS_WRITE_UB ? 0 : runInfo.mm4ResWsAddr];
+        TxPairedGradient<T, IS_WRITE_UB>(destination, dSL1Buffer.GetTensor<INPUT_TYPE>(), qL1Tensor,
+                                         runInfo.commonRunInfo.s2RealSize, constInfo.dTotalSize);
+        return;
+    }
     const uint32_t qStride = AlignTo16(constInfo.commonConstInfo.gSize);
     const uint32_t nopeN = constInfo.commonConstInfo.dSize;
     constexpr static FixpipeConfig DK_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
@@ -679,6 +901,13 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmPDyNormal(
     uint32_t realN = baseN;
     Buffer<BufferType::L1> dYL1Buffer = dYL1Buf[GetQDySlot(runInfo)].Get();
     LocalTensor<INPUT_TYPE> dYL1Tensor = dYL1Buffer.GetTensor<INPUT_TYPE>();
+    if (constInfo.useN96Kernel) {
+        auto destination = outTensor[IS_WRITE_UB ? 0 : runInfo.mm5ResWsAddr];
+        TxPairedGradient<T, IS_WRITE_UB>(destination, pL1Buffer.GetTensor<INPUT_TYPE>(),
+                                         dYL1Buffer.GetTensor<INPUT_TYPE>(), runInfo.commonRunInfo.s2RealSize,
+                                         constInfo.commonConstInfo.dSizeV);
+        return;
+    }
     for (uint32_t n = 0; n < nLoops; ++n) {
         realN = GetLoopTileSize(n, nLoops, constInfo.commonConstInfo.dSizeV, baseN);
         Nd2NzParams nd2NzParams;
@@ -723,6 +952,13 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDsK(
     BuffersPolicyDB<BufferType::L1, SyncType::NO_SYNC>& dSL1Buf, FagConstInfo& constInfo, FagRunInfo& runInfo)
 {
     IterateMmDsKNormal<T, IS_WRITE_UB>(outTensor, selectedKWorkSpaceGm, dSL1Buf, constInfo, runInfo);
+    if (constInfo.useN96Kernel) {
+        if (constInfo.selectedBlockCount == 2048) {
+            kvL1Buf[runInfo.kvL1Slot].Get().Set<HardEvent::MTE1_MTE2>();
+        }
+        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_KV_L1_FREE_FLAG[runInfo.kvL1Slot]);
+        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_KV_L1_FREE_FLAG[runInfo.kvL1Slot]);
+    }
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -732,6 +968,9 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmDsQ(
     FagConstInfo& constInfo, FagRunInfo& runInfo)
 {
     IterateMmDsQNormal<T, IS_WRITE_UB>(outTensor, dSL1Buf, constInfo, runInfo);
+    if (constInfo.useN96Kernel && !runInfo.isNextS1IdxNoChange) {
+        qL1Buf[0].Get().Set<HardEvent::MTE1_MTE2>();
+    }
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -741,6 +980,9 @@ __aicore__ inline void FAGBlockCubeNLe64<TEMPLATE_ARGS>::IterateMmPDy(
     FagConstInfo& constInfo, FagRunInfo& runInfo)
 {
     IterateMmPDyNormal<T, IS_WRITE_UB>(outTensor, pL1Buf, constInfo, runInfo);
+    if (constInfo.useN96Kernel && !runInfo.isNextS1IdxNoChange) {
+        dYL1Buf[0].Get().Set<HardEvent::MTE1_MTE2>();
+    }
 }
 
 } // namespace SfagBaseApi

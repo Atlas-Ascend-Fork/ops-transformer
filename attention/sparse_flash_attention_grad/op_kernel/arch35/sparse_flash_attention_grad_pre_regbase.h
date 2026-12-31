@@ -14,6 +14,7 @@
  */
 #ifndef SPARSE_FLASH_ATTENTION_GRAD_PRE_KERNEL_REGBASE_H_
 #define SPARSE_FLASH_ATTENTION_GRAD_PRE_KERNEL_REGBASE_H_
+#include "sparse_flash_attention_grad_arch35_common.h"
 #include "kernel_operator.h"
 
 using namespace AscendC;
@@ -137,10 +138,27 @@ __aicore__ inline void FlashAttentionGradPreRegbase<T1, T2, IS_TND, IS_SINKS, IS
     // process
     if (g_coreType == AIV) {
         // clear dq dk dv workspace
-        InitOutput<float>(dqWorkSpaceGm[dqOffset], initdqSize, 0);
+        if (SfagBaseApi::HasCompactDqWorkspace(TilingData)) {
+            const int64_t elementsPerCore = TilingData->baseParams.s1 * TilingData->baseParams.g;
+            InitOutput<float>(dqWorkSpaceGm[cBlockIdx * elementsPerCore], elementsPerCore, 0);
+        } else {
+            InitOutput<float>(dqWorkSpaceGm[dqOffset], initdqSize, 0);
+        }
         InitOutput<float>(dkWorkSpaceGm[dkOffset], initdkSize, 0);
+        if (TilingData->baseParams.isHeadNLe64 && SfagBaseApi::HasCompactDqWorkspace(TilingData)) {
+            const int64_t planeSize = static_cast<int64_t>(TilingData->baseParams.s2) * TilingData->baseParams.d;
+            for (uint32_t plane = 1; plane < SfagBaseApi::GetOrderedGradPlanes(TilingData); ++plane) {
+                InitOutput<float>(dkWorkSpaceGm[plane * planeSize + dkOffset], initdkSize, 0);
+            }
+        }
         if constexpr (!KV_MERGE) {
             InitOutput<float>(dvWorkSpaceGm[dvOffset], initdvSize, 0);
+            if (TilingData->baseParams.isHeadNLe64 && SfagBaseApi::HasCompactDqWorkspace(TilingData)) {
+                const int64_t planeSize = static_cast<int64_t>(TilingData->baseParams.s2) * TilingData->baseParams.d1;
+                for (uint32_t plane = 1; plane < SfagBaseApi::GetOrderedGradPlanes(TilingData); ++plane) {
+                    InitOutput<float>(dvWorkSpaceGm[plane * planeSize + dvOffset], initdvSize, 0);
+                }
+            }
         }
         // 单核清零，避免冗余；dSinksGm 0 初值为非 deter AtomicAdd 必需
         if constexpr (IS_SINKS) {

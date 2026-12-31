@@ -24,6 +24,28 @@ using AscendC::Cast;
 using AscendC::RoundMode;
 
 namespace SfagBaseApi {
+template <typename TilingData>
+__aicore__ inline uint32_t GetOrderedGradPlanes(const TilingData* tiling)
+{
+    const auto& base = tiling->baseParams;
+    const auto& post = tiling->postTilingData;
+    const int64_t planeBytes = base.s2 * base.d * sizeof(float);
+    return (post.dvWorkSpaceOffset - post.dkWorkSpaceOffset) / planeBytes;
+}
+
+template <typename TilingData>
+__aicore__ inline bool HasCompactDqWorkspace(const TilingData* tiling)
+{
+    const auto& base = tiling->baseParams;
+    const auto& post = tiling->postTilingData;
+    if (base.b != 1 || base.n2 != 1 || base.g != 96 || base.d != 576 || base.d1 != 512 || base.s1 != base.s2 ||
+        base.selectedBlockCount != 2048 || base.selectedBlockSize != 1 || base.sparseMode != 3) {
+        return false;
+    }
+    const int64_t ropeBytes = base.s1 * base.g * 64 * sizeof(float);
+    return post.dkWorkSpaceOffset - post.dqWorkSpaceOffset == ropeBytes;
+}
+
 template <typename IndexTensor>
 __aicore__ inline int64_t FindSfagPartialBlock(IndexTensor& indices, int64_t baseOffset, int64_t count,
                                                int64_t blockSize, int64_t validTokens)
@@ -207,6 +229,7 @@ struct FagConstInfo {
     int64_t scatterWsRows = 0;
     // true: host tiling 判定 gSize <= SFAG_HEAD_N_L1_RESIDENT，gather 64 + K/Q/Dy 双槽常驻
     bool isHeadNLe64 = false;
+    bool useN96Kernel = false;
 };
 
 // fp8反量化因子
@@ -233,6 +256,7 @@ struct FagRunInfo {
     int32_t halfS2RealSize; // vector侧实际的s2基本块大小，如果Cube基本块=128，那么halfS2RealSize=64
     int32_t
         firstHalfS2RealSize; // 当s2RealSize不是2的整数倍时，v0比v1少计算一行，计算subblock偏移的时候需要使用v0的s2 size
+    uint8_t kvL1Slot = 0;
     uint8_t qDxPingPongIdx;      // N<=64：Q/Dy L1 槽位，切 S1 时翻转
     uint8_t isS2IdxNoChange;     // s2Idx是否变化
     uint8_t isNextS2IdxNoChange; // 下一个基本块的s2Idx是否变化（是否切换了列）

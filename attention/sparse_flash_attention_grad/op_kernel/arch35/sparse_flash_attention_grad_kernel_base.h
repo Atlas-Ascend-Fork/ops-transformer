@@ -117,6 +117,11 @@ public:
     constexpr static bool IS_DV_WRITE_UB = !IS_DKV_RES_EXCEED_UB;
 
 protected:
+    int txPhase = 0, txLow = 0, txAhead = 0;
+    int txCuts[129];
+    uint32_t orderedGroupSize = 32;
+    GlobalTensor<int32_t> txCounters;
+    GlobalTensor<int32_t> txMeta;
     TPipe* pipe;
 
     // output global mmemory
@@ -126,9 +131,13 @@ protected:
     GlobalTensor<INPUT_TYPE> selectedKWorkSpaceGm;
     GlobalTensor<int32_t> topkIndicesGm;
     // CV核间共享Buffer
+    TBuf<> txProgressWord;
+    TBuf<> txDkBuf;
+    TBuf<> txDvBuf;
     TBuf<> mm1ResBuf[2];
     TBuf<> mm2ResBuf[2];
     BufferManager<BufferType::L1> l1BufferManager;
+    LocalTensor<INPUT_TYPE> directKvL1Base;
     BuffersPolicyDB<BufferType::L1, SyncType::NO_SYNC> pL1Buf;
     BuffersPolicyDB<BufferType::L1, SyncType::NO_SYNC> dSL1Buf;
 
@@ -194,6 +203,12 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
         CrossCoreSetFlag<SYNC_MODE, PIPE_MTE2>(16 + SYNC_C3_TO_V0_FLAG[0]);
         CrossCoreSetFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V0_FLAG[1]);
         CrossCoreSetFlag<SYNC_MODE, PIPE_MTE2>(16 + SYNC_C3_TO_V0_FLAG[1]);
+        if (constInfo.useN96Kernel) {
+            for (uint32_t slot = 0; slot < 3; ++slot) {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_KV_L1_FREE_FLAG[slot]);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_KV_L1_FREE_FLAG[slot]);
+            }
+        }
     }
     if ASCEND_IS_AIV {
         CrossCoreSetFlag<SYNC_MODE, PIPE_MTE2>(SYNC_V5_TO_C4_FLAG[0]);
@@ -214,6 +229,11 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
 
         CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C3_TO_V0_FLAG[0]);
         CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C3_TO_V0_FLAG[1]);
+        if (constInfo.useN96Kernel) {
+            for (uint32_t slot = 0; slot < 3; ++slot) {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_KV_L1_FREE_FLAG[slot]);
+            }
+        }
     }
     if ASCEND_IS_AIC {
         CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_V5_TO_C4_FLAG[0]);
@@ -296,6 +316,11 @@ FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::Init
                                                                                                      GM_ADDR dv,
                                                                                                      GM_ADDR workspace)
 {
+    if (constInfo.useN96Kernel) {
+        txMeta.SetGlobalBuffer(
+            reinterpret_cast<__gm__ int32_t*>(workspace + tilingData->postTilingData.dSinkWorkSpaceOffset) +
+            tilingData->baseParams.s1 * 2048);
+    }
     dqGm.SetGlobalBuffer((__gm__ OUTDTYPE*)dq);
     dkGm.SetGlobalBuffer((__gm__ OUTDTYPE*)dk);
     if constexpr (!KV_MERGE) {
@@ -309,6 +334,14 @@ FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::Init
     dvWorkSpaceGm.SetGlobalBuffer((__gm__ float*)workspace +
                                   tilingData->postTilingData.dvWorkSpaceOffset / sizeof(float));
 
+    if (constInfo.useN96Kernel) {
+        const uint32_t coresPerPlane = 32 / SfagBaseApi::GetOrderedGradPlanes(tilingData);
+        orderedGroupSize = coresPerPlane;
+        const int64_t plane = cBlockIdx / coresPerPlane;
+        const int64_t firstRow = plane * tilingData->baseParams.s2;
+        dkWorkSpaceGm = dkWorkSpaceGm[firstRow * tilingData->baseParams.d];
+        dvWorkSpaceGm = dvWorkSpaceGm[firstRow * tilingData->baseParams.d1];
+    }
     int64_t selectedKWorkSpaceOffset =
         tilingData->baseParams.selectedKWorkSpaceOffset / sizeof(INPUT_TYPE) +
         cBlockIdx * CUBE_BASEN * (constInfo.commonConstInfo.dSize + constInfo.dRopeSize) * 3;
@@ -342,10 +375,28 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
         pL1Buf.Init(l1BufferManager, CUBE_BASEM * CUBE_BASEN * sizeof(INPUT_TYPE));
     }
 
-    pipe->InitBuffer(mm1ResBuf[0], VECTOR_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
-    pipe->InitBuffer(mm1ResBuf[1], VECTOR_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
-    pipe->InitBuffer(mm2ResBuf[0], VECTOR_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
-    pipe->InitBuffer(mm2ResBuf[1], VECTOR_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
+    if (constInfo.useN96Kernel) {
+        // Mirror the Q, dY and three KV slots from InitCubeBuffer in a copy of
+        // the manager. This exposes identical KV addresses to both AIVs,
+        // without allocating extra L1 or instantiating a Cube block on AIV.
+        auto kvView = l1BufferManager;
+        const uint32_t qDyBytes = AlignTo16(constInfo.commonConstInfo.gSize) *
+                                  (constInfo.dTotalSize + constInfo.commonConstInfo.dSizeV) * sizeof(INPUT_TYPE);
+        const uint32_t kvBytes = 3 * SFAG_GATHER_S2_HEAD_N * constInfo.dTotalSize * sizeof(INPUT_TYPE);
+        auto viewBuffer = kvView.template AllocBuffer<SyncType::NO_SYNC>(qDyBytes + kvBytes);
+        directKvL1Base = viewBuffer.template GetTensor<INPUT_TYPE>()[qDyBytes / sizeof(INPUT_TYPE)];
+    }
+    if (constInfo.useN96Kernel) {
+        pipe->InitBuffer(txProgressWord, 32);
+        pipe->InitBuffer(txDkBuf, 32 * 576 * sizeof(CALC_TYPE));
+        pipe->InitBuffer(txDvBuf, 32 * 512 * sizeof(CALC_TYPE));
+    }
+    const uint32_t mm12UbRows = constInfo.useN96Kernel ? 48 : VECTOR_BASEM;
+    const uint32_t mm12UbStride = constInfo.useN96Kernel ? 64 : VECTOR_BASEN;
+    pipe->InitBuffer(mm1ResBuf[0], mm12UbRows * mm12UbStride * sizeof(CALC_TYPE));
+    pipe->InitBuffer(mm1ResBuf[1], mm12UbRows * mm12UbStride * sizeof(CALC_TYPE));
+    pipe->InitBuffer(mm2ResBuf[0], mm12UbRows * mm12UbStride * sizeof(CALC_TYPE));
+    pipe->InitBuffer(mm2ResBuf[1], mm12UbRows * mm12UbStride * sizeof(CALC_TYPE));
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
@@ -450,6 +501,8 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
         constInfo.dAlignToBlockForFp8 = AlignTo(constInfo.commonConstInfo.dSizeV, INPUT_BLOCK_NUM_FOR_FP8);
     }
     GetDerived()->SetUniqueConstInfo(constInfo);
+    if (constInfo.useN96Kernel)
+        constInfo.sfmgMaxLoopSize = 4;
 
     usedCoreNum = this->tilingData->baseParams.usedCoreNum;
     if (cBlockIdx >= usedCoreNum) {
@@ -475,6 +528,50 @@ template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetRunInfo(
     FagRunInfo& runInfo, int64_t taskId, int64_t sTaskId, int64_t deterTaskId)
 {
+    if (constInfo.useN96Kernel) {
+        const int64_t parity = taskId & 1;
+        const int64_t queryRow = t1Index * 96;
+        const int64_t keyRow = bIndex * constInfo.commonConstInfo.s2Size;
+        const int64_t selected = Min<int64_t>(64, actualSelectedBlockCount - blkCntOffset);
+        runInfo.t1Index = t1Index;
+        runInfo.n2Index = 0;
+        runInfo.blkCntOffset = blkCntOffset;
+        runInfo.t2Index = keyRow;
+        runInfo.commonRunInfo.boIdx = bIndex;
+        runInfo.commonRunInfo.actualS1Size = curS1;
+        runInfo.commonRunInfo.actualS2Size = curS2;
+        runInfo.actualSelCntOffset = selected;
+        runInfo.actualSelectedBlockCount = actualSelectedBlockCount;
+        runInfo.isLastBasicBlock = blkCntOffset + 64 >= actualSelectedBlockCount;
+        runInfo.lastBlockSize = curLastBlockSize;
+        runInfo.partialBlockGmOffset = curPartialBlockGmOffset;
+        runInfo.lastBlockGmOffset = t1Index * constInfo.selectedBlockCount + actualSelectedBlockCount - 1;
+        runInfo.commonRunInfo.s2RealSize = selected;
+        runInfo.commonRunInfo.taskId = taskId;
+        runInfo.commonRunInfo.taskIdMod2 = parity;
+        runInfo.halfGRealSize = 48;
+        runInfo.firstHalfGRealSize = runInfo.halfGRealSize;
+        runInfo.isS1IdxNoChange = blkCntOffset != 0;
+        runInfo.isNextS1IdxNoChange = blkCntOffset + 64 < actualSelectedBlockCount;
+        runInfo.qDxPingPongIdx = 0;
+        lastT1Index = t1Index;
+        runInfo.kvL1Slot = taskId % 3;
+        runInfo.commonRunInfo.queryOffset = queryRow * 512;
+        runInfo.dyOffset = queryRow * 512;
+        runInfo.commonRunInfo.keyOffset = keyRow * 512;
+        runInfo.commonRunInfo.valueOffset = keyRow * 512;
+        runInfo.queryOffsetWithRope = queryRow * 576;
+        runInfo.keyOffsetWithRope = keyRow * 576;
+        runInfo.queryOffsetWithRopeForMm12 = queryRow * 512;
+        runInfo.keyOffsetWithRopeForMm12 = keyRow * 512;
+        runInfo.commonRunInfo.qRopeOffset = queryRow * 64;
+        runInfo.commonRunInfo.kRopeOffset = keyRow * 64;
+        runInfo.kSelectedWsAddr = 0;
+        runInfo.mm4ResWsAddr = (blkCntOffset % 384) * 576;
+        runInfo.mm5ResWsAddr = (blkCntOffset % 384) * 512;
+        return;
+    }
+
     runInfo.t1Index = t1Index;
     runInfo.n2Index = n2Index;
     runInfo.blkCntOffset = blkCntOffset;
@@ -546,6 +643,7 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
     runInfo.kSelectedWsAddr = (taskId % 2) * CUBE_BASEN * constInfo.dTotalSize;
     runInfo.mm4ResWsAddr = runInfo.kSelectedWsAddr;
     runInfo.mm5ResWsAddr = (taskId % 2) * CUBE_BASEN * constInfo.commonConstInfo.dSizeV;
+
     if constexpr (IS_DETER) {
         runInfo.sTaskId = sTaskId;
         runInfo.sTaskIdMod2 = sTaskId & 1;

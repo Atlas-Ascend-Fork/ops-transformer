@@ -151,11 +151,29 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetWorkspaceSize()
     selectedKWorkspaceLen = AlignData(selectedKWorkspaceLen, GM_ALIGN) * 3;
     // selectedKWorkspaceLen = AlignData(selectedKWorkspaceLen, GM_ALIGN) * PING_PONG_BUFFER;
 
+    const bool useN96Kernel =
+        tmpData.queryType == ge::DT_BF16 && tmpData.layout == static_cast<uint32_t>(InputLayout::BSND) &&
+        tmpData.ropeEnable && !tmpData.hasSinks && !tmpData.kvMerge && tmpData.b == 1 && tmpData.n2 == 1 &&
+        tmpData.g == 96 && tmpData.d == 576 && tmpData.d1 == 512 && tmpData.selected_block_size == 1 &&
+        tmpData.selected_block_count == 2048 && tmpData.s1 == tmpData.s2 && coreNum == 32 && launchBlockDims == 64 &&
+        baseParams_->get_usedCoreNum() == 32 && baseParams_->get_sparseMode() == 3 &&
+        (tmpData.s2 == 4096 || tmpData.s2 == 8192 || tmpData.s2 == 16384);
+    OP_CHECK_IF(tmpData.g == 96 && !useN96Kernel,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    opName, "query",
+                    "96 heads require BF16 BSND with B=N2=1, equal 4K/8K/16K sequences, 512+64 RoPE, separate dV, "
+                    "no sinks, causal top-k 2048 with block size 1, and 32 AIC / 64 AIV"),
+                return ge::GRAPH_FAILED);
+    if (useN96Kernel) {
+        baseParams_->set_isHeadNLe64(1);
+    }
     int64_t scatterWsRows =
         tmpData.deterministic ?
             std::min<int64_t>(tmpData.selected_block_count, CeilCommon(tmpData.s2, tmpData.selected_block_size)) *
                 tmpData.selected_block_size :
             static_cast<int64_t>(tmpData.singleN);
+    if (useN96Kernel)
+        scatterWsRows = 192;
     baseParams_->set_scatterWsRows(scatterWsRows);
 
     int64_t mm4WorkspaceLen = scatterWsRows * tmpData.d * B32;
@@ -163,9 +181,21 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetWorkspaceSize()
     mm4WorkspaceLen = AlignData(mm4WorkspaceLen, GM_ALIGN) * PING_PONG_BUFFER;
     mm5WorkspaceLen = AlignData(mm5WorkspaceLen, GM_ALIGN) * PING_PONG_BUFFER;
 
-    int64_t dqWorkspaceLen = tmpData.dqWorkspaceLen;
+    if (useN96Kernel) {
+        selectedKWorkspaceLen = 0;
+        mm4WorkspaceLen = 0;
+        mm5WorkspaceLen = 0;
+    }
+
+    int64_t dqWorkspaceLen =
+        useN96Kernel ? static_cast<int64_t>(tmpData.s1) * tmpData.g * 64 * sizeof(float) : tmpData.dqWorkspaceLen;
     int64_t dkWorkspaceLen = tmpData.dkWorkspaceLen;
     int64_t dvWorkspaceLen = tmpData.dvWorkspaceLen;
+    if (useN96Kernel) {
+        const uint32_t gradPlanes = tmpData.deterministic ? (tmpData.s2 == 16384 ? 2 : 4) : 1;
+        dkWorkspaceLen *= gradPlanes;
+        dvWorkspaceLen *= gradPlanes;
+    }
 
     size_t* workspaces = context_->GetWorkspaceSizes(1);
     workspaces[0] = sysLen;
@@ -181,6 +211,9 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetWorkspaceSize()
         tmpData.dSinkWorkSpaceLen = AlignData(usedCoreNum * MAX_N1 * B32, GM_ALIGN);
     }
     workspaces[0] += tmpData.dSinkWorkSpaceLen;
+    if (useN96Kernel)
+        workspaces[0] +=
+            (tmpData.s1 * (2048 + 136) + (tmpData.s1 / 32) * 40 + 64 * 16 + tmpData.s1 * 96) * sizeof(int32_t);
 
     baseParams_->set_selectedKWorkSpaceOffset(0);
     int64_t workspaceOffsets = selectedKWorkspaceLen * coreNum;
@@ -664,12 +697,17 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
     }
 
     int64_t n1 = tmpData.n2 * tmpData.g;
-    std::set<uint32_t> gSizeSupportList = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128};
+    std::set<uint32_t> gSizeSupportList = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128};
+    if (n1 == 96 && dimDv != D_SIZE) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "value", Ops::Base::ToString(valueShape).c_str(),
+                                              "96 query heads require a value head dimension of 512");
+        return ge::GRAPH_FAILED;
+    }
     if (tmpData.n2 != 1 || n1 > 128 || !gSizeSupportList.count(n1)) {
         const auto shapes = Ops::Base::ToString(queryShape) + " and " + Ops::Base::ToString(keyShape);
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
             opName, "query, key", shapes.c_str(),
-            "Key must have one head and query must have 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64 or 128 heads");
+            "Key must have one head and query must have 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96 or 128 heads");
         return ge::GRAPH_FAILED;
     }
 
