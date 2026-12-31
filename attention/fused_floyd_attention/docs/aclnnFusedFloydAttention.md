@@ -144,7 +144,7 @@ aclnnStatus aclnnFusedFloydAttention(
         </tr>
         <tr>
           <td>attenMaskOptional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>公式中的attenMask。当前版本必须传入，不支持空指针；空指针时第一段接口返回561002。</td>
           <td>取值为1代表该位不参与计算，为0代表该位参与计算。</td>
           <td>BOOL、UINT8</td>

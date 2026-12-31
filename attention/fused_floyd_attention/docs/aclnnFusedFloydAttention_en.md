@@ -145,8 +145,8 @@ aclnnStatus aclnnFusedFloydAttention(
         </tr>
         <tr>
           <td>attenMaskOptional</td>
-          <td>Input</td>
-          <td>attenMask in the formula.</td>
+          <td>Optional input</td>
+          <td>attenMask in the formula. In the current version, this parameter must be passed in, and null pointers are not supported. If a null pointer is passed, the first-phase API returns 561002.</td>
           <td>A value of 1 indicates that the bit does not participate in the computation, and 0 indicates that it does.</td>
           <td>BOOL, UINT8</td>
           <td>ND</td>

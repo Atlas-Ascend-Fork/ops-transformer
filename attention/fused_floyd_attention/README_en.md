@@ -136,7 +136,7 @@ English | [简体中文](./README.md)
   - K: The value range is 128\~1M and K%128==0.
   - D: The value range is 32/64/128.
 
-- Dimensions 0/2/4 of query and key1 must be the same.
+- Dimensions 0/1/2/4 (B/H/N/D) of query and key1 must be the same.
 - key1 and value1 must have the same shape.
 - key2 and value2 must have the same shape.
 - softmaxMax and softmaxSum must have the same shape.
