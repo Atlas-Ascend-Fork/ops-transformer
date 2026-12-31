@@ -845,6 +845,8 @@ ge::graphStatus DenseLightningIndexerSoftmaxLseTiling::DoTiling(DenseLISoftmaxLs
     uint32_t aicNum = ascendcPlatform.GetCoreNumAic();
     uint32_t blockDim = ascendcPlatform.CalcTschBlockDim(aivNum, aicNum, aivNum);
     context_->SetBlockDim(blockDim);
+    // SyncAll() in the kernel requires all cores to be launched in the same wave.
+    context_->SetScheduleMode(1);
     // -------------set workspacesize-----------------
     uint64_t workspaceSize = ascendcPlatform.GetLibApiWorkSpaceSize();
     workspaceSize += M_BASE_SIZE * S2_BASE_SIZE * MM1_RES_ELEM_SIZE * DOUBLE_BUFFER * aicNum;
