@@ -471,8 +471,8 @@ aclnnStatus aclnnMoeDistributeCombine(
     </colgroup>
     <thead>
     <tr>
-    <th>Return Value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Value</th>
     <th>Description</th>
     </tr>
     </thead>
@@ -717,8 +717,8 @@ aclnnStatus aclnnMoeDistributeCombine(
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-<!-- npu="950,A3,910b" id24 -->
-- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,A3,960,910b" id24 -->
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     ```Cpp
     #include <thread>
@@ -798,7 +798,7 @@ The following sample code is for reference only. For details about compilation a
 
         char hcomEpName[128] = {0};
         ret = HcclGetCommName(args.hcclEpComm, hcomEpName);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetEpCommName failed. ret: %d\n", ret); return -1);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetCommName failed. ret: %d\n", ret); return -1);
         LOG_PRINT(
             "[INFO] rank = %d, hcomEpName = %s, dispatchStream = %p, combineStream = %p, context = %p\n",
             args.rankId, hcomEpName, args.dispatchStream, args.combineStream, args.context
@@ -1185,6 +1185,7 @@ The following sample code is for reference only. For details about compilation a
         const char* env_var_name = "RANK_TABLE_FILE and FIRST_RANK_ID";
         if (!env_dev_num) {
             LOG_PRINT("[WARNING] Please check whether environment variable ENV_DEV_NUM is set correctly.\n");
+            LOG_PRINT("[WARNING] For details related to ENV_DEV_NUM, see aclnnMoeDistributeCombine.md.\n");
             return 0;
         }
         int actual_env_dev_num = std::stoi(std::string(env_dev_num));

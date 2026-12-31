@@ -479,7 +479,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <td>groupListType</td>
     <td>输入</td>
     <td>预留参数，group List格式。</td>
-    <td>当前版本不支持，仅支持传入0。</td>
+    <td>当前版本不支持，传1即可。</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -621,8 +621,8 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     </colgroup>
     <thead>
     <tr>
-    <th>返回值</th>
-    <th>错误码</th>
+    <th>返回码</th>
+    <th>码值</th>
     <th>描述</th>
     </tr>
     </thead>

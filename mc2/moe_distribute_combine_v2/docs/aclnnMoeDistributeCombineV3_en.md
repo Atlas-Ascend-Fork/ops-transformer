@@ -653,8 +653,8 @@ aclnnStatus aclnnMoeDistributeCombineV3(
     </colgroup>
     <thead>
     <tr>
-    <th>Return value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Value</th>
     <th>Description</th>
     </tr>
     </thead>

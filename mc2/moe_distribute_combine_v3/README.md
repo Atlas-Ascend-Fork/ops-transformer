@@ -25,7 +25,7 @@
 
     $$
     ataOut = AllToAllV(expand_x)\\
-    x_out = Sum(expert_scales * ataOut) + sharedExpertX
+    x = Sum(expert_scales * ataOut) + sharedExpertX
     $$
 
     注意该算子必须与MoeDistributeDispatchV3配套使用，相当于按MoeDistributeDispatchV3算子收集数据的路径原路返还。
@@ -92,91 +92,91 @@
    <td>ND</td>
   </tr>
   <tr>
-   <td>tp_send_counts_optional</td>
+   <td>tp_send_counts</td>
    <td>可选输入</td>
    <td>预留参数，TP域通信不再支持，传空指针即可。</td>
    <td>INT32</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>x_active_mask_optional</td>
+   <td>x_active_mask</td>
    <td>可选输入</td>
    <td>表示token是否参与通信，可传有效数据或空指针；1D时true需排在false前（例：{true, false, true}非法），2D时token对应K个值全为false则不参与通信；默认所有token参与通信。</td>
    <td>BOOL</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>activation_scale_optional</td>
+   <td>activation_scale</td>
    <td>可选输入</td>
    <td>预留参数，当前版本不支持，传空指针即可。</td>
    <td>-</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>weight_scale_optional</td>
+   <td>weight_scale</td>
    <td>可选输入</td>
    <td>预留参数，当前版本不支持，传空指针即可。</td>
    <td>-</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>group_list_optional</td>
+   <td>group_list</td>
    <td>可选输入</td>
    <td>预留参数，当前版本不支持，传空指针即可。</td>
    <td>-</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>expand_scales_optional</td>
+   <td>expand_scales</td>
    <td>可选输入</td>
    <td>表示本卡token的权重，对应MoeDistributeDispatchV3中的expand_scales输出。</td>
    <td>FLOAT32</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>shared_expert_x_optional</td>
+   <td>shared_expert_x</td>
    <td>可选输入</td>
    <td>表示共享专家计算后的token，数据类型需与expand_x一致。</td>
    <td>FLOAT16、BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>elastic_info_optional</td>
+   <td>elastic_info</td>
    <td>可选输入</td>
    <td>EP通信域动态缩容信息。</td>
    <td>INT32</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>ori_x_optional</td>
+   <td>ori_x</td>
    <td>可选输入</td>
    <td>表示未经过FFN（Feed-Forward Neural network）的token数据，在开启copyExpert或开启constExpert的场景下需要本输入数据。</td>
    <td>FLOAT16、BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>const_expert_alpha_1_optional</td>
+   <td>const_expert_alpha_1</td>
    <td>可选输入</td>
    <td>在开启constExpert的场景下需要输入的计算系数。</td>
    <td>FLOAT16、BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>const_expert_alpha_2_optional</td>
+   <td>const_expert_alpha_2</td>
    <td>可选输入</td>
    <td>在开启constExpert的场景下需要输入的计算系数。</td>
    <td>FLOAT16、BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>const_expert_v_optional</td>
+   <td>const_expert_v</td>
    <td>可选输入</td>
    <td>在开启constExpert的场景下需要输入的计算系数。</td>
    <td>FLOAT16、BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>performance_info_optional</td>
+   <td>performance_info</td>
    <td>可选输入</td>
    <td>表示本卡等待各卡数据的通信时间，单位为us（微秒）。单次算子调用各卡通信耗时会累加到该Tensor上，算子内部不进行自动清零，因此用户每次启用此Tensor开始记录耗时前需对Tensor清零。</td>
    <td>INT64</td>
@@ -302,7 +302,21 @@
    <td>ND</td>
   </tr>
   <tr>
-   <td>x_out</td>
+   <td>enable_pre_reduce</td>
+   <td>可选属性</td>
+   <td><li>表示是否启用RoCE场景下的本地pre-reduce。</li><li>默认值为true。</li></td>
+   <td>BOOL</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>rank_size_per_server</td>
+   <td>可选属性</td>
+   <td><li>表示每个服务器上的rank数量。</li><li>默认值为0（未指定）。</li></td>
+   <td>INT64</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>x</td>
    <td>输出</td>
    <td>表示处理后的token，数据类型、数据格式与expand_x保持一致。</td>
    <td>FLOAT16、BFLOAT16</td>
@@ -312,7 +326,7 @@
 </table>
 
 - <term>Atlas A3系列产品</term>  ：
-    * 不支持`expand_scales_optional`。
+    * 不支持`expand_scales`。
     * 不支持`comm_alg`。
 
 ## 约束说明
@@ -336,10 +350,10 @@
     - `zero_expert_num`：取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1,合法的零专家的ID的值是[`moe_expert_num`, `moe_expert_num` + `zero_expert_num`)。
     - `copy_expert_num`：取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1,合法的copy专家的ID的值是[`moe_expert_num` + `zero_expert_num`, `moe_expert_num` + `zero_expert_num` + `copy_expert_num`)。
     - `const_expert_num`：取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1,合法的常量专家的ID的值是[`moe_expert_num` + `zero_expert_num` + `copy_expert_num`, `moe_expert_num` + `zero_expert_num` + `copy_expert_num` + `const_expert_num`)。
-    - `ori_x_optional`：可选择传入有效数据或填空指针，当`copy_expert_num`不为0或`const_expert_num`不为0时必须传入有效输入；当传入有效数据时，要求shape为(`BS`, `H`)，数据类型需与`expand_x`保持一致。
-    - `const_expert_alpha_1_optional`：可选择传入有效数据或填空指针，当`const_expert_num`不为0时必须传入有效输入；当传入有效数据时，要求shape为(`const_expert_num`, `H`)，数据类型需与`expand_x`保持一致。
-    - `const_expert_alpha_2_optional`：可选择传入有效数据或填空指针，当`const_expert_num`不为0时必须传入有效输入；当传入有效数据时，要求shape为(`const_expert_num`, `H`)，数据类型需与`expand_x`保持一致。
-    - `const_expert_v_optional`：可选择传入有效数据或填空指针，当`const_expert_num`不为0时必须传入有效输入；当传入有效数据时，要求shape为(`const_expert_num`, `H`)，数据类型需与`expand_x`保持一致。
+    - `ori_x`：可选择传入有效数据或传空指针，当`copy_expert_num`不为0或`const_expert_num`不为0时必须传入有效输入；当传入有效数据时，要求shape为(`BS`, `H`)，数据类型需与`expand_x`保持一致。
+    - `const_expert_alpha_1`：可选择传入有效数据或传空指针，当`const_expert_num`不为0时必须传入有效输入；当传入有效数据时，要求shape为(`const_expert_num`, `H`)，数据类型需与`expand_x`保持一致。
+    - `const_expert_alpha_2`：可选择传入有效数据或传空指针，当`const_expert_num`不为0时必须传入有效输入；当传入有效数据时，要求shape为(`const_expert_num`, `H`)，数据类型需与`expand_x`保持一致。
+    - `const_expert_v`：可选择传入有效数据或传空指针，当`const_expert_num`不为0时必须传入有效输入；当传入有效数据时，要求shape为(`const_expert_num`, `H`)，数据类型需与`expand_x`保持一致。
 
 - 本文公式中的"/"表示整除。
 - 通信域使用约束：
@@ -358,7 +372,7 @@
         - `tp_rank_id`：预留参数，当前版本不支持，传0即可。
         - `shared_expert_num`：当前取值范围[0, 4]。
         - `comm_quant_mode`：int8量化支持。
-        - `performance_info_optional`：预留参数，当前版本不支持，传空指针即可。
+        - `performance_info`：预留参数，当前版本不支持，传空指针即可。
         - `ccl_buffer_size`：调用get_low_latency_ccl_buffer_size接口(../common/torch_extension/moe_distribute_buffer.py)。
 
 - <term>Ascend 960DT系列产品</term>：
@@ -371,7 +385,7 @@
         - `shared_expert_num`：当前取值范围[0, 4]。
         - `comm_quant_mode`：取值范围0、2、3或4（0表示不量化，2表示int8量化，3表示mxfp8量化e5m2，4表示mxfp8量化e4m3）。
         - `comm_alg`：不支持，传空即可。
-        - `expand_scales_optional`：不支持，传空指针即可。
+        - `expand_scales`：不支持，传空指针即可。
     - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。<term>Ascend 960DT系列产品</term>的物理窗口为2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2字节，前1MB为状态区，数据窗口 = 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2；tiling按以下条件校验（`maxBS` = `global_bs` / `ep_world_size`，`global_bs`为0时取`BS` \* `ep_world_size`）：
         - RSW协议（优先尝试）：`CombinePage` = `SelectRswBufferTier(2 * H)`，`DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`，其中`SelectRswBufferTier(x)`取16KB、32KB、64KB、128KB、256KB、512KB、1MB、2MB中满足`x + 128 <= 挡位`的最小挡位；令`halfWin` = 数据窗口 / 2，需同时满足：
             - `halfWin >= 1024 ^ 2 + maxBS * (K + shared_expert_num) * CombinePage`；

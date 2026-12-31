@@ -31,379 +31,254 @@ Note that this interface must be used together with aclnnMoeDistributeDispatchV2
 
 ## Parameter Description
 
-<table style="undefined;table-layout: fixed; width: 1550px"> <colgroup>
-<col style="width: 180px">
-<col style="width: 120px">
-<col style="width: 280px">
-<col style="width: 320px">
-<col style="width: 250px">
-<col style="width: 120px">
-<col style="width: 140px">
-<col style="width: 140px">
+<table style="undefined;table-layout: fixed; width: 1392px"> <colgroup>
+ <col style="width: 120px">
+ <col style="width: 120px">
+ <col style="width: 160px">
+ <col style="width: 150px">
+ <col style="width: 80px">
 </colgroup>
 <thead>
-<tr>
-<th>Parameter Name</th>
-<th>Input/Output</th>
-<th>Description</th>
-<th>Usage Instructions</th>
-<th>Data Type</th>
-<th>Data Format</th>
-<th>Dimension</th>
-<th>Non-contiguous</th>
-</tr>
+ <tr>
+  <th>Parameter Name</th>
+  <th>Input/Output/Attribute</th>
+  <th>Description</th>
+  <th>Data Type</th>
+  <th>Data Format</th>
+ </tr>
 </thead>
 <tbody>
-<tr>
-<td>expandX</td>
-<td>Input</td>
-<td>Token features expanded according to expertIds.</td>
-<td>Must be a 2D tensor with shape (A , H).</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>2</td>
-<td>√</td>
-</tr>
-<tr>
-<td>expertIds</td>
-<td>Input</td>
-<td>TopK expert indices of each token.</td>
-<td>Must be a 2D tensor with shape (Bs, K).</td>
-<td>INT32</td>
-<td>ND</td>
-<td>2</td>
-<td>√</td>
-</tr>
-<tr>
-<td>assistInfoForCombine</td>
-<td>Input</td>
-<td>Corresponds to the assistInfoForCombineOut output in aclnnMoeDistributeDispatchV2.</td>
-<td>Must be a 1D tensor with shape (A * 128, ).</td>
-<td>INT32</td>
-<td>ND</td>
-<td>1</td>
-<td>√</td>
-</tr>
-<tr>
-<td>epSendCounts</td>
-<td>Input</td>
-<td>Corresponds to the epRecvCounts output in aclnnMoeDistributeDispatchV2.</td>
-<td>Must be a 1D tensor with shape (epWorldSize * localExpertNum, ).</td>
-<td>INT32</td>
-<td>ND</td>
-<td>1</td>
-<td>√</td>
-</tr>
-<tr>
-<td>expertScales</td>
-<td>Input</td>
-<td>Weights of the topK experts of each token.</td>
-<td>Must be a 2D tensor with shape (Bs, K).</td>
-<td>FLOAT32</td>
-<td>ND</td>
-<td>2</td>
-<td>√</td>
-</tr>
-<tr>
-<td>residualX</td>
-<td>Input</td>
-<td>Right matrix of the Add in AddRmsNorm.</td>
-<td>Must be a 3D tensor with shape (Bs, 1, H).</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>3</td>
-<td>√</td>
-</tr>
-<tr>
-<td>gamma</td>
-<td>Input</td>
-<td>gamma input in RmsNorm.</td>
-<td>Must be a 1D tensor with shape (H, ).</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>1</td>
-<td>√</td>
-</tr>
-<tr>
-<td>tpSendCountsOptional</td>
-<td>Input</td>
-<td>Reserved parameter; TP-domain communication is no longer supported.</td>
-<td>Not supported in the current version; pass a null pointer.</td>
-<td>INT32</td>
-<td>ND</td>
-<td>-</td>
-<td>√</td>
-</tr>
-<tr>
-<td>xActiveMaskOptional</td>
-<td>Input</td>
-<td>Indicates whether a token participates in communication.</td>
-<td><ul><li>Valid data or a null pointer can be passed; by default, all tokens participate in communication. When 1D, the shape is (BS, ); when 2D, the shape is (BS, K).</li></ul></td>
-<td>BOOL</td>
-<td>ND</td>
-<td>-</td>
-<td>√</td>
-</tr>
-<tr>
-<td>activationScaleOptional</td>
-<td>Input</td>
-<td>Reserved parameter.</td>
-<td>Not supported in the current version; pass a null pointer.</td>
-<td>-</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>weightScaleOptional</td>
-<td>Input</td>
-<td>Reserved parameter.</td>
-<td>Not supported in the current version; pass a null pointer.</td>
-<td>-</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>groupListOptional</td>
-<td>Input</td>
-<td>Reserved parameter.</td>
-<td>Not supported in the current version; pass a null pointer.</td>
-<td>-</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>expandScalesOptional</td>
-<td>Input</td>
-<td>Corresponds to the expandScales output in aclnnMoeDistributeDispatchV2; reserved parameter.</td>
-<td>Not supported in the current version; pass a null pointer.</td>
-<td>-</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>sharedExpertXOptional</td>
-<td>Input</td>
-<td>Indicates the tokens computed by the shared experts.</td>
-<td>Valid data or a null pointer can be passed; when 2D, the shape is (Bs, H), and when 3D, the shape is (Bs, 1, H))</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>-</td>
-<td>√</td>
-</tr>
-<tr>
-<td>groupEp</td>
-<td>Input</td>
-<td>EP communicator name (expert parallel communicator).</td>
-<td>The string length range is [1, 128).</td>
-<td>STRING</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>epWorldSize</td>
-<td>Input</td>
-<td>EP communicator size.</td>
-<td>-</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>epRankId</td>
-<td>Input</td>
-<td>ID of the local card in the EP domain.</td>
-<td>The value range is [0, epWorldSize), and the epRankId values of the cards in the same EP communicator must be unique.</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>moeExpertNum</td>
-<td>Input</td>
-<td>Number of MoE experts.</td>
-<td>moeExpertNum % (epWorldSize - sharedExpertRankNum) = 0 must be satisfied.</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>groupTp</td>
-<td>Input</td>
-<td>TP communicator name (reserved parameter; not supported in the current version).</td>
-<td>The default value is "".</td>
-<td>STRING</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>tpWorldSize</td>
-<td>Input</td>
-<td>TP communicator size (reserved parameter; not supported in the current version).</td>
-<td>Only 0 or 1 is allowed; the default value is 0.</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>tpRankId</td>
-<td>Input</td>
-<td>ID of the local card in the TP domain (reserved parameter; not supported in the current version).</td>
-<td>Pass 0; the default value is 0.</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>expertShardType</td>
-<td>Input</td>
-<td>Indicates the distribution type of shared expert cards.</td>
-<td>Currently only 0 can be passed, indicating that shared expert cards are placed before MoE expert cards</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>sharedExpertNum</td>
-<td>Input</td>
-<td>Indicates the number of shared experts.</td>
-<td>Not supported in the current version; pass 0.</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>sharedExpertRankNum</td>
-<td>Input</td>
-<td>Indicates the number of shared expert cards.</td>
-<td>Not supported in the current version; pass 0.</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>globalBs</td>
-<td>Input</td>
-<td>Global batch size in the EP domain.</td>
-<td><ul><li>When the Bs values of all ranks are the same, globalBs = Bs * epWorldSize or 0.</li><li>When the Bs values of ranks differ, globalBs = maxBs * epWorldSize (maxBs is the maximum single-card Bs value).</li></ul></td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>outDtype</td>
-<td>Input</td>
-<td>Specifies the data type of the output x; reserved parameter</td>
-<td>Not supported in the current version; pass 0.</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>commQuantMode</td>
-<td>Input</td>
-<td>Communication quantization type.</td>
-<td>Not supported in the current version; pass 0.</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>groupListType</td>
-<td>Input</td>
-<td>Format of group List; reserved parameter.</td>
-<td>Not supported in the current version; pass 0.</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>commAlg</td>
-<td>Input</td>
-<td>Indicates the communication-affinity memory layout algorithm.</td>
-<td>Reserved field; not supported in the current version; pass a null pointer.</td>
-<td>STRING</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>normEps</td>
-<td>Input</td>
-<td>Used to prevent a divide-by-zero error in AddRmsNorm.</td>
-<td>The value can be 1e-6.</td>
-<td>FLOAT</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>yOut</td>
-<td>Output</td>
-<td>Output result after RmsNorm.</td>
-<td>Must be a 3D tensor.</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>3</td>
-<td>-</td>
-</tr>
-<tr>
-<td>rstdOut</td>
-<td>Output</td>
-<td>Output result after RmsNorm.</td>
-<td>Must be a 3D tensor with shape (Bs, 1, 1).</td>
-<td>FLOAT32</td>
-<td>ND</td>
-<td>3</td>
-<td>-</td>
-</tr>
-<tr>
-<td>xOut</td>
-<td>Output</td>
-<td>Output result after Add.</td>
-<td>Must be a 3D tensor with shape (Bs, 1, H).</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>3</td>
-<td>-</td>
-</tr>
-<tr>
-<td>workspaceSize</td>
-<td>Output</td>
-<td>Returns the workspace size that needs to be requested on the Device.</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>executor</td>
-<td>Output</td>
-<td>Returns the op executor, which contains the computation flow of the operator.</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-</tr>
+ <tr>
+  <td>expandX</td>
+  <td>Input</td>
+  <td>Token features expanded according to expertIds. It must be a 2D tensor with shape (A, H).</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>expertIds</td>
+  <td>Input</td>
+  <td>TopK expert indices of each token. It must be a 2D tensor with shape (Bs, K).</td>
+  <td>INT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>assistInfoForCombine</td>
+  <td>Input</td>
+  <td>Corresponds to the assistInfoForCombineOut output in aclnnMoeDistributeDispatchV2. It must be a 1D tensor with shape (A * 128,).</td>
+  <td>INT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>epSendCounts</td>
+  <td>Input</td>
+  <td>Corresponds to the epRecvCounts output in aclnnMoeDistributeDispatchV2. It must be a 1D tensor with shape (epWorldSize * localExpertNum,).</td>
+  <td>INT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>expertScales</td>
+  <td>Input</td>
+  <td>Weights of the topK experts of each token. It must be a 2D tensor with shape (Bs, K).</td>
+  <td>FLOAT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>residualX</td>
+  <td>Input</td>
+  <td>Right matrix of the Add in AddRmsNorm. It must be a 3D tensor with shape (Bs, 1, H).</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>gamma</td>
+  <td>Input</td>
+  <td>gamma input in RmsNorm. It must be a 1D tensor with shape (H,).</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>tpSendCountsOptional</td>
+  <td>Optional input</td>
+  <td>Reserved parameter; TP-domain communication is no longer supported. Pass a null pointer.</td>
+  <td>INT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>xActiveMaskOptional</td>
+  <td>Optional input</td>
+  <td>Indicates whether a token participates in communication. Valid data or a null pointer can be passed; by default, all tokens participate in communication. When 1D, the shape is (BS, ); when 2D, the shape is (BS, K).</td>
+  <td>BOOL</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>activationScaleOptional</td>
+  <td>Optional input</td>
+  <td>Reserved parameter. Not supported in the current version; pass a null pointer.</td>
+  <td>-</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>weightScaleOptional</td>
+  <td>Optional input</td>
+  <td>Reserved parameter. Not supported in the current version; pass a null pointer.</td>
+  <td>-</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>groupListOptional</td>
+  <td>Optional input</td>
+  <td>Reserved parameter. Not supported in the current version; pass a null pointer.</td>
+  <td>-</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>expandScalesOptional</td>
+  <td>Optional input</td>
+  <td>Corresponds to the expandScales output in aclnnMoeDistributeDispatchV2; reserved parameter. Not supported in the current version; pass a null pointer.</td>
+  <td>-</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>sharedExpertXOptional</td>
+  <td>Optional input</td>
+  <td>Indicates the tokens computed by the shared experts. Valid data or a null pointer can be passed; when 2D, the shape is (Bs, H); when 3D, the shape is (Bs, 1, H).</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>groupEp</td>
+  <td>Attribute</td>
+  <td>EP communicator name (expert parallel communicator). The string length range is [1, 128).</td>
+  <td>STRING</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>epWorldSize</td>
+  <td>Attribute</td>
+  <td>EP communicator size. The value range must be consistent with aclnnMoeDistributeDispatchV2.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>epRankId</td>
+  <td>Attribute</td>
+  <td>ID of the local card in the EP domain. The value range is [0, epWorldSize), and the epRankId values of the cards in the same EP communicator must be unique.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>moeExpertNum</td>
+  <td>Attribute</td>
+  <td>Number of MoE experts. moeExpertNum % (epWorldSize - sharedExpertRankNum) = 0 must be satisfied.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>groupTp</td>
+  <td>Optional attribute</td>
+  <td>TP communicator name (reserved parameter; not supported in the current version). The default value is &quot;&quot;.</td>
+  <td>STRING</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>tpWorldSize</td>
+  <td>Optional attribute</td>
+  <td>TP communicator size (reserved parameter; not supported in the current version). Only 0 or 1 is allowed; the default value is 0.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>tpRankId</td>
+  <td>Optional attribute</td>
+  <td>ID of the local card in the TP domain (reserved parameter; not supported in the current version). Pass 0; the default value is 0.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>expertShardType</td>
+  <td>Optional attribute</td>
+  <td>Indicates the distribution type of shared expert cards. Currently only 0 can be passed, indicating that shared expert cards are placed before MoE expert cards. The default value is 0.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>sharedExpertNum</td>
+  <td>Optional attribute</td>
+  <td>Indicates the number of shared experts. Not supported in the current version; pass 0. The default value is 0.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>sharedExpertRankNum</td>
+  <td>Optional attribute</td>
+  <td>Indicates the number of shared expert cards. Not supported in the current version; pass 0. The default value is 0.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>globalBs</td>
+  <td>Optional attribute</td>
+  <td>Global batch size in the EP domain. When the Bs values of all ranks are the same, globalBs = Bs * epWorldSize or 0. When the Bs values of ranks differ, globalBs = maxBs * epWorldSize (maxBs is the maximum single-card Bs value). The default value is 0.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>outDtype</td>
+  <td>Optional attribute</td>
+  <td>Specifies the data type of the output x; reserved parameter. Not supported in the current version; pass 0. The default value is 0.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>commQuantMode</td>
+  <td>Optional attribute</td>
+  <td>Communication quantization type. Not supported in the current version; pass 0. The default value is 0.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>groupListType</td>
+  <td>Optional attribute</td>
+  <td>Format of groupList; reserved parameter. Not supported in the current version; pass 1. The default value is 1.</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>commAlg</td>
+  <td>Optional attribute</td>
+  <td>Indicates the communication-affinity memory layout algorithm. Reserved field; not supported in the current version. The default value is &quot;&quot;.</td>
+  <td>STRING</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>normEps</td>
+  <td>Optional attribute</td>
+  <td>Used to prevent a divide-by-zero error in AddRmsNorm. The default value is 1e-6.</td>
+  <td>FLOAT</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>yOut</td>
+  <td>Output</td>
+  <td>Output result after RmsNorm. It must be a 3D tensor.</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>rstdOut</td>
+  <td>Output</td>
+  <td>Inverse standard deviation in RmsNorm (1/RMS(x)). It must be a 3D tensor with shape (Bs, 1, 1).</td>
+  <td>FLOAT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>xOut</td>
+  <td>Output</td>
+  <td>Output result after Add. It must be a 3D tensor with shape (Bs, 1, H).</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
 </tbody>
 </table>
 
@@ -412,6 +287,10 @@ Note that this interface must be used together with aclnnMoeDistributeDispatchV2
 - The aclnnMoeDistributeDispatchV2 interface and the aclnnMoeDistributeCombineAddRmsNorm interface must be used together. For details, refer to the invocation example.
 
 - The values of the groupEp, epWorldSize, moeExpertNum, groupTp, tpWorldSize, expertShardType, sharedExpertNum, sharedExpertRankNum, and globalBs parameters used during interface invocation must be consistent across all cards, must be consistent across different layers in the network, and must also be consistent with the corresponding parameters of aclnnMoeDistributeDispatchV2.
+
+- `epWorldSize` value range:
+    - <term>Atlas A3 products</term>: [2, 768].
+    - <term>Ascend 950DT products</term>, <term>Ascend 960DT products</term>: [2, 1024].
 
 - <term>Atlas A3 products</term>: in this scenario, a single card contains dual dies (also known as bare dies), so "the local card" in the parameter description refers to a single die.
 

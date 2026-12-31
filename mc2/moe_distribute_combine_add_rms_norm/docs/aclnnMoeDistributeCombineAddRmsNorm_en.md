@@ -266,7 +266,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Name of the EP communicator (expert parallel communicator).</td>
     <td>String length range: [1, 128).</td>
     <td>STRING</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -276,7 +276,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Size of the EP communicator.</td>
     <td>-</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -286,7 +286,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>ID of the current device in the EP domain.</td>
     <td>Value range: [0, epWorldSize). The epRankId of each device in the same EP communicator is unique.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -296,7 +296,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Number of MoE experts.</td>
     <td>moeExpertNum % (epWorldSize - sharedExpertRankNum) = 0 must be satisfied.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -306,7 +306,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>TP communicator name (reserved parameter, not supported in the current version).</td>
     <td>The default value is "".</td>
     <td>STRING</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -316,7 +316,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Size of the TP communicator (reserved parameter, not supported in the current version).</td>
     <td>Only 0 or 1 is allowed. The default value is 0.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -326,7 +326,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>ID of the local device in the TP domain (reserved parameter, not supported in the current version).</td>
     <td>Pass 0. The default value is 0.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -336,7 +336,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Indicates the distribution type of shared expert devices.</td>
     <td>Currently, only 0 can be passed, indicating that shared expert devices are placed before MoE expert devices.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -346,7 +346,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Indicates the number of shared experts.</td>
     <td>Not supported in the current version. Pass 0.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -356,7 +356,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Indicates the number of shared expert devices.</td>
     <td>Not supported in the current version. Pass 0.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -366,7 +366,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Batch size in the EP domain.</td>
     <td><ul><li>If Bs is the same on all ranks, globalBS = Bs * epWorldSize or 0.</li><li>If Bs differs across ranks, globalBS = maxBs * epWorldSize (maxBs is the maximum Bs on a single device).</li></ul></td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -376,7 +376,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Used to specify the data type of output x. Reserved parameter.</td>
     <td>Not supported in the current version. Pass 0.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -386,7 +386,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Communication quantization type.</td>
     <td>Not supported in the current version. Pass 0.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -396,7 +396,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>group List format. Reserved parameter.</td>
     <td>Not supported in the current version. Pass 1.</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -406,7 +406,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Indicates the communication affinity memory layout algorithm.</td>
     <td>Reserved parameter. Not supported in the current version. Pass a null pointer.</td>
     <td>STRING</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -416,7 +416,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>Used to prevent division-by-zero errors in AddRmsNorm.</td>
     <td>Value: 1e-6</td>
     <td>FLOAT</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -486,8 +486,8 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     </colgroup>
     <thead>
     <tr>
-    <th>Return value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Value</th>
     <th>Description</th>
     </tr>
     </thead>
@@ -697,7 +697,7 @@ The following sample code is for reference only. For details about compilation a
 
         char hcomEpName[128] = {0};
         ret = HcclGetCommName(args.hcclEpComm, hcomEpName);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetEpCommName failed, ret %d\n", ret); return -1);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetCommName failed, ret %d\n", ret); return -1);
         LOG_PRINT(
             "[INFO] rank = %d, hcomEpName = %s, dispatchStream = %p, combineStream = %p, context = %p\n",
             args.rankId, hcomEpName, args.dispatchStream, args.combineStream, args.context
@@ -893,7 +893,7 @@ The following sample code is for reference only. For details about compilation a
         ret = aclnnMoeDistributeDispatchV2(dispatchWorkspaceAddr, dispatchWorkspaceSize,
                                             dispatchExecutor, args.dispatchStream);
         ret = aclrtSynchronizeStreamWithTimeout(args.dispatchStream, 10000);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclnnMoeDistributeDispatchV2 failed. ret = %d \n", ret);  \
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclnnMoeDistributeDispatchV2 failed. ret = %d \n", ret);
             return ret);
 
         /**************************************** Call combineAddRmsNorm ********************************************/

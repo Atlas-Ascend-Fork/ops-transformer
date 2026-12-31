@@ -29,379 +29,254 @@ $$
 
 ## 参数说明
 
-<table style="undefined;table-layout: fixed; width: 1550px"> <colgroup>
-<col style="width: 180px">
-<col style="width: 120px">
-<col style="width: 280px">
-<col style="width: 320px">
-<col style="width: 250px">
-<col style="width: 120px">
-<col style="width: 140px">
-<col style="width: 140px">
+<table style="undefined;table-layout: fixed; width: 1392px"> <colgroup>
+ <col style="width: 120px">
+ <col style="width: 120px">
+ <col style="width: 160px">
+ <col style="width: 150px">
+ <col style="width: 80px">
 </colgroup>
 <thead>
-<tr>
-<th>参数名</th>
-<th>输入/输出</th>
-<th>描述</th>
-<th>使用说明</th>
-<th>数据类型</th>
-<th>数据格式</th>
-<th>维度</th>
-<th>非连续</th>
-</tr>
+ <tr>
+  <th>参数名</th>
+  <th>输入/输出/属性</th>
+  <th>描述</th>
+  <th>数据类型</th>
+  <th>数据格式</th>
+ </tr>
 </thead>
 <tbody>
-<tr>
-<td>expandX</td>
-<td>输入</td>
-<td>根据expertIds扩展过的token特征。</td>
-<td>要求为2D Tensor，shape为(A , H)。</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>2</td>
-<td>√</td>
-</tr>
-<tr>
-<td>expertIds</td>
-<td>输入</td>
-<td>每个token的topK个专家索引。</td>
-<td>要求为2D Tensor，shape为(Bs, K)。</td>
-<td>INT32</td>
-<td>ND</td>
-<td>2</td>
-<td>√</td>
-</tr>
-<tr>
-<td>assistInfoForCombine</td>
-<td>输入</td>
-<td>对应aclnnMoeDistributeDispatchV2中的assistInfoForCombineOut输出。</td>
-<td>要求为1D Tensor，shape为(A * 128, )。</td>
-<td>INT32</td>
-<td>ND</td>
-<td>1</td>
-<td>√</td>
-</tr>
-<tr>
-<td>epSendCounts</td>
-<td>输入</td>
-<td>对应aclnnMoeDistributeDispatchV2中的epRecvCounts输出。</td>
-<td>要求为1D Tensor，shape为(epWorldSize * localExpertNum, )。</td>
-<td>INT32</td>
-<td>ND</td>
-<td>1</td>
-<td>√</td>
-</tr>
-<tr>
-<td>expertScales</td>
-<td>输入</td>
-<td>每个token的topK个专家的权重。</td>
-<td>要求为2D Tensor，shape为(Bs, K)。</td>
-<td>FLOAT32</td>
-<td>ND</td>
-<td>2</td>
-<td>√</td>
-</tr>
-<tr>
-<td>residualX</td>
-<td>输入</td>
-<td>AddRmsNorm中Add的右矩阵。</td>
-<td>要求为3D Tensor，shape为(Bs，1，H)。</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>3</td>
-<td>√</td>
-</tr>
-<tr>
-<td>gamma</td>
-<td>输入</td>
-<td>RmsNorm中的gamma输入。</td>
-<td>要求为1D Tensor，shape为(H, )。</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>1</td>
-<td>√</td>
-</tr>
-<tr>
-<td>tpSendCountsOptional</td>
-<td>输入</td>
-<td>预留参数，TP域通信不再支持。</td>
-<td>当前版本不支持，传空指针即可。</td>
-<td>INT32</td>
-<td>ND</td>
-<td>-</td>
-<td>√</td>
-</tr>
-<tr>
-<td>xActiveMaskOptional</td>
-<td>输入</td>
-<td>表示token是否参与通信。</td>
-<td><ul><li>可传有效数据或空指针，默认所有token参与通信，1D时shape为(BS, )，2D时shape为(BS, K)。</li></ul></td>
-<td>BOOL</td>
-<td>ND</td>
-<td>-</td>
-<td>√</td>
-</tr>
-<tr>
-<td>activationScaleOptional</td>
-<td>输入</td>
-<td>预留参数。</td>
-<td>当前版本不支持，传空指针即可。</td>
-<td>-</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>weightScaleOptional</td>
-<td>输入</td>
-<td>预留参数。</td>
-<td>当前版本不支持，传空指针即可。</td>
-<td>-</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>groupListOptional</td>
-<td>输入</td>
-<td>预留参数。</td>
-<td>当前版本不支持，传空指针即可。</td>
-<td>-</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>expandScalesOptional</td>
-<td>输入</td>
-<td>对应aclnnMoeDistributeDispatchV2中的expandScales输出；预留参数。</td>
-<td>当前版本不支持，传空指针即可。</td>
-<td>-</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>sharedExpertXOptional</td>
-<td>输入</td>
-<td>表示共享专家计算后的Token。</td>
-<td>可传有效数据或空指针，2D时shape为(Bs, H)，3D时shape为(Bs, 1, H)）</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>-</td>
-<td>√</td>
-</tr>
-<tr>
-<td>groupEp</td>
-<td>输入</td>
-<td>EP通信域名称（专家并行通信域）。</td>
-<td>字符串长度范围为[1, 128)。</td>
-<td>STRING</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>epWorldSize</td>
-<td>输入</td>
-<td>EP通信域大小。</td>
-<td>-</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>epRankId</td>
-<td>输入</td>
-<td>EP域本卡Id。</td>
-<td>取值范围[0, epWorldSize)，同一个EP通信域中各卡的epRankId不重复。</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>moeExpertNum</td>
-<td>输入</td>
-<td>MoE专家数量。</td>
-<td>满足moeExpertNum % (epWorldSize - sharedExpertRankNum) = 0。</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>groupTp</td>
-<td>输入</td>
-<td>TP通信域名称（预留参数，当前版本不支持）。</td>
-<td>默认值为""。</td>
-<td>STRING</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>tpWorldSize</td>
-<td>输入</td>
-<td>TP通信域大小（预留参数，当前版本不支持）。</td>
-<td>仅允许0或1，默认值为0。</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>tpRankId</td>
-<td>输入</td>
-<td>TP域本卡Id（预留参数，当前版本不支持）。</td>
-<td>传0即可，默认值为0。</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>expertShardType</td>
-<td>输入</td>
-<td>表示共享专家卡分布类型。</td>
-<td>当前仅支持传0，表示共享专家卡排在MoE专家卡前面</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>sharedExpertNum</td>
-<td>输入</td>
-<td>表示共享专家数量。</td>
-<td>当前版本不支持，传0即可。</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>sharedExpertRankNum</td>
-<td>输入</td>
-<td>表示共享专家卡数量。</td>
-<td>当前版本不支持，传0即可。</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>globalBs</td>
-<td>输入</td>
-<td>EP域全局的batch size大小。</td>
-<td><ul><li>各rank Bs一致时，globalBs = Bs * epWorldSize或0。</li><li>各rank Bs不一致时，globalBs = maxBs * epWorldSize（maxBs为单卡Bs最大值）。</li></ul></td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>outDtype</td>
-<td>输入</td>
-<td>用于指定输出x的数据类型，预留参数</td>
-<td>当前版本不支持，传0即可。</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>commQuantMode</td>
-<td>输入</td>
-<td>通信量化类型。</td>
-<td>当前版本不支持，传0即可。</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>groupListType</td>
-<td>输入</td>
-<td>group List格式，预留参数。</td>
-<td>当前版本不支持，传0即可。</td>
-<td>INT64</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>commAlg</td>
-<td>输入</td>
-<td>表示通信亲和内存布局算法。</td>
-<td>预留字段，当前版本不支持，传入空指针即可。</td>
-<td>STRING</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>normEps</td>
-<td>输入</td>
-<td>用于防止AddRmsNorm除0错误。</td>
-<td>可取值为1e-6。</td>
-<td>FLOAT</td>
-<td>ND</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>yOut</td>
-<td>输出</td>
-<td>RmsNorm后的输出结果。</td>
-<td>要求为3D Tensor。</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>3</td>
-<td>-</td>
-</tr>
-<tr>
-<td>rstdOut</td>
-<td>输出</td>
-<td>RmsNorm后的输出结果。</td>
-<td>要求为3D Tensor，shape为（Bs，1，1）。</td>
-<td>FLOAT32</td>
-<td>ND</td>
-<td>3</td>
-<td>-</td>
-</tr>
-<tr>
-<td>xOut</td>
-<td>输出</td>
-<td>Add后的输出结果。</td>
-<td>要求为3D Tensor，shape为(Bs, 1，H)。</td>
-<td>BFLOAT16</td>
-<td>ND</td>
-<td>3</td>
-<td>-</td>
-</tr>
-<tr>
-<td>workspaceSize</td>
-<td>输出</td>
-<td>返回需要在Device侧申请的workspace大小。</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-</tr>
-<tr>
-<td>executor</td>
-<td>输出</td>
-<td>返回op执行器，包含了算子的计算流程。</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-</tr>
+ <tr>
+  <td>expandX</td>
+  <td>输入</td>
+  <td>根据expertIds扩展过的token特征，要求为2D Tensor，shape为(A, H)。</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>expertIds</td>
+  <td>输入</td>
+  <td>每个token的topK个专家索引，要求为2D Tensor，shape为(Bs, K)。</td>
+  <td>INT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>assistInfoForCombine</td>
+  <td>输入</td>
+  <td>对应aclnnMoeDistributeDispatchV2中的assistInfoForCombineOut输出，要求为1D Tensor，shape为(A * 128,)。</td>
+  <td>INT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>epSendCounts</td>
+  <td>输入</td>
+  <td>对应aclnnMoeDistributeDispatchV2中的epRecvCounts输出，要求为1D Tensor，shape为(epWorldSize * localExpertNum,)。</td>
+  <td>INT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>expertScales</td>
+  <td>输入</td>
+  <td>每个token的topK个专家的权重，要求为2D Tensor，shape为(Bs, K)。</td>
+  <td>FLOAT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>residualX</td>
+  <td>输入</td>
+  <td>AddRmsNorm中Add的右矩阵，要求为3D Tensor，shape为(Bs, 1, H)。</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>gamma</td>
+  <td>输入</td>
+  <td>RmsNorm中的gamma输入，要求为1D Tensor，shape为(H,)。</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>tpSendCountsOptional</td>
+  <td>可选输入</td>
+  <td>预留参数，TP域通信不再支持，传空指针即可。</td>
+  <td>INT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>xActiveMaskOptional</td>
+  <td>可选输入</td>
+  <td>表示token是否参与通信，可传有效数据或空指针，默认所有token参与通信；1D时shape为(BS, )，2D时shape为(BS, K)。</td>
+  <td>BOOL</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>activationScaleOptional</td>
+  <td>可选输入</td>
+  <td>预留参数，当前版本不支持，传空指针即可。</td>
+  <td>-</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>weightScaleOptional</td>
+  <td>可选输入</td>
+  <td>预留参数，当前版本不支持，传空指针即可。</td>
+  <td>-</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>groupListOptional</td>
+  <td>可选输入</td>
+  <td>预留参数，当前版本不支持，传空指针即可。</td>
+  <td>-</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>expandScalesOptional</td>
+  <td>可选输入</td>
+  <td>对应aclnnMoeDistributeDispatchV2中的expandScales输出；预留参数，当前版本不支持，传空指针即可。</td>
+  <td>-</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>sharedExpertXOptional</td>
+  <td>可选输入</td>
+  <td>表示共享专家计算后的token，可传有效数据或空指针；2D时shape为(Bs, H)，3D时shape为(Bs, 1, H)。</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>groupEp</td>
+  <td>属性</td>
+  <td>EP通信域名称（专家并行通信域），字符串长度范围为[1, 128)。</td>
+  <td>STRING</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>epWorldSize</td>
+  <td>属性</td>
+  <td>EP通信域大小，取值需与aclnnMoeDistributeDispatchV2保持一致。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>epRankId</td>
+  <td>属性</td>
+  <td>EP域本卡ID，取值范围[0, epWorldSize)，同一个EP通信域中各卡的epRankId不重复。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>moeExpertNum</td>
+  <td>属性</td>
+  <td>MoE专家数量，满足moeExpertNum % (epWorldSize - sharedExpertRankNum) = 0。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>groupTp</td>
+  <td>可选属性</td>
+  <td>TP通信域名称（预留参数，当前版本不支持），默认值为&quot;&quot;。</td>
+  <td>STRING</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>tpWorldSize</td>
+  <td>可选属性</td>
+  <td>TP通信域大小（预留参数，当前版本不支持），仅允许0或1，默认值为0。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>tpRankId</td>
+  <td>可选属性</td>
+  <td>TP域本卡ID（预留参数，当前版本不支持），传0即可，默认值为0。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>expertShardType</td>
+  <td>可选属性</td>
+  <td>表示共享专家卡分布类型，当前仅支持传0，表示共享专家卡排在MoE专家卡前面，默认值为0。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>sharedExpertNum</td>
+  <td>可选属性</td>
+  <td>表示共享专家数量，当前版本不支持，传0即可，默认值为0。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>sharedExpertRankNum</td>
+  <td>可选属性</td>
+  <td>表示共享专家卡数量，当前版本不支持，传0即可，默认值为0。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>globalBs</td>
+  <td>可选属性</td>
+  <td>EP域全局的batch size大小；各rank Bs一致时，globalBs = Bs * epWorldSize或0；各rank Bs不一致时，globalBs = maxBs * epWorldSize（maxBs为单卡Bs最大值）；默认值为0。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>outDtype</td>
+  <td>可选属性</td>
+  <td>用于指定输出x的数据类型，预留参数，当前版本不支持，传0即可，默认值为0。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>commQuantMode</td>
+  <td>可选属性</td>
+  <td>通信量化类型，当前版本不支持，传0即可，默认值为0。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>groupListType</td>
+  <td>可选属性</td>
+  <td>groupList格式，预留参数，当前版本不支持，传1即可，默认值为1。</td>
+  <td>INT64</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>commAlg</td>
+  <td>可选属性</td>
+  <td>表示通信亲和内存布局算法，预留字段，当前版本不支持，默认值为&quot;&quot;。</td>
+  <td>STRING</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>normEps</td>
+  <td>可选属性</td>
+  <td>用于防止AddRmsNorm除0错误，默认值为1e-6。</td>
+  <td>FLOAT</td>
+  <td>-</td>
+ </tr>
+ <tr>
+  <td>yOut</td>
+  <td>输出</td>
+  <td>RmsNorm后的输出结果，要求为3D Tensor。</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>rstdOut</td>
+  <td>输出</td>
+  <td>RmsNorm计算中的逆标准差（1/RMS(x)），要求为3D Tensor，shape为(Bs, 1, 1)。</td>
+  <td>FLOAT32</td>
+  <td>ND</td>
+ </tr>
+ <tr>
+  <td>xOut</td>
+  <td>输出</td>
+  <td>输出Add后的结果，要求为3D Tensor，shape为(Bs, 1, H)。</td>
+  <td>BFLOAT16</td>
+  <td>ND</td>
+ </tr>
 </tbody>
 </table>
 
@@ -410,6 +285,10 @@ $$
 - aclnnMoeDistributeDispatchV2接口与aclnnMoeDistributeCombineAddRmsNorm接口必须配套使用，具体参考调用示例。
 
 - 调用接口过程中使用的groupEp、epWorldSize、moeExpertNum、groupTp、tpWorldSize、expertShardType、sharedExpertNum、sharedExpertRankNum、globalBs参数取值所有卡需保持一致，网络中不同层中也需保持一致，且和aclnnMoeDistributeDispatchV2对应参数也保持一致。
+
+- `epWorldSize`取值范围：
+    - <term>Atlas A3系列产品</term>：取值范围[2, 768]。
+    - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：取值范围[2, 1024]。
 
 - <term>Atlas A3系列产品</term>  ：该场景下单卡包含双DIE（简称为“晶粒”或“裸片”），因此参数说明里的“本卡”均表示单DIE。
 

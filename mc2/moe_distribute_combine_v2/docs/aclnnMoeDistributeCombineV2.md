@@ -520,8 +520,8 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     </colgroup>
     <thead>
     <tr>
-    <th>返回值</th>
-    <th>错误码</th>
+    <th>返回码</th>
+    <th>码值</th>
     <th>描述</th>
     </tr>
     </thead>
@@ -805,8 +805,8 @@ aclnnStatus aclnnMoeDistributeCombineV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-<!-- npu="950,A3,910b" id21 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：
+<!-- npu="950,A3,960,910b" id21 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>
@@ -917,7 +917,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
         int64_t sharedExpertRankNum = 0;
         int64_t moeExpertNum = EP_WORLD_SIZE - sharedExpertRankNum;
         int64_t quantMode = 0;
-        int64_t globalBs = BS * EP_WORLD_SIZE;
+        int64_t globalBS = BS * EP_WORLD_SIZE;
         int64_t expertTokenNumsType = 0;
         int64_t outDtype = 0;
         int64_t commQuantMode = 0;
@@ -927,11 +927,11 @@ aclnnStatus aclnnMoeDistributeCombineV2(
         if (args.epRankId < sharedExpertRankNum) {
             // 共享专家卡
             localExpertNum = 1;
-            A = globalBs / sharedExpertRankNum;
+            A = globalBS / sharedExpertRankNum;
         } else {
             // Moe专家卡
             localExpertNum = moeExpertNum / (EP_WORLD_SIZE - sharedExpertRankNum);
-            A = globalBs * (localExpertNum < K ? localExpertNum : K);
+            A = globalBS * (localExpertNum < K ? localExpertNum : K);
         }
         std::string commAlg = "";
 
@@ -1047,7 +1047,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
             hcomEpName, EP_WORLD_SIZE, args.epRankId,
             moeExpertNum, "", 0,
             0, expertShardType, sharedExpertNum,
-            sharedExpertRankNum, quantMode, globalBs,
+            sharedExpertRankNum, quantMode, globalBS,
             expertTokenNumsType, commAlg.c_str(),
             expandX, dynamicScales,
             expandIdx, expertTokenNums,
@@ -1079,7 +1079,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
             expandX, expertIds, expandIdx, epRecvCounts, expertScales, tpRecvCounts,
             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
             hcomEpName, EP_WORLD_SIZE, args.epRankId, moeExpertNum, "", 0, 0,
-            expertShardType, sharedExpertNum, sharedExpertRankNum, globalBs, outDtype, commQuantMode, groupListType,
+            expertShardType, sharedExpertNum, sharedExpertRankNum, globalBS, outDtype, commQuantMode, groupListType,
             commAlg.c_str(), x, &combineV2WorkspaceSize, &combineV2Executor);
         CHECK_RET(
             ret == ACL_SUCCESS,

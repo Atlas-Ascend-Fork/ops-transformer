@@ -27,7 +27,7 @@ English | [简体中文](./README.md)
 
     $$
     ataOut = AllToAllV(expand_x)\\
-    x_out = Sum(expert_scales * ataOut) + sharedExpertX
+    x = Sum(expert_scales * ataOut) + sharedExpertX
     $$
 
     Note that this operator must be used together with MoeDistributeDispatchV3. It is equivalent to returning the data collected by the MoeDistributeDispatchV3 operator along the original path.
@@ -94,91 +94,91 @@ English | [简体中文](./README.md)
    <td>ND</td>
   </tr>
   <tr>
-   <td>tp_send_counts_optional</td>
+   <td>tp_send_counts</td>
    <td>Optional input</td>
    <td>Reserved parameter. TP domain communication is no longer supported. Pass a null pointer.</td>
    <td>INT32</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>x_active_mask_optional</td>
+   <td>x_active_mask</td>
    <td>Optional input</td>
    <td>Indicates whether tokens participate in communication. Valid data or a null pointer can be passed. In the 1D case, true must be placed before false (for example, {true, false, true} is invalid). In the 2D case, a token does not participate in communication if all K values corresponding to the token are false. By default, all tokens participate in communication.</td>
    <td>BOOL</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>activation_scale_optional</td>
+   <td>activation_scale</td>
    <td>Optional input</td>
    <td>Reserved parameter. This parameter is not supported in the current version. Pass a null pointer.</td>
    <td>-</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>weight_scale_optional</td>
+   <td>weight_scale</td>
    <td>Optional input</td>
    <td>Reserved parameter. This parameter is not supported in the current version. Pass a null pointer.</td>
    <td>-</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>group_list_optional</td>
+   <td>group_list</td>
    <td>Optional input</td>
    <td>Reserved parameter. This parameter is not supported in the current version. Pass a null pointer.</td>
    <td>-</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>expand_scales_optional</td>
+   <td>expand_scales</td>
    <td>Optional input</td>
    <td>Indicates the weights of tokens on the current card, corresponding to the expand_scales output of MoeDistributeDispatchV3.</td>
    <td>FLOAT32</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>shared_expert_x_optional</td>
+   <td>shared_expert_x</td>
    <td>Optional input</td>
    <td>Indicates tokens computed by the shared expert. The data type must be the same as that of expand_x.</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>elastic_info_optional</td>
+   <td>elastic_info</td>
    <td>Optional input</td>
    <td>Dynamic scale-in information of the EP communicator.</td>
    <td>INT32</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>ori_x_optional</td>
+   <td>ori_x</td>
    <td>Optional input</td>
    <td>Indicates token data that has not passed through the FFN (Feed-Forward Neural network). This input is required in scenarios where copyExpert or constExpert is enabled.</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>const_expert_alpha_1_optional</td>
+   <td>const_expert_alpha_1</td>
    <td>Optional input</td>
    <td>Calculation coefficient required as input in scenarios where constExpert is enabled.</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>const_expert_alpha_2_optional</td>
+   <td>const_expert_alpha_2</td>
    <td>Optional input</td>
    <td>Calculation coefficient required as input in scenarios where constExpert is enabled.</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>const_expert_v_optional</td>
+   <td>const_expert_v</td>
    <td>Optional input</td>
    <td>Calculation coefficient required as input in scenarios where constExpert is enabled.</td>
    <td>FLOAT16, BFLOAT16</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>performance_info_optional</td>
+   <td>performance_info</td>
    <td>Optional input</td>
    <td>Indicates the communication time spent by the current card waiting for data from other cards, in us (microseconds). The communication time consumed by each card in a single operator invocation is accumulated on this Tensor, and the operator does not automatically clear the Tensor. Therefore, you need to clear the Tensor before enabling it to record the time consumption each time.</td>
    <td>INT64</td>
@@ -304,7 +304,21 @@ English | [简体中文](./README.md)
    <td>ND</td>
   </tr>
   <tr>
-   <td>x_out</td>
+   <td>enable_pre_reduce</td>
+   <td>Optional attribute</td>
+   <td><li>Indicates whether to enable local pre-reduction in the RoCE scenario.</li><li>Default value: true.</li></td>
+   <td>BOOL</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>rank_size_per_server</td>
+   <td>Optional attribute</td>
+   <td><li>Number of ranks per server.</li><li>Default value: 0 (unspecified).</li></td>
+   <td>INT64</td>
+   <td>-</td>
+  </tr>
+  <tr>
+   <td>x</td>
    <td>Output</td>
    <td>Indicates the processed tokens. The data type and data format are the same as those of expand_x.</td>
    <td>FLOAT16, BFLOAT16</td>
@@ -314,7 +328,7 @@ English | [简体中文](./README.md)
 </table>
 
 - <term>Atlas A3 products</term>:
-    * `expand_scales_optional` is not supported.
+    * `expand_scales` is not supported.
     * `comm_alg` is not supported.
 
 ## Constraints
@@ -338,10 +352,10 @@ English | [简体中文](./README.md)
     - `zero_expert_num`: Value range: [0, MAX_INT32). MAX_INT32 = 2^31 - 1. Valid zero expert IDs are in the range [`moe_expert_num`, `moe_expert_num` + `zero_expert_num`).
     - `copy_expert_num`: Value range: [0, MAX_INT32). MAX_INT32 = 2^31 - 1. Valid copy expert IDs are in the range [`moe_expert_num` + `zero_expert_num`, `moe_expert_num` + `zero_expert_num` + `copy_expert_num`).
     - `const_expert_num`: Value range: [0, MAX_INT32). MAX_INT32 = 2^31 - 1. Valid constant expert IDs are in the range [`moe_expert_num` + `zero_expert_num` + `copy_expert_num`, `moe_expert_num` + `zero_expert_num` + `copy_expert_num` + `const_expert_num`).
-    - `ori_x_optional`: Valid data or a null pointer can be passed. If `copy_expert_num` is not 0 or `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`BS`, `H`), and the data type must be the same as that of `expand_x`.
-    - `const_expert_alpha_1_optional`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`, `H`), and the data type must be the same as that of `expand_x`.
-    - `const_expert_alpha_2_optional`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`, `H`), and the data type must be the same as that of `expand_x`.
-    - `const_expert_v_optional`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`, `H`), and the data type must be the same as that of `expand_x`.
+    - `ori_x`: Valid data or a null pointer can be passed. If `copy_expert_num` is not 0 or `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`BS`, `H`), and the data type must be the same as that of `expand_x`.
+    - `const_expert_alpha_1`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`, `H`), and the data type must be the same as that of `expand_x`.
+    - `const_expert_alpha_2`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`, `H`), and the data type must be the same as that of `expand_x`.
+    - `const_expert_v`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`, `H`), and the data type must be the same as that of `expand_x`.
 
 - "/" in the formulas in this document indicates integer division.
 - Communicator usage constraints:
@@ -360,7 +374,7 @@ English | [简体中文](./README.md)
         - `tp_rank_id`: Reserved parameter, not supported in the current version. Pass 0.
         - `shared_expert_num`: Current value range: [0, 4].
         - `comm_quant_mode`: int8 quantization is supported.
-        - `performance_info_optional`: Reserved parameter, not supported in the current version. Pass a null pointer.
+        - `performance_info`: Reserved parameter, not supported in the current version. Pass a null pointer.
         - `ccl_buffer_size`: Call the get_low_latency_ccl_buffer_size API (../common/torch_extension/moe_distribute_buffer.py).
 
 - <term>Ascend 960DT products</term>:
@@ -373,7 +387,7 @@ English | [简体中文](./README.md)
         - `shared_expert_num`: Current value range: [0, 4].
         - `comm_quant_mode`: Value range: 0, 2, 3, or 4 (0 indicates no quantization, 2 indicates int8 quantization, 3 indicates mxfp8 e5m2 quantization, and 4 indicates mxfp8 e4m3 quantization).
         - `comm_alg`: Not supported. Pass an empty string.
-        - `expand_scales_optional`: Not supported. Pass a null pointer.
+        - `expand_scales`: Not supported. Pass a null pointer.
     - `HCCL_BUFFSIZE`: Before invoking this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This variable indicates the memory size occupied by a single communicator, in MB; the default is 200 MB when not set. For <term>Ascend 960DT products</term>, the physical window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 bytes, the first 1 MB is the state area, and the data window is 2 \* `HCCL_BUFFSIZE` \* 1024 ^ 2 - 1024 ^ 2. Tiling checks the following conditions (`maxBS` = `global_bs` / `ep_world_size`; when `global_bs` is 0, use `BS` \* `ep_world_size`):
         - RSW protocol (tried first): `CombinePage` = `SelectRswBufferTier(2 * H)`, `DispatchPage` = `SelectRswBufferTier(Align32(2 * H) + 32)`, where `SelectRswBufferTier(x)` returns the smallest of 16KB, 32KB, 64KB, 128KB, 256KB, 512KB, 1MB, and 2MB that satisfies `x + 128 <= page size`; let `halfWin` = data window / 2, and both conditions below must be satisfied:
             - `halfWin >= 1024 ^ 2 + maxBS * (K + shared_expert_num) * CombinePage`;

@@ -522,8 +522,8 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     </colgroup>
     <thead>
     <tr>
-    <th>Return value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Value</th>
     <th>Description</th>
     </tr>
     </thead>
@@ -803,8 +803,8 @@ aclnnStatus aclnnMoeDistributeCombineV2(
 
 The following sample code is for reference only. For the build and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-<!-- npu="950,A3,910b" id21 -->
-- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,A3,960,910b" id21 -->
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     ```Cpp
     #include <thread>
@@ -900,7 +900,7 @@ The following sample code is for reference only. For the build and execution pro
 
         char hcomEpName[128] = {0};
         ret = HcclGetCommName(args.hcclEpComm, hcomEpName);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetEpCommName failed. ret: %d\n", ret); return -1);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetCommName failed. ret: %d\n", ret); return -1);
         LOG_PRINT(
             "[INFO] rank = %d, hcomEpName = %s, dispatchV2Stream = %p, combineV2Stream = %p, context = %p\n",
             args.rankId, hcomEpName, args.dispatchV2Stream, args.combineV2Stream, args.context

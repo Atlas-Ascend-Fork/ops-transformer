@@ -471,8 +471,8 @@ aclnnStatus aclnnMoeDistributeCombine(
     </colgroup>
     <thead>
     <tr>
-    <th>返回值</th>
-    <th>错误码</th>
+    <th>返回码</th>
+    <th>码值</th>
     <th>描述</th>
     </tr>
     </thead>
@@ -723,8 +723,8 @@ aclnnStatus aclnnMoeDistributeCombine(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-<!-- npu="950,A3,910b" id24 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：
+<!-- npu="950,A3,960,910b" id24 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>
@@ -827,7 +827,7 @@ aclnnStatus aclnnMoeDistributeCombine(
         }
         int64_t moeExpertNum = EP_WORLD_SIZE - sharedExpertRankNum;
         int64_t quantMode = 0;
-        int64_t globalBs = BS * EP_WORLD_SIZE;
+        int64_t globalBS = BS * EP_WORLD_SIZE;
         int64_t expertTokenNumsType = 0;
         int64_t outDtype = 0;
         int64_t commQuantMode = 0;
@@ -837,11 +837,11 @@ aclnnStatus aclnnMoeDistributeCombine(
         if (args.epRankId < sharedExpertRankNum) {
             // 共享专家卡
             localExpertNum = 1;
-            A = globalBs / sharedExpertRankNum;
+            A = globalBS / sharedExpertRankNum;
         } else {
             // Moe专家卡
             localExpertNum = moeExpertNum / (EP_WORLD_SIZE - sharedExpertRankNum);
-            A = globalBs * (localExpertNum < K ? localExpertNum : K);
+            A = globalBS * (localExpertNum < K ? localExpertNum : K);
         }
 
         /* 根据当前场景，构造device侧输入输出变量*/
@@ -884,7 +884,7 @@ aclnnStatus aclnnMoeDistributeCombine(
             // Atlas A2每8个rank对应一个通信节点，额外保存各节点的token计数和偏移。
             constexpr int64_t ranksPerNode = 8;
             const int64_t serverNum = EP_WORLD_SIZE / ranksPerNode;
-            epRecvCountsShape[0] += 2 * globalBs * K * serverNum;
+            epRecvCountsShape[0] += 2 * globalBS * K * serverNum;
         }
         std::vector<int64_t> tpRecvCountsShape{1};
         std::vector<int64_t> expandScalesShape{A};
@@ -962,7 +962,7 @@ aclnnStatus aclnnMoeDistributeCombine(
             hcomEpName, EP_WORLD_SIZE, args.epRankId,
             moeExpertNum, "", 0,
             0, expertShardType, sharedExpertNum,
-            sharedExpertRankNum, quantMode, globalBs,
+            sharedExpertRankNum, quantMode, globalBS,
             expertTokenNumsType,
             expandX, dynamicScales,
             expandIdx, expertTokenNums,
@@ -993,7 +993,7 @@ aclnnStatus aclnnMoeDistributeCombine(
         ret = aclnnMoeDistributeCombineGetWorkspaceSize(expandX, expertIds, expandIdx, epRecvCounts, expertScales, tpRecvCounts,
             nullptr, nullptr, nullptr, nullptr, nullptr,
             hcomEpName, EP_WORLD_SIZE, args.epRankId, moeExpertNum, "", 0, 0,
-            expertShardType, sharedExpertNum, sharedExpertRankNum, globalBs, outDtype, commQuantMode, groupListType,
+            expertShardType, sharedExpertNum, sharedExpertRankNum, globalBS, outDtype, commQuantMode, groupListType,
             x, &combineWorkspaceSize, &combineExecutor);
         CHECK_RET(
             ret == ACL_SUCCESS,
@@ -1197,6 +1197,7 @@ aclnnStatus aclnnMoeDistributeCombine(
         const char* env_var_name = "RANK_TABLE_FILE and FIRST_RANK_ID";
         if (!env_dev_num) {
             LOG_PRINT("[WARNING] Please check whether environment variable ENV_DEV_NUM is set correctly.\n");
+            LOG_PRINT("[WARNING] For details related to ENV_DEV_NUM, see aclnnMoeDistributeCombine.md.\n");
             return 0;
         }
         int actual_env_dev_num = std::stoi(std::string(env_dev_num));

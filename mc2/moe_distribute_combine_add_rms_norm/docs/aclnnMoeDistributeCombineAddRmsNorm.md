@@ -264,7 +264,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>EP通信域名称（专家并行通信域）。</td>
     <td>字符串长度范围为[1, 128)。</td>
     <td>STRING</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -274,7 +274,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>EP通信域大小。</td>
     <td>-</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -284,7 +284,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>EP域本卡ID。</td>
     <td>取值范围[0, epWorldSize)，同一个EP通信域中各卡的epRankId不重复。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -294,7 +294,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>MoE专家数量。</td>
     <td>满足moeExpertNum % (epWorldSize - sharedExpertRankNum) = 0。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -304,7 +304,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>TP通信域名称（预留参数，当前版本不支持）。</td>
     <td>默认值为""。</td>
     <td>STRING</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -314,7 +314,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>TP通信域大小（预留参数，当前版本不支持）。</td>
     <td>仅允许0或1，默认值为0。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -324,7 +324,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>TP域本卡ID（预留参数，当前版本不支持）。</td>
     <td>传0即可，默认值为0。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -334,7 +334,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>表示共享专家卡分布类型。</td>
     <td>当前仅支持传0，表示共享专家卡排在MoE专家卡前面。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -344,7 +344,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>表示共享专家数量。</td>
     <td>当前版本不支持，传0即可。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -354,7 +354,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>表示共享专家卡数量。</td>
     <td>当前版本不支持，传0即可。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -364,7 +364,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>EP域全局的batch size。</td>
     <td><ul><li>各rank Bs一致时，globalBs = Bs * epWorldSize或0。</li><li>各rank Bs不一致时，globalBs = maxBs * epWorldSize（maxBs为单卡Bs最大值）。</li></ul></td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -374,7 +374,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>用于指定输出x的数据类型，预留参数。</td>
     <td>当前版本不支持，传0即可。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -384,7 +384,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>通信量化类型。</td>
     <td>当前版本不支持，传0即可。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -394,7 +394,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>groupList格式，预留参数。</td>
     <td>当前版本不支持，传1即可。</td>
     <td>INT64</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -404,7 +404,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>表示通信亲和内存布局算法。</td>
     <td>预留字段，当前版本不支持，传入空指针即可。</td>
     <td>STRING</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -414,7 +414,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>用于防止AddRmsNorm除0错误。</td>
     <td>可取值为1e-6。</td>
     <td>FLOAT</td>
-    <td>ND</td>
+    <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
@@ -484,8 +484,8 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     </colgroup>
     <thead>
     <tr>
-    <th>返回值</th>
-    <th>错误码</th>
+    <th>返回码</th>
+    <th>码值</th>
     <th>描述</th>
     </tr>
     </thead>
@@ -706,7 +706,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
         int64_t sharedExpertRankNum = 0;
         int64_t moeExpertNum = 8;
         int64_t quantMode = 0;
-        int64_t globalBs = BS * EP_WORLD_SIZE;
+        int64_t globalBS = BS * EP_WORLD_SIZE;
         int64_t expertTokenNumsType = 1;
         int64_t outDtype = 0;
         int64_t commQuantMode = 0;
@@ -716,11 +716,11 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
         if (args.epRankId < sharedExpertRankNum) {
             // 共享专家卡
             localExpertNum = 1;
-            A = globalBs / sharedExpertRankNum;
+            A = globalBS / sharedExpertRankNum;
         } else {
             // Moe专家卡
             localExpertNum = moeExpertNum / (EP_WORLD_SIZE - sharedExpertRankNum);
-            A = globalBs * (localExpertNum < K ? localExpertNum : K);
+            A = globalBS * (localExpertNum < K ? localExpertNum : K);
         }
 
         /* 根据当前场景，构造device侧输入输出变量 */
@@ -873,7 +873,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 
         ret = aclnnMoeDistributeDispatchV2GetWorkspaceSize(x, expertIds, (quantMode > 0 ? scales : nullptr), nullptr,
                 expertScales, hcomEpName, EP_WORLD_SIZE, args.epRankId, moeExpertNum, "", 0,
-                0, expertShardType, sharedExpertNum, sharedExpertRankNum, quantMode, globalBs,
+                0, expertShardType, sharedExpertNum, sharedExpertRankNum, quantMode, globalBS,
                 expertTokenNumsType, nullptr, expandX, dynamicScales, expandIdx, expertTokenNums, epRecvCounts,
                 tpRecvCounts, expandScales, &dispatchWorkspaceSize, &dispatchExecutor);
 
@@ -888,7 +888,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
         ret = aclnnMoeDistributeDispatchV2(dispatchWorkspaceAddr, dispatchWorkspaceSize,
                                             dispatchExecutor, args.dispatchStream);
         ret = aclrtSynchronizeStreamWithTimeout(args.dispatchStream, 10000);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclnnMoeDistributeDispatchV2 failed. ret = %d \n", ret);  \
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclnnMoeDistributeDispatchV2 failed. ret = %d \n", ret);
             return ret);
 
         /**************************************** 调用combineAddRmsNorm ********************************************/
@@ -896,7 +896,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
         ret = aclnnMoeDistributeCombineAddRmsNormGetWorkspaceSize(
             expandX, expertIds, expandIdx, epRecvCounts, expertScales, residualX, gamma, tpRecvCounts, nullptr, nullptr,
             nullptr, nullptr, nullptr, sharedExpertX, hcomEpName, EP_WORLD_SIZE, args.epRankId, moeExpertNum, "", 0,
-            0, expertShardType, sharedExpertNum, sharedExpertRankNum, globalBs, outDtype, commQuantMode,
+            0, expertShardType, sharedExpertNum, sharedExpertRankNum, globalBS, outDtype, commQuantMode,
             groupList_type, nullptr, 1e-6, yOut, rstdOut, xOut, &combineAddRmsNormWorkspaceSize, &combineAddRmsNormExecutor);
         CHECK_RET(ret == ACL_SUCCESS,
             LOG_PRINT("[ERROR] aclnnMoeDistributeCombineAddRmsNormGetWorkspaceSize failed. ret = %d \n", ret); return ret);

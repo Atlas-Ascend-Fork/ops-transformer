@@ -481,7 +481,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <td>groupListType</td>
     <td>Input</td>
     <td>Reserved Parameter, group List format.</td>
-    <td>Not supported in the Current Version. Only 0 can be passed.</td>
+    <td>Not supported in the current version. Pass 1.</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -623,8 +623,8 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     </colgroup>
     <thead>
     <tr>
-    <th>Return Value</th>
-    <th>Error Code</th>
+    <th>Return Code</th>
+    <th>Value</th>
     <th>Description</th>
     </tr>
     </thead>
