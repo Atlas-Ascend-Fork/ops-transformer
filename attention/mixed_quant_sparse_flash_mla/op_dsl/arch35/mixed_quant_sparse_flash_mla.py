@@ -6,6 +6,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
+import ctypes
 import math
 import threading
 from itertools import product
@@ -280,6 +281,7 @@ _TILE_SIZE = 64
 _COMBINE_DIM = _ROW_BF16 * 2
 
 # Rank contracts and hardware limits (not tensor data values).
+_ACL_BASE_FORMATS = (0, 1, 2, 30)  # NCHW, NHWC, ND, NCDHW
 _TENSOR_RANK_1D = 1
 _TENSOR_RANK_2D = 2
 _TENSOR_RANK_3D = 3
@@ -4213,6 +4215,51 @@ def _batch_consistency_enabled():
         return False
 
 
+@host
+def _emit_asc_format_error(
+    anchor: Tensor, name: Constexpr[str], tensor_format: Constexpr[int]
+):
+    cannbotdsl.log.error_for_invalid_format(
+        "MixedQuantSparseFlashMla", name, tensor_format, "ND"
+    )
+
+
+def _report_asc_format_error(tensor, name, tensor_format):
+    if tensor.device.type != "npu":
+        raise ValueError(f"{name}: expected ND format, got {tensor_format}")
+
+    anchor = torch.empty((1,), dtype=torch.int32, device=tensor.device)
+    recent_error = ctypes.CDLL("libascendcl.so").aclGetRecentErrMsg
+    recent_error.restype = ctypes.c_char_p
+    recent_error.argtypes = []
+    _emit_asc_format_error.setOpConfig(compile={"force_jit": True})
+    program = cannbotdsl.compile(
+        _emit_asc_format_error, TensorSpec((1,), dtypes.int32), name, tensor_format
+    )
+    try:
+        program(anchor)
+        message = recent_error()
+    finally:
+        program.close()
+    if not message:
+        raise RuntimeError(f"{name} has an invalid format")
+    raise RuntimeError(message.decode("utf-8", errors="replace"))
+
+
+def _validate_tensor_format(tensor, name):
+    if tensor.device.type == "npu":
+        import torch_npu
+
+        tensor_format = int(torch_npu.get_npu_format(tensor))
+        if tensor_format in _ACL_BASE_FORMATS:
+            return
+    elif tensor.layout == torch.strided:
+        return
+    else:
+        tensor_format = str(tensor.layout)
+    _report_asc_format_error(tensor, name, tensor_format)
+
+
 def _validate_inputs(
     q,
     *,
@@ -4472,6 +4519,7 @@ def _validate_inputs(
             continue
         if tensor.device != q.device:
             raise ValueError(f"Invalid input: {name} must be on the same device as q")
+        _validate_tensor_format(tensor, name)
         if not (layout_kv == "PA_BBND" and name in ("ori_kv", "cmp_kv")):
             if not tensor.is_contiguous():
                 raise ValueError(f"Invalid input: {name} must be contiguous")

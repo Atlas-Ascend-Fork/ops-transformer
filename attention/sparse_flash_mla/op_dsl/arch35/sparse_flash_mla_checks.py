@@ -28,6 +28,7 @@ _BSND_RANK = 4
 _MAX_PAGE_STRIDE = (1 << 32) - 1
 _MASK_CAUSAL = 3
 _MASK_SLIDING_WINDOW = 4
+_ACL_BASE_FORMATS = (0, 1, 2, 30)  # NCHW, NHWC, ND, NCDHW
 
 
 def _require(condition, message):
@@ -104,9 +105,31 @@ for _dtype_name, _ge_dtype in (("uint16", 7), ("uint32", 8), ("uint64", 10)):
         _ASC_DTYPE[getattr(torch, _dtype_name)] = _ge_dtype
 
 
+def _validate_asc_format(tensor, name):
+    if tensor.device.type == "npu":
+        import torch_npu
+
+        tensor_format = int(torch_npu.get_npu_format(tensor))
+        if tensor_format in _ACL_BASE_FORMATS:
+            return
+    elif tensor.layout == torch.strided:
+        return
+    else:
+        tensor_format = str(tensor.layout)
+    _report_asc_input_error(
+        tensor,
+        f"{name} has an invalid format",
+        cannbotdsl.log.error_for_invalid_format,
+        name,
+        tensor_format,
+        "ND",
+    )
+
+
 def _validate_asc_tensor(query, tensor, dtype, name, legacy_name=None):
     label = legacy_name or name
     if isinstance(tensor, torch.Tensor) and tensor.device == query.device:
+        _validate_asc_format(tensor, name)
         if tensor.dtype != dtype and tensor.dtype in _ASC_DTYPE:
             _report_asc_input_error(
                 query,
@@ -231,6 +254,7 @@ class CommonChecker(BaseChecker):
         _require(
             self._is_valid_softmax_scale(scale), "Scale must be a finite real number"
         )
+        _validate_asc_format(q, "q")
         _require(q.ndim == query_ndim, "Query rank or D is invalid")
         _require(
             all(size > 0 for size in q.shape),
@@ -250,6 +274,8 @@ class CommonChecker(BaseChecker):
             tensor = getattr(raw_inputs, name)
             if tensor is None:
                 continue
+            if isinstance(tensor, torch.Tensor):
+                _validate_asc_format(tensor, name)
             failed, error_args = self._kv_descriptor_error(tensor, name, expected_ndim)
             if failed:
                 _report_asc_input_error(q, *error_args)
@@ -1091,6 +1117,21 @@ class SparseN64Checker:
         )
         if failed:
             _report_asc_input_error(raw_inputs.q, *error_args)
+        # A zero-length TND prefix cannot supply B for the CMP checks below.
+        if batch_count < 0 and (
+            raw_inputs.seqused_cmp_kv is not None
+            or raw_inputs.cmp_residual_kv is not None
+            or (raw_inputs.pa_mode and raw_inputs.cmp_block_table is not None)
+        ):
+            reason = "The shape size of cu_seqlens_q should be greater than 0"
+            _report_asc_input_error(
+                raw_inputs.q,
+                reason,
+                cannbotdsl.log.error_for_invalid_shapesize_with_reason,
+                "cu_seqlens_q",
+                raw_inputs.cu_seqlens_q.numel(),
+                reason,
+            )
         if raw_inputs.pa_mode and raw_inputs.ori_block_table is not None:
             # GetMaxBlockNumPerBatch inspects both table ranks before using CMP's batch axis.
             for name in ("ori_block_table", "cmp_block_table"):

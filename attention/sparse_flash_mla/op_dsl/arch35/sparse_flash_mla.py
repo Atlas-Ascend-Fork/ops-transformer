@@ -5585,7 +5585,11 @@ def _pa_configuration(call, storage, prepared):
 
 def _prepare_pa_arguments(call, layout, storage, prepared, params):
     outputs = (
-        torch.empty_like(prepared.query, memory_format=torch.contiguous_format),
+        torch.empty(
+            prepared.query.shape,
+            dtype=prepared.query.dtype,
+            device=prepared.query.device,
+        ),
         torch.empty(
             prepared.lse_shape, dtype=torch.float32, device=prepared.query.device
         ),
@@ -5906,7 +5910,11 @@ def _prepare_kernel_arguments(call, layout, storage, prepared):
         storage = dataclass_replace(storage, pa_scalar=True)
     dtype_label = _storage_dtype_label(prepared.query.dtype)
     outputs = (
-        torch.empty_like(prepared.query, memory_format=torch.contiguous_format),
+        torch.empty(
+            prepared.query.shape,
+            dtype=prepared.query.dtype,
+            device=prepared.query.device,
+        ),
         torch.empty(
             prepared.lse_shape, dtype=torch.float32, device=prepared.query.device
         ),
