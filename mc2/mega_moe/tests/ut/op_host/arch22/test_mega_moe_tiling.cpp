@@ -255,6 +255,7 @@ struct QuantSharedExpertCaseConfig {
     int64_t cclBufferSize = 2LL * 1024 * 1024 * 1024;
     int64_t a3RecvBudget = 4;
     int64_t maxTokensPerRank = 0;
+    uint64_t coreNum = 24;
 };
 
 static void RunQuantSharedExpertCase(const QuantSharedExpertCaseConfig& config)
@@ -290,7 +291,7 @@ static void RunQuantSharedExpertCase(const QuantSharedExpertCaseConfig& config)
     const int64_t maxTokensPerRank = config.maxTokensPerRank;
     struct MegaMoeCompileInfo {};
     MegaMoeCompileInfo compileInfo;
-    constexpr uint64_t coreNum = 24;
+    const uint64_t coreNum = config.coreNum;
     constexpr uint64_t ubSize = 196608;
     const int64_t sharedN = 2 * (sharedIntermediate ? sharedIntermediate : intermediate);
     const bool hasDownScale = !sharedGmm2Bf16 || provideBf16Scale2;
@@ -1449,11 +1450,14 @@ TEST_F(MegaMoeArch22TilingTest, CombineCommModeDedupTilingEffect)
     EXPECT_EQ(offData->distTokenFirstPosSize, 0);
     EXPECT_EQ(offData->distTokenLastPosSize, 0);
     EXPECT_EQ(offData->dedupRowMetaSize, 0);
-    // workspace 增量 = FP + LP + rowMeta（含 R5 32B 对齐垫量）
+    // Non-dedup also reserves CompactIndex metadata and one progress slot per AIV.
+    ASSERT_EQ(offData->aivNum, coreNum);
+    constexpr uint64_t progressBytes = coreNum * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES;
     ASSERT_EQ(onInfo.workspaceSizes.size(), offInfo.workspaceSizes.size());
     for (size_t i = 0; i < onInfo.workspaceSizes.size(); ++i) {
         const auto compactBytes = 1024 + offData->recvRoundBudget * sizeof(int32_t);
-        EXPECT_EQ(onInfo.workspaceSizes[i] + compactBytes, offInfo.workspaceSizes[i] + 25920) << "workspace idx " << i;
+        EXPECT_EQ(onInfo.workspaceSizes[i] + compactBytes + progressBytes, offInfo.workspaceSizes[i] + 25920U)
+            << "workspace idx " << i;
     }
 
     // G 收益门控：同形状小 bs（G = 8·8·dup(2,8)·7168·3/8 ≈ 129KB < θ_G）时 ccm=1 被门
@@ -1486,6 +1490,86 @@ TEST_F(MegaMoeArch22TilingTest, CombineCommModeDedupTilingEffect)
     EXPECT_EQ(tightData->dedupRowMetaSize, 524288);
     EXPECT_EQ(tightData->offsetExpandedDstToSrcRow, 18350080);
     EXPECT_EQ(tightData->dedupOffsetD - tightData->offsetExpandedDstToSrcRow, 131072);
+}
+
+static void CheckA3SingleWindowWorkspace(QuantSharedExpertCaseConfig config, bool expectDedup, bool expectProgress)
+{
+    // 固定无共享专家的单窗口布局，只改变 AIV 数，隔离每核进度槽的工作区增量。
+    constexpr uint32_t baseCores = 24;
+    constexpr uint64_t systemBytes = 16U * 1024U * 1024U;
+    uint64_t baseBytes = 0;
+    for (uint32_t cores : {baseCores, 40U}) {
+        SCOPED_TRACE(cores);
+        TilingInfo info;
+        config.coreNum = cores;
+        config.tilingInfo = &info;
+        RunQuantSharedExpertCase(config);
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->aivNum, cores);
+        EXPECT_EQ(data->useBatchedDispatch, 0U);
+        EXPECT_EQ(data->isQuantRouting, 1U);
+        EXPECT_EQ(data->isW4A8, config.weightDtype == ge::DT_INT4);
+        EXPECT_EQ(data->dedupOn, expectDedup);
+        EXPECT_EQ(MegaMoeConfig::UseA3SingleWindowProgress(data->epWorldSize, data->K, data->isQuantRouting,
+                                                           data->isW4A8, data->dedupOn),
+                  expectProgress);
+        ASSERT_EQ(info.workspaceSizes.size(), 1U);
+        EXPECT_GT(data->sharedWorkspaceOffset, 0U);
+        EXPECT_EQ(info.workspaceSizes[0], systemBytes + data->sharedWorkspaceOffset);
+        if (cores == baseCores) {
+            baseBytes = info.workspaceSizes[0];
+            continue;
+        }
+        const uint64_t extraBytes =
+            expectProgress ? (cores - baseCores) * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES : 0;
+        EXPECT_EQ(info.workspaceSizes[0], baseBytes + extraBytes);
+    }
+}
+
+TEST_F(MegaMoeArch22TilingTest, A3SingleWindowProgressWorkspaceBoundaries)
+{
+    struct Case {
+        ge::DataType weightDtype;
+        int64_t ep;
+        int64_t hiddenSize;
+        bool expectProgress;
+    };
+    const Case cases[] = {{ge::DT_INT8, 8, 2048, true},
+                          {ge::DT_INT8, 8, 2560, false},
+                          {ge::DT_INT4, 16, 4096, true},
+                          {ge::DT_INT4, 16, 4608, false},
+                          {ge::DT_INT4, 32, 1024, false}};
+    QuantSharedExpertCaseConfig config;
+    config.sharedCount = 0;
+    config.provideSharedScales = false;
+    config.kBs = 64;
+    config.expertPerRank = 8;
+    config.a3RecvBudget = 4096;
+    for (const auto& test : cases) {
+        SCOPED_TRACE(testing::Message() << "ep=" << test.ep << " hidden=" << test.hiddenSize);
+        config.weightDtype = test.weightDtype;
+        config.ep = test.ep;
+        config.hiddenSize = test.hiddenSize;
+        CheckA3SingleWindowWorkspace(config, /*expectDedup=*/false, test.expectProgress);
+    }
+}
+
+TEST_F(MegaMoeArch22TilingTest, A3SingleWindowPreservesRequestedDedup)
+{
+    QuantSharedExpertCaseConfig config;
+    config.weightDtype = ge::DT_INT4;
+    config.sharedCount = 0;
+    config.provideSharedScales = false;
+    config.kBs = 1024;
+    config.hiddenSize = 4096;
+    config.intermediate = 1024;
+    config.ep = 4;
+    config.expertPerRank = 32;
+    config.topk = 8;
+    config.a3RecvBudget = 32768;
+    config.combineCommMode = 1;
+    CheckA3SingleWindowWorkspace(config, /*expectDedup=*/true, /*expectProgress=*/false);
 }
 
 TEST_F(MegaMoeArch22TilingTest, A3DedupWindowSelectsLargestFeasibleChunk)
@@ -3251,6 +3335,7 @@ TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexAndFallbackWithSharedExperts)
                 EXPECT_EQ(common.sharedExpertNum, sharedCount);
                 EXPECT_EQ(common.sharedGmm2Bf16, mixedDown ? 1U : 0U);
                 EXPECT_EQ(common.dedupOn, 0U);
+                EXPECT_EQ(common.aivNum, 24U);
                 EXPECT_EQ(common.sharedWorkspaceOffset % 512U, 0U);
                 const uint64_t sharedRows = bs * sharedCount;
                 const uint64_t cBytes = align512(sharedRows * hidden * (mixedDown ? sizeof(int16_t) : sizeof(int32_t)));

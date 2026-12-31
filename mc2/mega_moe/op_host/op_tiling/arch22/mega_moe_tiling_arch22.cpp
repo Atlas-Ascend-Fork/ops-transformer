@@ -2606,6 +2606,12 @@ static ge::graphStatus MegaMoeA2A3TilingFuncImpl(gert::TilingContext* context)
         // 普通 Dispatch 为 Scale 后的 GMM 基址对齐预留空间，CompactIndex 已单独预留。
         megeMoeWorkspace += ALIGN_512;
     }
+    if (!info.useBatchedDispatch && archCode == SOC_ASCEND910_93 &&
+        MegaMoeConfig::UseA3SingleWindowProgress(info.epWorldSize, info.K, info.isQuantRouting, info.isW4A8,
+                                                 info.dedupOn)) {
+        // Reserve per-AIV progress slots in addition to the regular W4A8 alignment space.
+        megeMoeWorkspace += static_cast<uint64_t>(info.aivNum) * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES;
+    }
     info.sharedWorkspaceOffset = std::max(megeMoeWorkspace, static_cast<uint64_t>(initRoutingWorkspace));
     uint64_t sharedExpertWorkspace = 0UL;
     if (CalcSharedExpertWorkspace(info, archCode, sharedExpertWorkspace) != ge::GRAPH_SUCCESS) {

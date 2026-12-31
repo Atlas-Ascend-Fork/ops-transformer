@@ -414,9 +414,9 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
     using CombineRoute = std::conditional_t<COMPACT_INDEX_ROUTING_, CompactIndexRoute, IS_A2>;
     using BaseBlockEpilogue3 = Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type,
                                                               TileCopy2, CombineRoute>;
-    // 普通 A3 W8A8 优化路径使用双缓冲 Combine；索引路由保留专用 Combine。
+    // 非 CompactIndex 的 A3 W8A8 在 CombineV2 中使用双缓冲，包括未启用 Dispatch 进度的小批量回退。
     using BlockEpilogue3 =
-        std::conditional_t<!IS_A2_ && BatchedDispatch && isInt8 && !COMPACT_INDEX_ROUTING_,
+        std::conditional_t<!IS_A2_ && isInt8 && !COMPACT_INDEX_ROUTING_,
                            Epilogue::Block::A3BatchedCombine<BaseBlockEpilogue3>, BaseBlockEpilogue3>;
     // Dedup combine 行级 epilogue，仅 DedupOn_=true 实例的 DedupCombineV2 使用
     using EpilogueDispatchPolicyDedup = Epilogue::EpilogueAtlasA2W4A8PostPerTokenDedup<ubStages>;
@@ -713,8 +713,18 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::ProcessDispatch()
         ConfigureDispatchBatch(params);
         if constexpr (IS_A2_) {
             params.epilogueCoreNum = static_cast<uint32_t>(aivNum_);
-        } else {
+        }
+    }
+
+    if constexpr (!IS_A2_) {
+        // A3 双窗口始终发布进度。单窗口与 Host 共用门控，按原始隐藏维 K 判断。
+        const bool useDispatchProgress =
+            BatchedDispatch || MegaMoeConfig::UseA3SingleWindowProgress(
+                                   params.EP, common_.K, Types::isInt8 || Types::isW4A8, Types::isW4A8, DedupOn_);
+        if (useDispatchProgress) {
             params.dispatchProducerCount = static_cast<uint32_t>(aivNum_);
+        }
+        if constexpr (BatchedDispatch) {
             // A3 路由优化路径使用独立的 Dispatch 和 Combine 窗口。
             params.useA3SplitWindows = true;
             params.permuteCountCoreNum = aivNum_;
@@ -731,6 +741,7 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::ProcessDispatch()
             }
         }
     }
+
     ConfigureSharedDispatch<Types>(params);
 
     {

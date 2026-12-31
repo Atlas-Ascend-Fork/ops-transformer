@@ -86,6 +86,7 @@ struct SignalBus {
     }
 };
 SignalBus bus;
+@POLICY@
 namespace AscendC {
 struct int4b_t {};
 enum class HardEvent { MTE3_S };
@@ -96,17 +97,28 @@ template<class T> struct GlobalTensor {
 template<int Mode> void CrossCoreWaitFlag(uint16_t flag) { bus.Wait(flag); }
 template<int Mode, int Pipe> void CrossCoreSetFlag(uint16_t flag) { bus.Set(flag); }
 template<bool Hard> void SyncAll() {}
-uint32_t ReadGmBypassDCache(uint32_t* value) { return *value; }
+// Simulate the first wave still being visible on a reused progress slot.
+uint32_t* progressBase = nullptr;
+std::array<uint32_t, 40> reads{};
+uint32_t ReadGmBypassDCache(uint32_t* value) {
+    if (progressBase != nullptr) {
+        constexpr auto stride = MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES / sizeof(uint32_t);
+        const auto slot = (value - progressBase) / stride;
+        if (++reads.at(slot) == 1) return slot + 1;
+    }
+    return *value;
+}
 }
 template<AscendC::HardEvent Event> void SyncEvent() {}
 void gm_dcci(uint32_t*) {}
-@POLICY@
 struct Shape {
-    uint32_t rows = 512;
+    uint32_t rows = 512, columns = 1024;
+    uint32_t n() const { return columns; }
     uint32_t m() const { return rows; }
     uint32_t k() const { return 4; }
 };
 struct Params {
+    uint32_t topK = 8;
     uint32_t EP = 2, expertPerRank = 4, dispatchProducerCount = 3, epilogueGranularity = 2;
     uint32_t sharedExpertNum = 0, gmm1InputExpertSlotWidth = 8;
     uint64_t maxOutputSize = 1000;
@@ -121,9 +133,10 @@ struct BlockMmad {
     uint32_t synchronized = 0;
     void SynchronizeBlock() { ++synchronized; }
 };
-template<bool Compact = false> struct KernelHarness {
-    static constexpr bool BatchedDispatch = true, DedupOn_ = false, COMPACT_INDEX_ROUTING = Compact;
+template<bool Compact = false, bool Batched = true> struct KernelHarness {
+    static constexpr bool BatchedDispatch = Batched, DedupOn_ = false, COMPACT_INDEX_ROUTING = Compact;
     using ElementB = int8_t;
+    bool isCombineV1 = false;
     @CREDIT_CONSTANTS@
     static constexpr bool kSupportsAivBatchOverlap = false; // BF16 only.
     uint32_t overlapGmm1Producers_ = 0;
@@ -131,11 +144,12 @@ template<bool Compact = false> struct KernelHarness {
     uint32_t coreIdx = 0, coreNum = 3, expertPerRankAligned = 4, nSyncSwiglu = 0;
     Table cumsumMM, ubTokenPerExpertCache, ubPreSumBeforeRankCache;
     std::vector<uint32_t> dequantSum = std::vector<uint32_t>(8);
-    std::array<uint32_t, 384> progress{};
+    static constexpr uint32_t maxPeers = MegaMoeConfig::A3_DISPATCH_PROGRESS_MAX_EP;
+    std::array<uint32_t, 40 * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES / sizeof(uint32_t)> progress{};
     struct { uint8_t* ptrDispatchProgress; } workspaceInfo{reinterpret_cast<uint8_t*>(progress.data())};
-    std::array<bool, 2> masked{};
-    std::array<std::vector<std::array<int8_t, 4>>, 2> remote;
-    std::array<std::vector<float>, 2> remoteScale;
+    std::array<bool, maxPeers> masked{};
+    std::array<std::vector<std::array<int8_t, 4>>, maxPeers> remote;
+    std::array<std::vector<float>, maxPeers> remoteScale;
     std::vector<std::array<int8_t, 4>> input;
     std::vector<float> scale;
     std::vector<int8_t> physicalInput;
@@ -143,7 +157,7 @@ template<bool Compact = false> struct KernelHarness {
     uint32_t compactCopies = 0;
     bool IsRankMasked(uint32_t peer) const { return masked.at(peer); }
     // Only needed for parsing the discarded W4A8 branch of this W8A8 harness.
-    template<bool Batched> bool IsActivationBoundary(const Params&, uint32_t) { return false; }
+    template<bool> bool IsActivationBoundary(const Params&, uint32_t) { return false; }
 
 
     void CopyCompactIndexRows(const Params& params, uint32_t peer, uint32_t group, uint32_t rows,
@@ -189,7 +203,10 @@ using Harness = KernelHarness<>;
 template<bool Compact> void dispatchRounds() {
     KernelHarness<Compact> test;
     Params params;
-    assert(test.UseRowActivation(params) == !Compact);
+    assert(!test.UseGmm1RowSegments(params)); // Padded expert slots.
+    params.gmm1InputExpertSlotWidth = params.problemShape.k();
+    assert(test.UseGmm1RowSegments(params) == !Compact);
+    params.gmm1InputExpertSlotWidth = 8;
     // Highly skewed, one empty expert in the middle and an empty tail expert.
     const std::array<std::array<uint32_t, 8>, 2> rounds{{
         {{260, 0, 5, 0, 3, 0, 70, 0}},
@@ -228,7 +245,7 @@ template<bool Compact> void dispatchRounds() {
                 assert(*test.DispatchProgressSlot(test.coreIdx) == 0);
                 uint32_t first = 0, tail = 0;
                 int32_t pingpong = 0;
-                test.DispatchBatchedRecvExperts(params, first, tail, pingpong, params.dispatchProducerCount);
+                test.DispatchRecvExpertsByProgress(params, first, tail, pingpong, params.dispatchProducerCount);
                 dequant = {first, tail};
                 const uint32_t last = test.coreIdx == 2 ? 6 : 7 + test.coreIdx;
                 assert(*test.DispatchProgressSlot(test.coreIdx) == last);
@@ -266,7 +283,7 @@ template<bool Compact> void dispatchRounds() {
         test.StoreDispatchProgress(0);
         uint32_t first = 0, tail = 0;
         int32_t pingpong = 0;
-        test.DispatchBatchedRecvExperts(params, first, tail, pingpong, params.dispatchProducerCount);
+        test.DispatchRecvExpertsByProgress(params, first, tail, pingpong, params.dispatchProducerCount);
         assert(first == 0 && tail == 0);
     }
     for (uint32_t group = 0; group < 4; ++group) test.WaitDispatchExpert(params, group);
@@ -307,7 +324,118 @@ void creditRounds() {
     assert(bus.published == 12 && block.synchronized == 12);
 }
 
+// Non-batched shapes keep their original chunk policy. At EP16 the third
+// expert straddles two 40-AIV waves; at EP4 the last wave has idle producers.
+void progressWithoutBatch() {
+    for (uint32_t ep : {2U, 4U, 8U, 16U}) {
+        KernelHarness<false, false> test;
+        Params params;
+        params.EP = ep;
+        params.dispatchProducerCount = test.coreNum = 40;
+        const uint32_t tasks = ep * params.expertPerRank;
+        test.ubTokenPerExpertCache.data.assign(tasks, 1);
+        test.input.resize(tasks);
+        test.scale.resize(tasks);
+        test.physicalInput.resize(tasks * params.gmm1InputExpertSlotWidth);
+        test.copies.resize(tasks);
+        for (uint32_t peer = 0; peer < ep; ++peer) {
+            for (uint32_t group = 0; group < params.expertPerRank; ++group) {
+                test.cumsumMM.data.push_back(peer + 1);
+                test.ubPreSumBeforeRankCache.data.push_back(group);
+                test.remote[peer].push_back({static_cast<int8_t>(peer), static_cast<int8_t>(group), 0, 0});
+                test.remoteScale[peer].push_back(static_cast<float>(group * ep + peer));
+            }
+        }
+        for (test.coreIdx = 0; test.coreIdx < test.coreNum; ++test.coreIdx) {
+            uint32_t first = 0, tail = 0;
+            int32_t pingpong = 0;
+            test.StoreDispatchProgress(0);
+            test.DispatchRecvExpertsByProgress(params, first, tail, pingpong, params.dispatchProducerCount);
+            assert(first == 2 * ep && tail == 2 * ep);
+        }
+        if (ep == 16) {
+            // Expert 2 spans tasks 32..47. Slots 0..7 must be read again for the second wave.
+            AscendC::reads.fill(0);
+            AscendC::progressBase = test.progress.data();
+            test.WaitDispatchExpert(params, 2);
+            AscendC::progressBase = nullptr;
+            for (uint32_t slot = 0; slot < 40; ++slot) {
+                const uint32_t expectedReads = slot < 8 ? 2 : (slot >= 32 ? 1 : 0);
+                assert(AscendC::reads[slot] == expectedReads);
+            }
+        }
+        for (uint32_t group = 0; group < params.expertPerRank; ++group) {
+            test.WaitDispatchExpert(params, group);
+            for (uint32_t peer = 0; peer < ep; ++peer) {
+                const auto row = group * ep + peer;
+                assert(test.input[row] == test.remote[peer][group]);
+                assert(test.copies[row] == 1 && test.scale[row] == row);
+            }
+        }
+    }
+}
+
 void selector() {
+    Params params;
+    KernelHarness<false, false> single;
+    static_assert(decltype(single)::kSupportsGroupPipeline);
+    static_assert(!KernelHarness<false, true>::kSupportsGroupPipeline);
+    static_assert(!KernelHarness<true, false>::kSupportsGroupPipeline);
+    params.gmm1InputExpertSlotWidth = params.problemShape.k();
+    assert(single.UseGmm1RowSegments(params));
+    params.sharedExpertNum = 1;
+    assert(!single.UseGmm1RowSegments(params));
+    assert(single.UseMultiRowActivation(params));
+    params.sharedExpertNum = 0;
+    params.EP = 8;
+    params.expertPerRank = 64;
+    assert(single.UseMultiRowActivation(params));
+    params.problemShape.columns = 1280;
+    assert(single.UseMultiRowActivation(params));
+    params.expertPerRank = 65;
+    assert(!single.UseMultiRowActivation(params));
+    params.expertPerRank = 64;
+    for (uint32_t width : {768U, 1024U, 1280U}) {
+        params.problemShape.columns = 2 * width;
+        assert(!single.UseMultiRowActivation(params));
+        assert(single.UseGmm1RowSegments(params));
+    }
+    params.problemShape.columns = 1024;
+    params.problemShape.rows = 513;
+    single.InitCombineMode(params);
+    assert(single.UseGmm1RowSegments(params) && !single.isCombineV1 && !single.ComputePipeEligible(1));
+    // Progress rules out CombineV1 even when shared experts or padded slots rule out row segments.
+    params.sharedExpertNum = 1;
+    single.InitCombineMode(params);
+    assert(!single.UseGmm1RowSegments(params) && !single.isCombineV1 && !single.ComputePipeEligible(1));
+    params.sharedExpertNum = 0;
+    params.gmm1InputExpertSlotWidth = params.problemShape.n() / 2;
+    single.InitCombineMode(params);
+    assert(!single.UseGmm1RowSegments(params) && !single.isCombineV1 && !single.ComputePipeEligible(1));
+    params.gmm1InputExpertSlotWidth = params.problemShape.k();
+    params.dispatchProducerCount = 0;
+    assert(!single.UseGmm1RowSegments(params));
+    assert(!single.UseMultiRowActivation(params));
+    single.InitCombineMode(params);
+    assert(single.isCombineV1);
+    assert(single.ComputePipeEligible(1) && !single.ComputePipeEligible(2));
+    params.problemShape.rows = 512;
+    single.InitCombineMode(params);
+    assert(!single.isCombineV1 && !single.ComputePipeEligible(1));
+
+    using MegaMoeConfig::UseA3SingleWindowProgress;
+    static_assert(UseA3SingleWindowProgress(2, 1024, true, true, false));
+    static_assert(UseA3SingleWindowProgress(4, 2560, true, true, false));
+    static_assert(UseA3SingleWindowProgress(8, 8192, true, true, false));
+    static_assert(UseA3SingleWindowProgress(16, 4096, true, true, false));
+    static_assert(!UseA3SingleWindowProgress(16, 4608, true, true, false));
+    static_assert(!UseA3SingleWindowProgress(4, 4608, true, false, false));
+    static_assert(UseA3SingleWindowProgress(8, 2048, true, false, false));
+    static_assert(!UseA3SingleWindowProgress(8, 2560, true, false, false));
+    static_assert(!UseA3SingleWindowProgress(4, 2560, true, true, true));
+    static_assert(!UseA3SingleWindowProgress(2, 2048, false, false, false));
+    static_assert(!UseA3SingleWindowProgress(17, 2048, true, true, false));
+    static_assert(!UseA3SingleWindowProgress(0, 2048, true, true, false));
     using MegaMoeConfig::Platform;
     for (const auto platform : {Platform::A2, Platform::A3}) {
         // The hidden 4096 shape is admitted on both platforms at EP8, and on Atlas A2 at EP16 as well.
@@ -431,6 +559,7 @@ int main(int argc, char** argv) {
     else if (std::string(argv[1]) == "compact") dispatchRounds<true>();
     else if (std::string(argv[1]) == "w4_routes") w4Routes();
     else if (std::string(argv[1]) == "w4_tail") w4Tail();
+    else if (std::string(argv[1]) == "progress") progressWithoutBatch();
     else if (std::string(argv[1]) == "credit") creditRounds();
     else { assert(std::string(argv[1]) == "selector"); selector(); }
     std::cout << argv[1] << " regression passed\n";
@@ -444,13 +573,16 @@ class A3DispatchRegression(unittest.TestCase):
         source = KERNEL.read_text(encoding="utf-8")
         names = (
             "ActivationRows",
-            "UseRowActivation",
+            "UseGmm1RowSegments",
+            "UseMultiRowActivation",
+            "InitCombineMode",
+            "ComputePipeEligible",
             "PublishGmm1Rows",
             "DispatchProgressSlot",
             "StoreDispatchProgress",
             "WaitDispatchExpert",
             "DispatchPeerRows",
-            "DispatchBatchedRecvExperts",
+            "DispatchRecvExpertsByProgress",
             "ActivateRowSegments",
         )
         # DispatchProgressSlot returns an attributed pointer, not a scalar.
@@ -458,7 +590,8 @@ class A3DispatchRegression(unittest.TestCase):
             "    CATLASS_DEVICE __gm__ uint32_t* DispatchProgressSlot"
         )
         slot_end = source.index("\n    }", slot_start) + len("\n    }")
-        bodies = []
+        pipeline = source.index("static constexpr bool kSupportsGroupPipeline")
+        bodies = [source[pipeline : source.index(";", pipeline) + 1]]
         for name in names:
             body = (
                 source[slot_start:slot_end]
@@ -547,6 +680,9 @@ class A3DispatchRegression(unittest.TestCase):
 
     def test_compact_dispatch_two_rounds(self):
         subprocess.run([str(self.binary), "compact"], check=True, timeout=10)
+
+    def test_progress_without_batch_ep2_to_ep16(self):
+        subprocess.run([str(self.binary), "progress"], check=True, timeout=10)
 
     def test_nine_then_three_activation_segments(self):
         subprocess.run([str(self.binary), "credit"], check=True, timeout=10)

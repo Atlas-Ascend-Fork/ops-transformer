@@ -447,6 +447,19 @@ constexpr uint32_t FAST_PATH_MAX_BS = 64;
 constexpr uint32_t SMALL_DISPATCH_MAX_BS = 1024;
 constexpr uint32_t A2_DISPATCH_PEER_WORKERS = 4;
 
+// EP × K 按每个 peer 各一行估算有效量化宽度，行尾的 512 B 只计入窗口布局。
+// 16K / 64K 是单窗口调度的选形阈值，不代表硬件容量。W8A8 在 EP8 / EP16 下分别限 K ≤ 2048 / 1024。
+// W4A8 在 AIV 上分行处理，允许更宽的输入，EP8 / EP16 下分别限 K ≤ 8192 / 4096。
+constexpr uint32_t A3_DISPATCH_PROGRESS_MAX_EP = 16;
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool UseA3SingleWindowProgress(uint32_t epSize, uint32_t hiddenSize,
+                                                                     bool quantRouting, bool isW4A8, bool dedupOn)
+{
+    constexpr uint32_t peerWidthLimitW4 = 64 * 1024;
+    constexpr uint32_t peerWidthLimitW8 = 16 * 1024;
+    return !dedupOn && quantRouting && epSize > 0 && epSize <= A3_DISPATCH_PROGRESS_MAX_EP &&
+           static_cast<uint64_t>(epSize) * hiddenSize <= (isW4A8 ? peerWidthLimitW4 : peerWidthLimitW8);
+}
+
 // Reserve a private, cache-line-isolated GM slot for each dispatch producer.
 constexpr uint32_t DISPATCH_PROGRESS_STRIDE_BYTES = 512;
 

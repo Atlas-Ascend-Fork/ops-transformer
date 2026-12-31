@@ -194,8 +194,6 @@ public:
     using LayoutD2 = typename BlockEpilogue2::LayoutD;
     using ElementABefore = std::conditional_t<std::is_same_v<ElementA, AscendC::int4b_t>, int8_t, ElementA>;
 
-private:
-public:
     /// Parameters structure
     struct Params {
         uint32_t dispatchExpertBatch{1};
@@ -259,7 +257,7 @@ public:
         GM_ADDR ptrScales;
         int64_t topK;
         uint32_t epilogueCoreNum;
-        uint32_t dispatchProducerCount{0}; // All AIVs participate in A3 batched dispatch.
+        uint32_t dispatchProducerCount{0}; // 0 表示不使用进度槽（Dedup 或逐专家拉取）。
         // Epilogue scheduling granularity. Default 0 keeps the legacy W4A8
         // behavior (no special throttling). INT8 path historically uses
         // `expertPerRank - 1`; BF16 path historically uses `expertPerRank - 2`.
@@ -502,7 +500,7 @@ public:
         uint32_t currentM = ClampRowsToBudget(
             cursor.preSum1, cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx), params.maxOutputSize);
         const uint32_t coreLoops =
-            RunGmm1Expert(params, blockScheduler, blockMmad, groupIdx, currentM, cursor.start1, cursor.syncGroupIdx, 1U,
+            RunGmm1Expert(params, blockScheduler, blockMmad, groupIdx, currentM, cursor.start1, cursor.syncGroupIdx,
                           w1PrefetchRangeThisRound, gmB1, cursor.offA1, cursor.offB1, cursor.offC1);
         NotifyGmm1Expert(params, blockMmad, groupIdx, cursor.syncLoopIdx1, chunkIdx);
         cursor.start1 = (cursor.start1 + coreLoops) % coreNum;
@@ -591,8 +589,7 @@ public:
             const auto w1PrefetchRangeThisRound = PrefetchFirstRoundW1(params, chunkIdx, roundIdx);
             if (roundIdx == 0) {
                 numRecvRounds = ComputeNumRecvRounds(params);
-                singleRecvRound_ = (numRecvRounds == 1);
-                pipeEligible_ = ComputePipeEligible(params);
+                pipeEligible_ = ComputePipeEligible(numRecvRounds);
             }
             if (numRecvRounds > 1) {
                 SetRoundTableBuffers(params, chunkIdx, roundIdx);
@@ -845,25 +842,21 @@ private:
         ubPreSumBeforeRankCache = resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset + tpeCacheBytes);
     }
 
+    // 分组流水依赖逐专家信号。双窗口始终使用进度槽，单窗口由 InitCombineMode 判断。
+    static constexpr bool kSupportsGroupPipeline =
+        !BatchedDispatch && !COMPACT_INDEX_ROUTING && !DedupOn_ && std::is_same_v<ElementB, int8_t>;
+
     CATLASS_DEVICE void InitCombineMode(Params const& params)
     {
-        isCombineV1 = false;
-        // CompactIndex 实例使用 CombineV2 写回专家结果。
-        if constexpr (std::is_same_v<ElementB, int8_t> && !COMPACT_INDEX_ROUTING) {
-            isCombineV1 = true;
-            constexpr int64_t kCombineV1SlotLimit = 4096;
-            if (BatchedDispatch || params.problemShape.m() * params.topK <= kCombineV1SlotLimit) {
-                isCombineV1 = false;
-            }
-        }
+        // 是否按行分段只影响 GMM1。即使有共享专家或槽宽不匹配，使用进度槽时仍走 CombineV2。
+        constexpr int64_t kCombineV1SlotLimit = 4096;
+        isCombineV1 = std::is_same_v<ElementB, int8_t> && !COMPACT_INDEX_ROUTING && params.dispatchProducerCount == 0 &&
+                      params.problemShape.m() * params.topK > kCombineV1SlotLimit;
     }
 
-    CATLASS_DEVICE bool ComputePipeEligible(Params const& params) const
+    CATLASS_DEVICE bool ComputePipeEligible(int64_t numRecvRounds) const
     {
-        if constexpr (!std::is_same_v<ElementB, int8_t> || COMPACT_INDEX_ROUTING || DedupOn_) {
-            return false;
-        }
-        return singleRecvRound_ && !UseDecodeFastPath<BatchedDispatch>(params) && isCombineV1;
+        return kSupportsGroupPipeline && isCombineV1 && numRecvRounds == 1;
     }
 
     CATLASS_DEVICE bool PipeEligible(Params const&) const
@@ -1603,9 +1596,11 @@ private:
     static constexpr uint32_t ACTIVATION_CREDIT_RETURN_STEP = ACTIVATION_CREDIT_BATCH / 2;
     static constexpr uint16_t ACTIVATION_CREDIT_FLAG = SYNCFLAG_SHARED_GMM1_C2V;
 
-    CATLASS_DEVICE bool UseRowActivation(Params const& params) const
+    CATLASS_DEVICE bool UseGmm1RowSegments(Params const& params) const
     {
-        return BatchedDispatch && !DedupOn_ && !COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t> &&
+        // Row segments advance by the expert slot width, which must match the packed row stride.
+        return !DedupOn_ && !COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t> &&
+               params.dispatchProducerCount != 0 && params.gmm1InputExpertSlotWidth == params.problemShape.k() &&
                params.sharedExpertNum == 0 && params.epilogueGranularity > 0 &&
                params.epilogueGranularity < params.expertPerRank;
     }
@@ -1702,9 +1697,8 @@ private:
     CATLASS_DEVICE
     uint32_t RunGmm1Expert(Params const& params, BlockScheduler& blockScheduler, BlockMmad& blockMmad,
                            uint32_t groupIdx, uint32_t currentM, uint32_t startCoreIdx, uint32_t& syncGroupIdx,
-                           uint32_t readyExperts, W1PrefetchRange const& w1PrefetchRangeThisRound,
-                           AscendC::GlobalTensor<ElementB>& gmB1, int64_t gmGroupOffsetA, int64_t gmGroupOffsetB,
-                           int64_t gmGroupOffsetC)
+                           W1PrefetchRange const& w1PrefetchRangeThisRound, AscendC::GlobalTensor<ElementB>& gmB1,
+                           int64_t gmGroupOffsetA, int64_t gmGroupOffsetB, int64_t gmGroupOffsetC)
     {
         int32_t arrayGroupIdx = params.listLen == 1 ? 0 : groupIdx;
         gmB1.SetGlobalBuffer(reinterpret_cast<__gm__ ElementB*>(
@@ -1739,12 +1733,10 @@ private:
         // Loop through the matmul of each groupIdx
 
         for (uint32_t loopIdx = startLoopIdx; loopIdx < coreLoops; loopIdx += coreNum) {
-            if constexpr (BatchedDispatch) {
-                if (loopIdx == startLoopIdx) {
-                    WaitDispatchExpert(params, groupIdx);
-                }
+            if (params.dispatchProducerCount != 0 && loopIdx == startLoopIdx) {
+                WaitDispatchExpert(params, groupIdx);
             }
-            for (; syncGroupIdx <= groupIdx; syncGroupIdx += readyExperts) {
+            for (; syncGroupIdx <= groupIdx; ++syncGroupIdx) {
                 AscendC::CrossCoreWaitFlag<0x2>(syncgmmIdx / CROSS_CORE_FLAG_MAX_SET_COUNT);
 
                 syncgmmIdx++;
@@ -1768,8 +1760,8 @@ private:
 
     CATLASS_DEVICE
     void RunGmm1Experts(Params const& params, int64_t chunkIdx, W1PrefetchRange const& w1PrefetchRangeThisRound,
-                        BlockScheduler& blockScheduler, BlockMmad& blockMmad, uint32_t readyExperts,
-                        uint32_t& syncGroupIdx, int32_t& syncLoopIdx)
+                        BlockScheduler& blockScheduler, BlockMmad& blockMmad, uint32_t& syncGroupIdx,
+                        int32_t& syncLoopIdx)
     {
         int64_t gmGroupOffsetA = 0;
         int64_t gmGroupOffsetB = 0;
@@ -1778,7 +1770,7 @@ private:
         int64_t preCurrentmSum = 0;
         AscendC::GlobalTensor<ElementB> gmB1;
 
-        const bool rowActivation = UseRowActivation(params);
+        const bool useRowSegments = UseGmm1RowSegments(params);
         uint32_t expertRow = 0;
         uint32_t segmentRows = 0;
         uint32_t issued = 0;
@@ -1789,7 +1781,7 @@ private:
             currentM = ClampRowsToBudget(preCurrentmSum, currentM, params.maxOutputSize);
 
             const uint32_t remainingRows = currentM;
-            if (rowActivation) {
+            if (useRowSegments) {
                 currentM = min(currentM, ActivationRows(params) - segmentRows);
             }
             const bool endOfExpert = currentM == remainingRows;
@@ -1807,10 +1799,10 @@ private:
                 ++groupIdx;
                 continue;
             }
-            uint32_t coreLoops = RunGmm1Expert(params, blockScheduler, blockMmad, groupIdx, currentM, startCoreIdx,
-                                               syncGroupIdx, readyExperts, w1PrefetchRangeThisRound, gmB1,
-                                               gmGroupOffsetA, gmGroupOffsetB, gmGroupOffsetC);
-            if (rowActivation) {
+            uint32_t coreLoops =
+                RunGmm1Expert(params, blockScheduler, blockMmad, groupIdx, currentM, startCoreIdx, syncGroupIdx,
+                              w1PrefetchRangeThisRound, gmB1, gmGroupOffsetA, gmGroupOffsetB, gmGroupOffsetC);
+            if (useRowSegments) {
                 segmentRows += currentM;
                 const bool endOfPhase =
                     endOfExpert && (groupIdx + 1 == params.epilogueGranularity || groupIdx + 1 == params.expertPerRank);
@@ -1853,21 +1845,21 @@ private:
         BlockScheduler blockScheduler;
         BlockMmad blockMmad(resource);
 
-        uint32_t syncGroupIdx = BatchedDispatch ? params.expertPerRank : 0;
-        const uint32_t readyExperts = UseDecodeFastPath<BatchedDispatch>(params) ? params.dispatchExpertBatch : 1U;
+        // 进度模式由 WaitDispatchExpert 等待各生产核，跳过逐专家的 flag 等待和尾部补等。
+        uint32_t syncGroupIdx = params.dispatchProducerCount != 0 ? params.expertPerRank : 0;
         int32_t syncLoopIdx = -1;
 
         // 说明：原 GMM1 入口的 "等待 AIV 完成 cumsum" 初始等待已外移到 AIC operator() 的
         // 轮循环内（轮表就绪信号），syncgmmIdx 由调用方维护并已指向第一个 per-group 信号。
 
-        RunGmm1Experts(params, chunkIdx, w1PrefetchRangeThisRound, blockScheduler, blockMmad, readyExperts,
-                       syncGroupIdx, syncLoopIdx);
-        for (; syncGroupIdx < params.expertPerRank; syncGroupIdx += readyExperts) {
+        RunGmm1Experts(params, chunkIdx, w1PrefetchRangeThisRound, blockScheduler, blockMmad, syncGroupIdx,
+                       syncLoopIdx);
+        for (; syncGroupIdx < params.expertPerRank; ++syncGroupIdx) {
             AscendC::CrossCoreWaitFlag<0x2>(syncgmmIdx / CROSS_CORE_FLAG_MAX_SET_COUNT);
             syncgmmIdx++;
         }
 
-        if (UseRowActivation(params)) {
+        if (UseGmm1RowSegments(params)) {
             return;
         }
         if constexpr (!std::is_same_v<ElementB, AscendC::int4b_t>) {
@@ -2410,8 +2402,8 @@ private:
     }
 
     CATLASS_DEVICE
-    void DispatchBatchedRecvExperts(Params const& params, uint32_t& dequantSum1, uint32_t& dequantSum2,
-                                    int32_t& pingpongIdx, uint32_t producerCount)
+    void DispatchRecvExpertsByProgress(Params const& params, uint32_t& dequantSum1, uint32_t& dequantSum2,
+                                       int32_t& pingpongIdx, uint32_t producerCount)
     {
         // Flatten (local expert, source rank). Each AIV handles at most one task per wave.
         const uint32_t taskCount = params.expertPerRank * params.EP;
@@ -2462,17 +2454,15 @@ private:
     void DispatchRecvRoundExperts(Params const& params, uint16_t& syncgmm1Idx, uint32_t& dequantSum1,
                                   uint32_t& dequantSum2)
     {
-        [[maybe_unused]] uint32_t prevGroupSum1 = 0;
         uint32_t dequantSumTemp = 0;
         [[maybe_unused]] int32_t pingpongIdx = 0;
+        [[maybe_unused]] const bool usePerExpertPull = params.dispatchProducerCount == 0;
         if constexpr (DedupOn_) {
             DedupTokenDispatchV2(params, syncgmm1Idx, dequantSumTemp);
-        } else if constexpr (!BatchedDispatch) {
+        } else if (usePerExpertPull) {
+            // 未分配进度槽时，逐专家拉取并向 GMM1 发送就绪信号。
+            uint32_t prevGroupSum1 = 0;
             for (int32_t groupIdx = 0; groupIdx < params.expertPerRank; ++groupIdx) {
-                // ----------------------------------------------------------
-                // Each core pulls its `dstEpIdx`'s tokens out of the remote
-                // rank's local peer-mem and runs the pre-process step.
-                // ----------------------------------------------------------
                 uint32_t currentM = cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx);
                 PullRecvExpertRows(params, groupIdx, prevGroupSum1, pingpongIdx);
                 AscendC::SyncAll<true>();
@@ -2484,7 +2474,7 @@ private:
                 UpdateDequantSums(params, groupIdx, currentM, dequantSumTemp, dequantSum1, dequantSum2);
             }
         } else {
-            DispatchBatchedRecvExperts(params, dequantSum1, dequantSum2, pingpongIdx, params.dispatchProducerCount);
+            DispatchRecvExpertsByProgress(params, dequantSum1, dequantSum2, pingpongIdx, params.dispatchProducerCount);
         }
     }
 
@@ -2604,7 +2594,7 @@ private:
         if (runSharedActivation) {
             SharedGMM1Epilogue(params);
         }
-        RunPostprocess<BatchedDispatch>(params, chunkIdx, dequantSum1, dequantSum2, finishSharedGmm2);
+        RunPostprocess(params, chunkIdx, dequantSum1, dequantSum2, finishSharedGmm2);
         if constexpr (COMPACT_INDEX_ROUTING) {
             // 同一 chunk 的各轮共享计数和就绪槽位，最后一轮结束后再清零。
             if (lastRound) {
@@ -2761,7 +2751,7 @@ private:
                                              uint32_t dequantSum2, ActivationEpilogue& blockEpilogue1)
     {
         if constexpr (std::is_same_v<ElementB, int8_t>) {
-            if (UseRowActivation(params)) {
+            if (UseGmm1RowSegments(params)) {
                 ActivateRowSegments(params, blockEpilogue1, dequantSum1, dequantSum2);
                 return;
             }
@@ -2782,13 +2772,43 @@ private:
         }
     }
 
-    template <bool EnableBatched>
+    template <bool MultiRow>
+    CATLASS_DEVICE void RunActivation(Params const& params, int64_t chunkIdx, int32_t runtimeRank, uint32_t dequantSum1,
+                                      uint32_t dequantSum2)
+    {
+        using ActivationEpilogue = typename Epilogue::Block::SelectPostprocess<BlockEpilogue1, MultiRow>::Type;
+        ActivationEpilogue blockEpilogue1(resource, params.problemShape.n());
+        if constexpr (MultiRow) {
+            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                blockEpilogue1.EnableEightRows(true);
+            } else {
+                blockEpilogue1.EnableRowBatch(true, resource);
+            }
+        }
+        if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+            RunW4A8Activation(params, chunkIdx, runtimeRank, blockEpilogue1);
+        } else {
+            RunNonW4A8Activation(params, chunkIdx, dequantSum1, dequantSum2, blockEpilogue1);
+        }
+        blockEpilogue1.Finalize();
+    }
+
+    CATLASS_DEVICE bool UseMultiRowActivation(Params const& params) const
+    {
+        // SwiGLU 按单支宽度 N/2 选实现：512 用每行 8 个 64 元素分片归约，640 按 4 行逐行归约。
+        // 其余宽度沿用单行实现。每张路由表按全局专家编号索引，容量为 BATCHED_MAX_EXPERTS。
+        constexpr uint32_t reduceBatchWidth = 512;
+        constexpr uint32_t fourRowBatchWidth = 640;
+        const uint32_t width = params.problemShape.n() / 2;
+        return params.dispatchProducerCount != 0 && (width == reduceBatchWidth || width == fourRowBatchWidth) &&
+               params.EP * params.expertPerRank <= Mc2Tiling::MegaMoeCompactIndex::BATCHED_MAX_EXPERTS;
+    }
+
     CATLASS_DEVICE void RunPostprocess(Params const& params, int64_t chunkIdx, uint32_t dequantSum1,
                                        uint32_t dequantSum2, bool finishSharedGmm2)
     {
-        using ActivationEpilogue = typename Epilogue::Block::SelectPostprocess<BlockEpilogue1, EnableBatched>::Type;
         using CombineEpilogue = typename Epilogue::Block::SelectPostprocess<
-            BlockEpilogue3, EnableBatched && std::is_same_v<ElementB, AscendC::int4b_t>>::Type;
+            BlockEpilogue3, BatchedDispatch && std::is_same_v<ElementB, AscendC::int4b_t>>::Type;
         const int32_t runtimeRank = RuntimeRank(params);
         uint32_t n2 = params.problemShape.k();
 
@@ -2800,21 +2820,13 @@ private:
         epilogueParams2.eventBase = combineEventBase;
 
         auto epilogueParams3 = MakeCombineEpilogueParams<CombineEpilogue>(params, runtimeRank, n2);
-        uint32_t n = params.problemShape.n();
         using EarlyEpilogue2 = std::conditional_t<COMPACT_INDEX_ROUTING, MegaMoeDeferredEpilogue, BlockEpilogue2>;
         EarlyEpilogue2 blockEpilogue2(resource, epilogueParams2);
         CombineEpilogue blockEpilogue3(resource, epilogueParams3);
         exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::SWIGLU);
-        ActivationEpilogue blockEpilogue1(resource, n);
-        if constexpr (EnableBatched) {
-            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                blockEpilogue1.EnableEightRows(true);
-            } else {
-                blockEpilogue1.EnableRowBatch(true, resource);
-            }
-        }
-        if constexpr (std::is_same_v<ElementB, int8_t> && !COMPACT_INDEX_ROUTING) {
+        if constexpr (kSupportsGroupPipeline) {
             if (PipeEligible(params)) {
+                BlockEpilogue1 blockEpilogue1(resource, params.problemShape.n());
                 // Group-level pipeline: activate batch b while the combine of
                 // batch b-1 drains to the peer ranks (combine epilogue uses
                 // independent pipe event ids 2/3, activation keeps 0/1).
@@ -2868,13 +2880,14 @@ private:
             }
         }
 
-        if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-            RunW4A8Activation(params, chunkIdx, runtimeRank, blockEpilogue1);
+        if constexpr (BatchedDispatch || DedupOn_ || COMPACT_INDEX_ROUTING ||
+                      !(std::is_same_v<ElementB, int8_t> || std::is_same_v<ElementB, AscendC::int4b_t>)) {
+            RunActivation<BatchedDispatch>(params, chunkIdx, runtimeRank, dequantSum1, dequantSum2);
+        } else if (UseMultiRowActivation(params)) {
+            RunActivation<true>(params, chunkIdx, runtimeRank, dequantSum1, dequantSum2);
         } else {
-            RunNonW4A8Activation(params, chunkIdx, dequantSum1, dequantSum2, blockEpilogue1);
+            RunActivation<false>(params, chunkIdx, runtimeRank, dequantSum1, dequantSum2);
         }
-        blockEpilogue1.Finalize();
-
         const bool sameChunkLate = SharedGmm2Chunked(params);
 
         if (finishSharedGmm2 && !sameChunkLate) {
@@ -3182,7 +3195,7 @@ private:
             GetCumsumForMMAIV(tokenPerExpert, cumsumMM, params.expertPerRank, runtimeRank, params.EP,
                               params.ptrExpertTokenNums);
         }
-        if constexpr (BatchedDispatch) {
+        if (params.dispatchProducerCount != 0) {
             StoreDispatchProgress(0);
         }
         if constexpr (!COMPACT_INDEX_ROUTING) {
@@ -3212,8 +3225,7 @@ private:
         // 此处 cumsumMM 仍指向 chunk 级缓冲，轮数推导必须在切换轮表之前完成；
         // AIC/AIV 两侧独立推导，结果一致，无需额外跨核通信。
         const int64_t numRecvRounds = ComputeNumRecvRounds(params);
-        singleRecvRound_ = (numRecvRounds == 1);
-        pipeEligible_ = ComputePipeEligible(params);
+        pipeEligible_ = ComputePipeEligible(numRecvRounds);
         if constexpr (COMPACT_INDEX_ROUTING) {
             this->compactIndexMultipleRounds_ = numRecvRounds > 1;
         }
@@ -3225,7 +3237,7 @@ private:
             if (numRecvRounds > 1) {
                 // 轮表生成（core0 读 chunkCumsumMM）→ SyncAll 全核可见 →
                 // 切换 cumsumMM / preSumBeforeRank 至轮表并刷新本核 UB 路由缓存
-                if (BatchedDispatch && roundIdx != 0) {
+                if (params.dispatchProducerCount != 0 && roundIdx != 0) {
                     StoreDispatchProgress(0);
                 }
                 if (!earlyDispatch) {
@@ -3346,7 +3358,7 @@ private:
         uint32_t firstRows = 0;
         uint32_t tailRows = 0;
         int32_t pingpong = 0;
-        DispatchBatchedRecvExperts(params, firstRows, tailRows, pingpong, OVERLAP_AIV_COUNT);
+        DispatchRecvExpertsByProgress(params, firstRows, tailRows, pingpong, OVERLAP_AIV_COUNT);
     }
 
     CATLASS_DEVICE
@@ -3502,7 +3514,7 @@ private:
     }
 
     CATLASS_DEVICE
-    // CombineV1: selected when ElementB == int8_t && m * topK > 4096.
+    // InitCombineMode selects CombineV1 for non-CompactIndex W8A8 without Dispatch progress and m * topK > 4096.
     void CombineV1(Params const& params, BlockEpilogue2& blockEpilogue)
     {
         combineGroupCursor = 0;
@@ -3574,8 +3586,7 @@ private:
         }
     }
 
-    // CombineV2: selected when W4A8 (int4b_t), or ElementB == int8_t && m * topK <= 4096,
-    //   or BF16/FP16 (all non-INT8 paths).
+    // CombineV2 consumes completed GMM2 tiles. InitCombineMode selects the matching producer protocol.
     template <class CombineEpilogue>
     CATLASS_DEVICE void WriteCompactIndexCombineRows(CombineEpilogue& blockEpilogue, GemmCoord const& blockCoord,
                                                      GemmCoord const& actualBlockShape, uint32_t groupIdx,
@@ -3797,15 +3808,17 @@ private:
                                     static_cast<uint64_t>(numChunks) * params.recvRoundsMax) *
                                3UL * RoundTableSegmentBytes(params);
 
-            if constexpr (BatchedDispatch) {
+            if (params.dispatchProducerCount != 0) {
                 uint64_t progressHistogramOffset = 0;
-                if constexpr (!COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t>) {
+                if constexpr (BatchedDispatch && !COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t>) {
                     progressHistogramOffset = MegaMoeConfig::A3W8ProgressHistogramOffset(
                         alignedE, params.dispatchProducerCount, PERMUTE_MAX_CORES, params.maxOutputSize);
                 }
                 if (progressHistogramOffset != 0) {
                     ptrDispatchProgress = ptrPermuteCounts + progressHistogramOffset;
                 } else {
+                    // 单窗口轮表按 64 B 缓存行结束。每个生产核只写槽首进度字，gm_dcci 只清理该行。
+                    // 512 B 是槽间距，首槽沿用轮表末尾的行对齐即可与相邻数据隔离。
                     ptrDispatchProgress = params.ptrWorkspace + workspaceOffset;
                     workspaceOffset += static_cast<uint64_t>(params.dispatchProducerCount) *
                                        MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES;
@@ -4064,7 +4077,6 @@ private:
         BatchedDispatch && !COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t> ? BYTE_PER_BLK : ALIGN_512;
 
     bool isCombineV1;
-    bool singleRecvRound_{true};
     bool pipeEligible_{false};
     uint32_t combineGroupCursor{0};
     int32_t combinePrevGroupSum2{0};
