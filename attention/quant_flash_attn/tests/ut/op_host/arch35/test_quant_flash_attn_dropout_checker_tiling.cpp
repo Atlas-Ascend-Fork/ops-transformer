@@ -154,6 +154,39 @@ TEST(QuantFlashAttnDropoutChecker, DropoutOnUnsupportedArchFailsInFeature)
     EXPECT_EQ(checker.CheckFeature(tc.info), ge::GRAPH_PARAM_INVALID);
 }
 
+// Ascend 960DT 未实现 Dropout: 使用该产品合法量化模式时, 只要开启 dropout 就必须在特性层被拦截。
+TEST(QuantFlashAttnDropoutChecker, DropoutOnAscend960DTFailsInFeature)
+{
+    for (const auto arch : {NpuArch::DAV_9201, NpuArch::DAV_9202}) {
+        SCOPED_TRACE(static_cast<uint32_t>(arch));
+        DropoutCheckerCase tc;
+        tc.info.npuArch = arch;
+        tc.info.quantMode = QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32;
+        DropoutChecker checker;
+        EXPECT_EQ(checker.CheckFeature(tc.info), ge::GRAPH_PARAM_INVALID);
+    }
+}
+
+// Ascend 960DT 保持默认 dropout_p=0 且不传 seed/offset 时, DropoutChecker 放行, 由该产品自身模板完成正常计算。
+TEST(QuantFlashAttnDropoutChecker, DropoutOffOnAscend960DTPasses)
+{
+    for (const auto arch : {NpuArch::DAV_9201, NpuArch::DAV_9202}) {
+        SCOPED_TRACE(static_cast<uint32_t>(arch));
+        DropoutCheckerCase tc;
+        tc.dropoutP = 0.0f;
+        tc.info.npuArch = arch;
+        tc.info.dropoutP = 0.0f;
+        tc.info.hasDrop = false;
+        tc.info.quantMode = QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32;
+        tc.info.opParamInfo.seed = {nullptr, nullptr, nullptr};
+        tc.info.opParamInfo.offset = {nullptr, nullptr, nullptr};
+        DropoutChecker checker;
+        EXPECT_EQ(checker.CheckSinglePara(tc.info), ge::GRAPH_SUCCESS);
+        EXPECT_EQ(checker.CheckParaExistence(tc.info), ge::GRAPH_SUCCESS);
+        EXPECT_EQ(checker.CheckFeature(tc.info), ge::GRAPH_SUCCESS);
+    }
+}
+
 TEST(QuantFlashAttnDropoutChecker, DropoutWithPageAttentionFails)
 {
     DropoutCheckerCase tc;

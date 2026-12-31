@@ -81,6 +81,7 @@ Some figures and code fields still use S1 and S2, which refer to Q_S and KV_S, r
 | `sinks` | Optional (depends on the product and quantization mode) | When provided, `sinks` contributes to the maximum and sum used to compute the softmax denominator. For product-specific support in MXFP8 mode, see [MXFP8 Specification Differences](#mxfp8-specification-differences). |
 | `return_softmax_lse` | Optional | Outputs the log-sum-exp of each row |
 | `v_tail` parameter group | Optional | High-precision V tail blocks for V segment accuracy compensation |
+| Dropout parameter group | Optional | `dropout_p`, `seed`, and `offset`. Dropout can be enabled only in the HIF8 forward path with non-paged KV on Ascend 950PR&950DT products. |
 | Quantized data types | HIF8, MXFP8, FP8_E4M3, HiF4, and INT8 | Determined by `quant_mode` |
 
 - Prerequisite: Before you call this operator, you must call `quant_flash_attn_metadata` to generate metadata and pass it in. The metadata records the task partitioning result of AICore/AIVCore. In variable-length scenarios with the TND layout or with `seqused_q`/`seqused_kv` passed in, the metadata also carries per-batch scheduling information.
@@ -303,6 +304,13 @@ Modes 3 and 4 use the same `(2048, 2048)` INT8 template with ones strictly above
 - The template parameter `HasVTail` determines whether the VTail branch is instantiated.
 - VTail is supported only in PagedAttention scenarios with `quant_mode=1` (MXFP8), where `layout_kv` can be `PA_BBND`, `PA_BNBD`, or `PA_NZ`, and it is available for both decode and prefill.
 
+#### Dropout
+
+- Dropout applies only to the forward pass and is disabled by default (`dropout_p=0.0`). When Dropout is enabled, the operator generates a mask from `seed` and `offset`, sets selected softmax probabilities to zero, and scales the retained probabilities. The softmax denominator and `softmax_lse` are still computed from the probabilities without Dropout. Only the probabilities used in the multiplication by V are affected by Dropout. For the formulas and mask generation rules, see the [API document](./docs/torchapi_quant_flash_attn_en.md).
+- Dropout can be enabled only in the HIF8 (`quant_mode=0`) non-paged KV forward path on Ascend 950PR&950DT products. `dropout_p` must be finite and satisfy `0.0 <= dropout_p < 1.0`. Dropout cannot be enabled with paged KV.
+- `seed` and `offset` are optional `uint64` tensors of shape `(1,)`. They may be passed only when `dropout_p > 0.0`.
+- Dropout is currently not supported on Ascend 960DT products. Keep `dropout_p` at its default value of 0.0 and do not pass `seed` or `offset` (`None`).
+
 ### 2. Code Layering
 
 #### 2.1 Torch API Layer
@@ -333,6 +341,7 @@ Modes 3 and 4 use the same `(2048, 2048)` INT8 template with ones strictly above
 | `MetadataChecker` | Type, shape, and contiguity of the `metadata` tensor (common parameter group) |
 | `SinksChecker` | `sinks` parameter (Sinks parameter group) |
 | `SoftmaxLSEChecker` | `return_softmax_lse` and the `softmax_lse` output (SoftmaxLSE parameter group) |
+| `DropoutChecker` | Validation of the `dropout_p`, `seed`, and `offset` parameter group, including value ranges, dtype, shape and format, existence, and product, quantization-mode, and scenario constraints |
 
 - Information parsing: `op_host/qfa_tiling_info_parser.cpp` converts framework parameters into `QfaTilingInfo`, and `op_host/qfa_tiling_shape.cpp` handles shape inference and alignment.
 - Tiling implementations are organized by architecture: `op_host/arch35/quant_flash_attn_tiling_mxfp8.cpp`, `op_host/arch92/quant_flash_attn_tiling_{mxfp8,hifp4}.cpp`, and `op_host/arch22/quant_flash_attn_tiling_int8.cpp`.
@@ -371,7 +380,7 @@ The metadata and the main operator share the following coupling points: `tile_M`
 
 ### 5. TilingKey
 
-The arch35 template has eight dimensions, defined in `op_kernel/arch35/quant_flash_attn_template_tiling_key.h`:
+The arch35 template has nine dimensions, defined in `op_kernel/arch35/quant_flash_attn_template_tiling_key.h`:
 
 | Dimension | Bit width | Values | Description |
 |:-----|:-----|:-----|:-----|
@@ -383,13 +392,14 @@ The arch35 template has eight dimensions, defined in `op_kernel/arch35/quant_fla
 | `IsFd` | bool | true and false | Whether to enable FlashDecode |
 | `HasVTail` | bool | true and false | Whether to carry a high-precision V tail block |
 | `HasSink` | bool | true and false | Whether to carry a sink |
+| `HasDrop` | bool | true and false | Whether to enable Dropout, supported only in the HIF8 forward path. It is appended as the highest bit, so existing key values remain unchanged when it is false |
 
 The `ASCENDC_TPL_SEL` of arch35 expands the valid combinations of (QuantMode, InOutLayoutType, KvLayoutType, HasVTail) with the following constraints:
 
 - `BNSD` generates prefill templates only (decode does not support BNSD), whereas `BSND` and `TND` generate templates for both prefill and decode.
 - `HasVTail=true` combinations are limited to PA layouts (`PA_BBND`/`PA_BNBD`/`PA_NZ`) and exist separately for prefill and decode, without `NO_PA`.
-- Each combination is further expanded by `Config` (6 values), `HasAttenMask` (2 values), and `HasSink` (2 values) into specific kernel instances.
-- The arch92 template parameters are defined in `op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h` and have seven dimensions (`InOutLayoutType`, `Config`, `QuantMode`, `HasAttenMask`, `KvLayoutType`, `IsFd`, `HasVTail`; no `HasSink`). `QuantMode` covers MXFP8 prefill/decode (`QFA_MXFP8_FP32_PREFILL`/`QFA_MXFP8_FP32_DECODE`) and HiF4 prefill/decode (`QFA_HIFP4_FP16_PREFILL`/`QFA_HIFP4_FP16_DECODE`, plus level1 `QFA_HIF4_LEVEL1_FP16_PREFILL`). `ASCENDC_TPL_SEL` expands MXFP8 DN/ND (`IsFd=1`, optional `HasVTail`) and HiF4 prefill (`BNSD`, `NO_PA`, `IsFd=0`) / decode (`TND`, `PA_NZ`, `IsFd=1`).
+- Each combination is further expanded by `Config` (6 values), `HasAttenMask` (2 values), and `HasSink` (2 values) into specific kernel instances. Only the HIF8 forward path allows `HasDrop` to be 0 or 1; other templates fix it to 0.
+- The arch92 template parameters are defined in `op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h` and have seven dimensions (`InOutLayoutType`, `Config`, `QuantMode`, `HasAttenMask`, `KvLayoutType`, `IsFd`, `HasVTail`; no `HasSink` or `HasDrop`). `QuantMode` covers MXFP8 prefill/decode (`QFA_MXFP8_FP32_PREFILL`/`QFA_MXFP8_FP32_DECODE`) and HiF4 prefill/decode (`QFA_HIFP4_FP16_PREFILL`/`QFA_HIFP4_FP16_DECODE`, plus level1 `QFA_HIF4_LEVEL1_FP16_PREFILL`). `ASCENDC_TPL_SEL` expands MXFP8 DN/ND (`IsFd=1`, optional `HasVTail`) and HiF4 prefill (`BNSD`, `NO_PA`, `IsFd=0`) / decode (`TND`, `PA_NZ`, `IsFd=1`).
 - Like MXFP8, HiF4 uses `layout_q_descale` to select the prefill or decode template: `layout_q_descale=N2TGD` selects the decode template (`QFA_HIFP4_FP16_DECODE`), and `layout_q_descale=BNSD` selects the prefill template (`QFA_HIFP4_FP16_PREFILL`).
 - The INT8 templates of arch22 are expanded by `Config` (D128/D96/D64), `M`, `TASK_MAP`, and `LSE`.
 - The MXFP8 templates of arch35 with `D=512` support only `TND` for `InOutLayoutType`.

@@ -106,13 +106,15 @@ ge::graphStatus DropoutChecker::CheckParaExistence(const QfaTilingInfo& qfaInfo)
 ge::graphStatus DropoutChecker::CheckFeature(const QfaTilingInfo& qfaInfo)
 {
     // 特性交叉校验(文档): 仅 Ascend 950 系列产品 HIF8 (quant_mode=0) 且非分页 KV 场景支持
+    // Ascend 960DT 等其他产品未实现 Dropout，传入时必须显式拦截。
     if (!qfaInfo.hasDrop) {
         return ge::GRAPH_SUCCESS;
     }
     if (qfaInfo.npuArch != NpuArch::DAV_3510) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(GetOpName(qfaInfo), DROPOUT_P_NAME,
                                               std::to_string(qfaInfo.dropoutP).c_str(),
-                                              "dropout is only supported on Ascend 950PR/Ascend 950DT");
+                                              "dropout is only supported on Ascend 950PR/Ascend 950DT; "
+                                              "it is not supported on Ascend 960DT");
         return ge::GRAPH_PARAM_INVALID;
     }
     if (qfaInfo.quantMode != QfaQuantMode::A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32) {

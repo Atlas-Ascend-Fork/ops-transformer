@@ -139,6 +139,10 @@
 
   <!-- end id41 -->
 
+  <!-- npu="960" id51 -->
+  <term>Ascend 960DT系列产品</term>：暂不支持Dropout功能，请保持`dropout_p`为默认值0.0，且不传入`seed`、`offset`（None）。
+  <!-- end id51 -->
+
 > [!NOTE]
 >
 > Q、K、V数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小batch_size、S（Seq-Length）表示输入样本序列长度、H（Hidden-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸headdim，且满足D=H/N，Q_T表示所有query Batch输入样本序列长度的累加和，KV_T表示所有K、V Batch输入样本序列长度的累加和。Q_S表示输入q tensor的序列长度，Q_N表示输入q tensor的头数，KV_S表示输入k/v tensor的序列长度，KV_N表示输入k/v tensor的头数。
@@ -335,7 +339,7 @@ MXFP8（`quant_mode=1`）支持的头维度组合`(D, D_v)`（对应`head_dim`�
 | layout_kv           | string        | 可选    | 定义输入k和v张量的布局格式                                       | string                  | -    | -                                                                                                                  | -         |
 | layout_out          | string        | 可选    | 定义输出张量的布局格式                                          | string                  | -    | -                                                                                                                  | -         |
 | return_softmax_lse | bool          | 可选    | 是否需要获取softmax的LSE结果                                  | BOOL                    | -    | -                                                                                                                  | -         |
-| dropout_p          | float         | 可选    | Dropout概率，取值范围为`[0, 1)`。默认值`0`表示不启用Dropout。 | float32                 | -    | -                                                                                                                  | -         |
+| dropout_p          | float         | 可选    | Dropout概率，取值范围为`[0.0, 1.0)`。默认值`0.0`表示不启用Dropout。仅Ascend 950PR&950DT系列产品的HIF8非分页KV前向场景支持开启，其他场景不支持开启。 | float32                 | -    | -                                                                                                                  | -         |
 | seed                | Tensor        | 可选    | dropout随机种子。仅dropout_p>0时传入，dtype须为uint64，shape为(1,) | uint64                  | ND   | (1,)                                                                                                               | ×         |
 | offset              | Tensor        | 可选    | dropout随机偏移。仅dropout_p>0时传入，dtype须为uint64，shape为(1,) | uint64                  | ND   | (1,)                                                                                                               | ×         |
 

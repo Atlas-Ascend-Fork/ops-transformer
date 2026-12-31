@@ -140,6 +140,10 @@
 
   <!-- end id41 -->
 
+  <!-- npu="960" id51 -->
+  <term>Ascend 960DT products</term>: Dropout is currently not supported. Keep `dropout_p` at its default value of 0.0 and do not pass `seed` or `offset` (`None`).
+  <!-- end id51 -->
+
 > [!NOTE]
 >
 > The Q, K, V data layout can be interpreted in multiple dimensions. B (Batch) indicates the batch size batch_size of input samples, S (Seq-Length) indicates the sequence length of input samples, H (Hidden-Size) indicates the hidden size, N (Head-Num) indicates the number of heads, D (Head-Dim) indicates the size of the smallest unit headdim in the hidden layer, and D=H/N. Q_T indicates the cumulative sum of the sequence lengths of all query Batch input samples, and KV_T indicates the cumulative sum of the sequence lengths of all K and V Batch input samples. Q_S indicates the sequence length of the input q tensor, Q_N indicates the number of heads of the input q tensor, KV_S indicates the sequence length of the input k/v tensor, and KV_N indicates the number of heads of the input k/v tensor.
@@ -334,7 +338,7 @@ For supported combinations of `D` and `D_v` (`head_dim` and `head_dim_v`) and th
 | layout_kv           | string        | Optional | Defines the layout format of input tensors k and v. | string                  | -    | -                                                                                                                  | -         |
 | layout_out          | string        | Optional | Defines the layout format of the output tensor. | string                  | -    | -                                                                                                                  | -         |
 | return_softmax_lse | bool          | Optional | Whether to obtain the LSE result of softmax. | BOOL                    | -    | -                                                                                                                  | -         |
-| dropout_p          | float         | Optional | Dropout probability in the range `[0, 1)`. The default value `0` disables dropout. | float32                 | -    | -                                                                                                                  | -         |
+| dropout_p          | float         | Optional | Dropout probability in the range `[0.0, 1.0)`. The default value `0.0` disables dropout. Dropout can be enabled only in the HIF8 non-paged KV forward path on Ascend 950PR&950DT products; it cannot be enabled in other scenarios. | float32                 | -    | -                                                                                                                  | -         |
 | seed                | Tensor        | Optional | Dropout random seed. Pass only when dropout_p > 0. The dtype must be uint64 and the shape must be (1,). | uint64                  | ND   | (1,)                                                                                                               | ×         |
 | offset              | Tensor        | Optional | Dropout random offset. Pass only when dropout_p > 0. The dtype must be uint64 and the shape must be (1,). | uint64                  | ND   | (1,)                                                                                                               | ×         |
 

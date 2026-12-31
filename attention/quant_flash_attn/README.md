@@ -81,6 +81,7 @@
 | `sinks` | 可选（受产品和量化模式限制） | 传入时参与softmax分母的max与sum计算。MXFP8场景下各产品的支持情况见[MXFP8规格差异](#mxfp8规格差异) |
 | `return_softmax_lse` | 可选 | 输出每行的log-sum-exp |
 | `v_tail`参数组 | 可选 | 高精V尾块，用于V分段精度补偿 |
+| Dropout参数组 | 可选 | `dropout_p`、`seed`、`offset`。仅Ascend 950PR&950DT系列产品的HIF8非分页KV前向场景支持开启Dropout。 |
 | 量化数据类型 | HIF8、MXFP8、FP8_E4M3、HiF4、INT8 | 由`quant_mode`决定 |
 
 - 前置依赖：调用本算子前必须先调用`quant_flash_attn_metadata`生成metadata并传入。metadata记录AICore/AIVCore的任务切分结果；在TND排布或传入`seqused_q`/`seqused_kv`的变长场景下，metadata还携带逐batch的调度信息。
@@ -303,6 +304,13 @@ bash build.sh -u --noexec --ophost --soc=ascend950
 - 模板参数`HasVTail`决定是否实例化VTail分支。
 - 仅`quant_mode=1`（MXFP8）的Paged Attention场景支持，`layout_kv`可为`PA_BBND`、`PA_BNBD`或`PA_NZ`，decode与prefill均可用。
 
+#### Dropout
+
+- Dropout仅在前向计算中生效，默认关闭（`dropout_p=0.0`）。开启Dropout后，算子按`seed`、`offset`生成掩码，将部分softmax概率置零，并缩放保留的概率。softmax分母与`softmax_lse`仍按未应用Dropout的概率计算，仅用于与V相乘的概率受Dropout影响。计算公式与掩码生成规则见[接口文档](./docs/torchapi_quant_flash_attn.md)。
+- 仅Ascend 950PR&950DT系列产品的HIF8（`quant_mode=0`）非分页KV前向场景支持开启Dropout。`dropout_p`须为有限值且满足`0.0 <= dropout_p < 1.0`，分页KV场景不支持开启。
+- `seed`、`offset`为可选`uint64`张量，shape为`(1,)`，仅`dropout_p > 0.0`时允许传入。
+- Ascend 960DT系列产品暂不支持Dropout功能，请保持`dropout_p`为默认值0.0，且不传入`seed`、`offset`（None）。
+
 ### 2. 代码分层
 
 #### 2.1 torch API层
@@ -333,6 +341,7 @@ bash build.sh -u --noexec --ophost --soc=ascend950
 | `MetadataChecker` | `metadata`张量的类型、shape与连续性（公共参数组） |
 | `SinksChecker` | `sinks`参数（Sinks参数组） |
 | `SoftmaxLSEChecker` | `return_softmax_lse`与`softmax_lse`输出（SoftmaxLSE参数组） |
+| `DropoutChecker` | 校验`dropout_p`、`seed`、`offset`参数组，包括取值范围、dtype、shape与格式、存在性，以及产品、量化模式与场景限制 |
 
 - 信息解析：`op_host/qfa_tiling_info_parser.cpp`把框架参数转换为`QfaTilingInfo`，`op_host/qfa_tiling_shape.cpp`负责形状推导与对齐。
 - Tiling实现按架构分目录：`op_host/arch35/quant_flash_attn_tiling_mxfp8.cpp`、`op_host/arch92/quant_flash_attn_tiling_{mxfp8,hifp4}.cpp`、`op_host/arch22/quant_flash_attn_tiling_int8.cpp`。
@@ -371,7 +380,7 @@ metadata与主算子的口径耦合点：`tile_M`、`tile_N`、`aicNum`/`aivNum`
 
 ### 5. TilingKey
 
-arch35模板参数共8个维度，定义于`op_kernel/arch35/quant_flash_attn_template_tiling_key.h`：
+arch35模板参数共9个维度，定义于`op_kernel/arch35/quant_flash_attn_template_tiling_key.h`：
 
 | 维度 | 位宽 | 取值 | 说明 |
 |:-----|:-----|:-----|:-----|
@@ -383,13 +392,14 @@ arch35模板参数共8个维度，定义于`op_kernel/arch35/quant_flash_attn_te
 | `IsFd` | bool | true、false | 是否启用FlashDecode |
 | `HasVTail` | bool | true、false | 是否携带V高精尾块 |
 | `HasSink` | bool | true、false | 是否携带sink |
+| `HasDrop` | bool | true、false | 是否启用Dropout，仅HIF8前向支持；追加在最高位，为false时已有key数值不变 |
 
 arch35的`ASCENDC_TPL_SEL`按 (QuantMode, InOutLayoutType, KvLayoutType, HasVTail) 的合法组合展开，约束如下：
 
 - `BNSD`仅生成prefill模板（decode不支持BNSD），`BSND`与`TND`在prefill与decode下均生成。
 - `HasVTail=true`的组合仅限PA布局（`PA_BBND`/`PA_BNBD`/`PA_NZ`），且prefill与decode各有一套，不含`NO_PA`。
-- 每个组合再乘以`Config`（6种）、`HasAttenMask`（2种）、`HasSink`（2种）展开为具体kernel实例。
-- arch92的模板参数定义于`op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h`，共7个维度（`InOutLayoutType`、`Config`、`QuantMode`、`HasAttenMask`、`KvLayoutType`、`IsFd`、`HasVTail`，无`HasSink`）；`QuantMode`覆盖MXFP8 prefill/decode（`QFA_MXFP8_FP32_PREFILL`/`QFA_MXFP8_FP32_DECODE`）和HiF4 prefill/decode（`QFA_HIFP4_FP16_PREFILL`/`QFA_HIFP4_FP16_DECODE`，另有level1 `QFA_HIF4_LEVEL1_FP16_PREFILL`）。`ASCENDC_TPL_SEL`按MXFP8 DN/ND（`IsFd=1`，可选`HasVTail`）和HiF4 prefill（`BNSD`、`NO_PA`、`IsFd=0`）/decode（`TND`、`PA_NZ`、`IsFd=1`）展开。
+- 每个组合再乘以`Config`（6种）、`HasAttenMask`（2种）、`HasSink`（2种）展开为具体kernel实例；仅HIF8前向的`HasDrop`可取0/1，其他模板固定为0。
+- arch92的模板参数定义于`op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h`，共7个维度（`InOutLayoutType`、`Config`、`QuantMode`、`HasAttenMask`、`KvLayoutType`、`IsFd`、`HasVTail`，无`HasSink`、`HasDrop`）；`QuantMode`覆盖MXFP8 prefill/decode（`QFA_MXFP8_FP32_PREFILL`/`QFA_MXFP8_FP32_DECODE`）和HiF4 prefill/decode（`QFA_HIFP4_FP16_PREFILL`/`QFA_HIFP4_FP16_DECODE`，另有level1 `QFA_HIF4_LEVEL1_FP16_PREFILL`）。`ASCENDC_TPL_SEL`按MXFP8 DN/ND（`IsFd=1`，可选`HasVTail`）和HiF4 prefill（`BNSD`、`NO_PA`、`IsFd=0`）/decode（`TND`、`PA_NZ`、`IsFd=1`）展开。
 - HiF4与MXFP8一致，由`layout_q_descale`决定prefill/decode模板：`layout_q_descale=N2TGD`时选用decode模板（`QFA_HIFP4_FP16_DECODE`），为`BNSD`时选用prefill模板（`QFA_HIFP4_FP16_PREFILL`）。
 - arch22的INT8模板按`Config`（D128/D96/D64）、`M`、`TASK_MAP`、`LSE`展开。
 - arch35的MXFP8模板在`D=512`时，`InOutLayoutType`仅支持`TND`。

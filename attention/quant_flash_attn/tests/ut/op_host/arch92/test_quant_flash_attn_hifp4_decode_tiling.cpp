@@ -62,7 +62,7 @@ struct HiF4DecodeParams {
 
     explicit HiF4DecodeParams(const std::string& kvLayout = "PA_NZ", const std::string& qLayout = "TND",
                               const std::string& qDescaleLayout = "N2TGD", const std::string& outLayout = "TND",
-                              int64_t blockSize = 128, bool returnSoftmaxLse = false)
+                              int64_t blockSize = 128, bool returnSoftmaxLse = false, float dropoutP = 0.0f)
     {
         constexpr int64_t bn = 2;  // totalBlockNum: 2 batch × 1 block (blockSize=128 时)
         constexpr int64_t nkv = 2; // N_kv
@@ -143,6 +143,7 @@ struct HiF4DecodeParams {
             {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>(kvLayout)},
             {"layout_out", Ops::Transformer::AnyValue::CreateFrom<std::string>(outLayout)},
             {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(returnSoftmaxLse)},
+            {"dropout_p", Ops::Transformer::AnyValue::CreateFrom<float>(dropoutP)},
         };
     }
 
@@ -168,7 +169,8 @@ void DrainErrorMessages()
     (void)ErrorManager::GetInstance().GetRawErrorMessages();
 }
 
-void ExpectReportedError(const std::string& expectCode, const std::string& expectField)
+void ExpectReportedError(const std::string& expectCode, const std::string& expectField,
+                         const std::string& expectDetail = "")
 {
     const auto errors = ErrorManager::GetInstance().GetRawErrorMessages();
     auto it = std::find_if(errors.begin(), errors.end(),
@@ -176,6 +178,9 @@ void ExpectReportedError(const std::string& expectCode, const std::string& expec
     ASSERT_TRUE(it != errors.end()) << "expected error code: " << expectCode;
     if (!expectField.empty()) {
         EXPECT_NE(it->error_message.find(expectField), std::string::npos) << "actual message: " << it->error_message;
+    }
+    if (!expectDetail.empty()) {
+        EXPECT_NE(it->error_message.find(expectDetail), std::string::npos) << "actual message: " << it->error_message;
     }
 }
 
@@ -321,6 +326,25 @@ TEST(QuantFlashAttnArch92HiF4DecodeTiling, HiF4DecodeReturnSoftmaxLseRejected)
     ::TilingInfo result;
     EXPECT_FALSE(ExecuteTiling(params.Context(), result));
     ExpectReportedError("EZ0026", "return_softmax_lse");
+}
+
+// Ascend 960DT 未实现 Dropout: 保持默认 dropout_p=0 时仍走原 HiF4 decode 路径。
+TEST(QuantFlashAttnArch92HiF4DecodeTiling, HiF4DecodeDropoutDisabledRemainsValid)
+{
+    HiF4DecodeParams params("PA_NZ", "TND", "N2TGD", "TND", 128, false, 0.0f);
+    ::TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(params.Context(), result));
+    EXPECT_EQ(static_cast<uint64_t>(result.tilingKey), HiF4DecodeParams::ExpectedDecodeKey(false));
+}
+
+// Ascend 960DT 不支持 Dropout: 合法 HiF4 decode 基线上传 dropout_p>0 -> EZ0026, 且原因明确指出该产品不支持。
+TEST(QuantFlashAttnArch92HiF4DecodeTiling, HiF4DecodeDropoutRejectedOnAscend960DT)
+{
+    HiF4DecodeParams params("PA_NZ", "TND", "N2TGD", "TND", 128, false, 0.5f);
+    DrainErrorMessages();
+    ::TilingInfo result;
+    EXPECT_FALSE(ExecuteTiling(params.Context(), result));
+    ExpectReportedError("EZ0026", "dropout_p", "it is not supported on Ascend 960DT");
 }
 
 // HiF4 decode 场景下 k 非连续 -> EZ0037
