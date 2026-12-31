@@ -19,6 +19,7 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "kernel_operator.h"
 #include "lib/matmul_intf.h"
+#include "ffn_antiquant_msd_offset.h"
 
 namespace FFN {
 using namespace AscendC;
@@ -82,7 +83,6 @@ constexpr uint32_t BF16_INT8_BEST_DATACOPY_BASE_SIZE = 256; // 256: can copy 256
 constexpr uint32_t INT8_SYNC_N1_SIZE = 256; // 256: when n1 is small than 256, should enable SyncbeforeMM1
 // a unit block can contain `EXPERT_NUM_ALIGN` int64_t elements
 constexpr uint32_t EXPERT_NUM_ALIGN = UB_BLOCK_UNIT_SIZE / sizeof(int64_t);
-constexpr uint32_t ANTIQUANT_MSD_STEP = 2;
 constexpr uint32_t NUM_ALIGN_TO_THIRTYTWO = 31;                  // used to align to 32
 constexpr uint32_t NUM_ALIGN_TO_SIXTEEN = 15;                    // used to align to 16
 constexpr uint32_t NUM_ALIGN_TO_ONE_HUNDRED_TWEENTY_EIGHT = 127; // used to align to 128
@@ -244,47 +244,6 @@ struct UpdateKernelTilingInfo {
     uint32_t expertNum;
     uint32_t maxMM1ExpertParallelism;
 };
-
-__aicore__ inline bool SafeMulU64(uint64_t lhs, uint32_t rhs, uint64_t& product)
-{
-    const uint32_t lhs0 = static_cast<uint16_t>(lhs);
-    const uint32_t lhs1 = static_cast<uint16_t>(lhs >> 16);
-    const uint32_t lhs2 = static_cast<uint16_t>(lhs >> 32);
-    const uint32_t lhs3 = static_cast<uint16_t>(lhs >> 48);
-    const uint32_t rhs0 = static_cast<uint16_t>(rhs);
-    const uint32_t rhs1 = static_cast<uint16_t>(rhs >> 16);
-
-    // The device toolchain lowers uint64_t multiplication to __multi3, which is not linked in kernels.
-    // Split operands into 16-bit limbs so every multiplication stays in uint32_t.
-    uint64_t parts[5] = {
-        uint64_t(lhs0 * rhs0),
-        uint64_t(lhs1 * rhs0) + uint64_t(lhs0 * rhs1),
-        uint64_t(lhs2 * rhs0) + uint64_t(lhs1 * rhs1),
-        uint64_t(lhs3 * rhs0) + uint64_t(lhs2 * rhs1),
-        uint64_t(lhs3 * rhs1),
-    };
-    uint64_t carry = 0;
-    uint64_t normalized[5] = {0};
-    for (uint32_t i = 0; i < 5; ++i) {
-        const uint64_t value = parts[i] + carry;
-        normalized[i] = value & UINT16_MAX;
-        carry = value >> 16;
-    }
-    if (normalized[4] != 0 || carry != 0) {
-        return false;
-    }
-    product = normalized[0] | (normalized[1] << 16) | (normalized[2] << 32) | (normalized[3] << 48);
-    return true;
-}
-
-__aicore__ inline bool SafeAddU64(uint64_t lhs, uint64_t rhs, uint64_t& sum)
-{
-    if (rhs > UINT64_MAX - lhs) {
-        return false;
-    }
-    sum = lhs + rhs;
-    return true;
-}
 
 __aicore__ inline bool ValidateAndConvertExpertTokens(LocalTensor<int64_t>& ubTokens, uint32_t expertNum,
                                                       uint32_t totalTokens, bool tokensIndexFlag)

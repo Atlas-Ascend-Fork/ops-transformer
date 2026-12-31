@@ -50,7 +50,11 @@ template <typename T>
 int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
                     aclDataType dataType, aclTensor** tensor)
 {
-    auto size = GetShapeSize(shape) * sizeof(T);
+    auto shapeSize = GetShapeSize(shape);
+    CHECK_RET(hostData.size() == static_cast<size_t>(shapeSize),
+              LOG_PRINT("hostData size %zu mismatch shape size %ld\n", hostData.size(), shapeSize);
+              return ACL_ERROR_INVALID_PARAM);
+    auto size = shapeSize * sizeof(T);
     // 调用aclrtMalloc申请device侧内存
     auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
@@ -94,10 +98,14 @@ int main()
     aclTensor* out = nullptr;
     aclTensor* weight1 = nullptr;
     aclTensor* weight2 = nullptr;
-    std::vector<float> selfHostData = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
-    std::vector<float> outHostData = {0, 0, 0, 0};
-    std::vector<float> weight1HostData = {0.1, 0.2, 0.3, 0.4};
-    std::vector<float> weight2HostData = {0.4, 0.3, 0.2, 0.1};
+    std::vector<aclFloat16> selfHostData = {aclFloatToFloat16(0.1f), aclFloatToFloat16(0.2f), aclFloatToFloat16(0.3f),
+                                            aclFloatToFloat16(0.4f), aclFloatToFloat16(0.5f), aclFloatToFloat16(0.6f),
+                                            aclFloatToFloat16(0.7f), aclFloatToFloat16(0.8f)};
+    std::vector<aclFloat16> outHostData(static_cast<size_t>(GetShapeSize(outShape)), aclFloatToFloat16(0.0f));
+    std::vector<aclFloat16> weight1HostData = {aclFloatToFloat16(0.1f), aclFloatToFloat16(0.2f),
+                                               aclFloatToFloat16(0.3f), aclFloatToFloat16(0.4f)};
+    std::vector<aclFloat16> weight2HostData = {aclFloatToFloat16(0.4f), aclFloatToFloat16(0.3f),
+                                               aclFloatToFloat16(0.2f), aclFloatToFloat16(0.1f)};
     // 创建self aclTensor
     ret = CreateAclTensor(selfHostData, selfShape, &selfDeviceAddr, aclDataType::ACL_FLOAT16, &self);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -138,12 +146,12 @@ int main()
 
     // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
     auto size = GetShapeSize(outShape);
-    std::vector<float> resultData(size, 0);
+    std::vector<aclFloat16> resultData(size, aclFloatToFloat16(0.0f));
     ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), outDeviceAddr,
                       size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
+        LOG_PRINT("result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
     }
 
     // 6. 释放aclTensor，需要根据具体API的接口定义修改
