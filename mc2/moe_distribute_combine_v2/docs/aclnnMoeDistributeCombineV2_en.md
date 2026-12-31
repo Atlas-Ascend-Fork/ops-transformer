@@ -467,7 +467,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     <!-- npu="950" id9 -->
     - <term>Ascend 950PR&950DT products</term>:
         - `expertScales` optionally enables the expert weight function. Pass a valid Tensor of shape (BS, K) to enable it and apply weighting. Pass an empty Tensor to disable it and directly sum the expert outputs.
-        - commAlg supports the default UB Memory mode and "hierarchy" for RoCE. "hierarchy" uses intra-server UB Memory and inter-server RoCE communication.
+        - commAlg supports the default UB Memory/URMA mode and "hierarchy" for RoCE. "hierarchy" uses intra-server UB Memory and inter-server RoCE communication; when "hierarchy" is used, BS must satisfy 0 < BS ≤ 512.
         - The shape of `epSendCounts` is (epWorldSize \* max(tpWorldSize, 1) \* localExpertNum, ).
         - `tpSendCountsOptional` is not supported in the current version. Simply pass a null pointer.
         - `xActiveMaskOptional`: Requirement is a 1D or 2D tensor (shape (BS, ) for 1D tensors, shape (BS, K) for 2D tensors); for 1D tensors, true values must be placed before false values (e.g., {true, false, true} is invalid); for 2D tensors, a token whose K values are all false does not participate in communication.
@@ -605,6 +605,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
 
 - **Parameter Consistency Constraints**:
   - The `groupEp`, `epWorldSize`, `moeExpertNum`, `expertShardType`, `sharedExpertNum`, `sharedExpertRankNum`, `globalBS`, and `commAlg` parameters and the `HCCL_BUFFSIZE` value used in the API call must be consistent on all devices and across different layers in the network, and must be consistent with the corresponding parameters of `aclnnMoeDistributeDispatchV2`.
+  - For <term>Ascend 950PR&950DT products</term>, if Dispatch sets `commAlg` to `"fullmesh_v1"`, `""`, or `nullptr`, Combine can use `""` or `nullptr`. In all other cases, the `commAlg` values must match.
 
 - **Product-Specific Constraints**:
 
@@ -620,16 +621,11 @@ aclnnStatus aclnnMoeDistributeCombineV2(
   | A            | Maximum number of tokens to be dispatched on the local device. Value ranges are as follows: <ul><li>For shared experts, must satisfy <code>A = BS \* epWorldSize \* sharedExpertNum / sharedExpertRankNum</code>.</li><li>For MoE experts, when globalBS is 0, must satisfy <code>A >= BS \* epWorldSize \* min(localExpertNum, K)</code>; when globalBS is not 0, must satisfy <code>A >= globalBS \* min(localExpertNum, K)</code>.</li></ul>|
   | H            | Indicates the hidden size. See the product-specific constraints below. |
   | BS           | Indicates batch sequence size (number of tokens finally output by the local device). See the product-specific constraints below. |
+  | maxBS        | Per-rank BS capacity limit. It equals local BS when `globalBS` is 0, or `globalBS / epWorldSize` otherwise. |
   | K | Number of selected topK experts. The value range is 0 < K ≤ 16, and <code>0 < K ≤ moeExpertNum</code>. See the product-specific constraints below. |
   | serverNum    | Number of server nodes. See the product-specific constraints below. |
   | localExpertNum | Number of local card experts:<ul><li>For shared expert devices, localExpertNum = 1;</li><li>For MoE expert devices, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP communication is not supported when localExpertNum > 1. </li><li>See the product-specific constraints below.</li></ul>|
 
-  <!-- npu="A3" id29 -->
-  - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 16.
-  <!-- end id29 -->
-  <!-- npu="950" id30 -->
-  - K: <term>Ascend 950PR&950DT products</term>: The ordinary MTE path (`commAlg` is nullptr or "", non-hierarchical and without AddRmsNorm fusion) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16.
-  <!-- end id30 -->
 
   <!-- npu="910b" id22 -->
   - H: <term>Atlas A2 products</term>: (0, 10240] and a multiple of 32.
@@ -640,9 +636,12 @@ aclnnStatus aclnnMoeDistributeCombineV2(
   <!-- npu="910b" id24 -->
   - BS: <term>Atlas A2 products</term>: Depending on the value of commAlg, "fullmesh" supports (0, 256]; "hierarchy" supports (0, 512] when the driver version is ≥ 25.0.RC1.1.
   <!-- end id24 -->
-  <!-- npu="950,A3" id25 -->
-  - BS: <term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>: 0 < BS ≤ 512.
+  <!-- npu="A3" id25 -->
+  - BS: <term>Atlas A3 products</term>: 0 < BS ≤ 512.
   <!-- end id25 -->
+  <!-- npu="950" id35 -->
+  - BS: <term>Ascend 950PR&950DT products</term>: BS > 0.
+  <!-- end id35 -->
   <!-- npu="960" id33 -->
   - BS: <term>Ascend 960DT products</term>: 0 < BS ≤ 1024.
   <!-- end id33 -->
@@ -672,10 +671,38 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     <!-- end id12 -->
     <!-- npu="950" id13 -->
     - <term>Ascend 950PR&950DT products</term>:
-      - When commAlg is "fullmesh_v1" or "": Set size requirement (≥ 2) and must satisfy (≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))) (`localExpertNum` must be the number of local card experts on the MoE expert device; `Align512(x) = ((x + 512 - 1) / 512) * 512`; `Align32(x) = ((x + 32 - 1) / 32) * 32`).
-      - When commAlg is "fullmesh_v2": Set size requirement (≥ 2) and must satisfy (≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* 480Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))) (`localExpertNum` must be the number of local card experts on the MoE expert device; `Align32(x) = ((x + 32 - 1) / 32) * 32`).
-      - Where `480Align512(x) = ((x + 480 - 1) / 480) * 512`, `Align512(x) = ((x + 512 - 1) / 512) * 512`, and `Align32(x) = ((x + 32 - 1) / 32) * 32`.
-      - When `quantMode` is 0 (non-quantized) and `scalesOptional` is non-empty on the dispatch side, the length of each token in the formula is `max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`, and alignment is then applied as described above.
+      - When `maxBS ≤ 512`:
+        - Set size requirement (≥ 2) and must satisfy (≥ (2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H)) + epWorldSize \* 1KB + 1MB) / 2) (`localExpertNum` must be the number of local card experts on the MoE expert device; `Align512(x) = ((x + 512 - 1) / 512) * 512`; `Align32(x) = ((x + 32 - 1) / 32) * 32`).
+        - The communicator actually occupies 2 \* `HCCL_BUFFSIZE` of memory, with the first 1 MB as the state area; the data window also reserves an `epWorldSize` \* 1KB rank offset area. The formula above is the converted `HCCL_BUFFSIZE` setting requirement.
+        - Where `480Align512(x) = ((x + 480 - 1) / 480) * 512`, `Align512(x) = ((x + 512 - 1) / 512) * 512`, and `Align32(x) = ((x + 32 - 1) / 32) * 32`.
+        - When `quantMode` is 0 (non-quantized) and `scalesOptional` is non-empty on the dispatch side, the length of each token in the formula is `max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`, and alignment is then applied as described above.
+      - When `maxBS > 512`:
+        $$
+        ccl\_buffer\_size = Ceil(dispatch\_window\_size + combine\_window\_size + rank\_offset\_size, 2 * 1MB)
+        $$
+        where `rank_offset_size = epWorldSize * 1024`, `1MB = 1024 * 1024 B`, `peers = epWorldSize - 1`, `Ceil(x, N) = (x + N - 1) // N`, and `AlignN(x) = Ceil(x, N) * N`; `ccl_buffer_size` is the HCCL communicator buffer configuration size in MB, and the actual allocated window is twice this value.
+        - Dispatch region:
+          $$
+          dispatch\_window\_size = Align512(1MB + count\_window\_size + peers * (768 * H + peer\_overhead\_bytes))
+          $$
+          where `1KB = 1024 B`, `count_window_size = 32KB` reserves two expert count banks, and `peer_overhead_bytes = 20KB` covers polling, routing, notifications, and padding per peer. Each peer has 3 slots of 128 rows. Each token and its scales together must fit in `2 * H` bytes per row (`768 = 3 * 128 * 2`).
+        - Combine region:
+          $$
+          \begin{aligned}
+          routes &= \begin{cases}
+              K + sharedExpertNum, & sharedExpertRankNum > 0 \\
+              K, & sharedExpertRankNum = 0
+          \end{cases} \\
+          rows &= maxBS * routes \\
+          peers &= epWorldSize - 1 \\
+          progress\_bytes &= 64 * epWorldSize * Ceil(rows, 1024) \\
+          flag\_bytes &= 32 * peers * Ceil(rows, 128) \\
+          index\_bytes &= 4 * rows * peers \\
+          combine\_state\_window\_size &= max(32 * rows, progress\_bytes + flag\_bytes + index\_bytes) \\
+          combine\_window\_size &= Align512(combine\_state\_window\_size) + rows * Align32(2 * H)
+          \end{aligned}
+          $$
+          The state area uses the larger of the per-row flags (`32 * rows` bytes) and the combined storage for progress, block flags, and routing indices. The data area uses the FP16/BF16 upper bound of `2 * H` bytes per row, which also covers INT8/MXFP8 data and scales.
 
     <!-- end id13 -->
     <!-- npu="960" id34 -->
@@ -700,6 +727,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     <!-- end id15 -->
 
 - **Communication Domain Usage Constraints**:
+  - For <term>Ascend 950PR&950DT products</term>, all Dispatch and Combine calls in the same EP communication domain must always satisfy either `maxBS ≤ 512` or `maxBS > 512`.
   - In one model, `aclnnMoeDistributeCombineV2` and `aclnnMoeDistributeDispatchV2` support only the same EP communicator, and no other operators are allowed in this communicator.
   - TP domain communication is not supported currently.
 
@@ -711,7 +739,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
 - **Communication method constraints**:
 
   <!-- npu="950,960" id17 -->
-  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Only UB Memory communication is supported.
+  - <term>Ascend 960DT products</term>: Only UB Memory communication is supported; <term>Ascend 950PR&950DT products</term>: UB Memory/URMA communication is supported.
 
   <!-- end id17 -->
 

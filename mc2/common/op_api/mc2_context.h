@@ -38,6 +38,7 @@ namespace Mc2Aclnn {
 
 class Mc2Context {
 public:
+    static CommProtocol GetMoeProtocol(int64_t bs, int64_t globalBs, int64_t epWorldSize, const char* commAlg);
     static aclnnStatus GetMc2ContextTensor(const char* groupEp, const char* opName, uint64_t& hcclBuffSize,
                                            aclTensor*& mc2Context,
                                            CommProtocol protocol = CommProtocol::COMM_PROTOCOL_UB_MEM,
@@ -49,6 +50,8 @@ public:
                                            bool allowMixedProtocols);
 
 private:
+    friend struct MoeCommContextTest;
+
     struct BarrierContext {
         struct State {
             void* context;
@@ -184,6 +187,8 @@ private:
     aclnnStatus CheckLinks(uint32_t& netLinkNum, CommLink* linksList);
     aclnnStatus CheckProtocolSupport(const HcclComm& hcclHandle, uint32_t*& layerList, uint32_t& layerNum);
     aclnnStatus GetCommProtocol(const HcclComm& hcclHandle, CommProtocol& protocol);
+    aclnnStatus ResolveCommContext(const HcclComm& hcclHandle, const char* groupEp, const char* opName,
+                                   CommProtocol protocol, void*& ctx, uint64_t& hcclBuffSize);
     aclnnStatus PrepareContextTopology(const HcclComm& hcclHandle, CommProtocol& protocol);
 
     void* hcclLibHandle_ = nullptr;
@@ -212,6 +217,7 @@ private:
     uint64_t hcclBuffSize_ = 0; // Half the HCCL buffer for RoCE; the full buffer for other protocols.
     uint32_t epRankSize_ = 0;
     uint32_t rankSizePerServer_ = 0;
+    bool buildMoeChannels_ = false;
 };
 } // namespace Mc2Aclnn
 

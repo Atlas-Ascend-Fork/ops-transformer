@@ -168,9 +168,8 @@ static aclnnStatus ResolveInnerWorkspaceSize(
         uint64_t hcclBuffSize = 0;
         const char* opName = "moe_distribute_v2";
         uint32_t rankSizePerServer = 0;
-        bool isA5Hierarchy = (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510) &&
-                             (commAlg != nullptr) && (std::strcmp(commAlg, "hierarchy") == 0);
-        const auto protocol = isA5Hierarchy ? CommProtocol::COMM_PROTOCOL_ROCE : CommProtocol::COMM_PROTOCOL_UB_MEM;
+        const auto protocol =
+            Mc2Aclnn::Mc2Context::GetMoeProtocol(x->GetViewShape().GetDim(0), globalBs, epWorldSize, commAlg);
         auto aclnnRet = Mc2Aclnn::Mc2Context::GetMc2ContextTensor(groupEp, opName, hcclBuffSize, mc2Context, protocol,
                                                                   &rankSizePerServer);
         CHECK_RET(aclnnRet == ACLNN_SUCCESS, aclnnRet);

@@ -631,9 +631,30 @@ aclnnStatus Mc2Context::GetHcclCommResource(const HcclComm& hcclHandle, const Co
     uint32_t rankId = mc2ContextStruct->epRankId;
     std::vector<ChannelHandle> channels;
 
-    aclnnStatus ret = GetHcclCommChannel(hcclHandle, epRankSize_, rankId, protocol, engine, channels, mc2ContextStruct);
-    if (ret != ACLNN_SUCCESS) {
-        return ret;
+    // A5 MoE 先建 MTE，再建 URMA。两种协议各自选层，按当前档位查询对端地址。
+    const auto firstProtocol = buildMoeChannels_ ? CommProtocol::COMM_PROTOCOL_UB_MEM : protocol;
+    auto ret = GetHcclCommChannel(hcclHandle, epRankSize_, rankId, firstProtocol, engine, channels, mc2ContextStruct);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    if (buildMoeChannels_) {
+        uint32_t* layers = nullptr;
+        uint32_t count = 0;
+        ret = GetNetLayers(hcclHandle, layers, count);
+        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        const std::vector<uint32_t> ids(layers, layers + count);
+        constexpr auto urma = CommProtocol::COMM_PROTOCOL_UBC_CTP;
+        LayerRanks domain;
+        if (FindUbDomain(hcclHandle, ids.data(), count, urma, rankId, domain) && domain.ranks.size() == epRankSize_) {
+            for (const auto& [peer, link] : rankLinkMap_) {
+                layerMap[peer] = link.layer;
+            }
+            // 保留 UB_MEM 的通道数组。UBC_CTP 的句柄由 mc2ContextStruct 持有。
+            std::vector<ChannelHandle> urmaChannels;
+            ret = GetHcclCommChannel(hcclHandle, epRankSize_, rankId, urma, engine, urmaChannels, mc2ContextStruct);
+            CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        } else if (protocol == urma) {
+            OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "URMA requires UB_CTP connectivity between all EP ranks");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
     // 将rankSizePerServer_写入通信资源结构体中，后续DPU直驱需要使用
     mc2ContextStruct->rankSizePerServer = rankSizePerServer_;
@@ -1356,6 +1377,55 @@ aclnnStatus Mc2Context::PrepareContextTopology(const HcclComm& hcclHandle, CommP
     return ACLNN_SUCCESS;
 }
 
+CommProtocol Mc2Context::GetMoeProtocol(int64_t bs, int64_t globalBs, int64_t epWorldSize, const char* commAlg)
+{
+    if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510) {
+        // 显式分层通信只使用 RoCE，容量校验由对应的 tiling 处理。
+        if (commAlg != nullptr && std::strncmp(commAlg, "hierarchy", sizeof("hierarchy")) == 0) {
+            return CommProtocol::COMM_PROTOCOL_ROCE;
+        }
+        constexpr int64_t maxMteBs = 512;
+        if (epWorldSize > 0 && (globalBs == 0 ? bs : globalBs / epWorldSize) > maxMteBs) {
+            return CommProtocol::COMM_PROTOCOL_UBC_CTP;
+        }
+    }
+    return CommProtocol::COMM_PROTOCOL_UB_MEM;
+}
+
+aclnnStatus Mc2Context::ResolveCommContext(const HcclComm& hcclHandle, const char* groupEp, const char* opName,
+                                           CommProtocol protocol, void*& ctx, uint64_t& hcclBuffSize)
+{
+    buildMoeChannels_ = op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 &&
+                        std::strncmp(opName, "moe_distribute_v2", sizeof("moe_distribute_v2")) == 0 &&
+                        protocol != CommProtocol::COMM_PROTOCOL_ROCE;
+    auto firstProtocol = buildMoeChannels_ ? CommProtocol::COMM_PROTOCOL_UB_MEM : protocol;
+    auto ret = PrepareContextTopology(hcclHandle, firstProtocol);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    const char* contextVersion = protocol == CommProtocol::COMM_PROTOCOL_ROCE ? "_context_v6_" : "_context_v5_";
+    const std::string tag = std::string(groupEp) + opName + contextVersion + std::to_string(static_cast<int>(protocol));
+    ret = ValidateContextTag(tag);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    const CommEngine engine = CommEngine::COMM_ENGINE_AIV;
+    ret = CheckContextCache(hcclHandle, tag, engine, protocol, ctx, hcclBuffSize);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    if (ctx == nullptr) {
+        Mc2MoeContext context{};
+        ret = CreatMc2Context(hcclHandle, tag, engine, protocol, &context, ctx, hcclBuffSize);
+        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    }
+    // A5 默认窗口统一按每个 EP rank 预留 1 KiB。小档由 Tiling 预留，大档在此扣除一次。
+    if (buildMoeChannels_ && protocol == CommProtocol::COMM_PROTOCOL_UBC_CTP) {
+        if (epRankSize_ == 0U) {
+            ret = GetRankSize(hcclHandle, epRankSize_);
+            CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        }
+        CHECK_RET(epRankSize_ > 0U, ACLNN_ERR_INNER);
+        const uint64_t rankOffsetSize = static_cast<uint64_t>(epRankSize_) * EP_RANK_OFFSET_STEP;
+        hcclBuffSize -= std::min(hcclBuffSize, rankOffsetSize);
+    }
+    return ACLNN_SUCCESS;
+}
+
 aclnnStatus Mc2Context::GetMc2ContextTensor(const char* groupEp, const char* opName, uint64_t& hcclBuffSize,
                                             aclTensor*& mc2Context, CommProtocol protocol, uint32_t* rankSizePerServer)
 {
@@ -1368,21 +1438,9 @@ aclnnStatus Mc2Context::GetMc2ContextTensor(const char* groupEp, const char* opN
     HcclComm hcclHandle;
     ret = instance.GetCommHandle(groupEp, hcclHandle);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    ret = instance.PrepareContextTopology(hcclHandle, protocol);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    const char* contextVersion = protocol == CommProtocol::COMM_PROTOCOL_ROCE ? "_context_v6_" : "_context_v5_";
-    const std::string tag = std::string(groupEp) + opName + contextVersion + std::to_string(static_cast<int>(protocol));
-    ret = instance.ValidateContextTag(tag);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    const CommEngine engine = CommEngine::COMM_ENGINE_AIV;
     void* ctx = nullptr;
-    ret = instance.CheckContextCache(hcclHandle, tag, engine, protocol, ctx, hcclBuffSize);
+    ret = instance.ResolveCommContext(hcclHandle, groupEp, opName, protocol, ctx, hcclBuffSize);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    if (ctx == nullptr) {
-        Mc2MoeContext context{};
-        ret = instance.CreatMc2Context(hcclHandle, tag, engine, protocol, &context, ctx, hcclBuffSize);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    }
     if (rankSizePerServer != nullptr) {
         *rankSizePerServer = instance.rankSizePerServer_;
     }

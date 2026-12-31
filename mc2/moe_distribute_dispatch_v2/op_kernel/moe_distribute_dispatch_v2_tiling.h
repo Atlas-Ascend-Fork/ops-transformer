@@ -16,6 +16,37 @@
 #ifndef MOE_DISTRIBUTE_DISPATCH_V2_TILING_H
 #define MOE_DISTRIBUTE_DISPATCH_V2_TILING_H
 
+#include <cstdint>
+
+// 仅下发 Kernel 实际使用的窗口布局、分核和缓冲区参数。
+struct MoeDistributeA5UrmaTiling {
+    uint64_t countRowBytes;
+    uint64_t countTableRowBytes;
+    uint64_t pollOffset;
+    uint64_t countSendOffset;
+    uint64_t countNotifyOffset;
+    uint64_t countOffset;
+    uint64_t recvCountFlagOffset;
+    uint64_t ringStateOffset;
+    uint64_t dispatchDataOffset;
+    uint64_t boundSlotBytes;
+    uint64_t tokenDataBytes;
+    uint64_t scaleOutBytes;
+    uint64_t scaleOffset;
+    uint64_t tripletOffset;
+    uint64_t topkWeightOffset;
+    uint64_t sequenceOffset;
+    uint32_t commAivNum;
+    uint32_t packAivNum;
+    uint32_t aivExpertNum;
+    uint32_t ringDepth;
+    uint32_t tokenNumPerSlot;
+    uint32_t pollBytes;
+    uint32_t packBufferNum;
+    uint32_t packFixedBytes;
+    uint32_t packScratchBytes;
+};
+
 struct MoeDistributeDispatchV2Info {
     uint32_t epWorldSize;         // epWorldSize
     uint32_t tpWorldSize;         // tpWorldSize
@@ -61,6 +92,7 @@ struct MoeDistributeDispatchV2Info {
     uint32_t roceCopyBufferNum;
     uint32_t roceCountMaskBufferNum;
     uint32_t roceSenderMaskBufferNum;
+    MoeDistributeA5UrmaTiling a5Urma;
 };
 
 struct MoeDistributeDispatchV2TilingData {

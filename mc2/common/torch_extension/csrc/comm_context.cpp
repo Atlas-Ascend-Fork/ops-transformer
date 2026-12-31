@@ -36,6 +36,7 @@ namespace op_api {
 
 constexpr static uint8_t COMM_ENGINE_AIV = 4;
 constexpr uint32_t HCCL_MAX_RANK_SIZE = 1024;
+constexpr uint32_t EP_RANK_OFFSET_STEP = 1024;
 constexpr uint32_t HCCL_CONTEXT_TAG_MAX_LEN = 255;
 
 constexpr uint32_t HCCL_COMM_LAYERS_MTE_CCU = 1;
@@ -366,6 +367,42 @@ public:
 
         CopyContextToTensor(commContextStruct, contextTensor, GetContextElementCount(hasUrmaContext_));
         ASCEND_LOGI("Get CommContext Tensor Success, group: %s, ccl_buffer_size: %ld", group.c_str(), cclBufferSize);
+    }
+
+    // 复用已注册的 Win。两种协议分别查询远端地址，不能混用地址表。
+    at::Tensor BuildUrmaContext(const std::string& group, const std::string& opName, const at::Tensor& context,
+                                at::Tensor tensor)
+    {
+        HcclComm comm = nullptr;
+        AcquireHcclHandle(group, comm);
+        const uint32_t rank = GetRankId(comm);
+        const uint32_t size = GetRankSize(comm);
+        uint32_t* layers = nullptr;
+        uint32_t count = 0;
+        GetNetLayers(comm, layers, count);
+        const std::vector<uint32_t> ids(layers, layers + count);
+        constexpr auto protocol = CommProtocol::COMM_PROTOCOL_UB_CTP;
+        LayerRanks domain;
+        rankLinkMap_.clear();
+        if (!FindUbDomain(comm, ids.data(), count, protocol, rank, domain) || domain.ranks.size() != size) {
+            return {};
+        }
+
+        CommContext urma{};
+        urma.epRankId = rank;
+        urma.rankSizePerServer = size;
+        uint64_t bytes = 0;
+        GetHcclCommResource(comm, CommEngine::COMM_ENGINE_AIV, protocol, &urma, size, bytes,
+                            group + opName + "_buffer");
+        // update_ctx 需原地更新，已捕获的图仍引用这个地址。
+        if (!tensor.defined()) {
+            tensor = at::empty_like(context);
+        }
+        TORCH_CHECK(tensor.device() == context.device() && tensor.scalar_type() == at::kInt &&
+                        tensor.numel() == GetContextElementCount(false) && tensor.is_contiguous(),
+                    "Invalid device or layout for the communication context");
+        CopyContextToTensor(urma, tensor, GetContextElementCount(false));
+        return tensor;
     }
 
     void AcquireHcclHandle(const std::string& group, HcclComm& hcclHandle)
@@ -1312,7 +1349,7 @@ public:
             TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Get HCCL buffer failed, src: ", rankId, ", dst: ", peer,
                         ", ret: ", hcclRet);
             TORCH_CHECK(buffer != nullptr, "HCCL buffer is null, src: ", rankId, ", dst: ", peer);
-            commContextStruct->epHcclBuffer_[peer] = reinterpret_cast<uint64_t>(buffer);
+            commContextStruct->epHcclBuffer_[peer] = reinterpret_cast<uint64_t>(buffer) + peer * rankOffsetStep_;
         }
         localBuffer_ = reinterpret_cast<void*>(commContextStruct->epHcclBuffer_[rankId]);
         TORCH_CHECK(hcclBuffSize > 0,
@@ -1393,6 +1430,8 @@ public:
             localBuffer_ = *customDeviceBuffer_;
             hcclBuffSize = static_cast<uint64_t>(customCclBufferSize_);
         } else if (useInternalBuffer_) {
+            TORCH_CHECK(!isLowLatencyWindow_,
+                        "The cached low-latency window is owned by another manager in this EP group");
             // 内部 buffer 容量由入参决定，通信域默认 buffer 的查询值与之无关。
             hcclBuffSize = static_cast<uint64_t>(customCclBufferSize_);
         } else {
@@ -1466,6 +1505,8 @@ public:
 
     // Per-peer protocol and layer selected during topology discovery and consumed by channel creation.
     std::unordered_map<uint32_t, RankLinkInfo> rankLinkMap_;
+    uint64_t rankOffsetStep_ = 0; // 默认窗口按 EP rank 偏移，自建窗口从注册地址开始。
+    bool isLowLatencyWindow_ = false;
     MixLayeredInfo mixLayeredInfo_;
     uint32_t rankNumPerUbDomain_ = 0;
     TopoType topoType_ = TopoType::INTRA_SUPER_NODE;
@@ -1519,9 +1560,13 @@ public:
         }
     }
 
-    at::Tensor CreateContext()
+    at::Tensor CreateContext(bool withUrma = false)
     {
         EnsureResolved();
+        withUrma_ = withUrma;
+        if (!withUrma_) {
+            urmaContext_ = at::Tensor();
+        }
         at::Tensor context = at::empty({ContextTensorSize()}, at::TensorOptions()
                                                                   .dtype(at::kInt)
                                                                   .device(c10::DeviceType::PrivateUse1)
@@ -1529,6 +1574,11 @@ public:
         DispatchBuild(context);
         RegisterWindowRecovery();
         return context;
+    }
+
+    at::Tensor GetUrmaContext() const
+    {
+        return urmaContext_;
     }
 
     static py::bytes CreateUrmaRootInfo()
@@ -1792,10 +1842,17 @@ private:
             }
             case BackendMode::CHANNEL: {
                 HcclChannelContextBuilder builder;
+                builder.isLowLatencyWindow_ = withUrma_ && customCclBufferSize_ > 0;
+                // A5 MoE 使用通信域默认 Win 时，和组名 ACLNN 按相同的 EP rank 偏移寻址。
+                builder.rankOffsetStep_ =
+                    withUrma_ && customCclBufferSize_ == 0 && userDeviceBuffer == nullptr ? EP_RANK_OFFSET_STEP : 0;
                 builder.Build(group_, worldSize_, cclBufferSize_, tensor, commAlg_, opName_, customCclBufferSize_,
                               customCclBufferSizeResolver_, userDeviceBuffer, &customDeviceBuffer_, &customMemHandle_,
                               multiChannel_, payload, ownedUrmaComm_, fullMeshCombine_, combineWriters_,
                               &combineQueueTable_);
+                if (withUrma_) {
+                    urmaContext_ = builder.BuildUrmaContext(group_, opName_, tensor, urmaContext_);
+                }
                 if (userDeviceBuffer != nullptr) {
                     TORCH_CHECK(customDeviceBuffer_ == userDeviceBuffer,
                                 "customDeviceBuffer was not adopted: a context for this group/opName already "
@@ -1875,6 +1932,8 @@ private:
     bool ownsDeviceBuffer_ = true;
     bool multiChannel_ = false;
     void* customDeviceBuffer_ = nullptr;
+    bool withUrma_ = false;
+    at::Tensor urmaContext_;
     void* localDeviceBuffer_ = nullptr;
     HcclMemHandle customMemHandle_ = nullptr;
     HcclComm ownedUrmaComm_ = nullptr;
@@ -1899,7 +1958,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
              py::arg("customCclBufferSize") = 0, py::arg("customCclBufferSizeResolver") = py::none(),
              py::arg("customDeviceBufferAddr") = 0, py::arg("multiChannel") = false, py::arg("payloadBufferSize") = 0,
              py::arg("payloadSlotNum") = 0)
-        .def("create_context", &CommContextManager::CreateContext)
+        .def("create_context", &CommContextManager::CreateContext, py::arg("with_urma") = false)
+        .def_property_readonly("urma_context", &CommContextManager::GetUrmaContext)
         .def_static("create_urma_root_info", &CommContextManager::CreateUrmaRootInfo)
         .def("open_urma_communicator", &CommContextManager::OpenUrmaCommunicator)
         .def("grow_payload_buffer", &CommContextManager::GrowPayloadBuffer, py::arg("newBufferSize"),

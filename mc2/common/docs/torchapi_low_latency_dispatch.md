@@ -599,19 +599,22 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
 
 - 参数里Shape使用的变量如下：
   - A：表示本卡接收的最大token数量，取值范围如下：
-    - 对于共享专家，令ranks\_per\_shared\_expert = shared\_expert\_rank\_num / shared\_expert\_num、maxBS = \(num\_max\_dispatch\_tokens\_per\_rank为0时取BS，否则取num\_max\_dispatch\_tokens\_per\_rank\)，要满足A \>= maxBS \* \(\(ep\_world\_size + ranks\_per\_shared\_expert \- 1\) / ranks\_per\_shared\_expert\)。
+    - 对于共享专家，令ranks\_per\_shared\_expert = shared\_expert\_rank\_num / shared\_expert\_num、max_bs = \(num\_max\_dispatch\_tokens\_per\_rank为0时取BS，否则取num\_max\_dispatch\_tokens\_per\_rank\)，要满足A \>= max_bs \* \(\(ep\_world\_size + ranks\_per\_shared\_expert \- 1\) / ranks\_per\_shared\_expert\)。
     - 对于MoE专家，当`num_max_dispatch_tokens_per_rank`为0时，要满足A \>= BS \* ep\_world\_size \* min\(local\_expert\_num, K\)；当`num_max_dispatch_tokens_per_rank`不为0时，要满足A \>= num_max\_dispatch\_tokens\_per\_rank \* ep\_world\_size \* min\(local\_expert\_num, K\)。
 
   - H：表示hidden size隐藏层大小。取值为\[1024, 8192\]。
 
-  - BS：表示batch sequence size，即本卡最终输出的token数量。取值范围为0<BS≤512。
-    - 当`comm_alg`为"fullmesh_v2"时
-        <!-- npu="A3" id12 -->
-        - <term>Atlas A3系列产品</term>：BS取值范围为0<BS≤256。
-        <!-- end id12 -->
-        <!-- npu="950" id13 -->
-        - <term>Ascend 950PR&950DT系列产品</term>：BS取值范围为0<BS≤512。
-        <!-- end id13 -->
+  - BS：表示batch sequence size，即本卡最终输出的token数量。
+    <!-- npu="910b" id23 -->
+    - <term>Atlas A2系列产品</term>：0 < BS ≤ 512。
+    <!-- end id23 -->
+    <!-- npu="A3" id12 -->
+    - <term>Atlas A3系列产品</term>：0 < BS ≤ 512；当`comm_alg`为"fullmesh_v2"时，0 < BS ≤ 256。
+    <!-- end id12 -->
+    <!-- npu="950" id13 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：BS > 0。
+    <!-- end id13 -->
+  - max_bs：表示单卡BS容量上限，取`num_max_dispatch_tokens_per_rank`；该参数为0时取本卡BS。
 
   - K：表示选取topK个专家，取值范围为0<K≤16，同时满足0 < K ≤ num\_experts + zero_expert_num + copy_expert_num + const_expert_num。
     - 各产品的K取值说明
@@ -665,6 +668,33 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
   <!-- npu="950" id18 -->
   - 对于<term>Ascend 950PR&950DT系列产品</term>，当quant\_mode=0且x\_smooth\_scale非空时，dispatch token长度取max(Align32(2 \* H) + 44, Align32(Align32(2 \* H) + 4 \* H) + 16)，再按上述规则对齐。
   - 对于<term>Ascend 950PR&950DT系列产品</term>，上式中 combine 项按 `480Align512(2 * H)` 计算。
+  - 对于<term>Ascend 950PR&950DT系列产品</term>，当`max_bs > 512`时：
+    $$
+    ccl\_buffer\_size = Ceil(dispatch\_window\_size + combine\_window\_size + rank\_offset\_size, 2 * 1MB)
+    $$
+    其中，`rank_offset_size = ep_world_size * 1024`，`1MB = 1024 * 1024 B`，`peers = ep_world_size - 1`，`Ceil(x, N) = (x + N - 1) // N`，`AlignN(x) = Ceil(x, N) * N`；`ccl_buffer_size`为HCCL通信缓存区配置大小（单位MB，实际窗口大小为该值的2倍）。
+    - Dispatch区：
+      $$
+      dispatch\_window\_size = Align512(1MB + count\_window\_size + peers * (768 * H + peer\_overhead\_bytes))
+      $$
+      其中，`1KB = 1024 B`，`count_window_size = 32KB`为两组专家计数的预留大小，`peer_overhead_bytes = 20KB`为每个远端rank的轮询状态、路由信息、通知和对齐预留大小。每个远端rank有3个槽，每槽128行，每行token与随行scales合计不得超过`2 * H`字节，因此`768 = 3 * 128 * 2`。
+    - Combine区：
+      $$
+      \begin{aligned}
+      routes &= \begin{cases}
+          K + shared\_expert\_num, & shared\_expert\_rank\_num > 0 \\
+          K, & shared\_expert\_rank\_num = 0
+      \end{cases} \\
+      rows &= max\_bs * routes \\
+      peers &= ep\_world\_size - 1 \\
+      progress\_bytes &= 64 * ep\_world\_size * Ceil(rows, 1024) \\
+      flag\_bytes &= 32 * peers * Ceil(rows, 128) \\
+      index\_bytes &= 4 * rows * peers \\
+      combine\_state\_window\_size &= max(32 * rows, progress\_bytes + flag\_bytes + index\_bytes) \\
+      combine\_window\_size &= Align512(combine\_state\_window\_size) + rows * Align32(2 * H)
+      \end{aligned}
+      $$
+      其中，`32 * rows`为逐行标记区大小，`progress_bytes`、`flag_bytes`和`index_bytes`分别为进度、分块标记和路由下标所需的字节数。两种布局共用状态区，取较大值。数据区按FP16/BF16每行`2 * H`字节的上界预留，包含INT8/MXFP8数据及其scale。
   <!-- end id18 -->
   - 通信域开设大小可通过调用MoeDistributeBuffer.get_low_latency_ccl_buffer_size接口计算。
   <!-- npu="950" id19 -->
@@ -677,6 +707,9 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
 - 通信域使用约束：
 
   - 一个模型中的`low_latency_dispatch`和`low_latency_combine`算子仅支持相同EP通信域，且该通信域中不允许有其他算子。
+  <!-- npu="950" id24 -->
+  - 对于<term>Ascend 950PR&950DT系列产品</term>，同一EP通信域内，Dispatch和Combine各次调用的`max_bs`必须始终满足`max_bs ≤ 512`，或始终满足`max_bs > 512`。
+  <!-- end id24 -->
 
   - 一个通信域内的节点需在一个超节点内，不支持跨超节点。
 

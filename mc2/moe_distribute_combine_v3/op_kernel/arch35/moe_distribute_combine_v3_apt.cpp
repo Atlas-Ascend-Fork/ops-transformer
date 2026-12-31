@@ -24,6 +24,8 @@
 // The Hcomm RoCE implementation used here is only available on Ascend 950.
 #include "../../../moe_distribute_combine_v2/op_kernel/arch35/moe_distribute_combine_v2_a5_roce.h"
 #endif
+#include "../../../moe_distribute_combine_v2/op_kernel/moe_distribute_combine_v2_tiling_key_decl.h"
+#include "../../../moe_distribute_combine_v2/op_kernel/arch35/moe_distribute_combine_v2_a5_urma.h"
 #include "../../../moe_distribute_combine_v2/op_kernel/arch35/moe_distribute_combine_v2_apt_tiling_key.h"
 using namespace MoeDistributeCombineV2A5MteImpl;
 using namespace AscendC;
@@ -61,6 +63,16 @@ __global__ __aicore__ void moe_distribute_combine_v3(GM_ADDR mc2Context, GM_ADDR
                     expandScales, xActiveMask, sharedExpertX, elasticInfo, oriX, constExpertAlpha1, constExpertAlpha2,
                     constExpertV, performanceInfo, nullptr, nullptr, XOut, workspaceGM, &combineV2Info);
             op.Process();
+#endif
+        } else if constexpr (CommMode == TILINGKEY_TPL_URMA) {
+#if MC2_MOE_A5_URMA_SUPPORTED && defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+            if ASCEND_IS_AIV {
+                MoeDistributeCombineV2A5UrmaImpl::MoeDistributeCombineV2A5Urma<DTYPE_EXPAND_X, DTYPE_X, QuantMode> op;
+                op.Init(mc2Context, expandX, expertIds, assistInfoForCombine, epSendCount, scales, xActiveMask,
+                        sharedExpertX, elasticInfo, oriX, constExpertAlpha1, constExpertAlpha2, constExpertV,
+                        performanceInfo, XOut, workspaceGM, &pipe, &combineV2Info);
+                op.Process();
+            }
 #endif
         } else {
             MoeDistributeCombineV2A5Mte<DTYPE_EXPAND_X, DTYPE_X, int32_t, QuantMode, false> op;

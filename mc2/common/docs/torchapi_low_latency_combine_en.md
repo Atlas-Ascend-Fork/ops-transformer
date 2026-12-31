@@ -422,7 +422,14 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
     - For shared experts, A=BS\*ep_world_size\*shared_expert_num/shared_expert_rank_num must be satisfied.
     - For MoE experts, when num_max_dispatch_tokens_per_rank is 0, A >= BS\*ep_world_size \* min(local_expert_num, K) must be satisfied; when num_max_dispatch_tokens_per_rank is not 0, A >= num_max_dispatch_tokens_per_rank \* ep_world_size \* min(local_expert_num, K) must be satisfied.
   - H: indicates the hidden size. The value range is [1024, 8192].
-  - BS: indicates the number of tokens to be sent. The value range is 0<BS≤512.
+  - BS: indicates the number of tokens to be sent.
+    <!-- npu="910b,A3" id17 -->
+    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: 0<BS≤512.
+    <!-- end id17 -->
+    <!-- npu="950" id18 -->
+    - <term>Ascend 950PR&950DT products</term>: BS>0.
+    <!-- end id18 -->
+  - max_bs: single-device BS capacity upper bound, equal to `num_max_dispatch_tokens_per_rank`; when this parameter is 0, the local BS is used.
   - K: indicates the number of topK experts to be selected. The value range is 0<K≤16, and 0 < K ≤ num_experts + zero_expert_num + copy_expert_num + const_expert_num must also be satisfied.
     <!-- npu="950" id13 -->
 
@@ -461,6 +468,33 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
   <!-- npu="950" id11 -->
   - For <term>Ascend 950PR&950DT products</term>, when `quant_mode` on the dispatch side is 0 and `x_smooth_scale` is not empty, the dispatch token length is `max(Align32(2 \* h) + 44, Align32(Align32(2 \* h) + 4 \* h) + 16)`, and then alignment is performed according to the preceding rules.
   - For <term>Ascend 950PR&950DT products</term>, the combine term in the preceding formula is calculated using `480Align512(2 * h)`.
+  - For <term>Ascend 950PR&950DT products</term>, when `max_bs > 512`:
+    $$
+    ccl\_buffer\_size = Ceil(dispatch\_window\_size + combine\_window\_size + rank\_offset\_size, 2 * 1MB)
+    $$
+    where `rank_offset_size = ep_world_size * 1024`, `1MB = 1024 * 1024 B`, `peers = ep_world_size - 1`, `Ceil(x, N) = (x + N - 1) // N`, and `AlignN(x) = Ceil(x, N) * N`; `ccl_buffer_size` is the HCCL communicator buffer configuration size in MB, and the actual allocated window is twice this value.
+    - Dispatch region:
+      $$
+      dispatch\_window\_size = Align512(1MB + count\_window\_size + peers * (768 * h + peer\_overhead\_bytes))
+      $$
+      where `1KB = 1024 B`, `count_window_size = 32KB` reserves two expert count banks, and `peer_overhead_bytes = 20KB` covers polling, routing, notifications, and padding per peer. Each peer has 3 slots of 128 rows. Each token and its scales together must fit in `2 * h` bytes per row (`768 = 3 * 128 * 2`).
+    - Combine region:
+      $$
+      \begin{aligned}
+      routes &= \begin{cases}
+          k + shared\_expert\_num, & shared\_expert\_rank\_num > 0 \\
+          k, & shared\_expert\_rank\_num = 0
+      \end{cases} \\
+      rows &= max\_bs * routes \\
+      peers &= ep\_world\_size - 1 \\
+      progress\_bytes &= 64 * ep\_world\_size * Ceil(rows, 1024) \\
+      flag\_bytes &= 32 * peers * Ceil(rows, 128) \\
+      index\_bytes &= 4 * rows * peers \\
+      combine\_state\_window\_size &= max(32 * rows, progress\_bytes + flag\_bytes + index\_bytes) \\
+      combine\_window\_size &= Align512(combine\_state\_window\_size) + rows * Align32(2 * h)
+      \end{aligned}
+      $$
+      The state area uses the larger of the per-row flags (`32 * rows` bytes) and the combined storage for progress, block flags, and routing indices. The data area uses the FP16/BF16 upper bound of `2 * h` bytes per row, which also covers INT8/MXFP8 data and scales.
   <!-- end id11 -->
   - The size allocated in the communicator can be calculated by calling the MoeDistributeBuffer.get_low_latency_ccl_buffer_size API.
   <!-- npu="950" id12 -->
@@ -473,6 +507,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
 - Communication domain usage constraints:
 
   - The `low_latency_dispatch` and `low_latency_combine` operators in a model support only the same EP communicator, and no other operators are allowed in this communicator.
+  - On <term>Ascend 950PR&950DT products</term>, all Dispatch and Combine calls in the same EP group must consistently satisfy either `max_bs ≤ 512` or `max_bs > 512`.
   - Nodes in a communicator must be in the same SuperPoD, and cross-SuperPoD is not supported.
 
 ## Deterministic Computation

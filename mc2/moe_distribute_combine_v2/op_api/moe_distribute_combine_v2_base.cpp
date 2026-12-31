@@ -13,6 +13,7 @@
  * \brief
  */
 #include <algorithm>
+#include <cstring>
 #include "common/utils/mc2_op.h"
 #include "common/utils/mc2_op_def.h"
 #include "aclnn_kernels/common/op_error_check.h"
@@ -162,11 +163,12 @@ static aclnnStatus ResolveInnerWorkspaceSize(
         uint64_t hcclBuffSize = 0;
         const char* opName = "moe_distribute_v2";
         uint32_t rankSizePerServer = 0;
-        const bool isRoce = GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 && commAlg != nullptr &&
-                            std::strcmp(commAlg, "hierarchy") == 0;
-        auto aclnnRet = Mc2Aclnn::Mc2Context::GetMc2ContextTensor(
-            groupEp, opName, hcclBuffSize, mc2Context,
-            isRoce ? CommProtocol::COMM_PROTOCOL_ROCE : CommProtocol::COMM_PROTOCOL_UB_MEM, &rankSizePerServer);
+        constexpr size_t inputDimNum = 2;
+        OP_CHECK_WRONG_DIMENSION(expertIds, inputDimNum, return ACLNN_ERR_PARAM_INVALID);
+        const auto protocol =
+            Mc2Aclnn::Mc2Context::GetMoeProtocol(expertIds->GetViewShape().GetDim(0), globalBs, epWorldSize, commAlg);
+        auto aclnnRet = Mc2Aclnn::Mc2Context::GetMc2ContextTensor(groupEp, opName, hcclBuffSize, mc2Context, protocol,
+                                                                  &rankSizePerServer);
         CHECK_RET(aclnnRet == ACLNN_SUCCESS, aclnnRet);
         getWorkspaceSizesRes = aclnnInnerMoeDistributeCombineV3GetWorkspaceSize(
             mc2Context, expandX, expertIds, assistInfoForCombine, epSendCounts, expertScales, tpSendCountsOptional,
@@ -212,7 +214,7 @@ aclnnStatus aclnnMoeDistributeCombineBaseGetWorkspaceSize(
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (!enablePreReduce && (GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_3510 || commAlg == nullptr ||
-                             std::strcmp(commAlg, "hierarchy") != 0)) {
+                             std::strncmp(commAlg, "hierarchy", sizeof("hierarchy")) != 0)) {
         OP_LOGE_LIBOPAPI_REPORT("MoeDistributeCombineV3", "enablePreReduce=false requires A5 hierarchy");
         return ACLNN_ERR_PARAM_INVALID;
     }

@@ -30,7 +30,11 @@
 
     相较于`aclnnMoeDistributeDispatchV3`接口，该接口变更如下：
 
-    新增采集通信耗时功能，记录每张卡的通信时间，通过传入`performanceInfoOptional`参数开启该特性。该功能推荐结合[DeepXTrace](https://github.com/antgroup/DeepXTrace)工具使用。单次算子调用各卡通信耗时会累加到该Tensor上，用户使用前按需清零。
+    新增采集通信耗时功能，记录每张卡的通信时间，通过传入`performanceInfoOptional`参数开启该特性。该功能推荐结合[DeepXTrace](https://github.com/antgroup/DeepXTrace)工具使用。
+    <!-- npu="950" id44 -->
+    对于<term>Ascend 950PR&950DT系列产品</term>的非分层通信，该Tensor保留各卡历次调用的通信耗时最大值。其他场景下，
+    <!-- end id44 -->
+    各卡通信耗时累加到该Tensor上，用户使用前按需清零。
 
 - 计算公式：
 
@@ -199,7 +203,11 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     <td>performanceInfoOptional</td>
     <td>输入</td>
     <td>表示本卡等待各卡数据的通信时间，单位为μs（微秒）。</td>
-    <td>单次算子调用各卡通信耗时会累加到该Tensor上，算子内部不进行自动清零，因此用户每次启用此Tensor开始记录耗时前需对Tensor清零。</td>
+    <td>
+    <!-- npu="950" id45 -->
+    对于<term>Ascend 950PR&950DT系列产品</term>的非分层通信，该Tensor保留各卡历次调用的通信耗时最大值。其他场景下，
+    <!-- end id45 -->
+    各卡通信耗时累加到该Tensor上，算子内部不进行自动清零，因此用户每次启用此Tensor开始记录耗时前需对Tensor清零。</td>
     <td>INT64</td>
     <td>ND</td>
     <td>-</td>
@@ -539,7 +547,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     <summary><term>Ascend 950DT系列产品</term></summary>
 
     - dynamicScalesOut quantMode取值为2、3、4、5时有输出；quantMode取值为0且`x`的数据类型为`HIFLOAT8`、`FLOAT8_E5M2`、`FLOAT8_E4M3FN`、`FLOAT4_E2M1`、`FLOAT4_E1M2`时也有输出。
-    - commAlg支持""、"fullmesh_v1"、"fullmesh_v2"和"hierarchy"。""为默认值。通信窗口满足`fullmesh_v2`的容量要求时选择`fullmesh_v2`，否则选择`fullmesh_v1`。"hierarchy"使用域内UB Memory、域间RoCE通信。
+    - commAlg支持""、"fullmesh_v1"、"fullmesh_v2"和"hierarchy"。""为默认值。通信窗口满足`fullmesh_v2`的容量要求时选择`fullmesh_v2`，否则选择`fullmesh_v1`。"hierarchy"使用域内UB Memory、域间RoCE通信；使用"hierarchy"时，BS需满足0 < BS ≤ 512。
     - xActiveMaskOptional要求为1D或2D Tensor（1D时shape为(BS, )，2D时shape为(BS, K)）；1D时true需排在false前，2D时token对应K个值全为false则不参与通信。
     - expertScalesOptional可传有效Tensor或空指针。传有效Tensor时使能expertScales专家权重功能，有效Tensor为2D Tensor，shape为(BS, K)；传空指针时不使能expertScales专家权重功能。不支持空Tensor。
     - epWorldSize取值范围[2, 1024]。
@@ -666,11 +674,14 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 - **接口配套约束**：
 
   - `aclnnMoeDistributeDispatchV4`与CombineV4系列算子必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
-  - 前者输出的`expandScalesOut`为有条件传入：仅RoCE预聚合使用专家权重时需传入后者的`expandScalesOptional`（要求FLOAT32 ND一维、长度至少为A）；默认UB Memory模式不支持该输出，传空指针即可。
+  - 前者输出的`expandScalesOut`为有条件传入：仅RoCE预聚合使用专家权重时需传入后者的`expandScalesOptional`（要求FLOAT32 ND一维、长度至少为A）；默认UB Memory/URMA模式不支持该输出，传空指针即可。
 
 - **参数一致性约束**：
 
   - 所有卡的`groupEp`、`epWorldSize`、`moeExpertNum`、`groupTp`、`tpWorldSize`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数及`HCCL_BUFFSIZE`取值需保持一致，且与CombineV4系列算子对应参数一致。
+  <!-- npu="950" id46 -->
+  - 对于<term>Ascend 950PR&950DT系列产品</term>，当Dispatch的`commAlg`为`"fullmesh_v1"`、`"fullmesh_v2"`、`""`或`nullptr`时，Combine的`commAlg`可为`""`或`nullptr`。其他场景下两端的`commAlg`须一致。
+  <!-- end id46 -->
 
 - **产品特定约束**：
 
@@ -686,6 +697,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
   | A            | 表示本卡需要分发的最大token数量，取值范围如下：<ul> <li>对于共享专家，令 <code>ranksPerSharedExpert = sharedExpertRankNum / sharedExpertNum</code>、<code>maxBS = (globalBs == 0 ? BS : globalBs / epWorldSize)</code>，要满足 <code>A &gt;= maxBS * ((epWorldSize + ranksPerSharedExpert - 1) / ranksPerSharedExpert)</code>。</li><li>对于MoE专家，当globalBs为0时，要满足A >= BS \* epWorldSize \* min(localExpertNum, K)；当globalBs非0时，要满足A >= globalBs \* min(localExpertNum, K)。</li></ul>|
   | H（hidden size） | 表示hidden size隐藏层大小。具体产品差异见下方说明。 |
   | BS           | 表示本卡最终输出token数。具体产品差异见下方说明。 |
+  | maxBS        | 表示单卡BS容量上限。`globalBs`为0时取本卡BS，否则取`globalBs / epWorldSize`。 |
   | K | 表示选取topK个专家，取值范围为0 < K ≤ 16，且<code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>。具体产品差异见下方说明。 |
   | serverNum    | 表示服务器节点数，仅支持2、4、8。具体产品差异见下方说明。 |
   | localExpertNum |   本卡专家数：<ul><li>对于共享专家卡，localExpertNum = 1。</li><li>对于MoE专家卡，localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>，当前版本不支持TP域通信。 </li><li>具体产品差异见下方说明。</li></ul> |
@@ -707,7 +719,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
   - BS：<term>Atlas A3系列产品</term>：依commAlg取值，"fullmesh_v2"和"hierarchy"取值范围为(0 < BS ≤ 256)，"fullmesh_v1"和""取值范围为(0 < BS ≤ 512)。
   <!-- end id32 -->
   <!-- npu="950" id33 -->
-  - BS：<term>Ascend 950DT系列产品</term>：0 < BS ≤ 512。
+  - BS：<term>Ascend 950DT系列产品</term>：BS > 0。
   <!-- end id33 -->
   <!-- npu="A3" id34 -->
   - K：<term>Atlas A3系列产品</term>：当commAlg为"fullmesh_v2"时，取值范围为0 < K ≤ 12。
@@ -800,11 +812,39 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
         - 当commAlg为"hierarchy"时：要求取值满足(moeExpertNum \* maxBS \* (H \* 2 + (3 \* (K + 7) / 8 \* 8)) \* 4 + 64) + 404 \* 1024 \* 1024。
       <!-- end id17 -->
       <!-- npu="950" id18 -->
-      - <term>Ascend 950DT系列产品</term>：
-        - 当`commAlg`为"fullmesh_v1"、空字符串或空指针时，设置大小要求取值满足 `2 * HCCL_BUFFSIZE * 1MB >= 2 * (localExpertNum * maxBS * epWorldSize * Align512(D) + (K + sharedExpertNum) * maxBS * 480Align512(2 * H)) * 1B + 1MB + epWorldSize * 1024B`。
-        - 当`commAlg`为"fullmesh_v2"时，设置大小要求取值满足 `2 * HCCL_BUFFSIZE * 1MB >= 2 * (localExpertNum * maxBS * epWorldSize * 480Align512(D) + (K + sharedExpertNum) * maxBS * 480Align512(2 * H)) * 1B + 1MB + epWorldSize * 1024B`。
-        - 式中`D = Align32(2 * H) + max(64, Align32(S) + 32)`。当`quantMode`为0且`scalesOptional`非空时，`S`为单个token的scale字节数，其余场景`S = 0`。
-        - 其中`480Align512(x) = ((x + 480 - 1) / 480) * 512`，`Align512(x) = ((x + 512 - 1) / 512) * 512`，`Align32(x) = ((x + 32 - 1) / 32) * 32`，`1MB = 1024 * 1024B`。`localExpertNum`需使用MoE专家卡的本卡专家数。`HCCL_BUFFSIZE`取值不小于2。
+      - <term>Ascend 950PR&950DT系列产品</term>：
+        - 当`maxBS ≤ 512`时：
+          - 当`commAlg`为"fullmesh_v1"、空字符串或空指针时，设置大小要求取值满足 `2 * HCCL_BUFFSIZE * 1MB >= 2 * (localExpertNum * maxBS * epWorldSize * Align512(D) + (K + sharedExpertNum) * maxBS * 480Align512(2 * H)) * 1B + 1MB + epWorldSize * 1024B`。
+          - 当`commAlg`为"fullmesh_v2"时，设置大小要求取值满足 `2 * HCCL_BUFFSIZE * 1MB >= 2 * (localExpertNum * maxBS * epWorldSize * 480Align512(D) + (K + sharedExpertNum) * maxBS * 480Align512(2 * H)) * 1B + 1MB + epWorldSize * 1024B`。
+          - 式中`D = Align32(2 * H) + max(64, Align32(S) + 32)`。当`quantMode`为0且`scalesOptional`非空时，`S`为单个token的scale字节数，其余场景`S = 0`。
+          - 其中`480Align512(x) = ((x + 480 - 1) / 480) * 512`，`Align512(x) = ((x + 512 - 1) / 512) * 512`，`Align32(x) = ((x + 32 - 1) / 32) * 32`，`1MB = 1024 * 1024B`。`localExpertNum`需使用MoE专家卡的本卡专家数。`HCCL_BUFFSIZE`取值不小于2。
+        - 当`maxBS > 512`时：
+          $$
+          ccl\_buffer\_size = Ceil(dispatch\_window\_size + combine\_window\_size + rank\_offset\_size, 2 * 1MB)
+          $$
+          其中，`rank_offset_size = epWorldSize * 1024`，`1MB = 1024 * 1024 B`，`peers = epWorldSize - 1`，`Ceil(x, N) = (x + N - 1) // N`，`AlignN(x) = Ceil(x, N) * N`；`ccl_buffer_size`为HCCL通信缓存区配置大小（单位MB，实际窗口大小为该值的2倍）。
+          - Dispatch区：
+            $$
+            dispatch\_window\_size = Align512(1MB + count\_window\_size + peers * (768 * H + peer\_overhead\_bytes))
+            $$
+            其中，`1KB = 1024 B`，`count_window_size = 32KB`为两组专家计数的预留大小，`peer_overhead_bytes = 20KB`为每个远端rank的轮询状态、路由信息、通知和对齐预留大小。每个远端rank有3个槽，每槽128行，每行token与随行scales合计不得超过`2 * H`字节，因此`768 = 3 * 128 * 2`。
+          - Combine区：
+            $$
+            \begin{aligned}
+            routes &= \begin{cases}
+                K + sharedExpertNum, & sharedExpertRankNum > 0 \\
+                K, & sharedExpertRankNum = 0
+            \end{cases} \\
+            rows &= maxBS * routes \\
+            peers &= epWorldSize - 1 \\
+            progress\_bytes &= 64 * epWorldSize * Ceil(rows, 1024) \\
+            flag\_bytes &= 32 * peers * Ceil(rows, 128) \\
+            index\_bytes &= 4 * rows * peers \\
+            combine\_state\_window\_size &= max(32 * rows, progress\_bytes + flag\_bytes + index\_bytes) \\
+            combine\_window\_size &= Align512(combine\_state\_window\_size) + rows * Align32(2 * H)
+            \end{aligned}
+            $$
+            其中，`32 * rows`为逐行标记区大小，`progress_bytes`、`flag_bytes`和`index_bytes`分别为进度、分块标记和路由下标所需的字节数。两种布局共用状态区，取较大值。数据区按FP16/BF16每行`2 * H`字节的上界预留，包含INT8/MXFP8数据及其scale。
       <!-- end id18 -->
 
   - **HCCL_INTRA_PCIE_ENABLE**和**HCCL_INTRA_ROCE_ENABLE**：
@@ -824,6 +864,9 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
       <!-- end id21 -->
 
 - **通信域使用约束**：
+  <!-- npu="950" id47 -->
+  - 对于<term>Ascend 950PR&950DT系列产品</term>，同一EP通信域内，Dispatch和Combine各次调用的`maxBS`必须始终满足`maxBS ≤ 512`，或始终满足`maxBS > 512`。
+  <!-- end id47 -->
   - 一个模型中的CombineV4系列算子和`aclnnMoeDistributeDispatchV4`仅支持相同EP通信域，且该通信域中不允许有其他算子。
   - 一个模型中的CombineV4系列算子和`aclnnMoeDistributeDispatchV4`当前不支持TP域通信。
 
@@ -838,7 +881,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
   - <term>Ascend 960DT系列产品</term>：仅支持UB Memory通信。
   <!-- end id43 -->
   <!-- npu="950" id23 -->
-  - <term>Ascend 950DT系列产品</term>：支持UB Memory通信；commAlg="hierarchy"时使用域内UB Memory、域间RoCE通信。
+  - <term>Ascend 950DT系列产品</term>：支持UB Memory/URMA通信；commAlg = "hierarchy"时使用域内UB Memory、域间RoCE通信。
 
   <!-- end id23 -->
 

@@ -60,6 +60,12 @@ struct MoeDistributeCombineV2Info {
     uint32_t roceGatherBufferNum;
     uint32_t roceGatherInputBufferNum;
     uint32_t roceFinalInputBufferNum;
+    uint64_t urmaFlagOffset;
+    uint64_t urmaDataOffset;
+    uint64_t urmaRecvUbSize;
+    uint64_t urmaWorkspaceBytes;
+    uint32_t urmaRowStride;
+    uint32_t urmaWireRowBytes;
 };
 struct MoeDistributeCombineV2TilingData {
     Mc2InitTiling mc2InitTiling;

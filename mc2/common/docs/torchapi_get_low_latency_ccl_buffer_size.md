@@ -94,6 +94,35 @@
       <!-- npu="950" id11 -->
       对于<term>Ascend 950PR&950DT系列产品</term>，上式中还需加入 `world_size * 1024B` 的 rank offset 预留。
       <!-- end id11 -->
+  <!-- npu="950" id17 -->
+  - 对于<term>Ascend 950PR&950DT系列产品</term>，当`max_bs > 512`时：
+    $$
+    ccl\_buffer\_size = Ceil(dispatch\_window\_size + combine\_window\_size + rank\_offset\_size, 2 * 1MB)
+    $$
+    其中，`rank_offset_size = world_size * 1024`，`1MB = 1024 * 1024 B`，`peers = world_size - 1`，`Ceil(x, N) = (x + N - 1) // N`，`AlignN(x) = Ceil(x, N) * N`；`ccl_buffer_size`为HCCL通信缓存区配置大小（单位MB，实际窗口大小为该值的2倍）。默认窗口只扣除一次`rank_offset_size`，各rank实际偏移为`rank_id * 1024`字节。自建窗口沿用该容量估算，起始地址不偏移。
+    - Dispatch区：
+      $$
+      dispatch\_window\_size = Align512(1MB + count\_window\_size + peers * (768 * hidden + peer\_overhead\_bytes))
+      $$
+      其中，`1KB = 1024 B`，`count_window_size = 32KB`为两组专家计数的预留大小，`peer_overhead_bytes = 20KB`为每个远端rank的轮询状态、路由信息、通知和对齐预留大小。每个远端rank有3个槽，每槽128行，每行token与随行scales合计不得超过`2 * hidden`字节，因此`768 = 3 * 128 * 2`。
+    - Combine区：
+      $$
+      \begin{aligned}
+      routes &= \begin{cases}
+          topk + num\_shared\_expert, & num\_shared\_expert\_ranks > 0 \\
+          topk, & num\_shared\_expert\_ranks = 0
+      \end{cases} \\
+      rows &= max\_bs * routes \\
+      peers &= world\_size - 1 \\
+      progress\_bytes &= 64 * world\_size * Ceil(rows, 1024) \\
+      flag\_bytes &= 32 * peers * Ceil(rows, 128) \\
+      index\_bytes &= 4 * rows * peers \\
+      combine\_state\_window\_size &= max(32 * rows, progress\_bytes + flag\_bytes + index\_bytes) \\
+      combine\_window\_size &= Align512(combine\_state\_window\_size) + rows * Align32(2 * hidden)
+      \end{aligned}
+      $$
+      其中，`32 * rows`为逐行标记区大小，`progress_bytes`、`flag_bytes`和`index_bytes`分别为进度、分块标记和路由下标所需的字节数。两种布局共用状态区，取较大值。数据区按FP16/BF16每行`2 * hidden`字节的上界预留，包含INT8/MXFP8数据及其scale。
+  <!-- end id17 -->
 
 ## 函数原型
 
@@ -251,8 +280,9 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
     - <term>Atlas A3系列产品</term>：取值范围为 0< BS ≤ 512；`comm_alg`取值“fullmesh\_v2”时，取值范围为 0< BS ≤ 256。
     <!-- end id15 -->
     <!-- npu="950" id16 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：取值范围为 0< BS ≤ 512。
+    - <term>Ascend 950PR&950DT系列产品</term>：BS > 0。
     <!-- end id16 -->
+- max_bs：表示单卡BS容量上限，取`num_max_dispatch_tokens_per_rank`。
 
 - list[Tensor]长度 / 是否转置 / 是否支持非连续Tensor：本接口无张量入参。
 

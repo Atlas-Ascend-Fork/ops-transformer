@@ -41,6 +41,52 @@ constexpr uint64_t UB_RESERVED_BLOCK_NUM = 2UL;                      // 预留 U
 } // namespace
 
 namespace Mc2Tiling {
+// Dispatch 和 Combine 按通信域参数计算相同的窗口前缀，共享专家卡也遵循该布局。
+constexpr uint32_t URMA_RING_DEPTH = 3;
+constexpr uint32_t URMA_SLOT_ROWS = 128;
+constexpr uint32_t URMA_MAX_AIV_NUM = 72;
+
+struct UrmaDispatchWindow {
+    uint32_t packAivNum;
+    uint32_t commAivNum;
+    uint32_t pollBytes;
+    uint64_t countRowBytes;
+    uint64_t countOffset;
+    uint64_t recvCountFlagOffset;
+    uint64_t ringStateOffset;
+    uint64_t dataOffset;
+    uint64_t slotBytes;
+    uint64_t end;
+};
+
+inline UrmaDispatchWindow GetUrmaDispatchWindow(uint32_t ep, uint32_t h, uint32_t localExperts, uint32_t aivNum)
+{
+    using mc2tiling::AlignUp;
+    constexpr uint64_t line = 64;
+    const uint64_t peers = ep - 1U;
+    UrmaDispatchWindow win{};
+    // 单核依次承担通信和打包，共用一份准备核状态。
+    win.commAivNum = std::min(ep - 1U, std::max(1U, aivNum / 2U));
+    win.packAivNum = aivNum == 1 ? 1 : aivNum - win.commAivNum;
+    const uint32_t maxPackAivNum = URMA_MAX_AIV_NUM - std::min(static_cast<uint32_t>(peers), URMA_MAX_AIV_NUM / 2U);
+    win.pollBytes = line * (2U + maxPackAivNum);
+    // 计数区采用双缓冲，每份为各对端保留一条通知和一行专家计数。
+    win.countRowBytes = AlignUp<uint64_t>(localExperts * sizeof(int32_t), line);
+    win.countOffset = MB_SIZE + 2 * AlignUp<uint64_t>(peers * UB_ALIGN, line);
+    win.recvCountFlagOffset = win.countOffset + 2 * peers * win.countRowBytes;
+    win.ringStateOffset = win.recvCountFlagOffset + line;
+    const uint64_t slots = peers * URMA_RING_DEPTH;
+    win.dataOffset = win.ringStateOffset + slots * win.pollBytes;
+    // 每行数据和 scale 最多占用 2H 字节，另存放路由三元组和权重。
+    const uint64_t payloadBytes = MAX_OUT_DTYPE_SIZE * h;
+    win.slotBytes = URMA_SLOT_ROWS * (payloadBytes + 3 * sizeof(int32_t) + sizeof(float));
+    constexpr uint64_t countWindowSize = 32 * 1024; // 两份计数表，每份最多 4096 个 int32。
+    constexpr uint64_t peerOverheadBytes = 20 * 1024; // 轮询 14016 B、路由和权重 6144 B、通知及对齐 320 B。
+    const uint64_t perPeer = URMA_RING_DEPTH * URMA_SLOT_ROWS * payloadBytes + peerOverheadBytes;
+    win.end = AlignUp<uint64_t>(MB_SIZE + countWindowSize + peers * perPeer, WIN_ADDR_ALIGN);
+    return win;
+}
+
 inline uint64_t AlignRoceBytes(uint64_t bytes, uint64_t alignment = 32U)
 {
     return (bytes + alignment - 1U) / alignment * alignment;

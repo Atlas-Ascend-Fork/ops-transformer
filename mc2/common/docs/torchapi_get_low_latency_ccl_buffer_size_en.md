@@ -70,6 +70,35 @@
         $$ccl\_buffer\_size = Align2(Align1MB(dispatch\_buffer\_size + combine\_buffer\_size + 1MB) / 1MB) / 2$$
 
         For <term>Ascend 950PR&950DT products</term>, add `world_size * 1024B` to the total before rounding to reserve space for rank offsets.
+  <!-- npu="950" id17 -->
+  - For <term>Ascend 950PR&950DT products</term>, when `max_bs > 512`:
+    $$
+    ccl\_buffer\_size = Ceil(dispatch\_window\_size + combine\_window\_size + rank\_offset\_size, 2 * 1MB)
+    $$
+    where `rank_offset_size = world_size * 1024`, `1MB = 1024 * 1024 B`, `peers = world_size - 1`, `Ceil(x, N) = (x + N - 1) // N`, and `AlignN(x) = Ceil(x, N) * N`; `ccl_buffer_size` is the HCCL communicator buffer configuration size in MB, and the actual allocated window is twice this value. The default window reserves `rank_offset_size` only once. Each rank starts at a byte offset of `rank_id * 1024`. A custom window uses the same estimate with no address offset.
+    - Dispatch region:
+      $$
+      dispatch\_window\_size = Align512(1MB + count\_window\_size + peers * (768 * hidden + peer\_overhead\_bytes))
+      $$
+      where `1KB = 1024 B`, `count_window_size = 32KB` reserves two expert count banks, and `peer_overhead_bytes = 20KB` covers polling, routing, notifications, and padding per peer. Each peer has 3 slots of 128 rows. Each token and its scales together must fit in `2 * hidden` bytes per row (`768 = 3 * 128 * 2`).
+    - Combine region:
+      $$
+      \begin{aligned}
+      routes &= \begin{cases}
+          topk + num\_shared\_expert, & num\_shared\_expert\_ranks > 0 \\
+          topk, & num\_shared\_expert\_ranks = 0
+      \end{cases} \\
+      rows &= max\_bs * routes \\
+      peers &= world\_size - 1 \\
+      progress\_bytes &= 64 * world\_size * Ceil(rows, 1024) \\
+      flag\_bytes &= 32 * peers * Ceil(rows, 128) \\
+      index\_bytes &= 4 * rows * peers \\
+      combine\_state\_window\_size &= max(32 * rows, progress\_bytes + flag\_bytes + index\_bytes) \\
+      combine\_window\_size &= Align512(combine\_state\_window\_size) + rows * Align32(2 * hidden)
+      \end{aligned}
+      $$
+      The state area uses the larger of the per-row flags (`32 * rows` bytes) and the combined storage for progress, block flags, and routing indices. The data area uses the FP16/BF16 upper bound of `2 * hidden` bytes per row, which also covers INT8/MXFP8 data and scales.
+  <!-- end id17 -->
 
 ## Function Prototype
 
@@ -102,7 +131,7 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
         <td>world_size</td>
         <td>int</td>
         <td>Required</td>
-        <td>Represents the size of the communicator. Value range: [2, 768].</td>
+        <td>Size of the communicator. The range is [2, 768] on <term>Atlas A3 products</term> and [2, 1024] on <term>Ascend 950PR&950DT products</term>.</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -126,7 +155,7 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
         <td>num_moe_expert</td>
         <td>int</td>
         <td>Required</td>
-        <td>Number of MoE experts. Value range: [1, 1024]. The following condition must be met: num_experts % (ep_world_size - shared_expert_rank_num) = 0.</td>
+        <td>Number of MoE experts. The range is [1, 1024] on <term>Atlas A3 products</term> and [1, 2048] on <term>Ascend 950PR&950DT products</term>. The value must satisfy num_moe_expert % (world_size - num_shared_expert_ranks) = 0.</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -134,7 +163,7 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
         <td>topk</td>
         <td>int</td>
         <td>Required</td>
-        <td>Number of experts selected by topK. On <term>Ascend 950PR&950DT products</term>, 0 < K ≤ 32 when `comm_alg` is "fullmesh_v2" or "". In other cases, 0 < K ≤ 16. Calls to the paired operators also require 0 < K ≤ num_experts + zero_expert_num + copy_expert_num + const_expert_num.</td>
+        <td>Number of experts selected by topK. On <term>Ascend 950PR&950DT products</term>, 0 < K ≤ 32 when `comm_alg` is "fullmesh_v2" or "". In other cases, 0 < K ≤ 16. Calls to the paired operators also require 0 < K ≤ num_moe_expert + zero_expert_num + copy_expert_num + const_expert_num.</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -206,7 +235,14 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
 
 Variables:
 
-- BS: batch sequence size, that is, the number of tokens finally output by the local device. Value range: 0<BS≤512. If comm_alg is "fullmesh_v2", 0<BS≤256 must be met.
+- BS: batch sequence size, that is, the number of tokens finally output by the local device.
+    <!-- npu="A3" id15 -->
+    - <term>Atlas A3 products</term>: 0<BS≤512; when comm_alg is "fullmesh_v2", 0<BS≤256.
+    <!-- end id15 -->
+    <!-- npu="950" id16 -->
+    - <term>Ascend 950PR&950DT products</term>: BS>0.
+    <!-- end id16 -->
+- max_bs: single-device BS capacity upper bound, equal to `num_max_dispatch_tokens_per_rank`.
 
 list[Tensor] length / transpose or not / non-contiguous tensor support:
 

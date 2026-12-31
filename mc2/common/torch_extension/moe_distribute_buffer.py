@@ -7,6 +7,9 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
+from threading import Lock
+from weakref import WeakKeyDictionary
+
 import torch
 import torch_npu
 from torch_npu.utils._error_code import ErrCode, ops_error
@@ -36,6 +39,43 @@ def _get_hccl_comm_name(group, rank_id):
 
 
 class MoeDistributeBuffer:
+    _EP_RANK_OFFSET_STEP = 1024
+    # HCCL 注册按通信组缓存。组存活期间保留窗口所有者，避免重建时命中已释放的地址。
+    _custom_windows = WeakKeyDictionary()
+    _window_lock = Lock()
+
+    def _bind_custom_window(self, group, name, size):
+        with self._window_lock:
+            entry = self._custom_windows.get(group)
+            if entry is None or entry[0] != name:
+                manager = CommContextManager(
+                    name,
+                    self.world_size,
+                    backend="channel",
+                    opName="moe_distribute_v2_custom",
+                    customCclBufferSize=size,
+                )
+                context = manager.create_context(with_urma=True)
+                entry = (name, manager, context, manager.urma_context)
+                self._custom_windows[group] = entry
+            _, manager, context, urma = entry
+            if manager.ccl_buffer_size != size:
+                raise ValueError("Use the same ccl_buffer_size within an EP group.")
+
+        # 每个实例单独持有图捕获的 Tensor，换组只更新其内容，不修改缓存或其他实例。
+        if self._ctx_manager is None:
+            self.context = context.clone()
+            self._urma_context = urma.clone() if urma is not None else None
+        elif self._ctx_manager is not manager:
+            if (self._urma_context is None) != (urma is None):
+                raise ValueError("The new EP group has different URMA support.")
+            torch.npu.synchronize()
+            self.context.copy_(context)
+            if urma is not None:
+                self._urma_context.copy_(urma)
+        self._ctx_manager = manager
+        self.ccl_buffer_size = size
+
     def __init__(self, group, ccl_buffer_size: int = 0, comm_alg: str = ""):
         """A5 上正数 ccl_buffer_size 表示 HCCL 配置容量，单位为 MB。"""
         self._is_a5 = _is_a5_device()
@@ -45,12 +85,19 @@ class MoeDistributeBuffer:
         self.world_size = torch.distributed.get_world_size(group)
         self.group_name = _get_hccl_comm_name(group, self.rank_id)
         self._ctx_manager = None
-        self.context = None
-        self.ccl_buffer_size = ccl_buffer_size
+        self._custom_window = self._is_a5 and ccl_buffer_size > 0
+        # 小档由 Tiling 预留，大档仅对默认窗口扣除一次，自建窗口不偏移。
+        self._urma_offset = (
+            self.world_size * self._EP_RANK_OFFSET_STEP
+            if self._is_a5 and ccl_buffer_size == 0
+            else 0
+        )
         ccl_buffer_size_bytes = ccl_buffer_size
-        if self._is_a5 and ccl_buffer_size > 0:
+        if self._custom_window:
             # A5 实际窗口容量为估算接口返回的 HCCL MB 配置容量的两倍。
             ccl_buffer_size_bytes *= 2 * 1024 * 1024
+            self._bind_custom_window(group, self.group_name, ccl_buffer_size_bytes)
+            return
         self._ctx_manager = CommContextManager(
             self.group_name,
             self.world_size,
@@ -61,7 +108,10 @@ class MoeDistributeBuffer:
             },
             customCclBufferSize=ccl_buffer_size_bytes,
         )
-        self.context = self._ctx_manager.create_context()
+        # A5 的 MTE 和 URMA 共用同一窗口，但对端地址和通道句柄按协议获取。
+        # 初始化时还不知道 max_bs，先分别准备上下文，调用时再按 max_bs 选择。
+        self.context = self._ctx_manager.create_context(with_urma=self._is_a5)
+        self._urma_context = self._ctx_manager.urma_context
         self.ccl_buffer_size = self._ctx_manager.ccl_buffer_size
 
     @staticmethod
@@ -94,17 +144,12 @@ class MoeDistributeBuffer:
             ((hidden >= 1024) and (hidden <= 8192)),  # hidden当前仅支持[1024,8192]
             lambda: (f"hidden only support in [1024, 8192], but got {hidden=}."),
         )
-        # num_max_dispatch_tokens_per_rank当前仅支持[1,512]
-        torch._check(
-            (
-                (num_max_dispatch_tokens_per_rank >= 1)
-                and (num_max_dispatch_tokens_per_rank <= 512)
-            ),
-            lambda: (
-                f"num_max_dispatch_tokens_per_rank only support in [1, 512], "
-                f"but got {num_max_dispatch_tokens_per_rank=}."
-            ),
-        )
+        large_bs = is_a5 and num_max_dispatch_tokens_per_rank > 512
+        if not large_bs:
+            torch._check(
+                1 <= num_max_dispatch_tokens_per_rank <= 512,
+                lambda: f"Expected num_max_dispatch_tokens_per_rank in [1, 512], got {num_max_dispatch_tokens_per_rank}.",
+            )
         torch._check(
             ((num_moe_expert >= 1) and (num_moe_expert <= max_moe_expert)),
             lambda: (
@@ -167,6 +212,36 @@ class MoeDistributeBuffer:
             ),
         )
 
+        # 大小档均按每个 EP rank 预留 1 KiB，自建窗口沿用同一容量上界。
+        rank_offset_size = (
+            world_size * MoeDistributeBuffer._EP_RANK_OFFSET_STEP if is_a5 else 0
+        )
+        if large_bs:
+            routes = topk + (num_shared_expert if num_shared_expert_ranks else 0)
+            peers = world_size - 1
+            count_window_size = 32 * 1024
+            peer_overhead_bytes = 20 * 1024
+            # 每个 peer 有 3 个槽，每槽 128 行，数据和随行 scales 合计最多 2H 字节。
+            dispatch_window_size = inline_align(
+                mb_conversion
+                + count_window_size
+                + peers * (3 * 128 * 2 * hidden + peer_overhead_bytes),
+                win_addr_align,
+            )
+            rows = num_max_dispatch_tokens_per_rank * routes
+            progress_bytes = ((rows + 1023) // 1024) * world_size * 64
+            flag_bytes = ((rows + 127) // 128) * peers * 32
+            index_bytes = rows * peers * 4
+            combine_state_window_size = max(
+                rows * 32, progress_bytes + flag_bytes + index_bytes
+            )
+            combine_window_size = inline_align(
+                combine_state_window_size, win_addr_align
+            ) + rows * inline_align(2 * hidden, ub_align)
+            required = dispatch_window_size + combine_window_size + rank_offset_size
+            unit = 2 * mb_conversion
+            return (required + unit - 1) // unit
+
         token_align = inline_align(hidden * max_out_dtype_size, ub_align)
         token_actual_len = token_align + scale_expand_index_buffer
         if is_a5:
@@ -209,9 +284,8 @@ class MoeDistributeBuffer:
                 )
             )
             + mb_conversion
+            + rank_offset_size
         )
-        if is_a5:
-            minimum_buffer_size += world_size * 1024
         # 返回 HCCL 配置容量，单位为 MB。
         # HCCL 实际申请两倍容量，首个 MB 用于状态区。
         ccl_buffer_size = (
@@ -223,9 +297,6 @@ class MoeDistributeBuffer:
         return ccl_buffer_size
 
     def update_ctx(self, new_group) -> bool:
-        self.group = new_group
-        self.rank_id = torch.distributed.get_rank(new_group)
-        self.group_name = _get_hccl_comm_name(new_group, self.rank_id)
         new_world_size = torch.distributed.get_world_size(new_group)
         torch._check(
             new_world_size == self.world_size,
@@ -235,10 +306,28 @@ class MoeDistributeBuffer:
                 f"{ops_error(ErrCode.VALUE)}."
             ),
         )
-        if self._ctx_manager is not None:
-            self._ctx_manager.update_group(self.group_name, self.context)
+        rank_id = torch.distributed.get_rank(new_group)
+        group_name = _get_hccl_comm_name(new_group, rank_id)
+        if self._custom_window:
+            self._bind_custom_window(new_group, group_name, self.ccl_buffer_size)
+        elif self._ctx_manager is not None:
+            self._ctx_manager.update_group(group_name, self.context)
+            self._urma_context = self._ctx_manager.urma_context
             self.ccl_buffer_size = self._ctx_manager.ccl_buffer_size
+        self.group = new_group
+        self.rank_id = rank_id
+        self.group_name = group_name
         return True
+
+    def _resolve_context(self, comm_alg, max_bs):
+        _check_low_latency_comm_alg(self._is_a5, comm_alg)
+        if not self._is_a5 or max_bs <= 512:
+            return self.context, self.ccl_buffer_size
+        if self._urma_context is None:
+            raise ValueError("URMA requires UB_CTP connectivity between all EP ranks.")
+        if self.ccl_buffer_size <= self._urma_offset:
+            raise ValueError("The shared buffer is too small for the rank offset.")
+        return self._urma_context, self.ccl_buffer_size - self._urma_offset
 
     def low_latency_dispatch(
         self,
@@ -270,7 +359,9 @@ class MoeDistributeBuffer:
         torch_npu.float4_e2m1fn_x2 or torch_npu.float4_e1m2fn_x2,
         leaving x_smooth_scale as None.
         """
-        _check_low_latency_comm_alg(self._is_a5, comm_alg)
+        context, ccl_buffer_size = self._resolve_context(
+            comm_alg, num_max_dispatch_tokens_per_rank or topk_idx.size(0)
+        )
         if quant_mode in (4, 5):
             if y_dtype is None:
                 raise ValueError(
@@ -306,8 +397,8 @@ class MoeDistributeBuffer:
             x_smooth_scales_dtype=x_smooth_scales_dtype,
         )
         outputs = torch.ops.cann_ops_transformer.npu_moe_distribute_dispatch(
-            context=self.context,
-            ccl_buffer_size=self.ccl_buffer_size,
+            context=context,
+            ccl_buffer_size=ccl_buffer_size,
             **dispatch_kwargs,
         )
         (
@@ -356,7 +447,9 @@ class MoeDistributeBuffer:
         num_max_dispatch_tokens_per_rank=0,
         enable_pre_reduce=None,
     ):
-        _check_low_latency_comm_alg(self._is_a5, comm_alg)
+        context, ccl_buffer_size = self._resolve_context(
+            comm_alg, num_max_dispatch_tokens_per_rank or topk_idx.size(0)
+        )
         if assist_info_for_combine is None:
             raise ValueError("assist_info_for_combine must be provided.")
         if ep_send_counts is None:
@@ -398,5 +491,5 @@ class MoeDistributeBuffer:
                 "low_latency_combine does not support enable_pre_reduce=False."
             )
         return torch.ops.cann_ops_transformer.npu_moe_distribute_combine(
-            context=self.context, ccl_buffer_size=self.ccl_buffer_size, **combine_kwargs
+            context=context, ccl_buffer_size=ccl_buffer_size, **combine_kwargs
         )

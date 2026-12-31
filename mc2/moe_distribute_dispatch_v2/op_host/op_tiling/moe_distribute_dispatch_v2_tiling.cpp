@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "moe_distribute_dispatch_tiling_v2.h"
 #include "mc2_log_compat.h"
@@ -622,7 +623,7 @@ static ge::graphStatus CheckGroupAttrParams(const gert::TilingContext* context, 
     auto commAlgPtr = attrs->GetAttrPointer<char>(static_cast<int64_t>(config.attrCommAlgIndex));
     int64_t epWorldSize = *epWorldSizePtr;
     NpuArch npuArch = mc2tiling::GetNpuArch(context);
-    isLayered = !config.isRoce && (commAlgPtr != nullptr) && (strcmp(commAlgPtr, "hierarchy") == 0); // isLayered赋值
+    isLayered = !config.isRoce && commAlgPtr != nullptr && std::string_view(commAlgPtr) == "hierarchy";
     std::string socVersion = mc2tiling::GetSocVersion(context);
     int64_t maxEpworldsize = 0;
     if (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {
@@ -682,7 +683,7 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::CheckOtherAttrParams(cons
     auto expertTokenNumsTypePtr = attrs->GetAttrPointer<int64_t>(static_cast<int>(config.attrExpertTokenNumsTypeIndex));
     auto commAlgPtr = attrs->GetAttrPointer<char>(static_cast<int>(config.attrCommAlgIndex));
     if (config.isMc2Context && !config.isRoce) {
-        if (commAlgPtr != nullptr && strcmp(commAlgPtr, "hierarchy") == 0) {
+        if (commAlgPtr != nullptr && std::string_view(commAlgPtr) == "hierarchy") {
             std::string reason = "hierarchy does not support mc2 context mode";
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "comm_alg", commAlgPtr, reason.c_str());
             return ge::GRAPH_FAILED;
@@ -721,7 +722,7 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::CheckOtherAttrParams(cons
 
     NpuArch npuArch = mc2tiling::GetNpuArch(context);
     if (npuArch == Ops::Base::DAV_2201 || npuArch == Ops::Base::DAV_3510) {
-        isSetFullMeshV2 = commAlgPtr != nullptr && strcmp(commAlgPtr, "fullmesh_v2") == 0;
+        isSetFullMeshV2 = commAlgPtr != nullptr && std::string_view(commAlgPtr) == "fullmesh_v2";
     } else {
         isSetFullMeshV2 = true;
     }
@@ -989,6 +990,12 @@ static bool IsA5DefaultCommAlg(const gert::TilingContext* context, const Dispatc
     return commAlg != nullptr && commAlg[0] == '\0';
 }
 
+static bool CanUseA5Urma(const gert::TilingContext* context, const DispatchV2Config& config)
+{
+    return MC2_MOE_A5_URMA_SUPPORTED && config.isMc2Context && !config.isRoce &&
+           mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510;
+}
+
 static bool CheckCommAlgAttrs(const gert::TilingContext* context, const char* nodeName,
                               const MoeDistributeDispatchV2TilingData& tilingData, bool isSetFullMeshV2,
                               DispatchV2Config& config, bool isLayered)
@@ -1026,10 +1033,10 @@ static bool CheckCommAlgAttrs(const gert::TilingContext* context, const char* no
     }
 
     // 检查comm_alg和bs是否冲突
-    OP_TILING_CHECK(isSetFullMeshV2 && (bs > fullMeshBsUpperBound),
+    OP_TILING_CHECK(isSetFullMeshV2 && bs > fullMeshBsUpperBound && !CanUseA5Urma(context, config),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         nodeName, "bs", std::to_string(bs).c_str(),
-                        CreateErrorMsg("When comm_alg is fullmesh_v2, bs should be between [1, %lld], but got %u.",
+                        CreateErrorMsg("When comm_alg is fullmesh_v2, bs should be between [1, %ld], but got %u.",
                                        fullMeshBsUpperBound, bs)
                             .data()),
                     return false);
@@ -1041,7 +1048,7 @@ static bool CheckCommAlgAttrs(const gert::TilingContext* context, const char* no
         REPORT_PREDEFINED_ERR_MSG(
             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
             (std::vector<const char*>{
-                nodeName, CreateErrorMsg("When comm_alg is fullmesh_v2, topK should be between [1, %lld], but got %u.",
+                nodeName, CreateErrorMsg("When comm_alg is fullmesh_v2, topK should be between [1, %ld], but got %u.",
                                          fullMeshKUpperBound, k)
                               .data()})),
         return false);
@@ -1086,8 +1093,8 @@ static ge::graphStatus CheckGlobalBsAttr(const gert::TilingContext* context, con
     OP_LOGD(nodeName, "MoeDistributeDispatchV2 *globalBsPtr = %ld, bs = %ld, epWorldSize = %u\n", *globalBsPtr, xDim0,
             epWorldSize);
     OP_TILING_CHECK(
-        (*globalBsPtr != 0) && ((*globalBsPtr < xDim0 * static_cast<int64_t>(epWorldSize)) ||
-                                ((*globalBsPtr) % (static_cast<int64_t>(epWorldSize)) != 0)),
+        *globalBsPtr > UINT32_MAX ||
+            (*globalBsPtr != 0 && (*globalBsPtr < xDim0 * epWorldSize || *globalBsPtr % epWorldSize != 0)),
         OP_LOGE_FOR_INVALID_CONFIG_WITH_REASON(
             nodeName, "environment", "globalBS", std::to_string(*globalBsPtr).c_str(),
             CreateErrorMsg("globalBS is invalid, only support 0 or maxBs(maxBs is the configured bs capacity per "
@@ -1100,17 +1107,18 @@ static ge::graphStatus CheckGlobalBsAttr(const gert::TilingContext* context, con
         (mc2tiling::GetNpuArch(context) == Ops::Base::DAV_9202)) {
         bsUpperBound = BS_UPPER_BOUND_A6;
     }
+    auto& info = tilingData.moeDistributeDispatchV2Info;
+    const int64_t maxBs = *globalBsPtr == 0 ? xDim0 : *globalBsPtr / epWorldSize;
+    config.isUrma = maxBs > BS_UPPER_BOUND && CanUseA5Urma(context, config);
     OP_TILING_CHECK(
-        mc2tiling::GetNpuArch(context) != Ops::Base::DAV_2201 &&
-            *globalBsPtr > static_cast<int64_t>(epWorldSize) * bsUpperBound,
+        mc2tiling::GetNpuArch(context) != Ops::Base::DAV_2201 && !config.isUrma && maxBs > bsUpperBound,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "globalBS", std::to_string(*globalBsPtr).c_str(),
                                               CreateErrorMsg("Configured maxBs per rank must not exceed %ld, but got "
                                                              "globalBs=%ld, epWorldSize=%u.",
                                                              bsUpperBound, *globalBsPtr, epWorldSize)
                                                   .data()),
         return ge::GRAPH_FAILED);
-    tilingData.moeDistributeDispatchV2Info.globalBs =
-        (*globalBsPtr == 0) ? static_cast<uint32_t>(xDim0) * epWorldSize : static_cast<uint32_t>(*globalBsPtr);
+    info.globalBs = static_cast<uint32_t>(maxBs) * epWorldSize;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1161,6 +1169,9 @@ static ge::graphStatus CheckAttrs(const gert::TilingContext* context, const char
     if ((mc2tiling::GetNpuArch(context) == Ops::Base::DAV_9201) ||
         (mc2tiling::GetNpuArch(context) == Ops::Base::DAV_9202)) {
         bsUpperBound = BS_UPPER_BOUND_A6;
+    }
+    if (CanUseA5Urma(context, config)) {
+        bsUpperBound = UINT32_MAX / epWorldSize;
     }
     OP_TILING_CHECK((xDim0 > bsUpperBound) || (xDim0 <= 0),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "xShape", std::to_string(xDim0).c_str(),
@@ -1467,11 +1478,16 @@ static ge::graphStatus CheckInputInfoTensorShape(const gert::TilingContext* cont
         rankNumPerSharedExpert = sharedExpertRankNum / sharedExpertNum;
         maxSharedGroupNum = (epWorldSizeU32 + rankNumPerSharedExpert - 1U) / rankNumPerSharedExpert;
     }
-    if (isSharedExpert) { // 本卡为共享专家
-        A = maxBs * maxSharedGroupNum;
-    } else { // 本卡为moe专家
-        A = globalBs * std::min(localMoeExpertNum, expertIdsDim1);
-    }
+    const uint64_t sharedRows = static_cast<uint64_t>(maxBs) * maxSharedGroupNum;
+    const uint64_t moeRows = static_cast<uint64_t>(globalBs) * std::min(localMoeExpertNum, expertIdsDim1);
+    const uint64_t rows = hasElasticInfo ? std::max(sharedRows, moeRows) : (isSharedExpert ? sharedRows : moeRows);
+    OP_TILING_CHECK(
+        rows > std::numeric_limits<uint32_t>::max() || (config.isUrma && moeRows > INT32_MAX),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "globalBs", std::to_string(globalBs).c_str(),
+            CreateErrorMsg("Expert output capacity %lu exceeds the count range.", std::max(rows, moeRows)).data()),
+        return ge::GRAPH_FAILED);
+    A = static_cast<uint32_t>(rows);
 
     // 校验elasticInfo的维度，并更新一下最大输出的值
     if (hasElasticInfo) {
@@ -1487,8 +1503,6 @@ static ge::graphStatus CheckInputInfoTensorShape(const gert::TilingContext* cont
                                            elasticInfoDim0, epWorldSize)
                                 .data()),
                         return ge::GRAPH_FAILED);
-        A = std::max(static_cast<int64_t>(maxBs * maxSharedGroupNum),
-                     globalBs * std::min(localMoeExpertNum, expertIdsDim1));
     }
     tilingData.moeDistributeDispatchV2Info.a = A;
 
@@ -1834,6 +1848,9 @@ static ge::graphStatus CheckMc2Context(gert::TilingContext* context, const char*
         return ge::GRAPH_FAILED);
     int64_t contextDim0 = contextStorageShape->GetStorageShape().GetDim(0);
     OP_LOGD(nodeName, "context dim0 = %ld", contextDim0);
+    OP_TILING_CHECK(config.isUrma && contextDim0 != Mc2Aclnn::MC2_CONTEXT_ELEMS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "URMA requires the shared Dispatch/Combine context"),
+                    return ge::GRAPH_FAILED);
 
     auto contextDesc = context->GetInputDesc(config.contextIndex);
     OP_TILING_CHECK(contextDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "contextDesc"),
@@ -3555,6 +3572,139 @@ static ge::graphStatus CheckRoceDispatchTiling(gert::TilingContext* context, Moe
     return ge::GRAPH_SUCCESS;
 }
 
+// 计算每行实际发送的 scale 字节数，用于槽内寻址和校验数据与 scale 的总长度。
+static uint64_t GetA5UrmaScaleBytes(const MoeDistributeDispatchV2Info& info)
+{
+    const auto mode = static_cast<QuantModeA5>(info.quantMode);
+    if (mode == QuantModeA5::NON_QUANT) {
+        return info.scalesCol * info.scalesTypeSize;
+    }
+    if (mode == QuantModeA5::PERTOKEN_DYNAMIC_QUANT) {
+        return sizeof(float);
+    }
+    if (mode == QuantModeA5::PERGROUP_DYNAMIC_QUANT) {
+        return mc2tiling::MathCeil<uint64_t>(info.h, PERGROUP_BLOCK_SIZE) * sizeof(float);
+    }
+    if (mode == QuantModeA5::MX_QUANT || mode == QuantModeA5::MX_QUANT_CLIP) {
+        return mc2tiling::AlignUp<uint64_t>(mc2tiling::MathCeil<uint64_t>(info.h, MX_BLOCK_SIZE), 2);
+    }
+    return 0;
+}
+
+// 按实际编码长度设置每个槽内的字段偏移，返回共享窗口中 Dispatch 区的结束位置。
+static uint64_t SetUrmaDispatchLayout(MoeDistributeDispatchV2Info& info, uint32_t localExperts, uint64_t tokenBytes)
+{
+    auto& layout = info.a5Urma;
+    const auto win = GetUrmaDispatchWindow(info.epWorldSize, info.h, localExperts, info.aivNum);
+    layout.commAivNum = win.commAivNum;
+    layout.packAivNum = win.packAivNum;
+    layout.aivExpertNum = info.moeExpertNum + info.sharedExpertRankNum;
+    layout.pollBytes = win.pollBytes;
+    layout.sequenceOffset = 960 * 1024;
+    layout.countNotifyOffset = MB_SIZE;
+    layout.countRowBytes = win.countRowBytes;
+    layout.countOffset = win.countOffset;
+    layout.recvCountFlagOffset = win.recvCountFlagOffset;
+    layout.ringStateOffset = win.ringStateOffset;
+    layout.dispatchDataOffset = win.dataOffset;
+    layout.boundSlotBytes = win.slotBytes;
+    layout.ringDepth = URMA_RING_DEPTH;
+    layout.tokenNumPerSlot = URMA_SLOT_ROWS;
+
+    // 同一字段的 128 行连续存放，各字段起始地址按缓存行对齐。
+    const uint64_t rows = layout.tokenNumPerSlot;
+    layout.tokenDataBytes = tokenBytes;
+    layout.scaleOutBytes = GetA5UrmaScaleBytes(info);
+    layout.scaleOffset = rows * tokenBytes;
+    layout.tripletOffset = layout.scaleOffset + rows * layout.scaleOutBytes;
+    layout.topkWeightOffset = layout.tripletOffset + rows * TRIPLE * sizeof(int32_t);
+    return win.end;
+}
+
+static uint64_t GetUrmaDispatchWorkspace(MoeDistributeDispatchV2Info& info)
+{
+    auto& layout = info.a5Urma;
+    constexpr uint32_t pollBufferNum = 3;
+    const uint64_t cores = layout.commAivNum;
+    // GM 工作区按通信核和对端分配计数发送区，轮询区与计数表分开。
+    const uint64_t peerRows = cores == 0 ? 0 : cores * mc2tiling::MathCeil<uint64_t>(info.epWorldSize - 1, cores);
+    layout.countTableRowBytes = mc2tiling::AlignUp<uint64_t>(layout.aivExpertNum * sizeof(uint64_t), 64);
+    layout.pollOffset = info.aivNum * layout.countTableRowBytes;
+    layout.countSendOffset = layout.pollOffset + std::max<uint64_t>(1, cores) * layout.pollBytes * pollBufferNum;
+    const uint64_t consumeSendOffset = layout.countSendOffset + peerRows * layout.countRowBytes;
+    return SYSTEM_NEED_WORKSPACE + consumeSendOffset + peerRows * 64;
+}
+
+static uint64_t SetUrmaDispatchUb(MoeDistributeDispatchV2Info& info)
+{
+    using mc2tiling::AlignUp;
+    auto& layout = info.a5Urma;
+    const uint64_t h = info.h;
+    constexpr uint32_t prefixRows = 3;
+    constexpr uint32_t batchBytes = 4096;
+    const bool serial = info.aivNum == 1 && info.epWorldSize > 1;
+    // 单核同时保留通信进度和打包前缀，批量请求不能复用路由缓冲。
+    const uint64_t state =
+        serial ? AlignUp<uint64_t>(info.epWorldSize * 40ULL, 32) + batchBytes : info.epWorldSize * 32ULL;
+    const uint64_t prefix = std::max(prefixRows * layout.countTableRowBytes, 2 * layout.countRowBytes);
+    const uint64_t fixed = 16 * 1024 + state + AlignUp<uint64_t>(4 * (4 + 2 * info.epWorldSize), 32) +
+                           3 * AlignUp<uint64_t>(h, 128) * sizeof(float) + prefix;
+    layout.packFixedBytes = fixed;
+    layout.packScratchBytes = prefix - (serial ? 2 : 1) * layout.countTableRowBytes;
+    // UB 中每组缓冲包含原始输入、编码输出和状态，剩余空间决定能否启用双缓冲。
+    const uint64_t pair = AlignUp<uint64_t>(2 * h + layout.scaleOutBytes, 256) + AlignUp<uint64_t>(6 * h, 256) + 64;
+    const uint64_t ub = std::min<uint64_t>(info.totalUbSize, 248 * 1024);
+    const uint64_t available = ub > fixed ? ub - fixed : 0;
+    layout.packBufferNum = std::min<uint64_t>(2, available / pair);
+    return fixed + pair;
+}
+
+static ge::graphStatus SetA5UrmaDispatchTiling(gert::TilingContext* context, MoeDistributeDispatchV2Info& info,
+                                               const DispatchV2Config& config, uint32_t localMoeExpertNum)
+{
+    auto& layout = info.a5Urma;
+    const char* nodeName = context->GetNodeName();
+    const auto* attrs = context->GetAttrs();
+    const std::string_view commAlg(attrs->GetAttrPointer<char>(config.attrCommAlgIndex));
+    OP_TILING_CHECK(
+        !commAlg.empty() && commAlg != "fullmesh_v1" && commAlg != "fullmesh_v2",
+        OP_LOGE_FOR_INVALID_VALUE(nodeName, "commAlg", commAlg.data(), "expected empty, fullmesh_v1 or fullmesh_v2"),
+        return ge::GRAPH_FAILED);
+    const auto* winBytes = attrs->GetAttrPointer<int64_t>(config.attrCclBufferSizeIndex);
+    info.totalWinSizeEp = winBytes != nullptr && *winBytes > 0 ? static_cast<uint64_t>(*winBytes) : 0;
+    const auto outputType = context->GetOutputDesc(OUTPUT_EXPAND_X_INDEX)->GetDataType();
+    const bool packed = outputType == ge::DT_FLOAT4_E2M1 || outputType == ge::DT_FLOAT4_E1M2;
+    const uint64_t tokenBytes =
+        packed ? mc2tiling::MathCeil<uint64_t>(info.h, 2) : info.h * ge::GetSizeByDataType(outputType);
+    const uint64_t dispatchEnd = SetUrmaDispatchLayout(info, localMoeExpertNum, tokenBytes);
+    const uint64_t rowBytes = layout.tokenDataBytes + layout.scaleOutBytes;
+    OP_TILING_CHECK(
+        rowBytes > MAX_OUT_DTYPE_SIZE * info.h,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "scales", std::to_string(layout.scaleOutBytes).c_str(),
+            CreateErrorMsg(
+                "The token and scales require %lu bytes per row, exceeding the URMA slot budget of %lu bytes.",
+                rowBytes, MAX_OUT_DTYPE_SIZE * info.h)
+                .data()),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(dispatchEnd > info.totalWinSizeEp,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "ccl_buffer_size", std::to_string(info.totalWinSizeEp).c_str(),
+                        CreateErrorMsg("The communication window requires at least %lu bytes.", dispatchEnd).data()),
+                    return ge::GRAPH_FAILED);
+    size_t* workspace = context->GetWorkspaceSizes(1);
+    OP_TILING_CHECK(workspace == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "workSpaces"), return ge::GRAPH_FAILED);
+    workspace[0] = GetUrmaDispatchWorkspace(info);
+    const uint64_t requiredUb = SetUrmaDispatchUb(info);
+    OP_TILING_CHECK(
+        layout.packBufferNum == 0,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "h", std::to_string(info.h).c_str(),
+            CreateErrorMsg("Dispatch requires %lu UB bytes, available %lu.", requiredUb, info.totalUbSize).data()),
+        return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
 static ge::graphStatus FinalizeDispatchTiling(gert::TilingContext* context,
                                               MoeDistributeDispatchV2TilingData& tilingData, uint64_t tilingKey,
                                               bool isLayered, const char* nodeName, bool isMc2Context,
@@ -3591,10 +3741,6 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::PrepareA3Tiling(gert::Til
         CheckQuantModeMatchScales(context, nodeName, state.isScales, state.quantMode, config) == ge::GRAPH_FAILED,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "scales", "invalid", "Check quant mode match scales failed."),
         return ge::GRAPH_FAILED);
-    if (config.isMc2Context) {
-        OP_TILING_CHECK(CheckMc2Context(context, nodeName, config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
-    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -3611,10 +3757,18 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::CheckA3TilingInputs(
                                     state.isPerformance, state.quantMode, state.localMoeExpertNum, state.isLayered,
                                     state.isSetFullMeshV2, &tilingData, config) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check input param failed."), return ge::GRAPH_FAILED);
-    const bool selectFullMeshByWindow = IsA5DefaultCommAlg(context, config, state.isLayered);
+    if (config.isMc2Context) {
+        OP_TILING_CHECK(CheckMc2Context(context, nodeName, config) != ge::GRAPH_SUCCESS,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
+    }
     tilingData.moeDistributeDispatchV2Info.rswBufferSize = 0UL;
     tilingData.moeDistributeDispatchV2Info.rswBufferIdx = RSW_BUFFER_TIER_COUNT;
     tilingData.moeDistributeDispatchV2Info.tokenNumPerSlot = 0U;
+    if (config.isUrma) {
+        // URMA 在 SetA5UrmaDispatchTiling 中校验窗口和 UB，跳过 MTE 的窗口选路。
+        return ge::GRAPH_SUCCESS;
+    }
+    const bool selectFullMeshByWindow = IsA5DefaultCommAlg(context, config, state.isLayered);
     if (!config.isRoce) {
         CheckWinSizeData winSizeData{};
         winSizeData.localMoeExpertNum = state.localMoeExpertNum;
@@ -3655,17 +3809,27 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::FinalizeA3Tiling(gert::Ti
                                                                         DispatchV2Config& config,
                                                                         const A3TilingState& state)
 {
-    const uint64_t tilingKey =
-        config.isRoce ? GET_TPL_TILING_KEY(state.quantMode, state.isScales, TILINGKEY_ENABLE_HIERARCHY,
-                                           TILINGKEY_TPL_ROCE, TILINGKEY_TPL_A5) :
-                        CalTilingKey(state.isScales, state.quantMode, state.isSetFullMeshV2, state.isLayered);
+    auto& info = tilingData.moeDistributeDispatchV2Info;
+    uint64_t tilingKey;
+    if (config.isRoce) {
+        tilingKey = GET_TPL_TILING_KEY(state.quantMode, state.isScales, TILINGKEY_ENABLE_HIERARCHY, TILINGKEY_TPL_ROCE,
+                                       TILINGKEY_TPL_A5);
+    } else if (config.isUrma) {
+        tilingKey = GET_TPL_TILING_KEY(state.quantMode, state.isScales, TILINGKEY_ENABLE_FULLMESH, TILINGKEY_TPL_URMA,
+                                       TILINGKEY_TPL_A5);
+    } else {
+        tilingKey = CalTilingKey(state.isScales, state.quantMode, state.isSetFullMeshV2, state.isLayered);
+    }
     OP_TILING_CHECK(FinalizeDispatchTiling(context, tilingData, tilingKey, state.isLayered, nodeName,
                                            config.isMc2Context, state.localMoeExpertNum) != ge::GRAPH_SUCCESS,
                     REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
                                               (std::vector<const char*>{nodeName, "Finalize dispatch tiling failed"})),
                     return ge::GRAPH_FAILED);
     if (config.isRoce) {
-        return CheckRoceDispatchTiling(context, tilingData.moeDistributeDispatchV2Info, config, state.isScales);
+        return CheckRoceDispatchTiling(context, info, config, state.isScales);
+    }
+    if (config.isUrma) {
+        return SetA5UrmaDispatchTiling(context, info, config, state.localMoeExpertNum);
     }
     return ge::GRAPH_SUCCESS;
 }

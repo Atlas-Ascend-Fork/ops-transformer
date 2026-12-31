@@ -64,6 +64,7 @@ struct DispatchV2Config {
     bool isMc2Context = false;
     uint32_t attrRankSizePerServerIndex = 17;
     bool isRoce = false;
+    bool isUrma = false;
     uint32_t roceServerNum = 0;
 };
 

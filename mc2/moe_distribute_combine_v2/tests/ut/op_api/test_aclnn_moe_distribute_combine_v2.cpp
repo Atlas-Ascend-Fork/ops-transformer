@@ -23,6 +23,7 @@
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "opdev/platform.h"
+#include "../../../../common/op_api/mc2_context.h"
 
 using namespace op;
 using namespace std;
@@ -42,10 +43,11 @@ constexpr int64_t OUT_DTYPE = 0;
 constexpr int64_t COMM_QUANT_MODE = 0;
 constexpr int64_t GROUP_LIST_TYPE = 0;
 
-aclnnStatus CallBaseGetWorkspaceSize(const char* groupTp, const char* commAlg)
+aclnnStatus CallBaseGetWorkspaceSize(const char* groupTp, const char* commAlg, int64_t globalBs = GLOBAL_BS,
+                                     bool enablePreReduce = true, const std::vector<int64_t>& expertShape = {32, 8})
 {
     TensorDesc expandXDesc = TensorDesc({32, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc expertIdsDesc = TensorDesc({32, 8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expertIdsDesc = TensorDesc(expertShape, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc assistInfoDesc = TensorDesc({32 * 8}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc epSendCountsDesc = TensorDesc({288}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc expertScalesDesc = TensorDesc({32, 8}, ACL_FLOAT, ACL_FORMAT_ND);
@@ -64,8 +66,8 @@ aclnnStatus CallBaseGetWorkspaceSize(const char* groupTp, const char* commAlg)
         expandX.get(), expertIds.get(), assistInfo.get(), epSendCounts.get(), expertScales.get(), nullptr, nullptr,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
         "test_moe_distribute_combine_ep", EP_WORLD_SIZE, EP_RANK_ID, MOE_EXPERT_NUM, groupTp, TP_WORLD_SIZE, TP_RANK_ID,
-        EXPERT_SHARD_TYPE, SHARED_EXPERT_NUM, SHARED_EXPERT_RANK_NUM, GLOBAL_BS, OUT_DTYPE, COMM_QUANT_MODE,
-        GROUP_LIST_TYPE, commAlg, 0, 0, 0, true, xOut.get(), &workspaceSize, &executor);
+        EXPERT_SHARD_TYPE, SHARED_EXPERT_NUM, SHARED_EXPERT_RANK_NUM, globalBs, OUT_DTYPE, COMM_QUANT_MODE,
+        GROUP_LIST_TYPE, commAlg, 0, 0, 0, enablePreReduce, xOut.get(), &workspaceSize, &executor);
 }
 } // namespace
 
@@ -79,6 +81,51 @@ TEST(MoeDistributeCombineV2BaseCoverageTest, TestBaseGetWorkspaceSizeNon910B)
         },
         testing::ExitedWithCode(0), "");
 }
+
+#if HCOMM_VERSION_NUM >= HCCL_CHANNEL_SUPPORT_VERSION
+TEST(MoeDistributeCombineV2BaseCoverageTest, A5SelectsProtocolByMaxBs)
+{
+    op::ScopedPlatformNpuArch arch(Ops::Base::DAV_3510);
+    using Mc2Aclnn::Mc2Context;
+    constexpr int64_t epSize = 8;
+    constexpr int64_t mteLimit = 512;
+    constexpr int64_t largeBs = mteLimit + 1;
+
+    EXPECT_EQ(Mc2Context::GetMoeProtocol(mteLimit, 0, epSize, nullptr), CommProtocol::COMM_PROTOCOL_UB_MEM);
+    EXPECT_EQ(Mc2Context::GetMoeProtocol(largeBs, 0, epSize, nullptr), CommProtocol::COMM_PROTOCOL_UBC_CTP);
+    EXPECT_EQ(Mc2Context::GetMoeProtocol(mteLimit, largeBs * epSize, epSize, "fullmesh_v1"),
+              CommProtocol::COMM_PROTOCOL_UBC_CTP);
+    EXPECT_EQ(Mc2Context::GetMoeProtocol(mteLimit, 0, epSize, "hierarchy"), CommProtocol::COMM_PROTOCOL_ROCE);
+    EXPECT_EQ(Mc2Context::GetMoeProtocol(largeBs, 0, epSize, "hierarchy"), CommProtocol::COMM_PROTOCOL_ROCE);
+    EXPECT_EQ(Mc2Context::GetMoeProtocol(mteLimit, largeBs * epSize, epSize, "hierarchy"),
+              CommProtocol::COMM_PROTOCOL_ROCE);
+    EXPECT_EQ(Mc2Context::GetMoeProtocol(largeBs, 0, epSize, "hierarchy_extra"), CommProtocol::COMM_PROTOCOL_UBC_CTP);
+}
+
+TEST(MoeDistributeCombineV2BaseCoverageTest, A5OnlyHierarchyCanDisablePreReduce)
+{
+    op::ScopedPlatformNpuArch arch(Ops::Base::DAV_3510);
+    // 只有精确匹配 hierarchy 才会查询通信上下文。本用例未创建 EP 通信组。
+    EXPECT_EQ(CallBaseGetWorkspaceSize(nullptr, "hierarchy", GLOBAL_BS, false), ACLNN_ERR_INNER);
+    EXPECT_EQ(CallBaseGetWorkspaceSize(nullptr, "hierarchy_extra", GLOBAL_BS, false), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(CallBaseGetWorkspaceSize(nullptr, "", GLOBAL_BS, false), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST(MoeDistributeCombineV2BaseCoverageTest, A5RejectsInvalidExpertIdsBeforeContextLookup)
+{
+    op::ScopedPlatformNpuArch arch(Ops::Base::DAV_3510);
+    EXPECT_EQ(CallBaseGetWorkspaceSize(nullptr, "", GLOBAL_BS, true, {}), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(CallBaseGetWorkspaceSize(nullptr, "", GLOBAL_BS, true, {32}), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST(MoeDistributeCombineV2BaseCoverageTest, A5PropagatesMissingCommGroup)
+{
+    op::ScopedPlatformNpuArch arch(Ops::Base::DAV_3510);
+    constexpr int64_t maxBs = 513;
+    // 本用例仅在 Host 侧执行，未创建 EP 通信组，预期在调用内部接口前查询上下文失败。
+    EXPECT_EQ(CallBaseGetWorkspaceSize(nullptr, "fullmesh_v1", maxBs * EP_WORLD_SIZE), ACLNN_ERR_INNER);
+}
+#endif
 
 class L2MoeDistributeCombineV2Test : public testing::Test {
 protected:

@@ -22,11 +22,66 @@
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
 // The Hcomm RoCE implementation used here is only available on Ascend 950.
 #include "../../../moe_distribute_dispatch_v2/op_kernel/arch35/moe_distribute_dispatch_v2_a5_roce.h"
+#if MC2_MOE_A5_URMA_SUPPORTED
+#include "../../../moe_distribute_dispatch_v2/op_kernel/arch35/moe_distribute_dispatch_v2_a5_urma.h"
+#endif
 #endif
 using namespace MoeDistributeDispatchV2A5FullMeshImpl;
 using namespace Mc2Kernel;
 using namespace Mc2Tiling;
 using namespace AscendC;
+
+template <uint8_t QuantMode, bool ScaleMode, uint8_t FullMesh, uint8_t CommMode>
+__aicore__ inline void RunDispatchV3(GM_ADDR context, GM_ADDR x, GM_ADDR expertIds, GM_ADDR scales, GM_ADDR xActiveMask,
+                                     GM_ADDR expertScales, GM_ADDR elasticInfo, GM_ADDR performanceInfo,
+                                     GM_ADDR expandXOut, GM_ADDR dynamicScalesOut, GM_ADDR assistInfoOut,
+                                     GM_ADDR expertTokenNumsOut, GM_ADDR epSendCountsOut, GM_ADDR expandScalesOut,
+                                     GM_ADDR workspace, TPipe* pipe, const MoeDistributeDispatchV2TilingData* tiling)
+{
+    using MteOp = typename Std::conditional<
+        FullMesh == TILINGKEY_ENABLE_FULLMESH,
+        MoeDistributeDispatchV2A5FullMesh<Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X, QuantMode, ScaleMode>,
+        MoeDistributeDispatchV2<Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X, QuantMode, ScaleMode>>::type;
+#if MC2_MOE_A5_URMA_SUPPORTED && defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    using DispatchOp = typename Std::conditional<
+        CommMode == TILINGKEY_TPL_URMA,
+        MoeDistributeDispatchV2A5UrmaImpl::MoeDistributeDispatchV2A5Urma<DTYPE_X, DTYPE_EXPAND_X, QuantMode, ScaleMode>,
+        MteOp>::type;
+#else
+    using DispatchOp = MteOp;
+#endif
+    DispatchOp op;
+    op.Init(context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo, expandXOut,
+            dynamicScalesOut, assistInfoOut, expandScalesOut, expertTokenNumsOut, epSendCountsOut, workspace, pipe,
+            tiling);
+    op.Process();
+}
+
+template <uint8_t QuantMode, bool ScaleMode>
+struct DispatchV3Config {
+#if ((ORIG_DTYPE_EXPAND_X == DT_BF16) || (ORIG_DTYPE_EXPAND_X == DT_FLOAT16))
+    static constexpr uint8_t QUANT = Mc2Kernel::UNQUANT;
+    static constexpr bool SCALE = false;
+    static constexpr bool VALID = true;
+#elif ((ORIG_DTYPE_X == DT_FLOAT8_E5M2) && (ORIG_DTYPE_EXPAND_X == DT_FLOAT8_E5M2)) || \
+    ((ORIG_DTYPE_X == DT_FLOAT8_E4M3FN) && (ORIG_DTYPE_EXPAND_X == DT_FLOAT8_E4M3FN)) || \
+    ((ORIG_DTYPE_X == DT_HIFLOAT8) && (ORIG_DTYPE_EXPAND_X == DT_HIFLOAT8)) || \
+    ((ORIG_DTYPE_X == DT_FLOAT4_E2M1) && (ORIG_DTYPE_EXPAND_X == DT_FLOAT4_E2M1)) || \
+    ((ORIG_DTYPE_X == DT_FLOAT4_E1M2) && (ORIG_DTYPE_EXPAND_X == DT_FLOAT4_E1M2))
+    static constexpr uint8_t QUANT = Mc2Kernel::UNQUANT;
+    static constexpr bool SCALE = true;
+    static constexpr bool VALID = true;
+#else
+    static constexpr uint8_t QUANT = QuantMode;
+    static constexpr bool SCALE = ScaleMode;
+    static constexpr bool QUANT_OUTPUT = ORIG_DTYPE_EXPAND_X == DT_INT8 || ORIG_DTYPE_EXPAND_X == DT_FLOAT8_E5M2 ||
+                                         ORIG_DTYPE_EXPAND_X == DT_FLOAT8_E4M3FN ||
+                                         ORIG_DTYPE_EXPAND_X == DT_FLOAT4_E2M1 || ORIG_DTYPE_EXPAND_X == DT_FLOAT4_E1M2;
+    static constexpr bool VALID =
+        (QUANT_OUTPUT && QuantMode != TILINGKEY_NO_QUANT) ||
+        ((ORIG_DTYPE_X == DT_FLOAT16 || ORIG_DTYPE_X == DT_BF16) && ORIG_DTYPE_EXPAND_X == DT_HIFLOAT8);
+#endif
+};
 
 template <uint8_t QuantMode, bool ScaleMode, uint8_t FullMesh, uint8_t CommMode, uint8_t ArchTag>
 __global__ __aicore__ void moe_distribute_dispatch_v3(GM_ADDR mc2Context, GM_ADDR x, GM_ADDR expertIds, GM_ADDR scales,
@@ -44,168 +99,30 @@ __global__ __aicore__ void moe_distribute_dispatch_v3(GM_ADDR mc2Context, GM_ADD
     if constexpr (CommMode == TILINGKEY_TPL_ROCE) {
         AscendC::InitSocState();
     }
-    const int64_t oriOverflowMode = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
-#if ((ORIG_DTYPE_EXPAND_X == DT_BF16) || (ORIG_DTYPE_EXPAND_X == DT_FLOAT16))
-    if constexpr (ArchTag == TILINGKEY_TPL_A5) {
-        if constexpr (CommMode == TILINGKEY_TPL_MTE) {
+    const int64_t overflow = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
+    using Config = DispatchV3Config<QuantMode, ScaleMode>;
+    constexpr auto effectiveQuant = Config::QUANT;
+    constexpr auto effectiveScale = Config::SCALE;
+    if constexpr (ArchTag == TILINGKEY_TPL_A5 && Config::VALID) {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+        if constexpr (CommMode == TILINGKEY_TPL_ROCE && FullMesh == TILINGKEY_ENABLE_HIERARCHY) {
+            GET_TILING_DATA_MEMBER(MoeDistributeDispatchV2TilingData, moeDistributeDispatchV2Info, dispatchV2Info,
+                                   tilingGM);
+            MoeDistributeDispatchV2Roce<Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X, effectiveQuant, effectiveScale>
+                op;
+            op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, expandXOut,
+                    dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut, workspaceGM,
+                    &dispatchV2Info);
+            op.Process();
+        }
+#endif
+        if constexpr (CommMode == TILINGKEY_TPL_MTE || CommMode == TILINGKEY_TPL_URMA) {
             GET_TILING_DATA_WITH_STRUCT(MoeDistributeDispatchV2TilingData, tilingData, tilingGM);
-            if constexpr (FullMesh == TILINGKEY_ENABLE_FULLMESH) {
-                MoeDistributeDispatchV2A5FullMesh<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X,
-                                                  Mc2Kernel::UNQUANT, false>
-                    op;
-                op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo,
-                        expandXOut, dynamicScalesOut, assistInfoOut, expandScalesOut, expertTokenNumsOut,
-                        epSendCountsOut, workspaceGM, &pipe, &tilingData);
-                op.Process();
-            } else {
-                MoeDistributeDispatchV2<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X, Mc2Kernel::UNQUANT,
-                                        false>
-                    op;
-                op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo,
-                        expandXOut, dynamicScalesOut, assistInfoOut, expandScalesOut, expertTokenNumsOut,
-                        epSendCountsOut, workspaceGM, &pipe, &tilingData);
-                op.Process();
-            }
-        }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        else if constexpr (CommMode == TILINGKEY_TPL_ROCE) {
-            if constexpr (FullMesh == TILINGKEY_ENABLE_HIERARCHY) {
-                GET_TILING_DATA_MEMBER(MoeDistributeDispatchV2TilingData, moeDistributeDispatchV2Info, dispatchV2Info,
-                                       tilingGM);
-                Mc2Kernel::MoeDistributeDispatchV2Roce<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X,
-                                                       Mc2Kernel::UNQUANT, false>
-                    op;
-                op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, expandXOut,
-                        dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut,
-                        workspaceGM, &dispatchV2Info);
-                op.Process();
-            }
-        }
-#endif
-    }
-#elif ((ORIG_DTYPE_X == DT_FLOAT8_E5M2) && (ORIG_DTYPE_EXPAND_X == DT_FLOAT8_E5M2)) || \
-    ((ORIG_DTYPE_X == DT_FLOAT8_E4M3FN) && (ORIG_DTYPE_EXPAND_X == DT_FLOAT8_E4M3FN)) || \
-    ((ORIG_DTYPE_X == DT_HIFLOAT8) && (ORIG_DTYPE_EXPAND_X == DT_HIFLOAT8)) || \
-    ((ORIG_DTYPE_X == DT_FLOAT4_E2M1) && (ORIG_DTYPE_EXPAND_X == DT_FLOAT4_E2M1)) || \
-    ((ORIG_DTYPE_X == DT_FLOAT4_E1M2) && (ORIG_DTYPE_EXPAND_X == DT_FLOAT4_E1M2))
-    if constexpr (ArchTag == TILINGKEY_TPL_A5) {
-        if constexpr (CommMode == TILINGKEY_TPL_MTE) {
-            GET_TILING_DATA_WITH_STRUCT(MoeDistributeDispatchV2TilingData, tilingData, tilingGM);
-            if constexpr (FullMesh == TILINGKEY_ENABLE_FULLMESH) {
-                MoeDistributeDispatchV2A5FullMesh<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X,
-                                                  Mc2Kernel::UNQUANT, true>
-                    op;
-                op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo,
-                        expandXOut, dynamicScalesOut, assistInfoOut, expandScalesOut, expertTokenNumsOut,
-                        epSendCountsOut, workspaceGM, &pipe, &tilingData);
-                op.Process();
-            } else {
-                MoeDistributeDispatchV2<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X, Mc2Kernel::UNQUANT,
-                                        true>
-                    op;
-                op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo,
-                        expandXOut, dynamicScalesOut, assistInfoOut, expandScalesOut, expertTokenNumsOut,
-                        epSendCountsOut, workspaceGM, &pipe, &tilingData);
-                op.Process();
-            }
-        }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        else if constexpr (CommMode == TILINGKEY_TPL_ROCE) {
-            if constexpr (FullMesh == TILINGKEY_ENABLE_HIERARCHY) {
-                GET_TILING_DATA_MEMBER(MoeDistributeDispatchV2TilingData, moeDistributeDispatchV2Info, dispatchV2Info,
-                                       tilingGM);
-                Mc2Kernel::MoeDistributeDispatchV2Roce<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X,
-                                                       Mc2Kernel::UNQUANT, true>
-                    op;
-                op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, expandXOut,
-                        dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut,
-                        workspaceGM, &dispatchV2Info);
-                op.Process();
-            }
-        }
-#endif
-    }
-#elif ((ORIG_DTYPE_EXPAND_X == DT_INT8) || (ORIG_DTYPE_EXPAND_X == DT_FLOAT8_E5M2) || \
-       (ORIG_DTYPE_EXPAND_X == DT_FLOAT8_E4M3FN) || (ORIG_DTYPE_EXPAND_X == DT_FLOAT4_E2M1) || \
-       (ORIG_DTYPE_EXPAND_X == DT_FLOAT4_E1M2))
-    if constexpr (ArchTag == TILINGKEY_TPL_A5) {
-        if constexpr (QuantMode != TILINGKEY_NO_QUANT) {
-            if constexpr (CommMode == TILINGKEY_TPL_MTE) {
-                GET_TILING_DATA_WITH_STRUCT(MoeDistributeDispatchV2TilingData, tilingData, tilingGM);
-                if constexpr (FullMesh == TILINGKEY_ENABLE_FULLMESH) {
-                    MoeDistributeDispatchV2A5FullMesh<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X,
-                                                      QuantMode, ScaleMode>
-                        op;
-                    op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo,
-                            expandXOut, dynamicScalesOut, assistInfoOut, expandScalesOut, expertTokenNumsOut,
-                            epSendCountsOut, workspaceGM, &pipe, &tilingData);
-                    op.Process();
-                } else {
-                    MoeDistributeDispatchV2<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X, QuantMode,
-                                            ScaleMode>
-                        op;
-                    op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo,
-                            expandXOut, dynamicScalesOut, assistInfoOut, expandScalesOut, expertTokenNumsOut,
-                            epSendCountsOut, workspaceGM, &pipe, &tilingData);
-
-                    op.Process();
-                }
-            }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-            else if constexpr (CommMode == TILINGKEY_TPL_ROCE) {
-                if constexpr (FullMesh == TILINGKEY_ENABLE_HIERARCHY) {
-                    GET_TILING_DATA_MEMBER(MoeDistributeDispatchV2TilingData, moeDistributeDispatchV2Info,
-                                           dispatchV2Info, tilingGM);
-                    Mc2Kernel::MoeDistributeDispatchV2Roce<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X,
-                                                           QuantMode, ScaleMode>
-                        op;
-                    op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, expandXOut,
-                            dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut,
-                            workspaceGM, &dispatchV2Info);
-                    op.Process();
-                }
-            }
-#endif
+            RunDispatchV3<effectiveQuant, effectiveScale, FullMesh, CommMode>(
+                mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo, expandXOut,
+                dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut, workspaceGM,
+                &pipe, &tilingData);
         }
     }
-#elif ((ORIG_DTYPE_X == DT_BF16) && (ORIG_DTYPE_EXPAND_X == DT_HIFLOAT8)) || \
-    ((ORIG_DTYPE_X == DT_FLOAT16) && (ORIG_DTYPE_EXPAND_X == DT_HIFLOAT8))
-    if constexpr (ArchTag == TILINGKEY_TPL_A5) {
-        if constexpr (CommMode == TILINGKEY_TPL_MTE) {
-            GET_TILING_DATA_WITH_STRUCT(MoeDistributeDispatchV2TilingData, tilingData, tilingGM);
-            if constexpr (FullMesh == TILINGKEY_ENABLE_FULLMESH) {
-                MoeDistributeDispatchV2A5FullMesh<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X, QuantMode,
-                                                  ScaleMode>
-                    op;
-                op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo,
-                        expandXOut, dynamicScalesOut, assistInfoOut, expandScalesOut, expertTokenNumsOut,
-                        epSendCountsOut, workspaceGM, &pipe, &tilingData);
-                op.Process();
-            } else {
-                MoeDistributeDispatchV2<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X, QuantMode, ScaleMode>
-                    op;
-                op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, performanceInfo,
-                        expandXOut, dynamicScalesOut, assistInfoOut, expandScalesOut, expertTokenNumsOut,
-                        epSendCountsOut, workspaceGM, &pipe, &tilingData);
-                op.Process();
-            }
-        }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        else if constexpr (CommMode == TILINGKEY_TPL_ROCE) {
-            if constexpr (FullMesh == TILINGKEY_ENABLE_HIERARCHY) {
-                GET_TILING_DATA_MEMBER(MoeDistributeDispatchV2TilingData, moeDistributeDispatchV2Info, dispatchV2Info,
-                                       tilingGM);
-                Mc2Kernel::MoeDistributeDispatchV2Roce<Mc2Kernel::Mc2MoeContextHolder, DTYPE_X, DTYPE_EXPAND_X,
-                                                       QuantMode, ScaleMode>
-                    op;
-                op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, expandXOut,
-                        dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut,
-                        workspaceGM, &dispatchV2Info);
-                op.Process();
-            }
-        }
-#endif
-    }
-#endif
-    AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(oriOverflowMode);
+    AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(overflow);
 }

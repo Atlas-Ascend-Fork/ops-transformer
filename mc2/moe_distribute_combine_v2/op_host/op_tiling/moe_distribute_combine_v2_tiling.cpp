@@ -199,9 +199,6 @@ static ge::graphStatus CheckExpertAttributeValues(const gert::TilingContext* con
                                                   int64_t moeExpertNum, int64_t zeroExpertNum, int64_t copyExpertNum,
                                                   int64_t constExpertNum, const int64_t* expertShardPtr, bool isLayered)
 {
-    OP_TILING_CHECK((moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum) > INT32_MAX,
-                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "totalExpertNum", "too large", "should not exceed MAX_INT32"),
-                    return ge::GRAPH_FAILED);
     bool isA5 = mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510;
     int64_t moeExpertMaxNum =
         isLayered ? MOE_EXPERT_MAX_NUM_LAYERED : (isA5 ? MOE_EXPERT_MAX_NUM_A5 : MOE_EXPERT_MAX_NUM);
@@ -221,6 +218,10 @@ static ge::graphStatus CheckExpertAttributeValues(const gert::TilingContext* con
         (constExpertNum < 0),
         OP_LOGE_FOR_INVALID_VALUE(nodeName, "constExpertNum", std::to_string(constExpertNum).c_str(), "should be >= 0"),
         return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(zeroExpertNum > INT32_MAX || copyExpertNum > INT32_MAX || constExpertNum > INT32_MAX ||
+                        moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum > INT32_MAX,
+                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "totalExpertNum", "too large", "should not exceed MAX_INT32"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         *expertShardPtr != 0,
         OP_LOGE_FOR_INVALID_VALUE(nodeName, "expertShardType", std::to_string(*expertShardPtr).c_str(), "should be 0"),
@@ -440,7 +441,8 @@ static ge::graphStatus GetAttrAndSetTilingData(const gert::TilingContext* contex
             tilingData.moeDistributeCombineV2Info.enablePreReduce = *enablePreReduce;
         }
     }
-    isLayered = !config.isRoce && (commAlgPtr != nullptr) && (strcmp(commAlgPtr, "hierarchy") == 0);
+    isLayered =
+        !config.isRoce && (commAlgPtr != nullptr) && (std::strncmp(commAlgPtr, "hierarchy", sizeof("hierarchy")) == 0);
     if (config.isMc2Context) {
         OP_TILING_CHECK(
             isLayered, OP_LOGE_FOR_INVALID_VALUE(nodeName, "commAlg", commAlgPtr, "does not support comm with context"),
@@ -1638,7 +1640,7 @@ static bool CheckTensorShape(const gert::TilingContext* context, MoeDistributeCo
 }
 
 static ge::graphStatus CheckMc2Context(gert::TilingContext* context, const char* nodeName,
-                                       const CombineV2Config& config)
+                                       const CombineV2Config& config, bool useUrma)
 {
     const gert::StorageShape* contextStorageShape = context->GetInputShape(config.contextIndex);
     OP_TILING_CHECK(contextStorageShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "contextShape"),
@@ -1651,24 +1653,21 @@ static ge::graphStatus CheckMc2Context(gert::TilingContext* context, const char*
         return ge::GRAPH_FAILED);
     int64_t contextDim0 = contextStorageShape->GetStorageShape().GetDim(0);
     OP_LOGD(nodeName, "context dim0 = %ld", contextDim0);
+    OP_TILING_CHECK(useUrma && contextDim0 != Mc2Aclnn::MC2_CONTEXT_ELEMS,
+                    OP_LOGE(nodeName, "URMA requires the shared Dispatch/Combine context"), return ge::GRAPH_FAILED);
 
     auto contextDesc = context->GetInputDesc(config.contextIndex);
     OP_TILING_CHECK(contextDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "contextDesc"),
                     return ge::GRAPH_FAILED);
-    if (contextDesc->GetDataType() != ge::DT_INT32) {
-        std::string dtypeStr = Ops::Base::ToString(contextDesc->GetDataType());
-        OP_LOGE_FOR_INVALID_DTYPE(nodeName, "context", dtypeStr.c_str(), "INT32");
-        return ge::GRAPH_FAILED;
-    }
-
+    OP_TILING_CHECK(contextDesc->GetDataType() != ge::DT_INT32,
+                    OP_LOGE_FOR_INVALID_DTYPE(nodeName, "context",
+                                              Ops::Base::ToString(contextDesc->GetDataType()).c_str(), "INT32"),
+                    return ge::GRAPH_FAILED);
+    const auto format = contextDesc->GetStorageFormat();
     OP_TILING_CHECK(
-        static_cast<ge::Format>(ge::GetPrimaryFormat(contextDesc->GetStorageFormat())) == ge::FORMAT_FRACTAL_NZ,
-        OP_LOGE_FOR_INVALID_FORMAT(
-            nodeName, "context",
-            Ops::Base::ToString(static_cast<ge::Format>(ge::GetPrimaryFormat(contextDesc->GetStorageFormat()))).c_str(),
-            "FRACTAL_NZ"),
+        ge::GetPrimaryFormat(format) == ge::FORMAT_FRACTAL_NZ,
+        OP_LOGE_FOR_INVALID_FORMAT(nodeName, "context", Ops::Base::ToString(format).c_str(), "non-FRACTAL_NZ"),
         return ge::GRAPH_FAILED);
-
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1758,6 +1757,12 @@ static bool CheckZeroComputeExpert(const gert::TilingContext* context, MoeDistri
     return true;
 }
 
+static bool CanUseA5Urma(const gert::TilingContext* context, const CombineV2Config& config)
+{
+    return MC2_MOE_A5_URMA_SUPPORTED && config.isMc2Context && !config.isRoce && !config.hasAddRmsNorm &&
+           IsA5MteCombine(context, config, false);
+}
+
 static bool CheckAndSetGlobalBs(const gert::TilingContext* context, MoeDistributeCombineV2TilingData& tilingData,
                                 const char* nodeName, const CombineV2Config& config, int64_t expertIdsDim0,
                                 uint32_t epWorldSize)
@@ -1786,7 +1791,7 @@ static bool CheckAndSetGlobalBs(const gert::TilingContext* context, MoeDistribut
 
     OP_TILING_CHECK(
         mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510 &&
-            globalBs > static_cast<uint64_t>(epWorldSize) * BS_UPPER_BOUND,
+            globalBs > static_cast<uint64_t>(epWorldSize) * BS_UPPER_BOUND && !CanUseA5Urma(context, config),
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
             nodeName, "globalBs", std::to_string(globalBs).c_str(),
             (std::string("The configured maxBs per rank must not exceed ") + std::to_string(BS_UPPER_BOUND) + " on A5")
@@ -1831,15 +1836,13 @@ static bool CheckAttrs(const gert::TilingContext* context, MoeDistributeCombineV
     bool isA6 = (npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202);
     int64_t bsUpperBound = isLayered ? BS_UPPER_BOUND_LAYERED : (isA6 ? BS_UPPER_BOUND_A6 : BS_UPPER_BOUND);
     OP_TILING_CHECK(
-        (expertIdsDim0 <= 0) || (expertIdsDim0 > bsUpperBound),
+        (expertIdsDim0 <= 0) || (expertIdsDim0 > bsUpperBound && !CanUseA5Urma(context, config)),
         OP_LOGE_FOR_INVALID_VALUE(nodeName, "expertIds(BS)", std::to_string(expertIdsDim0).c_str(),
                                   (std::string("in range [1,") + std::to_string(bsUpperBound) + "]").c_str()),
         return false);
+    OP_TILING_CHECK(!CheckAndSetGlobalBs(context, tilingData, nodeName, config, expertIdsDim0, epWorldSize),
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check globalBs failed."), return false);
     tilingData.moeDistributeCombineV2Info.bs = static_cast<uint32_t>(expertIdsDim0);
-
-    if (!CheckAndSetGlobalBs(context, tilingData, nodeName, config, expertIdsDim0, epWorldSize)) {
-        return false;
-    }
     OP_TILING_CHECK(!CheckZeroComputeExpert(context, tilingData, nodeName, config),
                     OP_LOGE_WITHOUT_REPORT(nodeName, "Zero compute expert check failed."), return false);
     return true;
@@ -2688,6 +2691,20 @@ static bool SetA3BufferNum(const uint64_t ubSize, const gert::TilingContext* con
     return true;
 }
 
+static bool ReserveSumTmp(const gert::TilingContext* context, uint32_t n, uint32_t typeSize, uint64_t& reserve)
+{
+    uint32_t maximum = 0U;
+    uint32_t minimum = 0U;
+    AscendC::GetSumMaxMinTmpSize(n, typeSize, false, maximum, minimum);
+    OP_TILING_CHECK(maximum == 0U || maximum < minimum,
+                    OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
+                                           "Invalid Sum temporary space query: n=%u, typeSize=%u", n, typeSize),
+                    return false);
+    const uint64_t aligned = (static_cast<uint64_t>(maximum) + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
+    reserve = std::max(reserve, aligned);
+    return true;
+}
+
 static bool GetA5MteSumTmpReserve(const gert::TilingContext* context,
                                   const MoeDistributeCombineV2TilingData* tilingData, const CombineV2Config& config,
                                   uint64_t& reserve)
@@ -2697,28 +2714,11 @@ static bool GetA5MteSumTmpReserve(const gert::TilingContext* context,
         return true;
     }
     const auto& info = tilingData->moeDistributeCombineV2Info;
-    auto reserveFor = [&](uint32_t n, uint32_t typeSize) {
-        uint32_t maximum = 0U;
-        uint32_t minimum = 0U;
-        AscendC::GetSumMaxMinTmpSize(n, typeSize, false, maximum, minimum);
-        if (maximum == 0U || maximum < minimum) {
-            OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Invalid Sum temporary space query: n=%u, typeSize=%u", n,
-                                   typeSize);
-            return false;
-        }
-        const uint64_t aligned = (static_cast<uint64_t>(maximum) + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
-        reserve = std::max(reserve, aligned);
-        return true;
-    };
-    if (info.isTokenMask && !reserveFor(info.bs, DTYPE_SIZE_HALF)) {
-        return false;
-    }
-    if (info.isExpertMask && (!reserveFor(info.k, DTYPE_SIZE_HALF) || !reserveFor(info.bs, DTYPE_SIZE_HALF))) {
-        return false;
-    }
-    if (info.constExpertNum > 0U && !reserveFor(info.h, sizeof(float))) {
-        return false;
-    }
+    OP_TILING_CHECK(
+        ((info.isTokenMask || info.isExpertMask) && !ReserveSumTmp(context, info.bs, DTYPE_SIZE_HALF, reserve)) ||
+            (info.isExpertMask && !ReserveSumTmp(context, info.k, DTYPE_SIZE_HALF, reserve)) ||
+            (info.constExpertNum > 0U && !ReserveSumTmp(context, info.h, sizeof(float), reserve)),
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Failed to reserve Sum temporary space"), return false);
     return true;
 }
 
@@ -2739,9 +2739,8 @@ static bool UbUsedCal(const uint64_t ubSize, const gert::TilingContext* context,
     uint64_t commBufferSize = GetCommBufferSize(context, tilingData, config, moeQueueBytes, dispatchBufferSize,
                                                 fullFlagQueueBytes, fullClearFlagBytes);
     uint64_t sumTmpReserve = 0U;
-    if (!GetA5MteSumTmpReserve(context, tilingData, config, sumTmpReserve)) {
-        return false;
-    }
+    OP_TILING_CHECK(!GetA5MteSumTmpReserve(context, tilingData, config, sumTmpReserve),
+                    OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Get Sum temporary space failed."), return false);
     if (dispatchBufferSize > ubSize) {
         OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
                                "MoeDistributeCombineV2 dispatch-buffer UB usage exceeds available UB size");
@@ -3008,6 +3007,156 @@ static ge::graphStatus FinalizeTiling(gert::TilingContext* context, MoeDistribut
     return ge::GRAPH_SUCCESS;
 }
 
+#if MC2_MOE_A5_URMA_SUPPORTED
+// Host 侧的 Workspace 和 UB 空间预算需与 A5 URMA 内核布局保持一致。
+namespace MoeCombineA5Urma {
+constexpr uint32_t kFlagBytes = 64;
+constexpr uint32_t kRowFlagBytes = 32;
+constexpr uint32_t kQuantWorkspaceOffset = 512;
+constexpr uint32_t kQuantRowAlign = 64;
+constexpr uint32_t kStageRows = 64;
+constexpr uint32_t kQuantChunk = 512;
+constexpr uint32_t kPlainChunk = 2048;
+constexpr uint32_t kPlanBytesPerRow = 13;
+constexpr uint32_t kPollPeers = 32;
+} // namespace MoeCombineA5Urma
+
+static uint32_t GetUrmaWireRowBytes(uint32_t h, uint32_t quantMode)
+{
+    using mc2tiling::AlignUp;
+    if (quantMode == TILINGKEY_NO_QUANT) {
+        return h * DTYPE_SIZE_HALF;
+    }
+    if (quantMode == TILINGKEY_INT8_QUANT) {
+        return AlignUp(h, 32U) + mc2tiling::MathCeil(4U * h, 512U) * 32U;
+    }
+    // 两种 MXFP8 格式下，每个向量通道都存放两组缩放系数。
+    return AlignUp(h, 256U) + mc2tiling::MathCeil(h, 64U) * 4U;
+}
+
+static uint64_t SetUrmaCombineWindow(MoeDistributeCombineV2Info& info, uint32_t maxBs, uint32_t commQuantMode)
+{
+    using mc2tiling::AlignUp;
+    // 所有卡（包括独立共享专家卡）的 Dispatch 窗口末尾均已按 512 字节对齐。
+    info.urmaFlagOffset = GetUrmaDispatchWindow(info.epWorldSize, info.h, info.moeExpertPerRankNum, info.aivNum).end;
+    info.urmaWireRowBytes = GetUrmaWireRowBytes(info.h, commQuantMode);
+    info.urmaRowStride = AlignUp(info.urmaWireRowBytes, 32U);
+
+    const uint64_t slots = info.k + (info.sharedExpertRankNum > 0U ? info.sharedExpertNum : 0U);
+    const uint64_t rows = static_cast<uint64_t>(maxBs) * slots;
+    // 进度、分块标记和路由下标共用标记区。按最小步长预算，避免大 EP 时覆盖数据区。
+    const uint64_t peers = info.epWorldSize - 1U;
+    const uint64_t progress =
+        mc2tiling::MathCeil<uint64_t>(rows, 1024U) * info.epWorldSize * MoeCombineA5Urma::kFlagBytes;
+    const uint64_t flags = mc2tiling::MathCeil<uint64_t>(rows, 128U) * peers * MoeCombineA5Urma::kRowFlagBytes;
+    const uint64_t indexBytes = rows * peers * sizeof(uint32_t);
+    const uint64_t stateBytes = std::max(rows * MoeCombineA5Urma::kRowFlagBytes, progress + flags + indexBytes);
+    info.urmaDataOffset = AlignUp<uint64_t>(info.urmaFlagOffset + stateBytes, 512U);
+    // 窗口校验统一按每行 2H 字节的上限计算，使 Tiling、ccl_buffer_size 和文档保持一致。
+    const uint64_t windowRowStride = AlignUp<uint64_t>(static_cast<uint64_t>(info.h) * DTYPE_SIZE_HALF, UB_ALIGN);
+    return info.urmaDataOffset + rows * windowRowStride;
+}
+
+static uint64_t GetA5UrmaRequiredUb(const MoeDistributeCombineV2Info& info, uint32_t rowStride, uint32_t commQuantMode,
+                                    uint64_t sumTmpBytes)
+{
+    const bool quantized = commQuantMode != TILINGKEY_NO_QUANT;
+    const bool isInt8 = commQuantMode == TILINGKEY_INT8_QUANT;
+    const bool isMxFp8 = quantized && !isInt8;
+    const auto alignUb = [](uint64_t bytes) { return (bytes + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN; };
+    const uint64_t h = info.h;
+    const uint64_t inputBytes = alignUb(h * DTYPE_SIZE_HALF);
+    const uint64_t fp32Bytes = GetFloatAlignSize(info.h * sizeof(float), UB_ALIGN, quantized);
+    using namespace MoeCombineA5Urma;
+    const uint64_t scaleBytes = alignUb(static_cast<uint64_t>(info.k) * sizeof(float));
+    const uint64_t planBytes = (quantized ? kQuantChunk : kPlainChunk) * kPlanBytesPerRow;
+    constexpr uint64_t hcommScratchBytes = 512U;
+    constexpr uint64_t singleSgeWqebbBytes = 64U;
+    constexpr uint64_t sortBytes = 12U * kPlainChunk * sizeof(uint32_t);
+    const uint64_t sendBytes =
+        kFlagBytes + planBytes + hcommScratchBytes + kStageRows * singleSgeWqebbBytes + (quantized ? 0U : sortBytes);
+    const uint64_t txInputBytes = isMxFp8 ? (h + 255U) / 256U * 256U * DTYPE_SIZE_HALF : inputBytes;
+    uint64_t prepareBytes = UB_ALIGN + planBytes + txInputBytes;
+    const uint64_t pollBytes = std::min<uint32_t>(info.epWorldSize, kPollPeers) * kFlagBytes;
+    uint64_t rxBytes = inputBytes + 2U * fp32Bytes + scaleBytes + pollBytes;
+    if (info.zeroExpertNum != 0U || info.copyExpertNum != 0U || info.constExpertNum != 0U) {
+        rxBytes += alignUb(static_cast<uint64_t>(info.k) * sizeof(int32_t));
+    }
+    if (info.isTokenMask || info.isExpertMask) {
+        rxBytes += alignUb((info.isExpertMask ? info.k : 1U) * sizeof(bool));
+    }
+    if (info.constExpertNum != 0U) {
+        rxBytes += fp32Bytes + sumTmpBytes;
+    }
+    if (isInt8) {
+        prepareBytes += rowStride + 3U * fp32Bytes + fp32Bytes / 8U;
+        rxBytes += rowStride + fp32Bytes / 8U;
+    } else if (isMxFp8) {
+        prepareBytes += rowStride + fp32Bytes;
+        rxBytes += rowStride;
+    }
+    // 单核串行切换阶段时重置 TPipe，取各阶段峰值，无需将收发空间相加。
+    return std::max({prepareBytes, sendBytes, rxBytes});
+}
+
+static ge::graphStatus FinalizeA5UrmaTiling(gert::TilingContext* context, MoeDistributeCombineV2Info& info,
+                                            const char* nodeName, const CombineV2Config& config, uint32_t maxBs,
+                                            uint32_t commQuantMode)
+{
+    const uint64_t slots = info.k + (info.sharedExpertRankNum > 0U ? info.sharedExpertNum : 0U);
+    OP_TILING_CHECK(
+        info.a > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
+            slots * maxBs > std::numeric_limits<int32_t>::max(),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "globalBs", std::to_string(info.globalBs).c_str(),
+                                              "Expert count or result row index exceeds its representation"),
+        return ge::GRAPH_FAILED);
+    const auto* attrs = context->GetAttrs();
+    auto platform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
+    const uint64_t aivNum = platform.GetCoreNumAiv();
+    OP_TILING_CHECK(aivNum == 0U, OP_LOGE_WITHOUT_REPORT(nodeName, "Invalid platform vector core count"),
+                    return ge::GRAPH_FAILED);
+    const auto* windowBytes = attrs->GetAttrPointer<int64_t>(config.attrCclBufferSizeIndex);
+    const uint64_t bytes = windowBytes != nullptr && *windowBytes > 0 ? static_cast<uint64_t>(*windowBytes) : 0;
+    info.aivNum = static_cast<uint32_t>(aivNum);
+    const uint64_t requiredBytes = SetUrmaCombineWindow(info, maxBs, commQuantMode);
+    OP_TILING_CHECK(bytes < requiredBytes,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "cclBufferSize", std::to_string(bytes).c_str(),
+                        CreateErrorMsg("The shared window requires at least %lu bytes.", requiredBytes).data()),
+                    return ge::GRAPH_FAILED);
+
+    uint64_t ubSize = 0U;
+    platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
+    uint64_t sumTmpBytes = 0U;
+    OP_TILING_CHECK(info.constExpertNum != 0U && !ReserveSumTmp(context, info.h, sizeof(float), sumTmpBytes),
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Failed to determine A5 URMA const expert Sum temporary space"),
+                    return ge::GRAPH_FAILED);
+    const uint64_t requiredUb = GetA5UrmaRequiredUb(info, info.urmaRowStride, commQuantMode, sumTmpBytes);
+    OP_TILING_CHECK(
+        ubSize < requiredUb,
+        OP_LOGE_WITHOUT_REPORT(nodeName, "A5 URMA requires %lu UB bytes, only %lu are available", requiredUb, ubSize),
+        return ge::GRAPH_FAILED);
+
+    size_t* workspace = context->GetWorkspaceSizes(1);
+    OP_TILING_CHECK(workspace == nullptr, OP_LOGE_WITHOUT_REPORT(nodeName, "A5 URMA workspace is unavailable"),
+                    return ge::GRAPH_FAILED);
+    // 每个量化结果独占一行源缓冲，直到对应通道排空后才能复用。
+    info.urmaWorkspaceBytes = MoeCombineA5Urma::kQuantWorkspaceOffset;
+    if (commQuantMode != TILINGKEY_NO_QUANT) {
+        const uint64_t stride = mc2tiling::AlignUp(info.urmaWireRowBytes, MoeCombineA5Urma::kQuantRowAlign);
+        info.urmaWorkspaceBytes += static_cast<uint64_t>(info.a) * stride;
+    }
+    workspace[0] = SYSTEM_NEED_WORKSPACE + info.urmaWorkspaceBytes;
+    info.isMc2Context = true;
+    info.totalUbSize = ubSize;
+    info.urmaRecvUbSize = ubSize - sumTmpBytes;
+    info.totalWinSizeEp = bytes;
+    context->SetBlockDim(platform.CalcTschBlockDim(aivNum, 0, aivNum));
+    context->SetScheduleMode(1);
+    return ge::GRAPH_SUCCESS;
+}
+#endif
+
 ge::graphStatus MoeDistributeCombineV2TilingFuncBase::MoeDistributeCombineA3TilingFuncImpl(
     gert::TilingContext* context, const CombineV2Config& config)
 {
@@ -3034,14 +3183,22 @@ ge::graphStatus MoeDistributeCombineV2TilingFuncBase::MoeDistributeCombineA3Tili
                                              hasExpertScales) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "Check and get optional input param failed."),
                     return ge::GRAPH_FAILED);
-    // 检查context输入
-    if (config.isMc2Context) {
-        OP_TILING_CHECK(CheckMc2Context(context, nodeName, config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
-    }
     OP_TILING_CHECK(CheckInputParam(context, nodeName, isActiveMask, hasElasticInfo, isPerformance, hasExpertScales,
                                     localMoeExpertNum, isLayered, isShared, tilingData, config) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check input param failed."), return ge::GRAPH_FAILED);
+    auto& info = tilingData->moeDistributeCombineV2Info;
+    const uint32_t maxBs = info.globalBs / info.epWorldSize;
+    const bool useUrma = maxBs > BS_UPPER_BOUND && CanUseA5Urma(context, config);
+    if (config.isMc2Context) {
+        OP_TILING_CHECK(CheckMc2Context(context, nodeName, config, useUrma) != ge::GRAPH_SUCCESS,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
+    }
+#if MC2_MOE_A5_URMA_SUPPORTED
+    if (useUrma) {
+        context->SetTilingKey(GET_TPL_TILING_KEY(commQuantMode, TILINGKEY_TPL_URMA, TILINGKEY_TPL_A5));
+        return FinalizeA5UrmaTiling(context, info, nodeName, config, maxBs, commQuantMode);
+    }
+#endif
     // 校验win区大小
     tilingData->moeDistributeCombineV2Info.rswBufferSize = 0UL;
     OP_TILING_CHECK(
@@ -3053,7 +3210,6 @@ ge::graphStatus MoeDistributeCombineV2TilingFuncBase::MoeDistributeCombineA3Tili
 
     uint64_t tilingKey = CalTilingKey(commQuantMode, isLayered);
     if (config.isRoce) {
-        const auto& info = tilingData->moeDistributeCombineV2Info;
         OP_TILING_CHECK(info.globalBs == 0U || info.globalBs % info.epWorldSize != 0U,
                         REPORT_PREDEFINED_ERR_MSG(
                             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
