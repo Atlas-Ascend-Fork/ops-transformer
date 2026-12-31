@@ -112,7 +112,6 @@ cann_ops_transformer.all_gather_quant_matmul(
 
 - Applicable use cases: This API is applicable to training and inference.
 - Call method: This API supports the single-operator mode and must be used in a multi-device communicator.
-- Only Ascend 950PR&950DT and Ascend 960DT products are supported.
 - The data format of input and output tensors supports only ND.
 - Input `x1` is 2-dimensional with shape `(M, K)` and supports only row-major views; transposed views such as `.t()` are not supported; input `x2` is 2-dimensional and you must pass in a `.t()` transpose view of data stored as `[N, K]`. The K axis of `x1` equals that of `x2`, and the value range of `K` is [256, 65535). In FP4 scenarios, `K` must be an even number.
 - `M` (M-axis length on a single device) and `N` are in the range [1, 2147483647] (INT32_MAX).
