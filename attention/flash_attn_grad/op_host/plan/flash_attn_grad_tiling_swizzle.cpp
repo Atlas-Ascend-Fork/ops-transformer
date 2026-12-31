@@ -319,10 +319,9 @@ void DecideSwizzle(const FagParsedInfo& info, const FagKernelPlan& kernel, FagSc
                 trace.swizzleReject = "partial-effective-chip";
                 return;
             }
-            // Arch35-style runtime admission: actual lengths, sparse type,
-            // blockOuter saturation, L2 working set and load balance are
-            // decided in AICPU metadata; the kernel falls back to the linear
-            // metadata schedule when metadata eligibility fails.
+            // TND runtime admission: metadata prefers the newer swizzle when
+            // eligible and otherwise falls back to the legacy column swizzle
+            // (or linear when the workload fits L2/small).
             schedule.swizzle = 1;
             trace.swizzleReject = "tnd-runtime-candidate";
             return;

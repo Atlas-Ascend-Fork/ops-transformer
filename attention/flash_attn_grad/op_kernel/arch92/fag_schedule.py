@@ -242,11 +242,11 @@ def _skip_invalid_tnd_coljump(
                 )
         sq = batch_cursor.dSq
         sk = batch_cursor.dSk
+        colL = s2o * CUBE_BASEN
         if bo != batch_cursor.colBo or s2o != batch_cursor.colS2o:
             batch_cursor.colBo = bo
             batch_cursor.colS2o = s2o
             m = (sq + CUBE_BASEM - 1) // CUBE_BASEM
-            colL = s2o * CUBE_BASEN
             colOk = pl.min(pl.max(sk - colL, 0), 1)
             lo = pl.astype(0, pl.DT_INT64)
             hi = pl.astype(0, pl.DT_INT64)
@@ -285,9 +285,24 @@ def _skip_invalid_tnd_coljump(
         valid = pl.max(1 - belowLo - aboveHi, 0)
         jumpUp = (lo - s1o) * belowLo
         jumpNext = (constInfo.s1Outer - s1o) * aboveHi
-        index = index + jumpUp + jumpNext
-        oor = pl.min(pl.max(index - blockEnd + 1, 0), 1)
-        v = pl.min(valid + oor, 1)
+        nextIndex = index + jumpUp + jumpNext
+        # W30 scan-jump: empty batch -> next batch; column past kv -> next n2.
+        if deter == 0:
+            colOkW = pl.min(pl.max(sk - colL, 0), 1)
+            colDead = 1 - colOkW
+            emptyBatch = 1 - pl.min(pl.max(sq, 0), 1) * pl.min(pl.max(sk, 0), 1)
+            n2Tail = index % constInfo.gS1oS2o
+            n2JumpIndex = index + (constInfo.gS1oS2o - n2Tail)
+            batchTail = index % constInfo.n2GS1oS2o
+            batchJumpIndex = index + (constInfo.n2GS1oS2o - batchTail)
+            index = nextIndex * (1 - colDead) + n2JumpIndex * colDead
+            index = index * (1 - emptyBatch) + batchJumpIndex * emptyBatch
+            oor = pl.min(pl.max(index - blockEnd + 1, 0), 1)
+            v = pl.min(valid * (1 - colDead) * (1 - emptyBatch) + oor, 1)
+        else:
+            index = nextIndex
+            oor = pl.min(pl.max(index - blockEnd + 1, 0), 1)
+            v = pl.min(valid + oor, 1)
     if index >= blockEnd:
         return pl.astype(-1, pl.DT_INT64)
     return pl.astype(index, pl.DT_INT64)
@@ -534,7 +549,8 @@ def _set_run_info_tnd_varlen(
     runInfo.directDkv = constInfo.directDkv
     runInfo.gIdx = index
     set_bn2_dq_first(constInfo, runInfo)
-    set_bn2_dkv_first(constInfo, runInfo)
+    if template == 1:
+        set_bn2_dkv_first(constInfo, runInfo)
     runInfo.dqLast = 1
 
 
@@ -675,7 +691,8 @@ def set_run_info(
         if constInfo.bn2DqFirstWrite == 1:
             # BN2 multi dense: only S2Outer==0 overwrites dQ, later ones AtomicAdd.
             runInfo.dqFirst = pl.min(pl.max(1 - runInfo.s2oIdx, 0), 1)
-        set_bn2_dkv_first(constInfo, runInfo)
+        if template == 1:
+            set_bn2_dkv_first(constInfo, runInfo)
         return
     bDimTail = index % constInfo.n2GS1oS2o
     n2DimTail = bDimTail % constInfo.gS1oS2o
@@ -754,7 +771,8 @@ def set_run_info(
     if constInfo.bn2DqFirstWrite == 1:
         # BN2 multi dense: only S2Outer==0 overwrites dQ, later ones AtomicAdd.
         runInfo.dqFirst = pl.min(pl.max(1 - runInfo.s2oIdx, 0), 1)
-    set_bn2_dkv_first(constInfo, runInfo)
+    if template == 1:
+        set_bn2_dkv_first(constInfo, runInfo)
 
 
 def set_run_info_vec(
@@ -888,6 +906,10 @@ def set_run_info_vec(
     runInfo.idx2KV = runInfo.n2oIdx * constInfo.coefN2
     runInfo.tokenBaseQ = 0
     runInfo.tokenBaseKV = 0
+    if constInfo.bn2DqFirstWrite == 1:
+        runInfo.dqFirst = pl.min(pl.max(1 - runInfo.s2oIdx, 0), 1)
+    else:
+        runInfo.dqFirst = 1
 
 
 def set_stripe_half(constInfo, runInfo, stripe):
@@ -912,6 +934,143 @@ def set_stripe_info(constInfo, runInfo, stripe):
     else:
         runInfo.loadBase = pl.max(pl.min(rowBase, constInfo.s1Size - VECTOR_BASEM), 0)
     runInfo.rowShift = rowBase - runInfo.loadBase
+
+
+# ==================================================================
+#  Legacy arch92 TND column swizzle (old q19/q21 implementation)
+# ==================================================================
+
+
+def init_tnd_swz_cursor(coreIdx):
+    return pl.struct(
+        "FagTndSwzCursor",
+        rank=coreIdx,
+        b=pl.astype(0, pl.DT_INT64),
+        n2=pl.astype(0, pl.DT_INT64),
+        s2o=pl.astype(0, pl.DT_INT64),
+        lo=pl.astype(0, pl.DT_INT64),
+        hi=pl.astype(0, pl.DT_INT64),
+        it=pl.astype(0, pl.DT_INT64),
+        ntiles=pl.astype(0, pl.DT_INT64),
+    )
+
+
+def _swz_prefix(meta, fagOff, idx):
+    # prefix entries are nonnegative; slot B stores -total (abs recovers total)
+    v = pl.astype(pl.getval(meta, fagOff + META_TND_PREFIX + idx), pl.DT_INT64)
+    return pl.max(v, -v)
+
+
+def tnd_col_range(constInfo, sq, sk, s2o):
+    m = (sq + CUBE_BASEM - 1) // CUBE_BASEM
+    colL = s2o * CUBE_BASEN
+    colOk = pl.min(pl.max(sk - colL, 0), 1)
+    if mask_mode == 0:
+        lo = pl.astype(0, pl.DT_INT64)
+        hi = m * colOk
+    elif mask_mode == 3:
+        raw = colL + sq - sk
+        qPos = pl.max(raw, 0) // CUBE_BASEM
+        qNeg = (pl.max(-raw, 0) + CUBE_BASEM - 1) // CUBE_BASEM
+        lo = pl.max(qPos - qNeg, 0) * colOk
+        hi = m * colOk
+    else:
+        maxD = constInfo.s1Size - constInfo.s2Size
+        calcS1 = constInfo.s1Token - maxD + sq - sk
+        calcS2 = constInfo.s2Token + maxD - sq + sk
+        colR = pl.min(colL + CUBE_BASEN, sk)
+        leftIP = pl.max(colL - calcS2, 0)
+        overLeft = pl.min(pl.max(leftIP - sq, 0), 1)
+        begin = (1 - overLeft) * (leftIP // CUBE_BASEM) + overLeft * m
+        end = (pl.min(sq, pl.max(colR + calcS1, 0)) + CUBE_BASEM - 1) // CUBE_BASEM
+        lo = begin * colOk
+        hi = pl.min(end, m) * colOk
+    return lo, hi
+
+
+def tnd_swz_next(
+    constInfo,
+    meta,
+    fagOff,
+    coreNum,
+    totalCols,
+    swzCur,
+    cuQ,
+    cuKv,
+    usedQ,
+    usedKv,
+):
+    """A6-style cyclic column schedule: rank = core + round*coreNum.
+
+    Each physical column (b,n2,s2o) emits valid s1o tiles with g innermost.
+    Metadata's TND_STARTS prefix array maps column rank -> batch.
+    """
+    B = constInfo.bSize
+    gSafe = pl.max(constInfo.gSize, 1)
+    n2Safe = pl.max(constInfo.n2Size, 1)
+    while swzCur.it >= swzCur.ntiles and swzCur.rank < totalCols:
+        rank = swzCur.rank
+        swzCur.rank = rank + coreNum
+        loB = pl.astype(0, pl.DT_INT64)
+        hiB = B
+        while loB < hiB:
+            mid = (loB + hiB) // 2
+            pMid = _swz_prefix(meta, fagOff, mid + 1)
+            if pMid <= rank:
+                loB = mid + 1
+            else:
+                hiB = mid
+        b = loB
+        pb = _swz_prefix(meta, fagOff, b)
+        pb1 = _swz_prefix(meta, fagOff, b + 1)
+        validS2 = pl.max((pb1 - pb) // n2Safe, 1)
+        local = rank - pb
+        n2 = local // validS2
+        ordinal = local - n2 * validS2
+        if mask_mode == 0:
+            shift = pl.astype(0, pl.DT_INT64)
+        else:
+            shift = (b * 3 + n2 * 7) % validS2
+        targetOrd = (ordinal + shift) % validS2
+        sq = tnd_sequence_length(cuQ, usedQ, b, constInfo.sequsedQOptional)
+        sk = tnd_sequence_length(cuKv, usedKv, b, constInfo.sequsedKvOptional)
+        if mask_mode == 4:
+            s2o = pl.astype(0, pl.DT_INT64)
+            rem = targetOrd
+            found = pl.astype(0, pl.DT_INT64)
+            s2Out = (sk + CUBE_BASEN - 1) // CUBE_BASEN
+            while s2o < s2Out and found == 0:
+                clo, chi = tnd_col_range(constInfo, sq, sk, s2o)
+                has = pl.min(pl.max(chi - clo, 0), 1)
+                hit = has * pl.min(pl.max(1 - rem, 0), 1)
+                found = hit
+                rem = rem - has * (1 - hit)
+                s2o = s2o + (1 - hit)
+            s2o = pl.min(s2o, pl.max(s2Out - 1, 0))
+        else:
+            s2o = targetOrd
+        clo, chi = tnd_col_range(constInfo, sq, sk, s2o)
+        swzCur.b = b
+        swzCur.n2 = n2
+        swzCur.s2o = s2o
+        swzCur.lo = clo
+        swzCur.hi = chi
+        swzCur.it = pl.astype(0, pl.DT_INT64)
+        swzCur.ntiles = pl.max(chi - clo, 0) * gSafe
+    index = pl.astype(-1, pl.DT_INT64)
+    if swzCur.it < swzCur.ntiles:
+        it = swzCur.it
+        gi = it % gSafe
+        s1o = swzCur.lo + it // gSafe
+        index = (
+            swzCur.b * constInfo.n2GS1oS2o
+            + swzCur.n2 * constInfo.gS1oS2o
+            + swzCur.s2o * (constInfo.gSize * constInfo.s1Outer)
+            + gi * constInfo.s1Outer
+            + s1o
+        )
+        swzCur.it = it + 1
+    return pl.astype(index, pl.DT_INT64)
 
 
 # ==================================================================
@@ -1000,6 +1159,8 @@ def init_tnd_swizzle_cursor():
         endS1=pl.astype(0, pl.DT_INT64),
         globalTaskRank=pl.astype(0, pl.DT_INT64),
         innerTileIdx=pl.astype(0, pl.DT_INT64),
+        validLo=pl.astype(0, pl.DT_INT64),
+        validHi=pl.astype(0, pl.DT_INT64),
     )
 
 
@@ -1466,6 +1627,29 @@ def _swz_tnd_load_batch(constInfo, cur, b, cuQ, cuKv):
     cur.sk = pl.max(kEnd - kBase, 0)
     cur.m = (cur.sq + CUBE_BASEM - 1) // CUBE_BASEM
     cur.n = (cur.sk + CUBE_BASEN - 1) // CUBE_BASEN
+    cur.validLo = pl.astype(0, pl.DT_INT64)
+    cur.validHi = pl.astype(0, pl.DT_INT64)
+    if cur.sq > 0 and cur.sk > 0:
+        if mask_mode == 0 or constInfo.sparseType == 0:
+            cur.validLo = pl.astype(0, pl.DT_INT64)
+            cur.validHi = cur.n
+        else:
+            # 有效 s2 列在 mask 3/4 下连续；扫描一次本 batch 缓存区间，
+            # 避免按 rank 逐列重复解码。
+            found = pl.astype(0, pl.DT_INT64)
+            lo = pl.astype(0, pl.DT_INT64)
+            hi = pl.astype(0, pl.DT_INT64)
+            col = pl.astype(0, pl.DT_INT64)
+            while col < cur.n:
+                _swz_tnd_col_range(constInfo, cur, col)
+                if cur.endS1 > cur.beginS1:
+                    if found == 0:
+                        lo = col
+                        found = 1
+                    hi = col + 1
+                col = col + 1
+            cur.validLo = lo
+            cur.validHi = hi
 
 
 def _swz_tnd_col_range(constInfo, cur, s2o):
@@ -1540,31 +1724,14 @@ def _swz_tnd_locate_task(constInfo, sched, cur, rank, cuQ, cuKv):
         found = 0
         while b < constInfo.bSize and found == 0:
             _swz_tnd_load_batch(constInfo, cur, b, cuQ, cuKv)
-            count = 0
-            col = 0
-            while col < cur.n:
-                _swz_tnd_col_range(constInfo, cur, col)
-                if cur.endS1 > cur.beginS1:
-                    count = count + 1
-                col = col + 1
+            count = cur.validHi - cur.validLo
             perBatch = constInfo.n2Size * count
             if count > 0 and rem < perBatch:
                 n2 = rem // count
                 ord = rem % count
-                seen = 0
-                col = 0
-                colFound = 0
-                while col < cur.n and colFound == 0:
-                    _swz_tnd_col_range(constInfo, cur, col)
-                    if cur.endS1 > cur.beginS1:
-                        if seen == ord:
-                            cur.s2Idx = col
-                            colFound = 1
-                        else:
-                            seen = seen + 1
-                    if colFound == 0:
-                        col = col + 1
                 cur.n2Idx = n2
+                cur.s2Idx = cur.validLo + ord
+                _swz_tnd_col_range(constInfo, cur, cur.s2Idx)
                 cur.bIdx = b
                 cur.globalTaskRank = rank
                 cur.innerTileIdx = 0
@@ -1573,6 +1740,43 @@ def _swz_tnd_locate_task(constInfo, sched, cur, rank, cuQ, cuKv):
             else:
                 rem = rem - perBatch
                 b = b + 1
+
+
+def _swz_tnd_advance(constInfo, cur, cuQ, cuKv, steps):
+    """前进 steps 个有效 (b,n2,s2o) 列；批内按算术跳转，跨批 O(B)。"""
+    remaining = pl.astype(steps, pl.DT_INT64)
+    while remaining > 0 and cur.valid == 1:
+        perN2 = cur.validHi - cur.validLo
+        if perN2 <= 0:
+            cur.valid = 0
+            remaining = pl.astype(0, pl.DT_INT64)
+        else:
+            local = cur.n2Idx * perN2 + (cur.s2Idx - cur.validLo)
+            batchCols = constInfo.n2Size * perN2
+            after = batchCols - 1 - local
+            if remaining <= after:
+                nl = local + remaining
+                cur.n2Idx = nl // perN2
+                cur.s2Idx = cur.validLo + (nl % perN2)
+                _swz_tnd_col_range(constInfo, cur, cur.s2Idx)
+                remaining = pl.astype(0, pl.DT_INT64)
+            else:
+                remaining = remaining - after - 1
+                cur.bIdx = cur.bIdx + 1
+                found = 0
+                while cur.bIdx < constInfo.bSize and found == 0:
+                    _swz_tnd_load_batch(constInfo, cur, cur.bIdx, cuQ, cuKv)
+                    if cur.validHi > cur.validLo:
+                        found = 1
+                    else:
+                        cur.bIdx = cur.bIdx + 1
+                if found == 0:
+                    cur.valid = 0
+                    remaining = pl.astype(0, pl.DT_INT64)
+                else:
+                    cur.n2Idx = pl.astype(0, pl.DT_INT64)
+                    cur.s2Idx = cur.validLo
+                    _swz_tnd_col_range(constInfo, cur, cur.s2Idx)
 
 
 def _swz_tnd_emit_index(constInfo, cur):
@@ -1638,10 +1842,7 @@ def swizzle_lookup_tnd(constInfo, sched, cur, loopIdx, cuQ, cuKv):
                     cur.valid = 0
                 else:
                     delta = nextRank - cur.globalTaskRank
-                    step = 0
-                    while step < delta and cur.valid == 1:
-                        _swz_tnd_move_next(constInfo, cur, cuQ, cuKv)
-                        step = step + 1
+                    _swz_tnd_advance(constInfo, cur, cuQ, cuKv, delta)
                     if cur.valid == 1:
                         cur.globalTaskRank = nextRank
                         cur.innerTileIdx = 0
@@ -1688,12 +1889,15 @@ def swizzle_lookup(constInfo, sched, curN, curT, loopIdx):
 META_VIEW_LEN = 1048576
 META_HEAD_FAG_START_INDEX = 7
 META_FAG_FACTOR = 2
-META_SWZ_TASK_NUM = 168
-META_SWZ_ACTIVE_CORES = 169
-META_SWZ_MODE = 170
-META_SWZ_ELIGIBLE = 171
-META_SWZ_WORK_LO = 172
-META_SWZ_WORK_HI = 173
+# Legacy TND column-swizzle prefix lives in TND_STARTS (168..168+B).
+META_TND_PREFIX = 168
+META_TND_SWZ_MAX_B = 79
+META_SWZ_TASK_NUM = 580
+META_SWZ_ACTIVE_CORES = 581
+META_SWZ_MODE = 582
+META_SWZ_ELIGIBLE = 583
+META_SWZ_WORK_LO = 584
+META_SWZ_WORK_HI = 585
 META_FAG_BLOCK_STARTS_OFFSET = 8
 META_FAG_BLOCK_ENDS_OFFSET = 88
 META_DQ_STARTS = 256

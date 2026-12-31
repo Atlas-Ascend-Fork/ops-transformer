@@ -199,6 +199,7 @@ class FlashAttnGradTilingKey:
     )
     layout = TilingKeyField(bits=1, values=[0, 1])
     mask_mode = TilingKeyField(bits=2, values=[0, 3, 4])
+    # bit5: schedule swizzle, independent from dropout (bit23 has_drop).
     swizzle = TilingKeyField(bits=1, values=[0, 1])
     d_align = TilingKeyField(bits=3, values=[64, 128, 192, 256, 768])
     dv_align = TilingKeyField(bits=3, values=[64, 128, 192, 256, 768])
@@ -206,16 +207,24 @@ class FlashAttnGradTilingKey:
     bn2_need_zero = TilingKeyField(bits=1, values=[0, 1])
     deter = TilingKeyField(bits=1, values=[0, 1])
     sink = TilingKeyField(bits=1, values=[0, 1])
+    # Shared host ABI above bit15. Keep the field widths identical to host/key.cpp
+    # and arch35/fag_tiling.py even when arch92 only enables a subset.
+    pre_sfmg = TilingKeyField(bits=1, values=[0, 1])
+    deter_family = TilingKeyField(bits=5, values=list(range(27)))
+    nz_out = TilingKeyField(bits=1, values=[0, 1])
+    has_drop = TilingKeyField(bits=1, values=[0, 1])  # bit 23, ASC IsDrop
+    empty_gs = TilingKeyField(bits=2, values=[0, 1, 2])
 
     def is_valid(self, key):
-        """Only the fixed-length, non-deterministic arch92 specialization is enabled.
+        """Only the arch92 GS1S2/BN2 specializations are enabled.
 
         BSND/BNSD use layout 0; TND uses layout 1 and keeps the same dense grid,
         with per-batch real lengths pruning invalid blocks. d_align 768 is the
         windowed tier covering every 256 < D <= 768; the Host encodes it as
         index 4 (see op_host/plan/flash_attn_grad_tiling_key.cpp).
 
-        BN2(single and multiblk) is non-deterministic only
+        BN2(single and multiblk) is non-deterministic only. Dropout is the
+        independent compile-time ``has_drop`` bit, never encoded in ``swizzle``.
         """
         (
             template,
@@ -228,7 +237,14 @@ class FlashAttnGradTilingKey:
             bn2_need_zero,
             deter,
             sink,
+            pre_sfmg,
+            deter_family,
+            nz_out,
+            has_drop,
+            empty_gs,
         ) = key
+        if pre_sfmg != 0 or deter_family != 0 or nz_out != 0:
+            return False
         dvOk = dv_align == d_align or (d_align == 192 and dv_align == 128)
         commonOK = (
             layout in (0, 1)
@@ -237,8 +253,29 @@ class FlashAttnGradTilingKey:
             and d_align in (64, 128, 192, 256, 768)
             and dvOk
             and sink in (0, 1)
+            and has_drop in (0, 1)
         )
+        if empty_gs != 0:
+            # Host empty TND output selector (bits 24..25): only the narrow
+            # no-drop, no-sink, mask0 TND GS specialization emits it.
+            if not (
+                template == Tmpl.BN2GS1S2
+                and layout == 1
+                and mask_mode == 0
+                and swizzle == 0
+                and d_align in (64, 128)
+                and dv_align == d_align
+                and is_bn2_multiblk == 0
+                and bn2_need_zero == 0
+                and deter == 0
+                and sink == 0
+                and has_drop == 0
+            ):
+                return False
         if template == Tmpl.BN2GS1S2:
+            # Key-level swizzle is only reachable on non-deterministic routes;
+            # deterministic arch92 keeps the legacy closed-form decoder with
+            # schedule.swizzle=0.
             return (
                 commonOK
                 and is_bn2_multiblk == 0
@@ -246,11 +283,21 @@ class FlashAttnGradTilingKey:
                 and (deter == 0 or swizzle == 0)
             )
         if template == Tmpl.BN2:
-            return (
+            # arch92 BN2 is non-deterministic only, has no GQA/swizzle key,
+            # requires D==Dv, and TND single-block stays in the D<=128 tier.
+            if not (
                 commonOK
+                and empty_gs == 0
+                and dv_align == d_align
+                and deter == 0
                 and swizzle == 0
                 and is_bn2_multiblk in (0, 1)
                 and bn2_need_zero in (0, 1)
-                and deter == 0
-            )
+            ):
+                return False
+            if layout == 1 and d_align > 128:
+                return False
+            if is_bn2_multiblk == 0:
+                return bn2_need_zero == 0 or layout == 1
+            return layout == 0 and bn2_need_zero in (0, 1)
         return False

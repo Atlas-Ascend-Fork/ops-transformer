@@ -27,13 +27,7 @@ constexpr Index BASE_N = 128;
 constexpr Index STARTS = 8;
 constexpr Index ENDS = STARTS + MAX_CORES;
 constexpr Index TND_STARTS = ENDS + MAX_CORES;
-// Swizzle transport: reuse the unused TND_STARTS prefix
-constexpr Index SWZ_TASK_NUM = TND_STARTS;
-constexpr Index SWZ_ACTIVE_CORES = TND_STARTS + 1;
-constexpr Index SWZ_MODE = TND_STARTS + 2;
-constexpr Index SWZ_ELIGIBLE = TND_STARTS + 3;
-constexpr Index SWZ_WORK_LO = TND_STARTS + 4;
-constexpr Index SWZ_WORK_HI = TND_STARTS + 5;
+// Legacy TND column-swizzle prefix lives in TND_STARTS[0..B].
 constexpr Index MASK_MODE = TND_STARTS + MAX_CORES;
 constexpr Index PRE_CORES = MASK_MODE + 5;
 constexpr Index DQ_ROWS = MASK_MODE + 6;
@@ -49,7 +43,15 @@ constexpr Index S1MAX_REAL = ELEMENTS;
 constexpr Index S2MAX_REAL = ELEMENTS + 1;
 constexpr Index S2_ALIGNED = ELEMENTS + 2;
 constexpr Index S1S2_NONEMPTY = ELEMENTS + 3;
-constexpr Index ELEMENTS2 = ELEMENTS + 4;
+// New SwizzleMeta transport lives after the legacy geometry fields so it
+// never aliases the TND_STARTS legacy prefix.
+constexpr Index SWZ_TASK_NUM = ELEMENTS + 4;
+constexpr Index SWZ_ACTIVE_CORES = ELEMENTS + 5;
+constexpr Index SWZ_MODE = ELEMENTS + 6;
+constexpr Index SWZ_ELIGIBLE = ELEMENTS + 7;
+constexpr Index SWZ_WORK_LO = ELEMENTS + 8;
+constexpr Index SWZ_WORK_HI = ELEMENTS + 9;
+constexpr Index ELEMENTS2 = ELEMENTS + 10;
 constexpr Index MAX_I32 = 2147483647;
 
 constexpr Index Min(Index a, Index b)
@@ -93,6 +95,10 @@ struct Split {
     Index kind = SPLIT_BN2GS1S2;
     Index starts[MAX_CORES] = {};
     Index ends[MAX_CORES] = {};
+    // Legacy arch92 TND column-swizzle state: per-batch physical column
+    // prefix sums and total valid columns (written to TND_STARTS).
+    Index swzTotal = 0;
+    Index swzPrefix[MAX_CORES] = {};
 };
 
 // Port of old arch92 GetParseS1S2OuterInfo. Tokens are right-bottom adjusted
@@ -331,56 +337,11 @@ inline bool Build(const Params& p, Split& out)
     return DoSparseBlockInfo(p, out);
 }
 
-// TND variable-length dense grid: metadata only decides which core scans which
-// slice of the dense index space, so any partition is numerically correct.
-// Cost model mirrors the arch92 david load balance (FillBlockInfoLoadBalanceForBn2):
-// a valid block costs its real S1 rows / BASE_M tile units plus a small fixed
-// part; every dense index additionally costs a small scan unit (kernel runtime
-// validity check). Uniform dense splitting starves this model: it hands a huge
-// batch's full tiles to a few cores while its mostly-invalid dense tail costs
-// almost nothing. Mask 0/3/4 handled; the deterministic kernel ignores this
-// metadata.
-constexpr float kTndScanCost = 0.01f;
-constexpr float kTndBlockFixed = 0.05f;
-
-struct TndWork {
-    Index sq = 0;
-    Index sk = 0;
-};
-
-inline float TndBlockWork(const Params& p, const TndWork& w, Index s1o, Index s2o, bool& valid)
-{
-    const Index s1Left = s1o * BASE_M;
-    const Index s2Left = s2o * BASE_N;
-    const bool rowOk = w.sq > s1Left;
-    if (p.mask == 0) {
-        valid = rowOk && w.sk > s2Left;
-    } else if (p.mask == 3) {
-        const Index s2EndLen = Min(Max(w.sk - w.sq + BASE_M * (s1o + 1), 0), w.sk);
-        valid = rowOk && s2EndLen > s2Left;
-    } else {
-        // Band: mirror the kernel _is_block_valid_tnd_dense mask 4 branch
-        // (s1Token = winLeft + s1 - s2, so the physical terms cancel).
-        const Index m = Ceil(w.sq, BASE_M);
-        const Index calcS1 = (p.left == -1 ? MAX_I32 : p.left) + w.sq - w.sk;
-        const Index calcS2 = (p.right == -1 ? MAX_I32 : p.right) - w.sq + w.sk;
-        const Index colR = Min(s2Left + BASE_N, w.sk);
-        const Index leftIP = Max(s2Left - calcS2, 0);
-        const Index begin = (leftIP > w.sq) ? m : leftIP / BASE_M;
-        const Index end = Ceil(Min(w.sq, Max(colR + calcS1, 0)), BASE_M);
-        valid = rowOk && w.sk > s2Left && s1o >= begin && s1o < end;
-    }
-    if (!valid) {
-        return 0.0f;
-    }
-    const Index s1Real = Min(Max(w.sq - s1Left, 0), BASE_M);
-    return static_cast<float>(s1Real) / static_cast<float>(BASE_M) + kTndBlockFixed;
-}
-
-struct TndWork;
+// TND variable-length dense grid: metadata partitions the compact valid-block
+// ordinal space across cores so invalid tail blocks do not starve load balance.
+// Mask 0/3/4 are handled; the deterministic kernel ignores these intervals.
 inline void TndColumnRange(const Params& p, Index sq, Index sk, Index s2o, Index& begin, Index& end);
-inline Index TndAscUsedCores(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK,
-                             const std::vector<int64_t>& sequsedQ, const std::vector<int64_t>& sequsedKv);
+inline Index TndWorkingBytes(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK);
 
 inline bool DoTndBalancedSplit(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK,
                                const std::vector<int64_t>& sequsedQ, const std::vector<int64_t>& sequsedKv, Split& out)
@@ -425,6 +386,76 @@ inline bool DoTndBalancedSplit(const Params& p, const std::vector<int64_t>& cuQ,
         batch.validSum = validSum;
         batch.batchValid = p.n2 * g * validSum;
         totalValid += batch.batchValid;
+    }
+    // Legacy arch92 TND column-swizzle admission. Every valid physical
+    // (b,n2,s2o) column is assigned cyclically to a core; each head rotates
+    // its column order by (b*3+n2*7)%validS2 so causal/window column weights
+    // are spread evenly.
+    Index swzPref[MAX_CORES] = {};
+    if (p.b < MAX_CORES) {
+        for (Index b = 0; b < p.b; ++b) {
+            Index validS2 = 0;
+            const auto& batch = info[static_cast<std::size_t>(b)];
+            for (Index s2o = 0; s2o < s2Outer; ++s2o) {
+                if (Max(batch.end[static_cast<std::size_t>(s2o)] - batch.begin[static_cast<std::size_t>(s2o)], 0) > 0) {
+                    ++validS2;
+                }
+            }
+            swzPref[b + 1] = swzPref[b] + (p.n2 > 0 ? p.n2 * validS2 : 0);
+        }
+        bool swzEligible = (p.mask == 0 || p.mask == 3 || p.mask == 4) && out.kind == SPLIT_BN2GS1S2 &&
+                           swzPref[p.b] > 0 && totalValid > 0;
+        if (swzEligible && p.cores > 0) {
+            std::vector<Index> coreWork(static_cast<std::size_t>(p.cores), 0);
+            Index rank = 0;
+            for (Index b = 0; b < p.b; ++b) {
+                const auto& batch = info[static_cast<std::size_t>(b)];
+                std::vector<Index> validWeights;
+                validWeights.reserve(static_cast<std::size_t>(s2Outer));
+                for (Index s2o = 0; s2o < s2Outer; ++s2o) {
+                    const Index cnt =
+                        Max(batch.end[static_cast<std::size_t>(s2o)] - batch.begin[static_cast<std::size_t>(s2o)], 0);
+                    if (cnt > 0) {
+                        validWeights.push_back(cnt);
+                    }
+                }
+                const Index validS2 = static_cast<Index>(validWeights.size());
+                if (validS2 <= 0 || p.n2 <= 0) {
+                    continue;
+                }
+                for (Index n2 = 0; n2 < p.n2; ++n2) {
+                    const Index shift = p.mask == 0 ? 0 : (b * 3 + n2 * 7) % validS2;
+                    for (Index o = 0; o < validS2; ++o) {
+                        const Index target = (o + shift) % validS2;
+                        coreWork[static_cast<std::size_t>(rank % p.cores)] +=
+                            g * validWeights[static_cast<std::size_t>(target)];
+                        ++rank;
+                    }
+                }
+            }
+            Index maxWork = 0;
+            for (Index w : coreWork) {
+                if (w > maxWork) {
+                    maxWork = w;
+                }
+            }
+            if (maxWork * p.cores * 5 > totalValid * 6) {
+                swzEligible = false;
+            }
+        }
+        // Keep the legacy cyclic column swizzle for genuinely L2-exceeding
+        // workloads. Small/L2-resident cases use the newer swizzle when
+        // eligible, otherwise the linear schedule (matches master baseline).
+        constexpr Index kLegacySwzMinWorkingBytes = static_cast<Index>(128) * 1024 * 1024;
+        if (swzEligible && TndWorkingBytes(p, cuQ, cuK) <= kLegacySwzMinWorkingBytes) {
+            swzEligible = false;
+        }
+        if (swzEligible) {
+            out.swzTotal = swzPref[p.b];
+            for (Index b = 0; b <= p.b; ++b) {
+                out.swzPrefix[b] = swzPref[b];
+            }
+        }
     }
     out.factor = Ceil(fusedOuter, p.cores);
     if (totalValid <= 0) {
@@ -663,40 +694,6 @@ inline void TndColumnRange(const Params& p, Index sq, Index sk, Index s2o, Index
     }
 }
 
-inline Index TndAscUsedCores(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK,
-                             const std::vector<int64_t>& sequsedQ, const std::vector<int64_t>& sequsedKv)
-{
-    if (p.b <= 0 || p.n1 <= 0 || p.n2 <= 0 || p.n1 % p.n2 != 0 || p.cores <= 0 ||
-        static_cast<Index>(cuQ.size()) < p.b + 1 || static_cast<Index>(cuK.size()) < p.b + 1) {
-        return 0;
-    }
-    const bool hasUsedQ = sequsedQ.size() >= static_cast<std::size_t>(p.b);
-    const bool hasUsedKv = sequsedKv.size() >= static_cast<std::size_t>(p.b);
-    const Index g = p.n1 / p.n2;
-    Index total = 0;
-    for (Index b = 0; b < p.b; ++b) {
-        const Index sq = hasUsedQ ? sequsedQ[static_cast<std::size_t>(b)] : Max(cuQ[b + 1] - cuQ[b], 0);
-        const Index sk = hasUsedKv ? sequsedKv[static_cast<std::size_t>(b)] : Max(cuK[b + 1] - cuK[b], 0);
-        if (sq <= 0 || sk <= 0) {
-            continue;
-        }
-        const Index s2Outer = Ceil(sk, BASE_N);
-        Index valid = 0;
-        for (Index s2o = 0; s2o < s2Outer; ++s2o) {
-            Index begin = 0;
-            Index end = 0;
-            TndColumnRange(p, sq, sk, s2o, begin, end);
-            valid += Max(end - begin, 0);
-        }
-        total += p.n2 * g * valid;
-    }
-    if (total <= 0) {
-        return 0;
-    }
-    const Index factor = Ceil(total, p.cores);
-    return factor > 0 ? Ceil(total, factor) : 0;
-}
-
 inline Index AlignDown64(Index x)
 {
     return x >= 0 ? (x / 64) * 64 : -((-x) / 64) * 64;
@@ -836,7 +833,6 @@ inline SwizzleMeta BuildTndSwizzleMeta(const Params& p, const Split& split, cons
     const Index cores = p.cores;
     std::vector<Index> weights;
     Index totalTileNum = 0;
-    bool seqExistZero = false;
     Index maxQ = 0;
     Index maxKv = 0;
     bool same = true;
@@ -846,7 +842,6 @@ inline SwizzleMeta BuildTndSwizzleMeta(const Params& p, const Split& split, cons
         const Index sq = std::max<Index>(cuQ[b + 1] - cuQ[b], 0);
         const Index sk = std::max<Index>(cuK[b + 1] - cuK[b], 0);
         if (sq <= 0 || sk <= 0) {
-            seqExistZero = true;
             continue;
         }
         maxQ = std::max(maxQ, sq);
@@ -911,7 +906,9 @@ inline SwizzleMeta BuildTndSwizzleMeta(const Params& p, const Split& split, cons
     const Index blockFactor = Ceil(totalTileNum, cores);
     const Index blockOuter = blockFactor > 0 ? Ceil(totalTileNum, blockFactor) : 0;
     const bool fullChip = blockOuter == cores;
-    bool eligible = !seqExistZero && sparseType != 3 && fullChip && taskNum >= cores && balanced;
+    // 空 batch 的 swizzle 遍历由 kernel _swz_tnd_locate_task/_swz_tnd_move_next
+    // 按有效列跳过；保留其参与资格以避免空 batch TND 退化回 dense 区间扫描。
+    bool eligible = sparseType != 3 && fullChip && taskNum >= cores && balanced;
     if (isCausal && !useSerpentine) {
         eligible = false;
     }
@@ -970,6 +967,14 @@ constexpr void Write(const Params& p, const Split& split, Index layout, T* dst, 
     }
     dst[DQ_ROWS] = static_cast<T>(dqRows);
     dst[DKV_ROWS] = static_cast<T>(dkvRows);
+    if (split.swzTotal > 0 && p.b < MAX_CORES) {
+        // Reserved TND_STARTS[0..B]: nonnegative prefix for b < B, negative
+        // total column count at B (doubles as the swizzle-enable flag).
+        for (Index i = 0; i < p.b; ++i) {
+            dst[TND_STARTS + i] = static_cast<T>(split.swzPrefix[i]);
+        }
+        dst[TND_STARTS + p.b] = static_cast<T>(-split.swzTotal);
+    }
     constexpr Index FAG_LAYOUT_BNSD = 3;
     const bool bn2Contiguous = (layout == FAG_LAYOUT_BNSD) || (p.n1 == 1);
     const bool bn2Local = (split.kind == SPLIT_BN2 && !p.tnd && p.n1 == p.n2 && bn2Contiguous);

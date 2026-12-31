@@ -151,7 +151,7 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
             static_cast<int64_t>(sectionNum) * (static_cast<int64_t>(aicCoreNum_) + aivCoreNum_) * METADATA_STRIDE;
         KERNEL_CHECK_FALSE(metadata_ != nullptr && metadata_->GetData() != nullptr && offset <= fag_arch92::MAX_I32 &&
                                metadata_->NumElements() >= offset + fag_arch92::ELEMENTS2,
-                           false, "arch92 FAG output needs an additional 576 int32 elements after FA/FD");
+                           false, "arch92 FAG output needs an additional 586 int32 elements after FA/FD");
         auto* base = static_cast<FA_METADATA_T*>(metadata_->GetData());
         fag_arch92::Params params{batchSize_,  numHeadsQ_, numHeadsKv_, maxS1,    maxS2,
                                   aicCoreNum_, maskMode_,  winLeft_,    winRight_};
@@ -177,15 +177,23 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
                            false, "arch92 TND seqused size mismatch");
         KERNEL_CHECK_FALSE(fag_arch92::BuildTnd(params, cuQ, cuK, sequsedQ, sequsedKv, split), false,
                            "Invalid arch92 TND split parameters");
+        fag_arch92::Params swzParams = params;
+        swzParams.mask = (maskMode_ == 4 && winLeft_ == -1 && winRight_ == -1) ? 0 : maskMode_;
+        fag_arch92::SwizzleMeta swz = fag_arch92::BuildTndSwizzleMeta(swzParams, split, cuQ, cuK, sequsedQ, sequsedKv);
+        // Prefer the newer TND swizzle whenever it is eligible; otherwise keep
+        // the legacy column-swizzle prefix (large causal/window/seqused cases).
+        fag_arch92::Split writeSplit = split;
+        if (swz.eligible != 0) {
+            writeSplit.swzTotal = 0;
+        }
         // TND workspaces are compact [totalTokens, N, D]; the pre-zero row
         // intervals must span the compact rows only, not B*N*Smax.
-        fag_arch92::Write(params, split, FAG_INPUT_FORMAT_TND, base + offset,
+        fag_arch92::Write(params, writeSplit, FAG_INPUT_FORMAT_TND, base + offset,
                           static_cast<fag_arch92::Index>(cuQ.back()), static_cast<fag_arch92::Index>(cuK.back()));
         auto* dst = base + offset;
         for (fag_arch92::Index c = split.used; c < fag_arch92::MAX_CORES; ++c) {
             dst[fag_arch92::STARTS + c] = 0;
             dst[fag_arch92::ENDS + c] = 0;
-            dst[fag_arch92::TND_STARTS + c] = 0;
         }
         // Prologue-free geometry for the kernel: true cu maxes, the s2
         // 8-alignment flag (seqused refines the per-batch length) and the
@@ -201,9 +209,8 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
         }
         dst[fag_arch92::S2_ALIGNED] = static_cast<fag_arch92::Index>(s2aligned);
         dst[fag_arch92::S1S2_NONEMPTY] = static_cast<fag_arch92::Index>(allNonEmpty);
-        fag_arch92::Params swzParams = params;
-        swzParams.mask = (maskMode_ == 4 && winLeft_ == -1 && winRight_ == -1) ? 0 : maskMode_;
-        fag_arch92::SwizzleMeta swz = fag_arch92::BuildTndSwizzleMeta(swzParams, split, cuQ, cuK, sequsedQ, sequsedKv);
+        // New SwizzleMeta fields live after the legacy geometry tail and do
+        // not alias the TND_STARTS legacy column-swizzle prefix.
         fag_arch92::WriteSwizzleMeta(dst, swz);
         base[HEAD_FAG_START_OFFSET_INDEX] = static_cast<FA_METADATA_T>(offset);
         return true;
@@ -216,7 +223,7 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
         static_cast<int64_t>(sectionNum) * (static_cast<int64_t>(aicCoreNum_) + aivCoreNum_) * METADATA_STRIDE;
     KERNEL_CHECK_FALSE(metadata_ != nullptr && metadata_->GetData() != nullptr && offset <= fag_arch92::MAX_I32 &&
                            metadata_->NumElements() >= offset + fag_arch92::ELEMENTS2,
-                       false, "arch92 FAG output needs an additional 576 int32 elements after FA/FD");
+                       false, "arch92 FAG output needs an additional 586 int32 elements after FA/FD");
     fag_arch92::Params params{batchSize_, numHeadsQ_, numHeadsKv_, s1, s2, aicCoreNum_, maskMode_, winLeft_, winRight_};
     params.d = headDim_;
     params.dv = headDimV_;

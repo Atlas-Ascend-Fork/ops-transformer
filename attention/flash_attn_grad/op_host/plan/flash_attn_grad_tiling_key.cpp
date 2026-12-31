@@ -86,14 +86,17 @@ uint64_t EncodeTilingKey(const FagParsedInfo& info, const FagKernelPlan& kernel,
             outputKind = info.t2 == 0 ? 1ULL : 2ULL;
         }
     }
+    // The arch92 kernel keeps its legacy closed-form deterministic decoder and
+    // does not consume the compile-time family bits; normalize them to LEGACY
+    // so arch92 binaries are not multiplied by arch35 family decoders.
+    const uint64_t familyBits = info.isArch92 ? 0ULL : static_cast<uint64_t>(schedule.deter.family);
     return static_cast<uint64_t>(kernel.tmpl) | (static_cast<uint64_t>(info.layout) << KEY_SHIFT_LAYOUT) |
            (maskModeBits << KEY_SHIFT_MASK_MODE) | (static_cast<uint64_t>(schedule.swizzle) << KEY_SHIFT_SWIZZLE) |
            (AlignBits(kernel.dAlign) << KEY_SHIFT_D_ALIGN) | (AlignBits(kernel.dvAlign) << KEY_SHIFT_DV_ALIGN) |
            (static_cast<uint64_t>(kernel.isBn2MultiBlk) << KEY_SHIFT_BN2_MULTIBLK) |
            (static_cast<uint64_t>(kernel.bn2NeedZero) << KEY_SHIFT_BN2_NEED_ZERO) | (deterBit << KEY_SHIFT_DETER) |
            (static_cast<uint64_t>(info.hasSinks ? 1 : 0) << KEY_SHIFT_SINK) |
-           (static_cast<uint64_t>(preSfmg) << KEY_SHIFT_PRE_SFMG) |
-           (static_cast<uint64_t>(schedule.deter.family) << KEY_SHIFT_DETER_FAMILY) |
+           (static_cast<uint64_t>(preSfmg) << KEY_SHIFT_PRE_SFMG) | (familyBits << KEY_SHIFT_DETER_FAMILY) |
            (static_cast<uint64_t>(kernel.nzOut) << KEY_SHIFT_NZ_OUT) |
            (static_cast<uint64_t>(hasDrop) << KEY_SHIFT_DROP) | (outputKind << FAG_EMPTY_GS_SHIFT);
 }

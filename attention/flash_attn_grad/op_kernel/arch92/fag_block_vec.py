@@ -9,7 +9,15 @@
 """arch92 V1, masked LSE softmax, dS/P cast, and compact-gradient pre/post."""
 
 import pypto_pro.language as pl
-from fag_common import NZP_ROWS, VECTOR_BASEM, VECTOR_BASEN, VF_LANES, VF_LANES_F16
+from fag_common import (
+    DQ_STAGE_READY,
+    DQ_STAGE_RELEASE,
+    NZP_ROWS,
+    VECTOR_BASEM,
+    VECTOR_BASEN,
+    VF_LANES,
+    VF_LANES_F16,
+)
 from fag_mem import POST_ELEMS, PRE_CHUNK_ELEMS, FRONT_ROWS, PRE_STRIDE
 
 # from attenmask import copy_in_atten_mask, muls_sel_simple_softmax_vf
@@ -45,6 +53,122 @@ def copy_ub2l1(l1_tile, nzp_ub, row_offset, rows, cols):
     pl.set_validshape(nzp_ub, [rows, (cols + 15) // 16 * 16])
     pl.insert(l1_tile, nzp_ub, [row_offset, 0])
     pl.set_validshape(nzp_ub, [NZP_ROWS, VECTOR_BASEN])
+
+
+def drain_dq_stage(constInfo, prev, stage, dq_output):
+    """D192/Dv128（norm 档）AIV 排空 dQ 两跳槽（bisect-A1：仅 N128）。
+
+    cube 侧每行块：wait RELEASE → fix(L0C→UB 槽) → set READY（首个 RELEASE
+    由本核启动时预置配对）；本函数逐块 wait READY → UB→GM 原子写 →
+    set RELEASE，1:1 FIFO。N64 两跳已在 bisect-A1 回退（507014）。
+    """
+    rowLoops = (prev.s1RealSize + 127) // 128
+    for r in pl.range(0, rowLoops):
+        rows = pl.min(prev.s1RealSize - r * 128, 128)
+        pl.system.wait_cross_core(pipe=pl.PipeType.MTE3, event_id=DQ_STAGE_READY)
+        pl.set_validshape(stage, [rows, 128])
+        _emit_dq_store_vec(constInfo, prev, dq_output, stage, r, 0, 128)
+        pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=DQ_STAGE_RELEASE)
+
+
+def _emit_dq_store_vec(constInfo, prev, dq_output, src, row, dCol, width):
+    if (
+        template == 0
+        and layout == 0
+        and mask_mode == 0
+        and swizzle in (0, 1)
+        and d_align == 192
+        and dv_align == 128
+        and is_bn2_multiblk == 0
+        and bn2_need_zero == 0
+        and deter == 0
+        and sink == 0
+    ):
+        # split dQ workspace chunk0: contiguous head-major [B,N1,S1,128]
+        headQ = prev.n2oIdx * constInfo.gSize + prev.goIdx
+        if constInfo.dqSingleWriter == 1:
+            pl.store(
+                dq_output,
+                src,
+                [prev.boIdx, headQ, prev.queryOffset + row * 128, 0],
+                order=[2, 3],
+                phase=pl.STPhase.Final,
+                l2_cache_mode=pl.TStoreL2Hint.NormalPersistent,
+            )
+        elif constInfo.bn2DqFirstWrite == 1:
+            if prev.dqFirst == 1:
+                pl.store(
+                    dq_output,
+                    src,
+                    [prev.boIdx, headQ, prev.queryOffset + row * 128, 0],
+                    order=[2, 3],
+                    phase=pl.STPhase.Final,
+                    l2_cache_mode=pl.TStoreL2Hint.NormalPersistent,
+                )
+            else:
+                pl.store(
+                    dq_output,
+                    src,
+                    [prev.boIdx, headQ, prev.queryOffset + row * 128, 0],
+                    order=[2, 3],
+                    atomic=pl.AtomicType.AtomicAdd,
+                    phase=pl.STPhase.Final,
+                    l2_cache_mode=pl.TStoreL2Hint.NormalPersistent,
+                )
+        else:
+            pl.store(
+                dq_output,
+                src,
+                [prev.boIdx, headQ, prev.queryOffset + row * 128, 0],
+                order=[2, 3],
+                atomic=pl.AtomicType.AtomicAdd,
+                phase=pl.STPhase.Final,
+                l2_cache_mode=pl.TStoreL2Hint.NormalPersistent,
+            )
+        return
+    if constInfo.dqSingleWriter == 1:
+        pl.store(
+            dq_output,
+            src,
+            [prev.idx0Q, prev.queryOffset + row * 128, prev.idx2Q, dCol],
+            order=[1, 3],
+            phase=pl.STPhase.Final,
+        )
+    elif constInfo.bn2DqFirstWrite == 1:
+        if prev.dqFirst == 1:
+            pl.store(
+                dq_output,
+                src,
+                [prev.idx0Q, prev.queryOffset + row * 128, prev.idx2Q, dCol],
+                order=[1, 3],
+                phase=pl.STPhase.Final,
+            )
+        else:
+            pl.store(
+                dq_output,
+                src,
+                [prev.idx0Q, prev.queryOffset + row * 128, prev.idx2Q, dCol],
+                order=[1, 3],
+                atomic=pl.AtomicType.AtomicAdd,
+                phase=pl.STPhase.Final,
+            )
+    else:
+        pl.store(
+            dq_output,
+            src,
+            [prev.idx0Q, prev.queryOffset + row * 128, prev.idx2Q, dCol],
+            order=[1, 3],
+            atomic=pl.AtomicType.AtomicAdd,
+            phase=pl.STPhase.Final,
+        )
+
+
+def drain_dq_stage_row(constInfo, prev, stage, dq_output, rr):
+    rows = pl.min(prev.s1RealSize - rr * 128, 128)
+    pl.system.wait_cross_core(pipe=pl.PipeType.MTE3, event_id=DQ_STAGE_READY)
+    pl.set_validshape(stage, [rows, 128])
+    _emit_dq_store_vec(constInfo, prev, dq_output, stage, rr, 0, 128)
+    pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=DQ_STAGE_RELEASE)
 
 
 def process_vec1(
@@ -326,13 +450,37 @@ def process_pre(tensor_ws, zt, elemStart, nElems):
     rem = nElems - nFull * chunk
     off = elemStart
     pl.set_validshape(zt, [1, chunk])
-    for _ in pl.range(0, nFull):
-        pl.store(tensor_ws, zt, [0, off])
-        off = off + chunk
-    nTail = (rem + chunk - 1) // chunk
-    for _ in pl.range(0, nTail):
-        pl.set_validshape(zt, [1, rem])
-        pl.store(tensor_ws, zt, [0, off])
+    if (
+        template == 0
+        and layout == 0
+        and mask_mode == 0
+        and swizzle in (0, 1)
+        and d_align == 192
+        and dv_align == 128
+        and is_bn2_multiblk == 0
+        and bn2_need_zero == 0
+        and deter == 0
+        and sink == 0
+    ):
+        for _ in pl.range(0, nFull):
+            pl.store(
+                tensor_ws, zt, [0, off], l2_cache_mode=pl.TStoreL2Hint.NormalPersistent
+            )
+            off = off + chunk
+        nTail = (rem + chunk - 1) // chunk
+        for _ in pl.range(0, nTail):
+            pl.set_validshape(zt, [1, rem])
+            pl.store(
+                tensor_ws, zt, [0, off], l2_cache_mode=pl.TStoreL2Hint.NormalPersistent
+            )
+    else:
+        for _ in pl.range(0, nFull):
+            pl.store(tensor_ws, zt, [0, off])
+            off = off + chunk
+        nTail = (rem + chunk - 1) // chunk
+        for _ in pl.range(0, nTail):
+            pl.set_validshape(zt, [1, rem])
+            pl.store(tensor_ws, zt, [0, off])
 
 
 def process_pre_arch92(
@@ -388,7 +536,7 @@ def process_post(tensor_ws, tensor_out, f32_ub, f16_ub, scale, elemStart, nElems
         ht = f16_ub.next()
         pl.set_validshape(ft, [1, chunk])
         pl.set_validshape(ht, [1, chunk])
-        pl.load(ft, tensor_ws, [0, off])
+        pl.load(ft, tensor_ws, [0, off], l2_cache_mode=pl.TLoadL2Hint.NotAllocClean)
         muls_cast_vf(ht, ft, scale, nsegsFull)
         pl.store(tensor_out, ht, [0, off])
         off = off + chunk
@@ -399,7 +547,7 @@ def process_post(tensor_ws, tensor_out, f32_ub, f16_ub, scale, elemStart, nElems
         ht = f16_ub.next()
         pl.set_validshape(ft, [1, rem])
         pl.set_validshape(ht, [1, rem])
-        pl.load(ft, tensor_ws, [0, off])
+        pl.load(ft, tensor_ws, [0, off], l2_cache_mode=pl.TLoadL2Hint.NotAllocClean)
         muls_cast_vf(ht, ft, scale, nsegsTail)
         pl.store(tensor_out, ht, [0, off])
 
@@ -546,3 +694,63 @@ def process_sink_zero(tensor_slots, constInfo, zt, aiv_idx):
     """Clear this AIV's dsink slot row before the main-loop atomicAdds."""
     fill_zero_vf(zt, (constInfo.n1Size + VF_LANES - 1) // VF_LANES)
     process_pre(tensor_slots, zt, aiv_idx * constInfo.n1Size, constInfo.n1Size)
+
+
+def process_post_dq_split(
+    constInfo,
+    c0_tensor,
+    c1_tensor,
+    out_tensor,
+    f0_32,
+    f1_32,
+    h0_16,
+    h1_16,
+    scale,
+    cBlockIdx,
+    coreNum,
+):
+    """Split dQ workspace -> muls(scale) -> out (layout0 BSND/BNSD)."""
+    bSize = constInfo.bSize
+    heads = constInfo.n2Size * constInfo.gSize
+    s1Size = constInfo.s1Size
+    rowStep = 128
+    chunksPerHead = (s1Size + rowStep - 1) // rowStep
+    totalChunks = bSize * heads * chunksPerHead
+    cStart = totalChunks * cBlockIdx // coreNum
+    cEnd = totalChunks * (cBlockIdx + 1) // coreNum
+    for ci in pl.range(cStart, cEnd):
+        hIdx = ci // chunksPerHead
+        sBlk = ci - hIdx * chunksPerHead
+        b = hIdx // heads
+        head = hIdx - b * heads
+        s0 = sBlk * rowStep
+        rows = pl.min(rowStep, s1Size - s0)
+        idx0 = b * constInfo.coefB0Q + head * constInfo.coefN0
+        idx2 = head * constInfo.coefN2
+        ft0 = f0_32.next()
+        ft1 = f1_32.next()
+        ht0 = h0_16.next()
+        ht1 = h1_16.next()
+        pl.set_validshape(ft0, [rows, 128])
+        pl.set_validshape(ft1, [rows, 64])
+        pl.set_validshape(ht0, [rows, 128])
+        pl.set_validshape(ht1, [rows, 64])
+        pl.load(
+            ft0,
+            c0_tensor,
+            [b, head, s0, 0],
+            order=[2, 3],
+            l2_cache_mode=pl.TLoadL2Hint.NotAllocClean,
+        )
+        pl.load(
+            ft1,
+            c1_tensor,
+            [b, head, s0, 0],
+            order=[2, 3],
+            l2_cache_mode=pl.TLoadL2Hint.NotAllocClean,
+        )
+        muls_cast_vf(ht0, ft0, scale, rows)
+        nseg1 = (rows * 64 + 127) // 128
+        muls_cast_vf(ht1, ft1, scale, nseg1)
+        pl.store(out_tensor, ht0, [idx0, s0, idx2, 0], order=[1, 3])
+        pl.store(out_tensor, ht1, [idx0, s0, idx2, 128], order=[1, 3])

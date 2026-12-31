@@ -273,15 +273,16 @@ ge::graphStatus ConfigureDeterMetadata(gert::TilingContext* context, FagParsedIn
     namespace fd = fag_deter;
     // arch92 determinism reads the FlashAttnMetadata scalar payload on device;
     // host only owns the descriptor. Validate that the tensor exists and has
-    // room for the arch92 FAG suffix (576 int32) plus the plan payload. The
-    // exact suffix offset depends on the runtime section count, so this is a
-    // conservative lower bound; the metadata producer still self-checks the
-    // real offset and falls back to 0 rounds if the buffer is short.
+    // room for the arch92 FAG suffix (586 int32, ELEMENTS2) plus the plan
+    // payload. The exact suffix offset depends on the runtime section count,
+    // so this is a conservative lower bound; the metadata producer still
+    // self-checks the real offset and falls back to 0 rounds if the buffer is
+    // short.
     if (info.isArch92) {
         if (!info.isDeterministic) {
             return ge::GRAPH_SUCCESS;
         }
-        constexpr int64_t ARCH92_FAG_ELEMENTS = 576;
+        constexpr int64_t ARCH92_FAG_ELEMENTS = 586;
         constexpr int64_t ARCH92_DETER_MIN_ELEMENTS = 16 + ARCH92_FAG_ELEMENTS + fd::METADATA_I32_WORDS;
         const auto* shape = context->GetOptionalInputShape(METADATA_INDEX);
         const auto* desc = context->GetOptionalInputDesc(METADATA_INDEX);

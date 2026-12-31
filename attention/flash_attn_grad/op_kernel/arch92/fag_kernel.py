@@ -57,6 +57,8 @@ def flash_attn_grad_arch92(
     attn_mask: pl.Ptr[pl.DT_UINT8],
     metadata: pl.Ptr[pl.DT_UINT8],
     sinks: pl.Ptr[pl.DT_UINT8],
+    seed: pl.Ptr[pl.DT_UINT8],
+    offset: pl.Ptr[pl.DT_UINT8],
     dq: pl.Ptr[pl.DT_UINT8],
     dk: pl.Ptr[pl.DT_UINT8],
     dv: pl.Ptr[pl.DT_UINT8],
@@ -76,6 +78,8 @@ def flash_attn_grad_arch92(
     cu_kv_tensor = pl.make_tensor(cu_seqlens_kv, [tiling.b + 1], [1], dtype=pl.DT_INT32)
     used_q_tensor = pl.make_tensor(seqused_q, [tiling.b], [1], dtype=pl.DT_INT32)
     used_kv_tensor = pl.make_tensor(seqused_kv, [tiling.b], [1], dtype=pl.DT_INT32)
+    seed_tensor = pl.make_tensor(seed, [1], [1], dtype=pl.DT_UINT64)
+    offset_tensor = pl.make_tensor(offset, [1], [1], dtype=pl.DT_UINT64)
     meta = pl.make_tensor(metadata, [META_VIEW_LEN], [1], dtype=pl.DT_INT32)
     one64 = pl.const(1, pl.DT_INT64)
     fagOff = pl.getval(meta, META_HEAD_FAG_START_INDEX) * one64
@@ -108,6 +112,18 @@ def flash_attn_grad_arch92(
         mask_mode,
         d_align,
     )
+    # Legacy TND column-swizzle flag: metadata stores -totalColumns at
+    # TND_STARTS[B] when enabled (mask 0/3/4, B<=79). Only variable TND uses it;
+    # this path is independent of the newer non-TND SwizzleMeta fields.
+    if layout == 1:
+        swzGuard = 1 - pl.min(pl.max(constInfo.bSize - META_TND_SWZ_MAX_B, 0), 1)
+        swzIdx = pl.min(constInfo.bSize, META_TND_SWZ_MAX_B)
+        swzSigned = pl.astype(
+            pl.getval(meta, fagOff + META_TND_PREFIX + swzIdx), pl.DT_INT64
+        )
+        swzTotal = pl.max(-swzSigned, 0) * swzGuard * constInfo.tndVariable
+    else:
+        swzTotal = pl.astype(0, pl.DT_INT64)
     # 等长 TND（layout==1, bn2_need_zero==0）的 GM 布局与 BSND 四维视图逐元素
     # 重合，BN2 single 同样每个输出元素单写者，可复用非 TND 的直写/流水路径；
     # 变长 TND 走 bn2_need_zero==1（需要补零），继续保留通用 workspace 路径。
@@ -134,7 +150,7 @@ def flash_attn_grad_arch92(
     # 去掉全局 barrier；mask!=0 存在 skip 会破坏列链尾判定，不进入流水域。
     bn2_post_pipelined = (
         template == 1
-        and bn2_layout_ok
+        and layout == 0
         and deter == 0
         and bn2_need_zero == 0
         and mask_mode == 0
@@ -275,6 +291,19 @@ def flash_attn_grad_arch92(
             [s2ndKVv, d2dKVv, dV, 1],
             dtype=pl.DT_FP32,
         )
+    tensor_dq_ws_c0 = pl.make_tensor(
+        dq_workspace,
+        [constInfo.bSize, n1Size, constInfo.s1Size, 128],
+        [n1Size * constInfo.s1Size * 128, constInfo.s1Size * 128, 128, 1],
+        dtype=pl.DT_FP32,
+    )
+    dq_c1_ptr = pl.addptr(dq_workspace, wsRowsQ * 128)
+    tensor_dq_ws_c1 = pl.make_tensor(
+        dq_c1_ptr,
+        [constInfo.bSize, n1Size, constInfo.s1Size, 64],
+        [n1Size * constInfo.s1Size * 64, constInfo.s1Size * 64, 64, 1],
+        dtype=pl.DT_FP32,
+    )
     tensor_dv_out4d = pl.make_tensor(
         dv,
         [viewD0KV, constInfo.s2ViewSize, viewD2KV, dV],
@@ -407,6 +436,16 @@ def flash_attn_grad_arch92(
         do_st = make_do_stripe_l1()
         left = make_l0a()
         right = make_l0b()
+        # D192/Dv128：MM12 走 4x16K 窄 A 环，MM3/4/5 走跨槽宽对视图；
+        # 其余档位两者都别名标准环（同对象同游标，行为零变化）。
+        if d_align == 192 and dv_align == 128:
+            left_mm12 = make_l0a_mm12_d192dv128()
+            left_wide = make_l0a_wide_d192dv128()
+        else:
+            left_mm12 = left
+            left_wide = left
+        # D192/Dv128：dQ N128 块两跳中转槽（其余档不引用，剪枝）。
+        dq_stage = make_ub_dq_stage_d192dv128()
         # 64 档窄 L0 别名（同址同 mutex）：MM12 的 A/B 侧与 MM345 的 B 侧。
         # 其余档位不引用，声明会被剪掉。
         left_narrow = make_l0a_narrow()
@@ -416,6 +455,8 @@ def flash_attn_grad_arch92(
         dk_n64 = make_l0c_dk_n64()
         # (192,192)/(256,256) 仅 dV 驻留档的尾块视图；其余档位不引用，声明会被剪掉。
         dv_tail = make_l0c_dv_tail()
+        # 同档 flush 的整宽出口视图（仅 dV 保留；dQ/dK 合并已回退）。
+        dv_full = make_l0c_dv_full()
         acc = make_l0c_acc()
         acc_qk = make_l0c_qk()
         acc_dxv = make_l0c_dxv()
@@ -433,6 +474,8 @@ def flash_attn_grad_arch92(
             usedQ=used_q_tensor,
             usedKv=used_kv_tensor,
             meta=meta,
+            fagOff=fagOff,
+            swzTotal=swzTotal,
             maxValidBBLen=maxValidBBLenMeta,
             swzTaskNum=swzTaskNumMeta,
             swzActiveCore=swzActiveCoreMeta,
@@ -440,6 +483,7 @@ def flash_attn_grad_arch92(
             swzEligible=swzEligibleMeta,
             swzWorking=swzWorkingMeta,
             normalL2Bytes=normalL2Meta,
+            sink=sink,
         )
         gm = pl.make_tuple(
             tensor_q=tensor_q,
@@ -448,6 +492,7 @@ def flash_attn_grad_arch92(
             tensor_dy=tensor_dy,
             tensor_v=tensor_v,
             tensor_dq_ws=tensor_dq_ws,
+            tensor_dq_ws_c1=tensor_dq_ws_c1,
             tensor_dk_ws=tensor_dk_ws,
             tensor_dv_ws=tensor_dv_ws,
             tensor_dq_out=tensor_dq_out4d,
@@ -469,6 +514,9 @@ def flash_attn_grad_arch92(
             q_st=q_st,
             do_st=do_st,
             left=left,
+            left_mm12=left_mm12,
+            left_wide=left_wide,
+            dq_stage=dq_stage,
             right=right,
             left_narrow=left_narrow,
             right_tall=right_tall,
@@ -476,6 +524,7 @@ def flash_attn_grad_arch92(
             acc_n64=acc_n64,
             dk_n64=dk_n64,
             dv_tail=dv_tail,
+            dv_full=dv_full,
             acc=acc,
             acc_qk=acc_qk,
             acc_dxv=acc_dxv,
@@ -511,6 +560,8 @@ def flash_attn_grad_arch92(
             usedQ=used_q_tensor,
             usedKv=used_kv_tensor,
             meta=meta,
+            fagOff=fagOff,
+            swzTotal=swzTotal,
             maxValidBBLen=maxValidBBLenMeta,
             swzTaskNum=swzTaskNumMeta,
             swzActiveCore=swzActiveCoreMeta,
@@ -518,6 +569,7 @@ def flash_attn_grad_arch92(
             swzEligible=swzEligibleMeta,
             swzWorking=swzWorkingMeta,
             normalL2Bytes=normalL2Meta,
+            sink=sink,
         )
         if bn2_post_pipelined:
             gm = pl.make_tuple(
@@ -529,6 +581,8 @@ def flash_attn_grad_arch92(
                 tensor_dy=tensor_dy,
                 tensor_sinks=tensor_sinks,
                 tensor_dsink_ws=tensor_dsink_ws,
+                tensor_seed=seed_tensor,
+                tensor_offset=offset_tensor,
                 tensor_dq_ws=tensor_dq_ws,
                 tensor_dk_ws=tensor_dk_ws,
                 tensor_dv_ws=tensor_dv_ws,
@@ -556,6 +610,10 @@ def flash_attn_grad_arch92(
                 sink_acc_ub=make_sink_acc_ub(v1w),
                 pipe_f32=make_pipe_post_f32_buffer(),
                 pipe_f16=make_pipe_post_f16_buffer(),
+                drop_bits=make_drop_bits(v1w),
+                drop_idx=make_drop_idx(v1w),
+                drop_high=make_drop_high(v1w),
+                dq_stage=make_ub_dq_stage_d192dv128(),
             )
         else:
             gm = pl.make_tuple(
@@ -567,6 +625,8 @@ def flash_attn_grad_arch92(
                 tensor_dy=tensor_dy,
                 tensor_sinks=tensor_sinks,
                 tensor_dsink_ws=tensor_dsink_ws,
+                tensor_seed=seed_tensor,
+                tensor_offset=offset_tensor,
             )
             buf = pl.make_tuple(
                 mm1_res=mm1_res,
@@ -586,9 +646,24 @@ def flash_attn_grad_arch92(
                 p_l1=p_l1,
                 sink_part_ub=make_sink_part_ub(v1w),
                 sink_acc_ub=make_sink_acc_ub(v1w),
+                drop_bits=make_drop_bits(v1w),
+                drop_idx=make_drop_idx(v1w),
+                drop_high=make_drop_high(v1w),
+                dq_stage=make_ub_dq_stage_d192dv128(),
             )
         if deter == 0:
-            run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
+            run_vector_arch92(
+                constInfo,
+                sched,
+                gm,
+                buf,
+                runInfos,
+                sink,
+                bn2_all_direct,
+                tensor_dq_out4d,
+                tensor_dq_ws,
+                tensor_dq_ws_c0,
+            )
         else:
             run_vector_deter(constInfo, sched, gm, buf, runInfos, sink)
     if not bn2_all_direct and not (bn2_post_pipelined and sink == 0):
@@ -608,15 +683,45 @@ def flash_attn_grad_arch92(
         post_f32 = make_post_f32_buffer()
         post_f16 = make_post_f16_buffer()
         if not bn2_all_direct and not bn2_post_pipelined:
-            process_post(
-                tensor_dq_ws_flat,
-                tensor_dq_out,
-                post_f32,
-                post_f16,
-                constInfo.scaleValue,
-                dqRowStartP * dQ,
-                (dqRowEndP - dqRowStartP) * dQ,
-            )
+            if (
+                template == 0
+                and layout == 0
+                and mask_mode == 0
+                and swizzle in (0, 1)
+                and d_align == 192
+                and dv_align == 128
+                and is_bn2_multiblk == 0
+                and bn2_need_zero == 0
+                and deter == 0
+                and sink == 0
+            ):
+                sp0f = make_split_c0_f32()
+                sp1f = make_split_c1_f32()
+                sp0h = make_split_c0_f16()
+                sp1h = make_split_c1_f16()
+                process_post_dq_split(
+                    constInfo,
+                    tensor_dq_ws_c0,
+                    tensor_dq_ws_c1,
+                    tensor_dq_out4d,
+                    sp0f,
+                    sp1f,
+                    sp0h,
+                    sp1h,
+                    constInfo.scaleValue,
+                    cBlockIdx,
+                    coreNum,
+                )
+            else:
+                process_post(
+                    tensor_dq_ws_flat,
+                    tensor_dq_out,
+                    post_f32,
+                    post_f16,
+                    constInfo.scaleValue,
+                    dqRowStartP * dQ,
+                    (dqRowEndP - dqRowStartP) * dQ,
+                )
             process_post(
                 tensor_dk_ws_flat,
                 tensor_dk_out,

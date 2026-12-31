@@ -29,7 +29,7 @@ namespace optiling {
 //   bit[1:0] template   0=BN2GS1S2, 1=BN2, 2=未用, 3=BN2S2
 //   bit2     layout     0=非TND, 1=TND（BNSD 不占位，运行期靠视图参数区分）
 //   bit[4:3] mask_mode  host 存 0/1/2，kernel values=[0,3,4]
-//   bit5     swizzle          仅 template=0 有效
+//   bit5     swizzle          host 分核 swizzle，独立于 dropout（bit23 has_drop）
 //   bit[8:6] d_align    0=64, 1=128, 2=192, 3=256, 4=768, 5=512（512 追加尾部，与 kernel 侧 TilingKeyField 一致）
 //   bit[11:9] dv_align  同 d_align。一般 d_align==dv_align；仅 D=192 且 Dv=128
 //                       时为 128
@@ -38,9 +38,9 @@ namespace optiling {
 //   bit14    deter            仅 BN2GS1S2/BN2S2 支持；BN2 单块保持 0
 //   bit15    sink            1 = 本次带 sinks 输入，kernel 额外算 dsink
 //   bit16    pre_sfmg        metadata-backed BN2S2 static PreSFMG selection
-//   bit17..21 deter_family   确定性调度族，保留既有编码
+//   bit17..21 deter_family   确定性调度族，保留既有编码（arch92 归零为 LEGACY）
 //   bit22    nz_out          仅 GS1S2、D/Dv 分档128；dqkv内部workspace为NZ
-//   bit23    has_drop        1 enables dropout
+//   bit23    has_drop        1 enables dropout（独立编译位，不复用 swizzle）
 //   bit24..25 empty_gs       1 clears dQ, 2 clears dK and dV for a zero physical TND axis
 constexpr uint64_t FAG_EMPTY_GS_SHIFT = 24;
 constexpr uint64_t FAG_EMPTY_GS_MASK = 3ULL << FAG_EMPTY_GS_SHIFT;

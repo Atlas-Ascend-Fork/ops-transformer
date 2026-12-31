@@ -1556,7 +1556,8 @@ def _ctnd_pos_narrow(m, n, p, q, a):
     lt = pl.min(pl.max(1 - xa, 0), 1)
     x1 = (1 - xa) * lt + rr * (1 - lt)
     y1 = (e1 + 1 - y1) * lt + y1 * (1 - lt)
-    inl = pl.min(pl.max(loc1 - a, 0), 1)
+    # C++ CalPosWholeBatch 判定 a <= local_round（含等号）走首段
+    inl = pl.min(pl.max(loc1 - a + 1, 0), 1)
     x1 = x1 * inl + (a - loc1) * (1 - inl)
     y1 = y1 * inl + l1 * (1 - inl)
     a2 = a - r1
@@ -1572,13 +1573,16 @@ def _ctnd_pos_narrow(m, n, p, q, a):
     rr3 = _nz(a3 % L3, L3)
     x3 = y3 + rr3 + 1 + m - (p + q)
     ov = pl.min(pl.max(x3 - m, 0), 1)
-    x3 = x3 * (1 - ov) + (x3 - (p + q - 1) + y3) * ov
-    y3 = y3 * (1 - ov) + (e3 + 1 - y3) * ov
-    inl3 = pl.min(pl.max(loc3 - a3, 0), 1)
+    # C++ 先更新 y 再用新 y 修正 x
+    ny3 = e3 + 1 - y3
+    x3 = x3 * (1 - ov) + (x3 - (p + q - 1) + ny3) * ov
+    y3 = y3 * (1 - ov) + ny3 * ov
+    inl3 = pl.min(pl.max(loc3 - a3 + 1, 0), 1)
     x3 = x3 * inl3 + (a3 - loc3 + l3 + m - (p + q - 1)) * (1 - inl3)
     y3 = y3 * inl3 + l3 * (1 - inl3)
     y3 = y3 + l1 + l2
-    s1 = pl.min(pl.max(r1 - a, 0), 1)
+    # C++ 判定 a <= R1 走首段（含等号）；a > R1+R2 走三段落（严格大于）
+    s1 = pl.min(pl.max(r1 - a + 1, 0), 1)
     s3 = pl.min(pl.max(a - (r1 + r2), 0), 1)
     s2 = 1 - s1 - s3
     x = x1 * s1 + x2 * s2 + x3 * s3
@@ -1601,7 +1605,8 @@ def _ctnd_pos_wide(m, n, p, q, a):
     lt = pl.min(pl.max(1 - xa, 0), 1)
     x1 = (1 - xa) * lt + xa * (1 - lt)
     y1 = (e1 + 1 - y1) * lt + y1 * (1 - lt)
-    inl = pl.min(pl.max(loc1 - a, 0), 1)
+    # C++ CalPosWholeBatch 判定 a <= local_round（含等号）走首段
+    inl = pl.min(pl.max(loc1 - a + 1, 0), 1)
     x1 = x1 * inl + (a - loc1) * (1 - inl)
     y1 = y1 * inl + l1 * (1 - inl)
     mm = pl.max(m, 1)
@@ -1616,13 +1621,16 @@ def _ctnd_pos_wide(m, n, p, q, a):
     rr3 = _nz(a3 % L3, L3)
     x3 = y3 + rr3
     ov = pl.min(pl.max(x3 - m, 0), 1)
-    x3 = x3 * (1 - ov) + (x3 - m + y3) * ov
-    y3 = y3 * (1 - ov) + (e3 + 1 - y3) * ov
-    inl3 = pl.min(pl.max(loc3 - a3, 0), 1)
+    # C++ 先更新 y 再用新 y 修正 x
+    ny3 = e3 + 1 - y3
+    x3 = x3 * (1 - ov) + (x3 - m + ny3) * ov
+    y3 = y3 * (1 - ov) + ny3 * ov
+    inl3 = pl.min(pl.max(loc3 - a3 + 1, 0), 1)
     x3 = x3 * inl3 + (a3 - loc3 + l3) * (1 - inl3)
     y3 = y3 * inl3 + l3 * (1 - inl3)
     y3 = y3 + l1 + l2
-    s1 = pl.min(pl.max(r1 - a, 0), 1)
+    # C++ 判定 a <= R1 走首段（含等号）；a > R1+R2 走三段落（严格大于）
+    s1 = pl.min(pl.max(r1 - a + 1, 0), 1)
     s3 = pl.min(pl.max(a - (r1 + r2), 0), 1)
     s2 = 1 - s1 - s3
     x = x1 * s1 + x2 * s2 + x3 * s3
@@ -2541,3 +2549,143 @@ def deter_lin_gidx(
     s2_idx = (fused % (s1s * s2s)) // s1s
     hit = pl.min(pl.max(fused + 1, 0), 1) * _fused_valid(constInfo, s1_idx, s2_idx)
     return pl.astype(fused, pl.DT_INT64) * hit + pl.astype(-1, pl.DT_INT64) * (1 - hit)
+
+
+def balanced_band_state(constInfo, cBlockIdx, coreNum, plan_off, meta, b_r0):
+    """Balanced no-token TND MHA band schedule state.
+
+    All heads of a batch share the same band block geometry.  Phase 0 (first
+    N11*k heads) already gives each core whole heads.  The remaining N12 heads
+    are split across 2*N12 cores at a batch boundary chosen near half of the
+    block-area weight, so different cores never write the same (batch, head)
+    region and the global FIX token is unnecessary.
+    """
+    ok = pl.astype(0, pl.DT_INT64)
+    r0 = b_r0
+    startBatch = pl.astype(0, pl.DT_INT64)
+    partCum = pl.astype(0, pl.DT_INT64)
+    headIdx = pl.astype(0, pl.DT_INT64)
+    if mask_mode == 4:
+        B = constInfo.bSize
+        k = pl.max(coreNum, 1)
+        n1 = constInfo.n2Size * pl.max(constInfo.gSize, 1)
+        N11 = n1 // k
+        N12 = n1 - N11 * k
+        dg = constInfo.gSize - 1
+        one_g = pl.min(pl.max(1 - dg, 0), 1) * pl.min(pl.max(dg + 1, 0), 1)
+        bOk = pl.min(pl.max(128 - B, 0), 1) * pl.min(pl.max(B - 1, 0), 1)
+        tndOk = pl.min(pl.max(constInfo.tndVariable, 0), 1)
+        dN = 2 * N12 - k
+        pairOk = pl.min(pl.max(1 - dN, 0), 1) * pl.min(pl.max(dN + 1, 0), 1)
+        nOk = pl.min(pl.max(N11, 0), 1) * pl.min(pl.max(N12, 0), 1) * pairOk
+        pOk = pl.min(pl.max(plan_off + 1, 0), 1) * pl.min(pl.max(b_r0, 0), 1)
+        cond = one_g * bOk * tndOk * nOk * pOk
+        totalP = pl.astype(0, pl.DT_INT64)
+        bestCum = pl.astype(0, pl.DT_INT64)
+        bestI = pl.astype(0, pl.DT_INT64)
+        bestDiff = pl.astype(0, pl.DT_INT64)
+        if cond == 1:
+            totalP = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, B)
+            bestCum = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, 1)
+            d0 = 2 * bestCum - totalP
+            bestDiff = pl.max(d0, 0) - pl.min(d0, 0)
+            bestI = pl.astype(1, pl.DT_INT64)
+            for i in pl.range(2, B):
+                cum = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, i)
+                d = 2 * cum - totalP
+                ad = pl.max(d, 0) - pl.min(d, 0)
+                take = pl.min(pl.max(bestDiff - ad, 0), 1)
+                bestDiff = bestDiff * (1 - take) + ad * take
+                bestCum = bestCum * (1 - take) + cum * take
+                bestI = bestI * (1 - take) + pl.astype(i, pl.DT_INT64) * take
+        splitOk = pl.min(pl.max(bestCum, 0), 1) * pl.min(pl.max(totalP - bestCum, 0), 1)
+        ok = cond * splitOk
+        N11s = pl.max(N11, 1)
+        totalArea = totalP // N11s
+        splitArea = bestCum // N11s
+        pair = cBlockIdx // 2
+        partIdx = cBlockIdx - pair * 2
+        startBatch = bestI * partIdx
+        partCum = splitArea * (1 - partIdx) + (totalArea - splitArea) * partIdx
+        headIdx = N11 * k + pair
+    return ok, r0, startBatch, partCum, headIdx
+
+
+def ctnd_band_part_coord(constInfo, startBatch, rLocal, cuq, cuk, usedq, usedk):
+    """One effective band block coordinate within a batch-part, 1-based rLocal."""
+    B = constInfo.bSize
+    wb = pl.min(pl.max(startBatch, 0), pl.max(B - 1, 0))
+    sq, sk, am, an, pm, qm, mof, nof, whole = _ctnd_band_whole_geom(
+        constInfo, wb, cuq, cuk, usedq, usedk
+    )
+    p0 = pl.astype(0, pl.DT_INT64)
+    p1 = whole
+    while (wb + 1) < B and rLocal > p1:
+        wb = wb + 1
+        p0 = p1
+        sq, sk, am, an, pm, qm, mof, nof, whole = _ctnd_band_whole_geom(
+            constInfo, wb, cuq, cuk, usedq, usedk
+        )
+        p1 = p0 + whole
+    a0 = rLocal - p0
+    a0 = pl.min(pl.max(a0, 1), pl.max(whole, 1))
+    packed = _ctnd_pos_whole_pack(am, an, pm, qm, a0)
+    _, xx, yy = _unpack_wxy(packed, pl.max(am, 1), pl.max(an, 1))
+    return wb, xx, yy, am, an, pm, qm, mof, nof, sq, sk
+
+
+def balanced_band_gidx(
+    constInfo,
+    cBlockIdx,
+    coreNum,
+    t,
+    balR0,
+    balStartBatch,
+    balPartCum,
+    balHead,
+    cuq,
+    cuk,
+    usedq,
+    usedk,
+    causal_plan,
+    band_plan,
+    all_square,
+    plan_off,
+    plan_max_round,
+    meta,
+):
+    index = pl.astype(-1, pl.DT_INT64)
+    if mask_mode == 4:
+        phase0End = 2 * balR0
+        if t < phase0End:
+            parity = pl.min(pl.max(t - balR0 + 1, 0), 1)
+            mr = t - parity * balR0
+            virt = parity * band_plan.mp + mr
+            index = deter_lin_gidx(
+                constInfo,
+                cBlockIdx,
+                coreNum,
+                virt,
+                cuq,
+                cuk,
+                usedq,
+                usedk,
+                causal_plan,
+                band_plan,
+                all_square,
+                plan_off,
+                plan_max_round,
+                meta,
+            )
+        else:
+            t2 = t - phase0End
+            parity = pl.min(pl.max(t2 - balPartCum + 1, 0), 1)
+            rLoc = t2 - parity * balPartCum + 1
+            wb, xx, yy, am, an, pm, qm, mof, nof, sq, sk = ctnd_band_part_coord(
+                constInfo, balStartBatch, rLoc, cuq, cuk, usedq, usedk
+            )
+            s1o = xx - 1 + mof
+            s2o = 2 * (yy - 1 + nof) + parity
+            ok = _ctnd_actual_valid(constInfo, wb, s1o, s2o, cuq, cuk, usedq, usedk)
+            index = _ctnd_pack(constInfo, ok, wb, balHead, 0, s1o, s2o)
+    return index

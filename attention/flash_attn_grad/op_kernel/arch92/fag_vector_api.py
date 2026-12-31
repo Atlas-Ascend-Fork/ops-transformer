@@ -442,11 +442,15 @@ def cast_p_vf(nzp_ub, mm2_ub, srcM: pl.DT_INT64):
     for p in pl.range(0, nPairs):
         m0 = p * 2
         e0, o0 = vf.load_align(mm2_ub, m0 * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32)
-        c0e = vf.astype(
-            e0, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ZERO
+        r0 = vf.astype(e0, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ZERO)
+        r0 = vf.astype(
+            o0,
+            pregFullExeB16,
+            dtype=input_dtype,
+            layout=pl.CastLayout.ONE,
+            mode=pl.MergeMode.MERGING,
+            dst=r0,
         )
-        c0o = vf.astype(o0, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ONE)
-        r0 = vf.or_(c0e, c0o, pregFullExeB16)
         vf.store_align(
             nzp_ub,
             r0,
@@ -458,11 +462,15 @@ def cast_p_vf(nzp_ub, mm2_ub, srcM: pl.DT_INT64):
         )
         m1 = m0 + 1
         e1, o1 = vf.load_align(mm2_ub, m1 * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32)
-        c1e = vf.astype(
-            e1, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ZERO
+        r1 = vf.astype(e1, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ZERO)
+        r1 = vf.astype(
+            o1,
+            pregFullExeB16,
+            dtype=input_dtype,
+            layout=pl.CastLayout.ONE,
+            mode=pl.MergeMode.MERGING,
+            dst=r1,
         )
-        c1o = vf.astype(o1, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ONE)
-        r1 = vf.or_(c1e, c1o, pregFullExeB16)
         vf.store_align(
             nzp_ub,
             r1,
@@ -516,13 +524,17 @@ def muls_cast_vf(dst_ub, src_ub, scale: pl.DT_FP32, nsegs: pl.DT_INT64):
         )
         vregEven = vf.muls(vregEven, scale, pregFull32)
         vregOdd = vf.muls(vregOdd, scale, pregFull32)
-        vregCastEven = vf.astype(
+        vregRes = vf.astype(
             vregEven, pregFull16, dtype=input_dtype, layout=pl.CastLayout.ZERO
         )
-        vregCastOdd = vf.astype(
-            vregOdd, pregFull16, dtype=input_dtype, layout=pl.CastLayout.ONE
+        vregRes = vf.astype(
+            vregOdd,
+            pregFull16,
+            dtype=input_dtype,
+            layout=pl.CastLayout.ONE,
+            mode=pl.MergeMode.MERGING,
+            dst=vregRes,
         )
-        vregRes = vf.or_(vregCastEven, vregCastOdd, pregFull16)
         vf.store_align(dst_ub + m * VECTOR_BASEN, vregRes, pregFull16)
 
 

@@ -674,10 +674,10 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
     bool hasDrop = fBaseParams.keepProb < 1;
     fBaseParams.keepProbUint8 = static_cast<int64_t>(fBaseParams.keepProb * UINT8_MAX);
     if (context_->GetAttrs()->GetAttrNum() > SEED_ATTR_IDX) {
-        fBaseParams.seed = *(context_->GetAttrs()->GetAttrPointer<int>(SEED_ATTR_IDX));
+        fBaseParams.seed = *(context_->GetAttrs()->GetAttrPointer<int64_t>(SEED_ATTR_IDX));
     }
     if (context_->GetAttrs()->GetAttrNum() > OFFSET_ATTR_IDX) {
-        fBaseParams.offset = *(context_->GetAttrs()->GetAttrPointer<int>(OFFSET_ATTR_IDX));
+        fBaseParams.offset = *(context_->GetAttrs()->GetAttrPointer<int64_t>(OFFSET_ATTR_IDX));
     }
     DetermineMode();
     fBaseParams.outDtype = fBaseParams.inputDtype;

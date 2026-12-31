@@ -17,11 +17,12 @@ import pypto_pro.language as pl
 import fag_block_cube
 import fag_block_vec
 import fag_common
+import fag_dropout
 import fag_schedule
 
 
 def _bind_helpers():
-    for mod in (fag_block_cube, fag_block_vec, fag_common, fag_schedule):
+    for mod in (fag_block_cube, fag_block_vec, fag_common, fag_dropout, fag_schedule):
         for name, val in vars(mod).items():
             if name.startswith("_") or inspect.ismodule(val):
                 continue
@@ -45,7 +46,23 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
     batchCursor = init_tnd_batch_cursor()
     swzN = init_nontnd_swizzle_cursor()
     swzT = init_tnd_swizzle_cursor()
+    swzOld = init_tnd_swz_cursor(sched.cBlockIdx)
     useSwizzle = swizzle_enabled(constInfo, sched)
+    # Legacy TND column swizzle is selected for L2-exceeding workloads, but
+    # small sink cases are faster on the linear schedule (matches master).
+    oldTndSwz = 0
+    if layout == 1:
+        oldTndSwz = pl.min(pl.max(sched.swzTotal, 0), 1)
+        sinkOk = (
+            1
+            - sched.sink
+            + sched.sink * pl.min(pl.max(sched.swzWorking - 1073741824, 0), 1)
+        )
+        oldTndSwz = oldTndSwz * sinkOk
+    # 等长 TND（layout==1, bn2_need_zero==0）的 GM 布局与 BSND 四维视图重合，
+    # BN2 single 可复用非 TND 的直写/流水路径（与 kernel 侧同口径）。
+    bn2_layout_ok = layout == 0 or (layout == 1 and bn2_need_zero == 0)
+    bn2_direct_d_max = 768 if is_bn2_multiblk == 0 else 256
     # BN2 dense per-core ws slot reuse (AscendC ProcessBn2MultiBlk flags).
     bn2_pc = (
         template == 1
@@ -56,8 +73,8 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
     )
     dv_direct = (
         template == 1
-        and layout == 0
-        and d_align <= 256
+        and bn2_layout_ok
+        and d_align <= bn2_direct_d_max
         and (mask_mode == 0 or (is_bn2_multiblk == 1 and bn2_need_zero == 0))
     )
     wsSelDq = 0
@@ -103,20 +120,33 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
                 constInfo.gSize - 1
             )
     kvRes = d_align <= 192 and kvSavings >= 32
+    if oldTndSwz == 1:
+        index = tnd_swz_next(
+            constInfo,
+            sched.meta,
+            sched.fagOff,
+            sched.coreNum,
+            sched.swzTotal,
+            swzOld,
+            sched.cuQ,
+            sched.cuKv,
+            sched.usedQ,
+            sched.usedKv,
+        )
+    elif useSwizzle == 1:
+        index = swizzle_lookup(constInfo, sched, swzN, swzT, taskId)
+    else:
+        index = skip_invalid(
+            constInfo,
+            cursor,
+            sched.blockEnd,
+            sched.cuQ,
+            sched.cuKv,
+            sched.usedQ,
+            sched.usedKv,
+            batchCursor,
+        )
     while True:
-        if useSwizzle == 1:
-            index = swizzle_lookup(constInfo, sched, swzN, swzT, taskId)
-        else:
-            index = skip_invalid(
-                constInfo,
-                cursor,
-                sched.blockEnd,
-                sched.cuQ,
-                sched.cuKv,
-                sched.usedQ,
-                sched.usedKv,
-                batchCursor,
-            )
         hasCurrent = 0
         kPrev = hasCurrent
         # 末迭代(index<0)不读 following;无条件初始化以保跨块引用可解析。
@@ -164,7 +194,20 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
             # run-ahead:task 0 无前置预取,stripe0 前 just-in-time 装 Q/dO 进 slot0。
             if d_align <= 128 and taskId == 0:
                 prefetch_qdo(constInfo, cur, gm, buf, 0)
-            if useSwizzle == 1:
+            if oldTndSwz == 1:
+                following = tnd_swz_next(
+                    constInfo,
+                    sched.meta,
+                    sched.fagOff,
+                    sched.coreNum,
+                    sched.swzTotal,
+                    swzOld,
+                    sched.cuQ,
+                    sched.cuKv,
+                    sched.usedQ,
+                    sched.usedKv,
+                )
+            elif useSwizzle == 1:
                 following = swizzle_lookup(constInfo, sched, swzN, swzT, taskId + 1)
             else:
                 following = skip_invalid(
@@ -231,6 +274,11 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
                 )
             else:
                 prev.kReuse = 0
+            # MM4/MM5(prev) 的 Q/dO 整段重装提前发射（d>128 单槽档）：Q 在
+            # MM3 之前（重叠 MM3 的 MAC 窗口），dO 在 MM3 与 MM4 之间（排在
+            # ds 的 UB->L1 拷贝之后，不推迟 MM3；重叠 MM4）。发射点前移，
+            # 槽内容时序不变，数值恒等；详见 fag_block_cube.prefetch_prev_*。
+            prefetch_prev_q(constInfo, prev, gm, buf, hasCurrent, 1)
             pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_READY)
             if bn2_pc and not bn2_all_direct and hasDqReader == 1 and prev.s2oIdx == 0:
                 pl.system.wait_cross_core(pipe=pl.PipeType.FIX, event_id=WS_DQ_FREE)
@@ -253,6 +301,7 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
             ):
                 pl.system.wait_cross_core(pipe=pl.PipeType.FIX, event_id=WS_DKV_FREE)
             if bn2_all_direct:
+                prefetch_prev_do(constInfo, prev, gm, buf, hasCurrent)
                 iterate_mm_dsq(
                     constInfo,
                     prev,
@@ -266,6 +315,7 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
                     wsIdx0Dk,
                 )
             else:
+                prefetch_prev_do(constInfo, prev, gm, buf, hasCurrent)
                 iterate_mm_dsq(
                     constInfo,
                     prev,
@@ -329,8 +379,6 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
             if bn2_pc and not bn2_all_direct and not dv_direct and prev.flushDkv == 1:
                 pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=WS_DV_READY)
             pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
-            if not bn2_pc:
-                pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=WS_READY)
         # run-ahead:把下一 task 的 Q/dO 预取进 slot(taskId+1)%2,与其 MM12 重叠,
         # 免 cube 在每个 task 边界空等 MTE1 GM->L1 装填。放在 MM345(prev) 之后:
         # 该槽此刻正被 MM5(prev) 读取,MTE1 顺序保证本预取的写在其后。
@@ -347,6 +395,7 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
         if index < 0:
             break
         cursor = index + 1
+        index = following
         taskId = taskId + 1
     # Exactly the final min(issued,3) releases remain outstanding.
     for i in pl.range(pl.max(issued - UB_BUF_NUM, 0), issued):
@@ -370,7 +419,20 @@ def prefetch_next_stripe(constInfo, info, stripe, gm, buf):
     )
 
 
-def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct):
+def run_vector_arch92(
+    constInfo,
+    sched,
+    gm,
+    buf,
+    runInfos,
+    sink,
+    bn2_all_direct,
+    dq_out_gm,
+    dq_ws_gm,
+    dq_c0_gm,
+):
+    bn2_layout_ok = layout == 0 or (layout == 1 and bn2_need_zero == 0)
+    bn2_direct_d_max = 768 if is_bn2_multiblk == 0 else 256
     postPipelined = (
         template == 1
         and layout == 0
@@ -380,8 +442,8 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
     )
     dv_direct = (
         template == 1
-        and layout == 0
-        and d_align <= 256
+        and bn2_layout_ok
+        and d_align <= bn2_direct_d_max
         and (mask_mode == 0 or (is_bn2_multiblk == 1 and bn2_need_zero == 0))
     )
     bn2_pc = postPipelined
@@ -393,8 +455,65 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
     batchCursor = init_tnd_batch_cursor()
     swzN = init_nontnd_swizzle_cursor()
     swzT = init_tnd_swizzle_cursor()
+    swzOld = init_tnd_swz_cursor(sched.cBlockIdx)
     useSwizzle = swizzle_enabled(constInfo, sched)
-    if useSwizzle == 1:
+    oldTndSwz = 0
+    if layout == 1:
+        oldTndSwz = pl.min(pl.max(sched.swzTotal, 0), 1)
+        sinkOk = (
+            1
+            - sched.sink
+            + sched.sink * pl.min(pl.max(sched.swzWorking - 1073741824, 0), 1)
+        )
+        oldTndSwz = oldTndSwz * sinkOk
+    # D192/Dv128 dQ 两跳槽（单槽，.current() 不转游标）：语句位预取 tile，
+    # 运行期分支内的调用实参不允许属性方法链（vector 侧解析器限制）。
+    dq_stage_ub = buf.dq_stage.next()
+    dropBits = buf.drop_bits.next()
+    dropIdx = buf.drop_idx.next()
+    dropHigh = buf.drop_high.next()
+    dropCursor = init_drop_cursor()
+    dropSeed = pl.const(0, pl.DT_UINT64)
+    dropOffset = pl.const(0, pl.DT_UINT64)
+    dropInvKeep = 1.0
+    dropThresh = pl.astype(0, pl.DT_UINT8)
+    if has_drop == 1:
+        if constInfo.seedOpt == 1:
+            dropSeed = pl.getval(gm.tensor_seed, 0)
+        if constInfo.offsetOpt == 1:
+            dropOffset = pl.getval(gm.tensor_offset, 0)
+        dropInvKeep = 1.0 / constInfo.keepProb
+        dropThresh = pl.astype(constInfo.keepProbU8, pl.DT_UINT8)
+    dropState = pl.make_tuple(
+        bits=dropBits,
+        idx=dropIdx,
+        high=dropHigh,
+        cursor=dropCursor,
+        seed=dropSeed,
+        offset=dropOffset,
+        invKeep=dropInvKeep,
+        thresh=dropThresh,
+    )
+    # D192/Dv128 dQ 两跳槽（norm 档）：预置首个 RELEASE，与 cube 侧第一次
+    # fix 前的 wait 配对（事件 auto-clear，此后 1:1 FIFO，见 drain_dq_stage）。
+    if d_align == 192 and dv_align == 128 and deter == 0:
+        pl.system.set_cross_core(
+            pipe=pl.PipeType.MTE3, event_id=fag_common.DQ_STAGE_RELEASE
+        )
+    if oldTndSwz == 1:
+        index = tnd_swz_next(
+            constInfo,
+            sched.meta,
+            sched.fagOff,
+            sched.coreNum,
+            sched.swzTotal,
+            swzOld,
+            sched.cuQ,
+            sched.cuKv,
+            sched.usedQ,
+            sched.usedKv,
+        )
+    elif useSwizzle == 1:
         index = swizzle_lookup(constInfo, sched, swzN, swzT, taskId)
     else:
         index = skip_invalid(
@@ -425,7 +544,20 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
     while index >= 0:
         cur = runInfos[runId]
         # set_run_info(constInfo, cur, taskId, index, 0, taskId)
-        if useSwizzle == 1:
+        if oldTndSwz == 1:
+            following = tnd_swz_next(
+                constInfo,
+                sched.meta,
+                sched.fagOff,
+                sched.coreNum,
+                sched.swzTotal,
+                swzOld,
+                sched.cuQ,
+                sched.cuKv,
+                sched.usedQ,
+                sched.usedKv,
+            )
+        elif useSwizzle == 1:
             following = swizzle_lookup(constInfo, sched, swzN, swzT, taskId + 1)
         else:
             following = skip_invalid(
@@ -477,6 +609,11 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.V, event_id=QKDXV_RES_READY[slot]
             )
+            if has_drop == 1:
+                drop_prepare_tile(
+                    constInfo, sched, cur, dropState, stripe, curHalfS1, layout
+                )
+                drop_in_place_vf(mm1, dropState.bits, curHalfS1, dropState.invKeep)
             if bn2_all_direct:
                 process_vec2_scaled(
                     constInfo,
@@ -513,7 +650,50 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
             )
             if stripe + 1 == stripes:
                 pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=DS_READY)
-            cast_p_vf(p, mm2, curHalfS1)
+            if (
+                template == 0
+                and layout == 0
+                and mask_mode == 0
+                and swizzle in (0, 1)
+                and d_align == 192
+                and dv_align == 128
+                and is_bn2_multiblk == 0
+                and bn2_need_zero == 0
+                and deter == 0
+                and sink == 0
+            ):
+                if d_align == 192 and dv_align == 128 and deter == 0 and taskId > 0:
+                    if stripe == 0:
+                        drain_dq_stage_row(
+                            constInfo, runInfos[preRunId], dq_stage_ub, dq_c0_gm, 0
+                        )
+                        if runInfos[preRunId].s1RealSize > 128:
+                            drain_dq_stage_row(
+                                constInfo, runInfos[preRunId], dq_stage_ub, dq_c0_gm, 1
+                            )
+            else:
+                if stripe + 1 == stripes:
+                    # A2 original placement for non-split keys
+                    if d_align == 192 and dv_align == 128 and deter == 0:
+                        if taskId > 0:
+                            if bn2_all_direct:
+                                drain_dq_stage(
+                                    constInfo,
+                                    runInfos[preRunId],
+                                    dq_stage_ub,
+                                    dq_out_gm,
+                                )
+                            else:
+                                drain_dq_stage(
+                                    constInfo,
+                                    runInfos[preRunId],
+                                    dq_stage_ub,
+                                    dq_ws_gm,
+                                )
+            if has_drop == 1:
+                drop_p_cast_vf(p, mm2, dropState.bits, curHalfS1, dropState.invKeep)
+            else:
+                cast_p_vf(p, mm2, curHalfS1)
             if sink == 0:
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.V, event_id=QKDXV_RES_RELEASE[slot]
@@ -563,8 +743,6 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
             if bn2_pc:
                 wsSelArg = 1
                 wsIdx0Arg = sched.cBlockIdx
-            if not bn2_pc:
-                pl.system.wait_cross_core(pipe=pl.PipeType.MTE2, event_id=WS_READY)
             if prevP.s2oIdx == constInfo.s2Outer - 1:
                 if bn2_pc:
                     pl.system.wait_cross_core(
@@ -641,6 +819,26 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
         runId = nextRunId
         nextRunId = nextRunId + 1 if nextRunId + 1 < 3 else 0
         index = following
+    # D192/Dv128 dQ 两跳槽收尾：排空末 task（cube 的末迭代 index<0 时做
+    # MM3(last)）。此后 cube 只等 DS/POUT 收尾，不会与排空互相等待。
+    if d_align == 192 and dv_align == 128 and deter == 0:
+        if bn2_all_direct:
+            drain_dq_stage(constInfo, runInfos[preRunId], dq_stage_ub, dq_out_gm)
+        elif (
+            template == 0
+            and layout == 0
+            and mask_mode == 0
+            and swizzle in (0, 1)
+            and d_align == 192
+            and dv_align == 128
+            and is_bn2_multiblk == 0
+            and bn2_need_zero == 0
+            and deter == 0
+            and sink == 0
+        ):
+            drain_dq_stage(constInfo, runInfos[preRunId], dq_stage_ub, dq_c0_gm)
+        else:
+            drain_dq_stage(constInfo, runInfos[preRunId], dq_stage_ub, dq_ws_gm)
     if sink == 1:
         process_sink_flush(
             constInfo,
@@ -661,8 +859,6 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
         if bn2_pc:
             wsSelArg = 1
             wsIdx0Arg = sched.cBlockIdx
-        if not bn2_pc:
-            pl.system.wait_cross_core(pipe=pl.PipeType.MTE2, event_id=WS_READY)
         if prevP.s2oIdx == constInfo.s2Outer - 1:
             if bn2_pc:
                 pl.system.wait_cross_core(pipe=pl.PipeType.MTE2, event_id=WS_DQ_READY)

@@ -29,6 +29,7 @@ import fag_block_cube
 import fag_block_vec
 import fag_common
 import fag_deter
+import fag_dropout
 import fag_schedule
 
 # 这两个 flag 是按 slot 下标取的，必须在运行期真的是一份具名数组：codegen 只把
@@ -39,7 +40,14 @@ _PINGPONG_LISTS = frozenset({"QKDXV_RES_READY", "QKDXV_RES_RELEASE"})
 
 def _bind_helpers():
     g = globals()
-    for mod in (fag_block_cube, fag_block_vec, fag_common, fag_deter, fag_schedule):
+    for mod in (
+        fag_block_cube,
+        fag_block_vec,
+        fag_common,
+        fag_deter,
+        fag_dropout,
+        fag_schedule,
+    ):
         for name, val in vars(mod).items():
             if name.startswith("_") or inspect.ismodule(val):
                 continue
@@ -143,46 +151,63 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
         b_r1 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX1, max_idx)
     causal_plan = pl.make_tuple(mp=c_mp, rw=c_rw, r0=c_r0, r1=c_r1, r2=c_r2, cd=c_cd)
     band_plan = pl.make_tuple(mp=b_mp, r0=b_r0, r1=b_r1)
+    balOk, balR0, balStartBatch, balPartCum, balHead = balanced_band_state(
+        constInfo, cBlockIdx, coreNum, plan_off, meta, b_r0
+    )
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_RELEASE)
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
-    # 单把INTER_BLOCK token串起一轮内的 dQ dK dV写回
-    # 每轮一次SYNC_DETER_FIX_FLAG 避免每轮两次跨核令牌开销
-    pl.system.set_cross_core(
-        pipe=pl.PipeType.FIX,
-        event_id=SYNC_DQ_DETER_FIX_FLAG,
-        sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-    )
-    firstRound, endRound = deter_lin_round_bounds(
-        constInfo,
-        coreNum,
-        sched.cuQ,
-        sched.cuKv,
-        sched.usedQ,
-        sched.usedKv,
-        plan_off,
-        plan_max_round,
-        meta,
-    )
-    nextIdx, nextRound = find_next_valid_deter(
-        constInfo,
-        cBlockIdx,
-        coreNum,
-        firstRound,
-        endRound,
-        sched.cuQ,
-        sched.cuKv,
-        sched.usedQ,
-        sched.usedKv,
-        causal_plan,
-        band_plan,
-        all_square,
-        plan_off,
-        plan_max_round,
-        meta,
-    )
+    if balOk == 0:
+        pl.system.set_cross_core(
+            pipe=pl.PipeType.FIX,
+            event_id=SYNC_DQ_DETER_FIX_FLAG,
+            sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+        )
+    firstRound = pl.astype(0, pl.DT_INT64)
+    endRound = pl.max(plan_max_round, pl.astype(0, pl.DT_INT64))
+    if balOk == 1:
+        endRound = 2 * balR0 + 2 * balPartCum
+    else:
+        firstRound, endRound = deter_lin_round_bounds(
+            constInfo,
+            coreNum,
+            sched.cuQ,
+            sched.cuKv,
+            sched.usedQ,
+            sched.usedKv,
+            plan_off,
+            plan_max_round,
+            meta,
+        )
+    nextIdx = pl.astype(-1, pl.DT_INT64)
+    nextRound = endRound
+    if balOk == 0:
+        nextIdx, nextRound = find_next_valid_deter(
+            constInfo,
+            cBlockIdx,
+            coreNum,
+            firstRound,
+            endRound,
+            sched.cuQ,
+            sched.cuKv,
+            sched.usedQ,
+            sched.usedKv,
+            causal_plan,
+            band_plan,
+            all_square,
+            plan_off,
+            plan_max_round,
+            meta,
+        )
     taskId = 0
     issued = 0
     pending = 0
+    # TND MHA band (mask 4, g == 1): rounds with r <= r0 are the whole-band
+    # phase where each core owns whole (b, head) columns exclusively, so there
+    # is no cross-core dQ/dK/dV write overlap and the global FIX token is
+    # unnecessary for determinism.  Dense-expansion rounds (r > r0) still sync.
+    if mask_mode == 4:
+        mpAll = plan_max_round // 2
+        r0All = b_r0
     # K常驻门控 同列连续task免重装K.
     # GQA的确定性调度会把同列多个g s1o连续排到同一核，复用次数按
     # B*N2*S2O*(G*S1O-1)估计
@@ -206,26 +231,49 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
     roundId = firstRound
     # 多跑一轮收尾：最后一轮 fetch 的 task 在下一轮才做 MM345。
     while roundId <= endRound:
-        index = -1
-        if roundId == nextRound:
-            index = nextIdx
-            nextIdx, nextRound = find_next_valid_deter(
-                constInfo,
-                cBlockIdx,
-                coreNum,
-                roundId + 1,
-                endRound,
-                sched.cuQ,
-                sched.cuKv,
-                sched.usedQ,
-                sched.usedKv,
-                causal_plan,
-                band_plan,
-                all_square,
-                plan_off,
-                plan_max_round,
-                meta,
-            )
+        index = pl.astype(-1, pl.DT_INT64)
+        if balOk == 1:
+            if roundId < endRound:
+                index = balanced_band_gidx(
+                    constInfo,
+                    cBlockIdx,
+                    coreNum,
+                    roundId,
+                    balR0,
+                    balStartBatch,
+                    balPartCum,
+                    balHead,
+                    sched.cuQ,
+                    sched.cuKv,
+                    sched.usedQ,
+                    sched.usedKv,
+                    causal_plan,
+                    band_plan,
+                    all_square,
+                    plan_off,
+                    plan_max_round,
+                    meta,
+                )
+        else:
+            if roundId == nextRound:
+                index = nextIdx
+                nextIdx, nextRound = find_next_valid_deter(
+                    constInfo,
+                    cBlockIdx,
+                    coreNum,
+                    roundId + 1,
+                    endRound,
+                    sched.cuQ,
+                    sched.cuKv,
+                    sched.usedQ,
+                    sched.usedKv,
+                    causal_plan,
+                    band_plan,
+                    all_square,
+                    plan_off,
+                    plan_max_round,
+                    meta,
+                )
         if index < 0:
             empty_since_last = pl.astype(1, pl.DT_INT64)
         hasCurrent = 0
@@ -311,13 +359,28 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                         and cur.n2oIdx == prev.n2oIdx
                     ):
                         prev.flushDkv = 0
+                # MM4/MM5(prev) 的 Q/dO 整段重装提前发射（d>128 单槽档，
+                # 同 fag_kernel_norm；deter 的 Q 单槽连 d192v128 也重装）。
+                # Q 在 DS_READY/token 等待之前发射，重叠 MM3；dO 在 MM3 与
+                # MM4 之间。槽内容时序不变，数值恒等。
+                prefetch_prev_q(constInfo, prev, gm, buf, hasCurrent, 0)
                 pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_READY)
-                pl.system.wait_cross_core(
-                    pipe=pl.PipeType.FIX,
-                    event_id=SYNC_DQ_DETER_FIX_FLAG,
-                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-                )
+                syncNow = pl.astype(1, pl.DT_INT64)
+                if mask_mode == 4:
+                    mrAll = roundId
+                    if roundId >= mpAll:
+                        mrAll = roundId - mpAll
+                    syncNow = pl.min(pl.max(mrAll - r0All + 1, 0), 1)
+                if balOk == 1:
+                    syncNow = pl.astype(0, pl.DT_INT64)
+                if syncNow == 1:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.FIX,
+                        event_id=SYNC_DQ_DETER_FIX_FLAG,
+                        sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+                    )
                 iterate_mm_dsk(constInfo, prev, gm, buf, kPrev, gm.tensor_dq_ws)
+                prefetch_prev_do(constInfo, prev, gm, buf, hasCurrent)
                 iterate_mm_dsq(
                     constInfo,
                     prev,
@@ -340,25 +403,35 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                     (taskId + 1) % 2,
                     0,
                 )
-                pl.system.set_cross_core(
-                    pipe=pl.PipeType.FIX,
-                    event_id=SYNC_DQ_DETER_FIX_FLAG,
-                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-                )
                 pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
+                if syncNow == 1:
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.FIX,
+                        event_id=SYNC_DQ_DETER_FIX_FLAG,
+                        sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+                    )
                 pending = pending - 1
             else:
-                # 空槽轮也要透传同一把 token，否则其它核会在这一轮一直等。
-                pl.system.wait_cross_core(
-                    pipe=pl.PipeType.FIX,
-                    event_id=SYNC_DQ_DETER_FIX_FLAG,
-                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-                )
-                pl.system.set_cross_core(
-                    pipe=pl.PipeType.FIX,
-                    event_id=SYNC_DQ_DETER_FIX_FLAG,
-                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-                )
+                # 空槽轮也要透传 token，否则其它核会在这一轮一直等。
+                syncNow2 = pl.astype(1, pl.DT_INT64)
+                if mask_mode == 4:
+                    mrAll2 = roundId
+                    if roundId >= mpAll:
+                        mrAll2 = roundId - mpAll
+                    syncNow2 = pl.min(pl.max(mrAll2 - r0All + 1, 0), 1)
+                if balOk == 1:
+                    syncNow2 = pl.astype(0, pl.DT_INT64)
+                if syncNow2 == 1:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.FIX,
+                        event_id=SYNC_DQ_DETER_FIX_FLAG,
+                        sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+                    )
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.FIX,
+                        event_id=SYNC_DQ_DETER_FIX_FLAG,
+                        sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+                    )
         # taskId 在收尾之后才推进：prev 取 (taskId + 1) % 2 才能稳定指向另一槽（上一块）。
         if index >= 0:
             taskId = taskId + 1
@@ -369,11 +442,12 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
             pipe=pl.PipeType.FIX, event_id=QKDXV_RES_RELEASE[i % UB_BUF_NUM]
         )
     # 收掉最后一把 token：等所有核都放完最后一轮，写回才算全部落地。
-    pl.system.wait_cross_core(
-        pipe=pl.PipeType.FIX,
-        event_id=SYNC_DQ_DETER_FIX_FLAG,
-        sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
-    )
+    if balOk == 0:
+        pl.system.wait_cross_core(
+            pipe=pl.PipeType.FIX,
+            event_id=SYNC_DQ_DETER_FIX_FLAG,
+            sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+        )
     pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=ALL_DONE)
 
 
@@ -432,47 +506,85 @@ def run_vector_deter(constInfo, sched, gm, buf, runInfos, sink=0):
         b_r1 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX1, max_idx)
     causal_plan = pl.make_tuple(mp=c_mp, rw=c_rw, r0=c_r0, r1=c_r1, r2=c_r2, cd=c_cd)
     band_plan = pl.make_tuple(mp=b_mp, r0=b_r0, r1=b_r1)
-    firstRound, endRound = deter_lin_round_bounds(
-        constInfo,
-        coreNum,
-        sched.cuQ,
-        sched.cuKv,
-        sched.usedQ,
-        sched.usedKv,
-        plan_off,
-        plan_max_round,
-        meta,
+    balOk, balR0, balStartBatch, balPartCum, balHead = balanced_band_state(
+        constInfo, cBlockIdx, coreNum, plan_off, meta, b_r0
     )
-    nextIdx, nextRound = find_next_valid_deter(
-        constInfo,
-        cBlockIdx,
-        coreNum,
-        firstRound,
-        endRound,
-        sched.cuQ,
-        sched.cuKv,
-        sched.usedQ,
-        sched.usedKv,
-        causal_plan,
-        band_plan,
-        all_square,
-        plan_off,
-        plan_max_round,
-        meta,
-    )
+    firstRound = pl.astype(0, pl.DT_INT64)
+    endRound = pl.max(plan_max_round, pl.astype(0, pl.DT_INT64))
+    if balOk == 1:
+        endRound = 2 * balR0 + 2 * balPartCum
+    else:
+        firstRound, endRound = deter_lin_round_bounds(
+            constInfo,
+            coreNum,
+            sched.cuQ,
+            sched.cuKv,
+            sched.usedQ,
+            sched.usedKv,
+            plan_off,
+            plan_max_round,
+            meta,
+        )
+    nextIdx = pl.astype(-1, pl.DT_INT64)
+    nextRound = endRound
+    if balOk == 0:
+        nextIdx, nextRound = find_next_valid_deter(
+            constInfo,
+            cBlockIdx,
+            coreNum,
+            firstRound,
+            endRound,
+            sched.cuQ,
+            sched.cuKv,
+            sched.usedQ,
+            sched.usedKv,
+            causal_plan,
+            band_plan,
+            all_square,
+            plan_off,
+            plan_max_round,
+            meta,
+        )
     taskId = 0
     issued = 0
+    dropBits = buf.drop_bits.next()
+    dropIdx = buf.drop_idx.next()
+    dropHigh = buf.drop_high.next()
+    dropCursor = init_drop_cursor()
+    dropSeed = pl.const(0, pl.DT_UINT64)
+    dropOffset = pl.const(0, pl.DT_UINT64)
+    dropInvKeep = 1.0
+    dropThresh = pl.astype(0, pl.DT_UINT8)
+    if has_drop == 1:
+        if constInfo.seedOpt == 1:
+            dropSeed = pl.getval(gm.tensor_seed, 0)
+        if constInfo.offsetOpt == 1:
+            dropOffset = pl.getval(gm.tensor_offset, 0)
+        dropInvKeep = 1.0 / constInfo.keepProb
+        dropThresh = pl.astype(constInfo.keepProbU8, pl.DT_UINT8)
+    dropState = pl.make_tuple(
+        bits=dropBits,
+        idx=dropIdx,
+        high=dropHigh,
+        cursor=dropCursor,
+        seed=dropSeed,
+        offset=dropOffset,
+        invKeep=dropInvKeep,
+        thresh=dropThresh,
+    )
     roundId = firstRound
     while roundId < endRound:
-        index = -1
-        if roundId == nextRound:
-            index = nextIdx
-            nextIdx, nextRound = find_next_valid_deter(
+        index = pl.astype(-1, pl.DT_INT64)
+        if balOk == 1:
+            index = balanced_band_gidx(
                 constInfo,
                 cBlockIdx,
                 coreNum,
-                roundId + 1,
-                endRound,
+                roundId,
+                balR0,
+                balStartBatch,
+                balPartCum,
+                balHead,
                 sched.cuQ,
                 sched.cuKv,
                 sched.usedQ,
@@ -484,6 +596,26 @@ def run_vector_deter(constInfo, sched, gm, buf, runInfos, sink=0):
                 plan_max_round,
                 meta,
             )
+        else:
+            if roundId == nextRound:
+                index = nextIdx
+                nextIdx, nextRound = find_next_valid_deter(
+                    constInfo,
+                    cBlockIdx,
+                    coreNum,
+                    roundId + 1,
+                    endRound,
+                    sched.cuQ,
+                    sched.cuKv,
+                    sched.usedQ,
+                    sched.usedKv,
+                    causal_plan,
+                    band_plan,
+                    all_square,
+                    plan_off,
+                    plan_max_round,
+                    meta,
+                )
         if index >= 0:
             cur = runInfos[taskId % 2]
             batchCursor = init_tnd_batch_cursor()
@@ -521,6 +653,19 @@ def run_vector_deter(constInfo, sched, gm, buf, runInfos, sink=0):
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.V, event_id=QKDXV_RES_READY[slot]
                 )
+                if has_drop == 1:
+                    drop_prepare_tile(
+                        constInfo,
+                        sched,
+                        cur,
+                        dropState,
+                        stripe,
+                        cur.halfS1RealSize,
+                        layout,
+                    )
+                    drop_in_place_vf(
+                        mm1, dropState.bits, cur.halfS1RealSize, dropState.invKeep
+                    )
                 process_vec2(
                     constInfo,
                     cur,
@@ -567,7 +712,12 @@ def run_vector_deter(constInfo, sched, gm, buf, runInfos, sink=0):
                 )
                 if stripe + 1 == stripes:
                     pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=DS_READY)
-                cast_p_vf(p, mm2, cur.halfS1RealSize)
+                if has_drop == 1:
+                    drop_p_cast_vf(
+                        p, mm2, dropState.bits, cur.halfS1RealSize, dropState.invKeep
+                    )
+                else:
+                    cast_p_vf(p, mm2, cur.halfS1RealSize)
                 # Both V reads are finished; MTE3 owns separate dS/P output slots.
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.V, event_id=QKDXV_RES_RELEASE[slot]

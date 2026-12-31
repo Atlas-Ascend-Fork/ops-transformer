@@ -16,6 +16,8 @@ from fag_common import (
     D_FULL_LOAD_MAX,
     D_STEP,
     D_WIN,
+    DQ_STAGE_READY,
+    DQ_STAGE_RELEASE,
     L0C_DVRES_EQ_ENABLE,
     VECTOR_BASEM,
 )
@@ -110,6 +112,9 @@ def iterate_mm_qk(
         if d_align <= 64:
             la = buf.left_narrow
             ra = buf.right_tall
+        elif d_align == 192 and dv_align == 128:
+            la = buf.left_mm12
+            ra = buf.right
         else:
             la = buf.left
             ra = buf.right
@@ -163,6 +168,9 @@ def iterate_mm_qk(
     if d_align <= 64:
         la = buf.left_narrow
         ra = buf.right_tall
+    elif d_align == 192 and dv_align == 128:
+        la = buf.left_mm12
+        ra = buf.right
     else:
         la = buf.left
         ra = buf.right
@@ -220,6 +228,9 @@ def iterate_mm_dyv(
         if d_align <= 64:
             la = buf.left_narrow
             ra = buf.right_tall
+        elif d_align == 192 and dv_align == 128:
+            la = buf.left_mm12
+            ra = buf.right
         else:
             la = buf.left
             ra = buf.right
@@ -275,6 +286,9 @@ def iterate_mm_dyv(
     if d_align <= 64:
         la = buf.left_narrow
         ra = buf.right_tall
+    elif d_align == 192 and dv_align == 128:
+        la = buf.left_mm12
+        ra = buf.right
     else:
         la = buf.left
         ra = buf.right
@@ -495,7 +509,8 @@ def mm_dsk_body(
         nTail = pl.max(pl.min(64, dim - 128), 0)
         for row in pl.range(0, (info.s1RealSize + 127) // 128):
             rows = pl.min(info.s1RealSize - row * 128, 128)
-            lt = buf.left.next()
+            pl.set_validshape(at1, [rows, nTail])
+            lt = buf.left_wide.next()
             pl.set_validshape(lt, [rows, info.s2RealSize])
             pl.move(lt, ds, [row * 128, 0])
             # chunk 0: N=128
@@ -504,27 +519,97 @@ def mm_dsk_body(
             pl.set_validshape(at0, [rows, 128])
             pl.move(rt, kt, [0, 0])
             pl.matmul(at0, lt, rt, phase=pl.AccPhase.Final)
-            _store_dq_chunk(
-                constInfo, info, gm, dq_output, at0, row, colBase, wsSel, wsIdx0
-            )
-            # chunk 1: N<=64（nTail==0 整块跳过）
+            if deter == 0:
+                # Phase 2d 两跳（norm 档）：fix(L0C→UB 槽) 快速释放 acc 槽给
+                # 下一 task 的 MMAD；AIV 用空闲 MTE3 排空槽→GM 原子写
+                # （DQ_STAGE_READY/RELEASE 交接，见 run_vector_arch92 的
+                # 预置/逐行排空）。deter 档无排空方，保持 acc→GM 直写。
+                stage_ub = buf.dq_stage.current()
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=DQ_STAGE_RELEASE
+                )
+                pl.move(
+                    stage_ub,
+                    at0,
+                    acc_to_vec_mode=pl.AccToVecMode.SingleModeVec0,
+                    phase=pl.STPhase.Final,
+                )
+                pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=DQ_STAGE_READY)
+            else:
+                _store_dq_chunk(
+                    constInfo, info, gm, dq_output, at0, row, colBase, wsSel, wsIdx0
+                )
+            # chunk 1: N<=64（nTail==0 整块跳过）。bisect-A1：回退两跳，
+            # 保持 acc→GM 直写（两跳仅 N128；N64 版在 512x512 门挂 507014）。
             if nTail > 0:
                 rt = buf.right.next()
                 pl.set_validshape(rt, [info.s2RealSize, nTail])
                 pl.set_validshape(at1, [rows, nTail])
                 pl.move(rt, kt, [0, 128])
                 pl.matmul(at1, lt, rt, phase=pl.AccPhase.Final)
-                _store_dq_chunk(
-                    constInfo,
-                    info,
-                    gm,
-                    dq_output,
-                    at1,
-                    row,
-                    colBase + 128,
-                    wsSel,
-                    wsIdx0,
-                )
+                if (
+                    template == 0
+                    and layout == 0
+                    and mask_mode == 0
+                    and swizzle in (0, 1)
+                    and d_align == 192
+                    and dv_align == 128
+                    and is_bn2_multiblk == 0
+                    and bn2_need_zero == 0
+                    and deter == 0
+                    and sink == 0
+                ):
+                    headQ = info.n2oIdx * constInfo.gSize + info.goIdx
+                    if constInfo.dqSingleWriter == 1:
+                        pl.store(
+                            gm.tensor_dq_ws_c1,
+                            at1,
+                            [info.boIdx, headQ, info.queryOffset + row * 128, 0],
+                            order=[2, 3],
+                            phase=pl.STPhase.Final,
+                            l2_cache_mode=pl.TStoreL2Hint.NormalLastVictim,
+                        )
+                    elif constInfo.bn2DqFirstWrite == 1:
+                        if info.dqFirst == 1:
+                            pl.store(
+                                gm.tensor_dq_ws_c1,
+                                at1,
+                                [info.boIdx, headQ, info.queryOffset + row * 128, 0],
+                                order=[2, 3],
+                                phase=pl.STPhase.Final,
+                                l2_cache_mode=pl.TStoreL2Hint.NormalLastVictim,
+                            )
+                        else:
+                            pl.store(
+                                gm.tensor_dq_ws_c1,
+                                at1,
+                                [info.boIdx, headQ, info.queryOffset + row * 128, 0],
+                                order=[2, 3],
+                                atomic=pl.AtomicType.AtomicAdd,
+                                phase=pl.STPhase.Final,
+                                l2_cache_mode=pl.TStoreL2Hint.NormalLastVictim,
+                            )
+                    else:
+                        pl.store(
+                            gm.tensor_dq_ws_c1,
+                            at1,
+                            [info.boIdx, headQ, info.queryOffset + row * 128, 0],
+                            order=[2, 3],
+                            atomic=pl.AtomicType.AtomicAdd,
+                            phase=pl.STPhase.Final,
+                        )
+                else:
+                    _store_dq_chunk(
+                        constInfo,
+                        info,
+                        gm,
+                        dq_output,
+                        at1,
+                        row,
+                        colBase + 128,
+                        wsSel,
+                        wsIdx0,
+                    )
         return
     nLoops = (dim + 127) // 128
     nStep = ((dim + nLoops - 1) // nLoops + 15) // 16 * 16
@@ -636,7 +721,7 @@ def mm4_resident_d192dv128(constInfo, info, gm, buf, srcL, srcR, wsSel=0, wsIdx0
     nTail = pl.max(pl.min(64, constInfo.dSize - 128), 0)
     for row in pl.range(0, rowLoops):
         rows = pl.min(info.s1RealSize - row * 128, 128)
-        lt = buf.left.next()
+        lt = buf.left_wide.next()
         pl.set_validshape(lt, [mReal, rows])
         pl.move(lt, srcL, [0, row * 128])
         # chunk 0: N=128（D192 档恒有 128 列）
@@ -690,6 +775,27 @@ def mm4_resident_d192dv128(constInfo, info, gm, buf, srcL, srcR, wsSel=0, wsIdx0
                 order=[1, 3],
                 phase=pl.STPhase.Final,
             )
+        elif (
+            template == 0
+            and layout == 0
+            and mask_mode == 0
+            and swizzle in (0, 1)
+            and d_align == 192
+            and dv_align == 128
+            and is_bn2_multiblk == 0
+            and bn2_need_zero == 0
+            and deter == 0
+            and sink == 0
+        ):
+            pl.store(
+                gm.tensor_dk_ws,
+                at0,
+                idx0,
+                order=[1, 3],
+                atomic=pl.AtomicType.AtomicAdd,
+                phase=pl.STPhase.Final,
+                l2_cache_mode=pl.TStoreL2Hint.NormalPersistent,
+            )
         else:
             pl.store(
                 gm.tensor_dk_ws,
@@ -708,6 +814,27 @@ def mm4_resident_d192dv128(constInfo, info, gm, buf, srcL, srcR, wsSel=0, wsIdx0
                     idx1,
                     order=[1, 3],
                     phase=pl.STPhase.Final,
+                )
+            elif (
+                template == 0
+                and layout == 0
+                and mask_mode == 0
+                and swizzle in (0, 1)
+                and d_align == 192
+                and dv_align == 128
+                and is_bn2_multiblk == 0
+                and bn2_need_zero == 0
+                and deter == 0
+                and sink == 0
+            ):
+                pl.store(
+                    gm.tensor_dk_ws,
+                    at1,
+                    idx1,
+                    order=[1, 3],
+                    atomic=pl.AtomicType.AtomicAdd,
+                    phase=pl.STPhase.Final,
+                    l2_cache_mode=pl.TStoreL2Hint.NormalPersistent,
                 )
             else:
                 pl.store(
@@ -778,8 +905,11 @@ def mm4_dv_resident(
                 else:
                     pl.matmul_acc(at1, at1, lt, rt, phase=pl.AccPhase.Partial)
     if info.flushDkv != 0:
-        # 两段紧凑视图分别 FIX（与 mm4_resident_d192dv128 出口同构；flush 每
-        # KV 块仅一次，不引入全宽 FIX 先例）。
+        # 满块 M==128（fractal pitch 恒 128，N128+Ntail 物理连续）走整宽单次
+        # FIX（david isDvOnlyResident 档 l0BaseN=HEAD_DIM_ALIGN 全宽 dV 口径）；
+        # 尾 M（M<128）MMAD 按 ceil16(M) 紧致排布而尾视图基址固定 +64K，整宽
+        # 读的列映射会错位，回退两段紧凑视图分别 FIX（与旧路径字节等价）。
+        # flush 每 KV 块仅一次。
         plainStore = (
             info.directDkv == 1 or direct == 1 or constInfo.bn2DkvFirstWrite == 1
         )
@@ -789,43 +919,112 @@ def mm4_dv_resident(
         else:
             idx0 = [info.idx0KV, info.keyOffset, info.idx2KV, 0]
             idx1 = [info.idx0KV, info.keyOffset, info.idx2KV, 128]
-        pl.set_validshape(at0, [mReal, 128])
-        if plainStore:
-            pl.store(
-                dv_output,
-                at0,
-                idx0,
-                order=[1, 3],
-                phase=pl.STPhase.Final,
-            )
-        else:
-            pl.store(
-                dv_output,
-                at0,
-                idx0,
-                order=[1, 3],
-                atomic=pl.AtomicType.AtomicAdd,
-                phase=pl.STPhase.Final,
-            )
-        if nTail > 0:
-            pl.set_validshape(at1, [mReal, nTail])
+        if mReal == 128:
+            atf = buf.dv_full.current()
+            pl.set_validshape(atf, [mReal, 128 + nTail])
             if plainStore:
                 pl.store(
                     dv_output,
-                    at1,
-                    idx1,
+                    atf,
+                    idx0,
                     order=[1, 3],
                     phase=pl.STPhase.Final,
                 )
             else:
                 pl.store(
                     dv_output,
-                    at1,
-                    idx1,
+                    atf,
+                    idx0,
                     order=[1, 3],
                     atomic=pl.AtomicType.AtomicAdd,
                     phase=pl.STPhase.Final,
                 )
+        else:
+            pl.set_validshape(at0, [mReal, 128])
+            if plainStore:
+                pl.store(
+                    dv_output,
+                    at0,
+                    idx0,
+                    order=[1, 3],
+                    phase=pl.STPhase.Final,
+                )
+            else:
+                pl.store(
+                    dv_output,
+                    at0,
+                    idx0,
+                    order=[1, 3],
+                    atomic=pl.AtomicType.AtomicAdd,
+                    phase=pl.STPhase.Final,
+                )
+            if nTail > 0:
+                pl.set_validshape(at1, [mReal, nTail])
+                if plainStore:
+                    pl.store(
+                        dv_output,
+                        at1,
+                        idx1,
+                        order=[1, 3],
+                        phase=pl.STPhase.Final,
+                    )
+                else:
+                    pl.store(
+                        dv_output,
+                        at1,
+                        idx1,
+                        order=[1, 3],
+                        atomic=pl.AtomicType.AtomicAdd,
+                        phase=pl.STPhase.Final,
+                    )
+
+
+def prefetch_prev_q(constInfo, info, gm, buf, previous, runAhead):
+    """MM4(prev) 的 Q 整段重装提前发射（d>128 单槽档，纯发射点前移）。
+
+    单槽 Q 在 MM12(cur) 条带装载时已被覆写，MM4(prev) 原地整段重装会卡
+    首个 mad；提前到 MM3(prev) 之前发射，96K GM->L1 重叠进 MM3 的 MAC
+    窗口。槽内容时序不变（Q(N) bands -> Q(N-1) full -> Q(N+1) bands），
+    数值恒等。d192/dv128 档的 Q 双槽图（fag_mem._build_l1_d192dv128，
+    norm+deter 同图）MM4(prev) 直接读 previous 槽免重装——deter 的原地
+    重装本就冗余（Q(prev) 仍在槽里）。768 档（mm345_win 自管装载）不在
+    此列。(192,192) 曾试 Q 双槽（K 缩单槽腾预算）——K 单槽破坏 d<=192
+    档「MM3(prev) 读旧 K」协议致 dQ 错，已回退；详见会话记录。
+    """
+    if d_align > 128 and d_align <= D_FULL_LOAD_MAX:
+        if not (d_align == 192 and dv_align == 128):
+            q = buf.q_l1.current()
+            if previous != 0:
+                q = buf.q_l1.previous()
+            pl.set_validshape(q, [info.s1RealSize, constInfo.dSize])
+            pl.load(
+                q,
+                gm.tensor_q,
+                [info.idx0Q, info.queryOffset, info.idx2Q, 0],
+                order=[1, 3],
+            )
+
+
+def prefetch_prev_do(constInfo, info, gm, buf, previous):
+    """MM5(prev) 的 dO 整段重装提前发射（d>128 档，纯发射点前移）。
+
+    单槽 dO 同理：MM12(cur) 条带装载覆写后，MM5(prev) 原地整段重装卡
+    mad；提前到 MM3(prev) 与 MM4(prev) 之间发射——排在 ds 的 UB->L1 拷贝
+    之后（不推迟 MM3 首个 mad），64K GM->L1 重叠进 MM4 的 MAC 窗口。
+    槽内容时序不变（dO(N) bands -> dO(N-1) full -> dO(N+1) bands），
+    数值恒等。768 档（mm345_win 自管装载）不在此列。
+    """
+    if d_align > 128 and d_align <= D_FULL_LOAD_MAX:
+        dy = buf.do_l1.current()
+        if previous != 0:
+            dy = buf.do_l1.previous()
+        pl.set_validshape(dy, [info.s1RealSize, constInfo.dvSize])
+        pl.load(
+            dy,
+            gm.tensor_dy,
+            [info.idx0Q, info.queryOffset, info.idx2Q, 0],
+            order=[1, 3],
+        )
 
 
 def iterate_mm_dsq(
@@ -857,10 +1056,10 @@ def iterate_mm_dsq(
         )
         return
     if d_align > 128:
+        # Q 的整段重装已由调用方 prefetch_prev_q 提前到 MM3(prev) 之前发射
+        # （单槽档 MM12(cur) 已覆写该槽）；d192 dv128/dv192 档 Q 双槽图连
+        # 重装也免（MM4(prev) 直读 previous 槽）。这里只保 validshape。
         pl.set_validshape(q, [info.s1RealSize, constInfo.dSize])
-        pl.load(
-            q, gm.tensor_q, [info.idx0Q, info.queryOffset, info.idx2Q, 0], order=[1, 3]
-        )
     if d_align == 192 and dv_align == 128:
         # 常驻档：dK 用专属 96K 段跨任务续积，不走共享池。
         mm4_resident_d192dv128(
@@ -921,13 +1120,9 @@ def iterate_mm_pdy(
         )
         return
     if d_align > 128:
+        # dO 的整段重装已由调用方 prefetch_prev_do 提前到 MM3/MM4(prev) 之间
+        # 发射（单槽在 MM12(cur) 条带装载后即被覆写）。这里只保 validshape。
         pl.set_validshape(dy, [info.s1RealSize, constInfo.dvSize])
-        pl.load(
-            dy,
-            gm.tensor_dy,
-            [info.idx0Q, info.queryOffset, info.idx2Q, 0],
-            order=[1, 3],
-        )
     if L0C_DVRES_EQ_ENABLE and d_align == dv_align and d_align > 128 and d_align <= 256:
         # 仅 dV 驻留档（对齐 david isDvL0CResidentForD192ToD256）：dV 走专属段
         # 跨任务续积；dK/dQ/MM12 继续走共享环（mm345_transpose 的门控已把本档
@@ -1039,7 +1234,7 @@ def mm345_transpose(
         pl.set_validshape(at, [info.s2RealSize, width])
         for row in pl.range(0, rowLoops):
             rows = pl.min(info.s1RealSize - row * 128, 128)
-            lt = buf.left.next()
+            lt = buf.left_wide.next()
             # 64 档 Q/dO 的 NZ 视图只有 64 宽,B 侧走同址窄别名。
             if d_align <= 64:
                 rt = buf.right_short.next()
@@ -1092,6 +1287,27 @@ def mm345_transpose(
                     idx,
                     order=[1, 3],
                     phase=pl.STPhase.Final,
+                )
+            elif (
+                template == 0
+                and layout == 0
+                and mask_mode == 0
+                and swizzle in (0, 1)
+                and d_align == 192
+                and dv_align == 128
+                and is_bn2_multiblk == 0
+                and bn2_need_zero == 0
+                and deter == 0
+                and sink == 0
+            ):
+                pl.store(
+                    output,
+                    at,
+                    [info.idx0KV, info.keyOffset, info.idx2KV, colBase + off],
+                    order=[1, 3],
+                    atomic=pl.AtomicType.AtomicAdd,
+                    phase=pl.STPhase.Final,
+                    l2_cache_mode=pl.TStoreL2Hint.NormalPersistent,
                 )
             else:
                 pl.store(

@@ -97,8 +97,9 @@ class _Arena:
         self._cur = base
         self.map = []
 
-    def buf(self, label, nbytes, slots=1, align=1, cv=None):
-        ids = list(_CV_MTX[cv]) if cv else self._pool.take(label, slots)
+    def buf(self, label, nbytes, slots=1, align=1, cv=None, ids=None):
+        if ids is None:
+            ids = list(_CV_MTX[cv]) if cv else self._pool.take(label, slots)
         return {"addrs": self._place(label, nbytes, len(ids), align, ids), "mutex": ids}
 
     def _place(self, label, nbytes, count, align, ids):
@@ -188,6 +189,27 @@ def _build_l0ab(width, pool):
     }
 
 
+def _build_l0ab_d192dv128(pool, ids):
+    """D192/Dv128 档 L0A 窄/宽双环（同池共址 64KB）。
+
+    MM12 的 A 侧实际只用 [64,128]=16KB 微块；原 2x32KB 环上每 stripe
+    3 次 next() 必然折返，A 搬运等 MMAD 释放槽位时堵塞 in-order 的
+    mte2 队列（后面的 B 搬运跟着排队，MAC 饿死，mac 0.65 的主因）。
+    改为 4x[64,128] 窄槽（MM12 专用，next() 复用距离翻倍到 4 次搬运，
+    覆盖 MMAD ~0.55us 往返）；MM3/4/5 的 [128,128] 宽 A 块改走跨两窄
+    槽的对视图（+0/+32KB，物理连续），mutex 持窄槽 id 对与 MM12 交叉
+    互斥。L0B 不变（B 侧块无法收窄，64KB 硬墙）。
+
+    mutex id 跨 key 复用：窄槽 4 id 显式取标准 l0a 的 2 个（dv128 key
+    内该组被剪枝、id 空闲且同属 L0A 地址域）+ DVRES[192] acc_ring 的
+    2 个（(192,192) 专属图，与 (192,128) 不同 tiling key 永不共存）；
+    单 kernel 内 id 单射即正确，跨 key 重叠与地址重叠同理无害。
+    """
+    a = _Arena("L0A-NS d192dv128", _L0AB_BYTES, pool)
+    n = a.buf("l0a_n", 64 * 128 * 2, slots=4, ids=ids)
+    return {"l0a_n": n, "_arenas": [a]}
+
+
 def _build_l0c(width, pool):
     """Four 64KiB slots; D<=128 reserves slots 2/3 for resident dK/dV."""
     ar = _Arena(f"L0C d_align={width}", _L0C_BYTES, pool)
@@ -197,6 +219,44 @@ def _build_l0c(width, pool):
     dk = {key: value[2:3] for key, value in all_acc.items()}
     dv = {key: value[3:4] for key, value in all_acc.items()}
     return {"acc": acc, "dk": dk, "dv": dv, "_arenas": [ar]}
+
+
+def _build_l1_d192dv128(pool, plain):
+    """D192/Dv128 档独立 L1 图：dO/V 按 dv=128 定宽，Q 双槽免 MM4 重装。
+
+    ds 64K + p 64K + do 64K(dv 宽,单槽) + q 2×96K(双槽) + k 2×48K
+    + v 32K(dv 宽) = 512K 精确铺满。Q 双槽走 JIT 转环（MM12(cur) 写
+    current 槽、MM4(prev) 读 previous 槽，互不覆写），MM4 免去每 task
+    96K 的 GM->L1 整段重装；dO 仍单槽（MM5 保持整段重装，槽在
+    MM12(cur) 消费后空闲）。K/V 必须建在本图内——若复用 _L1[192] 的
+    K 槽(320K..416K)会与 Q 双槽地址重叠。与 _build_l1(192) 不同
+    tiling key，互斥使用。
+
+    mutex 复用：本图与普通 192 档的 L1/L0C 图不同 tiling key，一个
+    trace 里只会激活其一（mutex 号按编译产物记账，号只需在单个 trace
+    内单射）。同名 buffer 直接沿用 plain 的号；q 第二槽用池新号（192
+    池 29/32，尚有空闲），不与任何图共享。
+    """
+    ar = _Arena("L1 d192 dv128", _L1_BYTES, pool)
+    ds = ar.buf("ds", 256 * 128 * 2, cv="ds")
+    p = ar.buf("p", 256 * 128 * 2, cv="p")
+    do = ar.buf("do", 256 * 128 * 2, slots=1, ids=plain["do"]["mutex"])
+    qIds = plain["q"]["mutex"] + pool.take("q_dvne_prev", 1)
+    q = ar.buf("q", 256 * 192 * 2, slots=2, ids=qIds)
+    k = ar.buf("k", 128 * 192 * 2, slots=2, ids=plain["k"]["mutex"])
+    # Old kBuffIdx starts at 0 and toggles before the first MM12 load.
+    k = {key: list(reversed(value)) for key, value in k.items()}
+    v = ar.buf("v", 128 * 128 * 2, slots=1, ids=plain["v"]["mutex"])
+    return {
+        "q": q,
+        "do": do,
+        "k": k,
+        "k_nd": k,
+        "v": v,
+        "ds": ds,
+        "p": p,
+        "_arenas": [ar],
+    }
 
 
 def _build_l0c_d192dv128(pool):
@@ -210,10 +270,11 @@ def _build_l0c_d192dv128(pool):
     （不同 tiling key），地址重叠无害。
     """
     ar = _Arena("L0C d192 dv128", _L0C_BYTES, pool)
-    acc = ar.buf("acc_dv128", 128 * 192 * 4)
+    acc_ids = pool.take("acc_dv128", 3)
+    acc = ar.buf("acc_dv128", 128 * 192 * 4, ids=acc_ids[:1])
     dk = ar.buf("dk192", 128 * 192 * 4)
     dv = ar.buf("dv128", 128 * 128 * 4)
-    return {"acc": acc, "dk": dk, "dv": dv, "_arenas": [ar]}
+    return {"acc": acc, "acc_split": acc_ids, "dk": dk, "dv": dv, "_arenas": [ar]}
 
 
 def _build_l0c_dv_resident(pool, width):
@@ -343,6 +404,22 @@ def _build_ub(width, pool):
         "addrs": sink._place("sink_acc", 2048, 1, 4, [f16["mutex"][1]]),
         "mutex": [f16["mutex"][1]],
     }
+    # dropout keep-mask scratch (main vector phase only): 1KB bits + 2KB
+    # counter indices + 2KB high words. 迁至 0x5C900（旧址与 dv128 dq_stage 重叠；
+    # dq_stage 实际 [0x4C900,0x5C900)，新址在其尾后、sink 基址 0x5E000 前空档）。
+    drop = _Arena("UB drop", _UB_BYTES, pool, base=0x05C900)
+    drop_bits = {
+        "addrs": drop._place("drop_bits", 1024, 1, 1, [f32["mutex"][0]]),
+        "mutex": [f32["mutex"][0]],
+    }
+    drop_idx = {
+        "addrs": drop._place("drop_idx", 2048, 1, 1, [f32["mutex"][0]]),
+        "mutex": [f32["mutex"][0]],
+    }
+    drop_high = {
+        "addrs": drop._place("drop_high", 2048, 1, 1, [f32["mutex"][0]]),
+        "mutex": [f32["mutex"][0]],
+    }
     assert main._cur - UB_HEAD_RESERVE == 309504
     return {
         "y": y,
@@ -362,7 +439,10 @@ def _build_ub(width, pool):
         "pipe_f16": pipe_f16,
         "sink_part": sink_part,
         "sink_acc": sink_acc,
-        "_arenas": [main, shared, pre, front, post, pipe, sink],
+        "drop_bits": drop_bits,
+        "drop_idx": drop_idx,
+        "drop_high": drop_high,
+        "_arenas": [main, shared, pre, front, post, pipe, sink, drop],
     }
 
 
@@ -375,6 +455,15 @@ _L0C = {w: _build_l0c(w, _CUBE_POOL[w]) for w in _TIERS}
 _L0C_D192DV128 = _build_l0c_d192dv128(_CUBE_POOL[192])
 L0C_ACC_D192DV128_ADDRS = _L0C_D192DV128["acc"]["addrs"]
 L0C_ACC_D192DV128_MUTEX = _L0C_D192DV128["acc"]["mutex"]
+# Phase 2: acc 段子槽拆链——qk@+0 / dxv@+32K / n64@+64K 各持独立 mutex，
+# MM3 的 at0 视图横跨 qk+dxv 两区故持双 id。解除 MM2(qk)/MM1(dxv) 两股流
+# 在 acc 段上的假串行：fix(qk) 与 MMAD(dxv) 可引擎级重叠（各自真依赖链
+# ——同槽覆写 hazard——不变；MM3 的 at0/at1 双 id 保证与两链的时序）。
+_ACC_D192DV128_SPLIT = _L0C_D192DV128["acc_split"]
+L0C_ACC_D192DV128_QK_MTX = [_ACC_D192DV128_SPLIT[0]]
+L0C_ACC_D192DV128_DXV_MTX = [_ACC_D192DV128_SPLIT[1]]
+L0C_ACC_D192DV128_N64_MTX = [_ACC_D192DV128_SPLIT[2]]
+L0C_ACC_D192DV128_AT0_MTX = [(_ACC_D192DV128_SPLIT[0], _ACC_D192DV128_SPLIT[1])]
 L0C_ACC_D192DV128_N64_ADDR = L0C_ACC_D192DV128_ADDRS[0] + 128 * 128 * 4
 L0C_DK_D192DV128_ADDRS = _L0C_D192DV128["dk"]["addrs"]
 L0C_DK_D192DV128_MUTEX = _L0C_D192DV128["dk"]["mutex"]
@@ -384,6 +473,24 @@ L0C_DV_D192DV128_MUTEX = _L0C_D192DV128["dv"]["mutex"]
 # (192,192)/(256,256) 仅 dV 常驻档的独立 L0C 图（不同 tiling key，互斥使用）。
 # dv 的尾块视图基址 = 专属段 +64K（N128 视图占 0..64K），两个档位偏移一致。
 _L0C_DVRES = {w: _build_l0c_dv_resident(_CUBE_POOL[w], w) for w in (192, 256)}
+# D192/Dv128 档 L0A 窄/宽双环（与普通 192 档不同 tiling key，互斥使用，
+# 地址重叠无害）。宽对视图 = 窄槽 0+1 / 2+3 的 [128,128] 视图，mutex 持
+# 对应窄槽 id 对（与 MM12 的窄槽锁交叉互斥）。窄槽 id 跨 key 复用标准
+# l0a（dv128 key 内被剪枝）与 DVRES[192] acc_ring（(192,192) 专属图）。
+_L0A_NS_D192DV128 = _build_l0ab_d192dv128(
+    _CUBE_POOL[192],
+    ids=list(_L0AB[192]["l0a"]["mutex"]) + list(_L0C_DVRES[192]["acc"]["mutex"]),
+)
+L0A_NARROW_ADDRS_D192DV128 = _L0A_NS_D192DV128["l0a_n"]["addrs"]
+L0A_NARROW_MUTEX_D192DV128 = _L0A_NS_D192DV128["l0a_n"]["mutex"]
+L0A_WIDE_ADDRS_D192DV128 = [
+    L0A_NARROW_ADDRS_D192DV128[0],
+    L0A_NARROW_ADDRS_D192DV128[2],
+]
+L0A_WIDE_MUTEX_D192DV128 = [
+    (L0A_NARROW_MUTEX_D192DV128[0], L0A_NARROW_MUTEX_D192DV128[1]),
+    (L0A_NARROW_MUTEX_D192DV128[2], L0A_NARROW_MUTEX_D192DV128[3]),
+]
 L0C_ACC_DVRES_ADDRS = {w: _L0C_DVRES[w]["acc"]["addrs"] for w in (192, 256)}
 L0C_DXV_DVRES_ADDRS = {
     w: [a + 32768 for a in L0C_ACC_DVRES_ADDRS[w]] for w in (192, 256)
@@ -402,6 +509,48 @@ L0C_DV_DVRES_TAIL_ADDR = {
 L0C_DV_DVRES_MUTEX = {
     w: _L0C_DVRES[w]["dv"]["mutex"] if w in (192, 256) else None for w in _TIERS
 }
+# 整宽视图基址 = 专属段起点（N128+Ntail 物理连续）；同上铺满全档，非 DVRES
+# 档回退指默认 dv 槽，声明会被剪掉，永不生效。
+L0C_DV_DVRES_FULL_ADDR = {
+    w: L0C_DV_DVRES_ADDRS[w] if w in (192, 256) else _L0C[w]["dv"]["addrs"][0]
+    for w in _TIERS
+}
+# D192/Dv128 档独立 L1 图（与普通 192 档不同 tiling key，互斥使用，地址重叠
+# 无害）：Q 双槽免 MM4 重装 + dO/V 按 dv=128 定宽。ds/p 仍用跨档 CV mutex。
+_L1_D192DV128 = _build_l1_d192dv128(_CUBE_POOL[192], _L1[192])
+L1_Q_ADDRS_D192DV128 = _L1_D192DV128["q"]["addrs"]
+L1_Q_MUTEX_D192DV128 = _L1_D192DV128["q"]["mutex"]
+L1_DO_ADDRS_D192DV128 = _L1_D192DV128["do"]["addrs"]
+L1_DO_MUTEX_D192DV128 = _L1_D192DV128["do"]["mutex"]
+L1_K_ADDRS_D192DV128 = _L1_D192DV128["k"]["addrs"]
+MTX_L1_K_D192DV128 = _L1_D192DV128["k"]["mutex"]
+L1_KND_ADDRS_D192DV128 = _L1_D192DV128["k_nd"]["addrs"]
+MTX_L1_K_ND_D192DV128 = _L1_D192DV128["k_nd"]["mutex"]
+L1_V_ADDR_D192DV128 = _L1_D192DV128["v"]["addrs"][0]
+MTX_L1_V_D192DV128 = _L1_D192DV128["v"]["mutex"]
+L1_DS_ADDR_D192DV128 = _L1_D192DV128["ds"]["addrs"][0]
+L1_P_ADDR_D192DV128 = _L1_D192DV128["p"]["addrs"][0]
+# D192/Dv128 档 dQ N128 两跳中转槽（Phase 2d）：UB 主图尾部窗口
+# （main._cur = UB_HEAD_RESERVE+309504 = 313600，sink 基址 0x5E000 = 385024，
+# 窗口 71.4KB）放 [128,128] fp32 = 64KB 单槽。fix(L0C→槽) 把 acc 槽的
+# 释放从「GM 原子往返」缩到「片内搬运时长」；槽→GM atomicAdd 交给实测
+# 全空闲（ratio 0.00）的 cube MTE3 管，GM 往返不再上 acc→MMAD 链。
+# 槽自身 mutex 串行化 fix(k+1) 与 store(k)（等在 UB 槽链，不在 acc 链）。
+# 仅 dv128 档引用，其余档剪枝。
+_DQ_STAGE_UB = _Arena(
+    "UB dqstage d192dv128",
+    _UB_BYTES,
+    _CUBE_POOL[192],
+    base=UB_HEAD_RESERVE + 309504,
+)
+# 槽 id 跨 tiling key 复用 dv_res 的 30 号（仅 (192,192) key 的
+# mm4_dv_resident 活，dv128 key 内死；dq_stage 在 (192,192) key 内剪枝，
+# 单 kernel 内 id 单射即正确——与 2c 窄环复用 l0a/acc_ring 同一手法）。
+_DQ_STAGE_BUF_D192DV128 = _DQ_STAGE_UB.buf(
+    "dq_stage", 128 * 128 * 4, ids=[_L0C_DVRES[192]["dv"]["mutex"][0]]
+)
+UB_DQ_STAGE_ADDR_D192DV128 = _DQ_STAGE_BUF_D192DV128["addrs"][0]
+UB_DQ_STAGE_MUTEX_D192DV128 = _DQ_STAGE_BUF_D192DV128["mutex"][0]
 _UB = {w: _build_ub(w, _VEC_POOL[w]) for w in _TIERS}
 L1_Q_ADDRS = _addrs(_L1, "q")
 L1_Q_MUTEX = _mutex(_L1, "q")
@@ -443,6 +592,10 @@ MTX_UB_DY = _flat(_UB, "dy")
 MTX_UB_SFMG = _flat(_UB, "sfmg")
 MTX_UB_LSE = _flat(_UB, "lse")
 MTX_UB_FRONT_SFMG = _flat(_UB, "front_sfmg")
+UB_DROP_BITS_ADDRS = _addrs(_UB, "drop_bits")
+UB_DROP_IDX_ADDRS = _addrs(_UB, "drop_idx")
+UB_DROP_HIGH_ADDRS = _addrs(_UB, "drop_high")
+MTX_UB_DROP = _flat(_UB, "drop_bits")
 L0C_DK_ADDRS = _addrs(_L0C, "dk")
 L0C_DV_ADDRS = _addrs(_L0C, "dv")
 L0C_DK_MUTEX = _mutex(_L0C, "dk")
@@ -454,6 +607,12 @@ POST_F32_ADDRS = _addrs(_UB, "f32")
 POST_F16_ADDRS = _addrs(_UB, "f16")
 MTX_UB_POST_F32 = _flat(_UB, "f32")
 MTX_UB_POST_F16 = _flat(_UB, "f16")
+# Split dQ workspace post aliases (d_align=192 split-dq key): c0 [rows,128] f32/f16
+# at post slot base, c1 [rows,64] at +64KB f32 / +32KB f16 inside the same slot.
+SPLIT_C0_F32_ADDRS = POST_F32_ADDRS[192]
+SPLIT_C1_F32_ADDRS = [a + 65536 for a in POST_F32_ADDRS[192]]
+SPLIT_C0_F16_ADDRS = POST_F16_ADDRS[192]
+SPLIT_C1_F16_ADDRS = [a + 32768 for a in POST_F16_ADDRS[192]]
 PIPE_POST_F32_ADDRS = _addrs(_UB, "pipe_f32")
 PIPE_POST_F16_ADDRS = _addrs(_UB, "pipe_f16")
 # Sink partial staging uses its own 3 slots above the maximum front extent

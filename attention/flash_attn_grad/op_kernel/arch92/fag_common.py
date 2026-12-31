@@ -100,6 +100,12 @@ ALL_DONE = 12
 # BN2流水post：cube在MM345(prev)的FIX TSTORE后 set vector post在
 # MTE2管线上 wait
 WS_READY = 13
+# D192/Dv128 dQ 两跳槽交接（norm 档专用）：cube fix 前等 RELEASE（首个由
+# vector 启动时预置配对）、fix 后置 READY；vector 逐行 wait READY→排空→
+# set RELEASE，与 cube 的 fix 严格 1:1 FIFO 配对。14/15 只在 GS template0
+# 的 norm/deter 域使用，与 BN2 template1 的 WS_DQ_READY/WS_DK_READY 互斥。
+DQ_STAGE_READY = 14
+DQ_STAGE_RELEASE = 15
 UB_BUF_NUM = 3
 PRELOAD_TIMES = 2
 # 确定性档的跨核 token（INTER_BLOCK）。dq 与 dk 共用一把、dv 单独一把：
@@ -227,6 +233,20 @@ def set_const_info(
         * (1 - dkvOneWrite)
         * (1 if layout == 0 else 0)
     )
+    # dQ plane-owned fast path (BSND dense non-deter): grid order is
+    # b -> n2 -> g -> s2o -> s1o, so all s2o tasks of one (b,n2,g) plane are
+    # contiguous. When planes divide coreNum evenly, every core owns complete
+    # planes and runs s2o=0 (overwrite) before s2o>0 (AtomicAdd) on the same
+    # rows; pre-zero of the dQ workspace can then be skipped.
+    if layout == 0 and deter == 0:
+        dqPlanes = tiling.b * tiling.n2 * tiling.gSize
+        planeRem = dqPlanes % coreNum
+        planeAligned = 1 - pl.min(pl.max(planeRem, 0), 1)
+        planeOwned = (
+            denseDq * no_used_q_dq * no_used_kv_dq * (1 - dqSingleWriter) * planeAligned
+        )
+        directDq = directDq + planeOwned - directDq * planeOwned
+        bn2DqFirstWrite = bn2DqFirstWrite + planeOwned - bn2DqFirstWrite * planeOwned
     return pl.struct(
         "FagConstInfo",
         bSize=tiling.b,
@@ -249,6 +269,11 @@ def set_const_info(
         dvEvenSize=(tiling.dv + 1) // 2,
         dvOddSize=tiling.dv // 2,
         scaleValue=tiling.scaleValue,
+        keepProb=tiling.keepProb,
+        hasDrop=pl.astype(tiling.keepProbUint8 < 255, pl.DT_INT64),
+        keepProbU8=tiling.keepProbUint8,
+        seedOpt=tiling.seedTensorOptional,
+        offsetOpt=tiling.offsetTensorOptional,
         s1Outer=s1Outer,
         s2Outer=s2Outer,
         s1CvTail=s1Size - (s1Outer - 1) * CUBE_BASEM,

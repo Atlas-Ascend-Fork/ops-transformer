@@ -63,6 +63,8 @@ def flash_attn_grad(
         attn_mask,
         metadata,
         sinks,
+        seed,
+        offset,
         dq,
         dk,
         dv,
