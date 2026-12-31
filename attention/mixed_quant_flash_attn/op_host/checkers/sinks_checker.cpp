@@ -38,8 +38,8 @@ ge::graphStatus SinksChecker::CheckSinglePara(const FaTilingInfo& faInfo)
     }
 
     OP_CHECK_IF(
-        faInfo.opParamInfo.sinks.tensor == nullptr || faInfo.opParamInfo.sinks.desc == nullptr,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "sinks", "sinks tensor or tensor desc cannot be null"),
+        faInfo.opParamInfo.sinks.shape == nullptr || faInfo.opParamInfo.sinks.desc == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "sinks", "sinks shape or tensor desc cannot be null"),
         return ge::GRAPH_FAILED);
 
     auto dtype = faInfo.opParamInfo.sinks.desc->GetDataType();
@@ -47,7 +47,7 @@ ge::graphStatus SinksChecker::CheckSinglePara(const FaTilingInfo& faInfo)
                 OP_LOGE_FOR_INVALID_DTYPE(faInfo.opName, "sinks", DataTypeToSerialString(dtype).c_str(), "FLOAT"),
                 return ge::GRAPH_FAILED);
 
-    const auto& shape = faInfo.opParamInfo.sinks.tensor->GetStorageShape();
+    const auto& shape = faInfo.opParamInfo.sinks.shape->GetStorageShape();
     OP_CHECK_IF(
         shape.GetDimNum() != DIM_NUM_1,
         OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "sinks", (std::to_string(shape.GetDimNum()) + "D").c_str(), "1D"),

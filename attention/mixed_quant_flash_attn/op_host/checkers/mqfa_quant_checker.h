@@ -25,6 +25,10 @@ public:
     ge::graphStatus CheckSinglePara(const FaTilingInfo& faInfo) override;
     ge::graphStatus CheckParaExistence(const FaTilingInfo& faInfo) override;
     ge::graphStatus CheckMultiPara(const FaTilingInfo& faInfo) override;
+
+private:
+    ge::graphStatus CheckDtypeByQuantMode(const FaTilingInfo& faInfo, const gert::CompileTimeTensorDesc* desc,
+                                          const std::string& name, ge::DataType expectedDtype) const;
 };
 
 } // namespace mixed_quant_flash_attn

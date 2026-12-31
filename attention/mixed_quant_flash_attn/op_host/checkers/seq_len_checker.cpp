@@ -33,8 +33,8 @@ using namespace arch35FA;
 
 ge::graphStatus ActualSeqLenChecker::CheckSingleParaSequsedQ(const FaTilingInfo& faInfo)
 {
-    auto& sequsedQTensor = faInfo.opParamInfo.seqUsedQ.tensor;
-    if (sequsedQTensor == nullptr) {
+    auto& sequsedQShape = faInfo.opParamInfo.seqUsedQ.shape;
+    if (sequsedQShape == nullptr) {
         return ge::GRAPH_SUCCESS;
     }
 
@@ -48,7 +48,7 @@ ge::graphStatus ActualSeqLenChecker::CheckSingleParaSequsedQ(const FaTilingInfo&
         return ge::GRAPH_FAILED;
     }
 
-    uint32_t sequsedQDimNum = sequsedQTensor->GetStorageShape().GetDimNum();
+    uint32_t sequsedQDimNum = sequsedQShape->GetStorageShape().GetDimNum();
     OP_CHECK_IF(
         sequsedQDimNum != 1,
         OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "seqused_q", (std::to_string(sequsedQDimNum) + "D").c_str(), "1D"),
@@ -74,8 +74,8 @@ ge::graphStatus ActualSeqLenChecker::CheckSingleParaSequsedQ(const FaTilingInfo&
 
 ge::graphStatus ActualSeqLenChecker::CheckSingleParaSequsedKv(const FaTilingInfo& faInfo)
 {
-    auto& sequsedKvTensor = faInfo.opParamInfo.seqUsedKv.tensor;
-    if (sequsedKvTensor == nullptr) {
+    auto& sequsedKvShape = faInfo.opParamInfo.seqUsedKv.shape;
+    if (sequsedKvShape == nullptr) {
         return ge::GRAPH_SUCCESS;
     }
 
@@ -89,7 +89,7 @@ ge::graphStatus ActualSeqLenChecker::CheckSingleParaSequsedKv(const FaTilingInfo
         return ge::GRAPH_FAILED;
     }
 
-    uint32_t sequsedKvDimNum = sequsedKvTensor->GetStorageShape().GetDimNum();
+    uint32_t sequsedKvDimNum = sequsedKvShape->GetStorageShape().GetDimNum();
     OP_CHECK_IF(sequsedKvDimNum != 1,
                 OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "seqused_kv",
                                              (std::to_string(sequsedKvDimNum) + "D").c_str(), "1D"),
@@ -116,8 +116,8 @@ ge::graphStatus ActualSeqLenChecker::CheckSingleParaSequsedKv(const FaTilingInfo
 
 ge::graphStatus ActualSeqLenChecker::CheckSingleParaCuSeqlensQ(const FaTilingInfo& faInfo)
 {
-    auto& cuSeqlensQTensor = faInfo.opParamInfo.cuSeqlensQ.tensor;
-    if (cuSeqlensQTensor == nullptr || faInfo.qLayout != FaLayout::TND) {
+    auto& cuSeqlensQShape = faInfo.opParamInfo.cuSeqlensQ.shape;
+    if (cuSeqlensQShape == nullptr || faInfo.qLayout != FaLayout::TND) {
         return ge::GRAPH_SUCCESS;
     }
 
@@ -131,7 +131,7 @@ ge::graphStatus ActualSeqLenChecker::CheckSingleParaCuSeqlensQ(const FaTilingInf
         return ge::GRAPH_FAILED;
     }
 
-    uint32_t cuSeqlensQDimNum = cuSeqlensQTensor->GetStorageShape().GetDimNum();
+    uint32_t cuSeqlensQDimNum = cuSeqlensQShape->GetStorageShape().GetDimNum();
     OP_CHECK_IF(cuSeqlensQDimNum != 1,
                 OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "cu_seqlens_q",
                                              (std::to_string(cuSeqlensQDimNum) + "D").c_str(), "1D"),
@@ -170,21 +170,21 @@ ge::graphStatus ActualSeqLenChecker::CheckSinglePara(const FaTilingInfo& faInfo)
 ge::graphStatus ActualSeqLenChecker::CheckParaExistence(const FaTilingInfo& faInfo)
 {
     if (faInfo.pageAttentionFlag) {
-        auto& sequsedKvTensor = faInfo.opParamInfo.seqUsedKv.tensor;
-        OP_CHECK_IF(sequsedKvTensor == nullptr,
+        auto& sequsedKvShape = faInfo.opParamInfo.seqUsedKv.shape;
+        OP_CHECK_IF(sequsedKvShape == nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         faInfo.opName, "seqused_kv", "When PagedAttention is enabled, seqused_kv cannot be empty"),
                     return ge::GRAPH_FAILED);
     }
 
-    auto& cuSeqlensQTensor = faInfo.opParamInfo.cuSeqlensQ.tensor;
+    auto& cuSeqlensQShape = faInfo.opParamInfo.cuSeqlensQ.shape;
     if (faInfo.qLayout == FaLayout::TND) {
-        OP_CHECK_IF(cuSeqlensQTensor == nullptr,
+        OP_CHECK_IF(cuSeqlensQShape == nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "cu_seqlens_q",
                                                              "When layout_q is TND, cu_seqlens_q cannot be empty"),
                     return ge::GRAPH_FAILED);
     } else {
-        OP_CHECK_IF(cuSeqlensQTensor != nullptr,
+        OP_CHECK_IF(cuSeqlensQShape != nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "cu_seqlens_q",
                                                              "When layout_q is not TND, cu_seqlens_q cannot be passed"),
                     return ge::GRAPH_FAILED);
@@ -203,9 +203,9 @@ ge::graphStatus ActualSeqLenChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 {
     // 非TND场景：A组(seqused_q/seqused_kv)和B组(max_seqlen_q/max_seqlen_kv)至少传入一组
     if (faInfo.qLayout != FaLayout::TND) {
-        auto& sequsedQTensor = faInfo.opParamInfo.seqUsedQ.tensor;
-        auto& sequsedKvTensor = faInfo.opParamInfo.seqUsedKv.tensor;
-        bool aGroupProvided = (sequsedQTensor != nullptr) || (sequsedKvTensor != nullptr);
+        auto& sequsedQShape = faInfo.opParamInfo.seqUsedQ.shape;
+        auto& sequsedKvShape = faInfo.opParamInfo.seqUsedKv.shape;
+        bool aGroupProvided = (sequsedQShape != nullptr) || (sequsedKvShape != nullptr);
         bool bGroupProvided = (faInfo.maxSeqQ != -1) || (faInfo.maxSeqKv != -1);
         OP_CHECK_IF(!aGroupProvided && !bGroupProvided,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
@@ -215,7 +215,7 @@ ge::graphStatus ActualSeqLenChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                     return ge::GRAPH_FAILED);
 
         // 非TND场景下，seqused_q未传入时，max_seqlen_q必须等于q的S轴大小
-        OP_CHECK_IF(sequsedQTensor == nullptr && faInfo.maxSeqQ != static_cast<int64_t>(faInfo.s1Size),
+        OP_CHECK_IF(sequsedQShape == nullptr && faInfo.maxSeqQ != static_cast<int64_t>(faInfo.s1Size),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         faInfo.opName, "max_seqlen_q", std::to_string(faInfo.maxSeqQ).c_str(),
                         ("When layout_q is BSND or BNSD and seqused_q is not passed, the value of max_seqlen_q "

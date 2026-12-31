@@ -254,10 +254,11 @@ ge::graphStatus CommonChecker::CheckAxis(const FaTilingInfo& faInfo)
                                                   .c_str());
         return ge::GRAPH_FAILED;
     }
-    if (faInfo.qLayout == FaLayout::TND && faInfo.opParamInfo.cuSeqlensQ.tensor != nullptr &&
-        faInfo.opParamInfo.cuSeqlensQ.tensor->GetShapeSize() > B_LIMIT) {
+    if (faInfo.qLayout == FaLayout::TND && faInfo.opParamInfo.cuSeqlensQ.shape != nullptr &&
+        faInfo.opParamInfo.cuSeqlensQ.shape->GetStorageShape().GetShapeSize() > B_LIMIT) {
         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-            faInfo.opName, "cu_seqlens_q", std::to_string(faInfo.opParamInfo.cuSeqlensQ.tensor->GetShapeSize()).c_str(),
+            faInfo.opName, "cu_seqlens_q",
+            std::to_string(faInfo.opParamInfo.cuSeqlensQ.shape->GetStorageShape().GetShapeSize()).c_str(),
             ("The shape size of cu_seqlens_q must not be greater than " + std::to_string(B_LIMIT)).c_str());
         return ge::GRAPH_FAILED;
     }

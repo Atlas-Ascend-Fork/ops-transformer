@@ -86,6 +86,22 @@ ge::graphStatus QuantChecker::CheckParaExistence(const FaTilingInfo& faInfo)
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus QuantChecker::CheckDtypeByQuantMode(const FaTilingInfo& faInfo, const gert::CompileTimeTensorDesc* desc,
+                                                    const std::string& name, ge::DataType expectedDtype) const
+{
+    if (desc == nullptr) {
+        return ge::GRAPH_FAILED;
+    }
+    OP_CHECK_IF(desc->GetDataType() != expectedDtype,
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                    faInfo.opName, name.c_str(), DataTypeToSerialString(desc->GetDataType()).c_str(),
+                    ("The dtype of " + name + " must be " + DataTypeToSerialString(expectedDtype) +
+                     " when quant_mode is " + std::to_string(static_cast<uint32_t>(faInfo.faQuantMode)))
+                        .c_str()),
+                return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 {
     const auto& kDescaleShape = faInfo.opParamInfo.kDescale.shape->GetStorageShape();
@@ -116,6 +132,16 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                                                           .c_str()),
                 return ge::GRAPH_FAILED);
 
+    const bool isMxfp4 = faInfo.faQuantMode == FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32;
+    const ge::DataType kvDtype = isMxfp4 ? ge::DT_FLOAT4_E2M1 : Ops::Transformer::DT_HIFLOAT4;
+    const ge::DataType descaleDtype = isMxfp4 ? ge::DT_FLOAT8_E8M0 : Ops::Transformer::DT_HIFLOAT4_SCALE;
+    const auto& params = faInfo.opParamInfo;
+    if (CheckDtypeByQuantMode(faInfo, params.key.desc, KEY_NAME, kvDtype) != ge::GRAPH_SUCCESS ||
+        CheckDtypeByQuantMode(faInfo, params.value.desc, VALUE_NAME, kvDtype) != ge::GRAPH_SUCCESS ||
+        CheckDtypeByQuantMode(faInfo, params.kDescale.desc, K_DESCALE_NAME, descaleDtype) != ge::GRAPH_SUCCESS ||
+        CheckDtypeByQuantMode(faInfo, params.vDescale.desc, V_DESCALE_NAME, descaleDtype) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     if (faInfo.kvLayout == FaLayout::PA_NZ) {
         if (faInfo.faQuantMode == FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32) {
             // k_descale: (num_blocks, KV_N, block_size/16, ceil(D/64), 16, 2)

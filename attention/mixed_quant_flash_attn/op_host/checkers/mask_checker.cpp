@@ -46,8 +46,8 @@ ge::graphStatus MaskChecker::CheckSingleParaMaskMode(const FaTilingInfo& faInfo)
 
 ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const FaTilingInfo& faInfo)
 {
-    auto& attnMaskTensor = faInfo.opParamInfo.attnMask.tensor;
-    if (attnMaskTensor == nullptr || faInfo.maskMode == static_cast<int64_t>(MaskMode::NO_MASK)) {
+    auto& attnMaskShape = faInfo.opParamInfo.attnMask.shape;
+    if (attnMaskShape == nullptr || faInfo.maskMode == static_cast<int64_t>(MaskMode::NO_MASK)) {
         return ge::GRAPH_SUCCESS;
     }
 
@@ -64,13 +64,13 @@ ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const FaTilingInfo& faInfo)
         return ge::GRAPH_FAILED;
     }
 
-    uint32_t dimNum = attnMaskTensor->GetStorageShape().GetDimNum();
+    uint32_t dimNum = attnMaskShape->GetStorageShape().GetDimNum();
     OP_CHECK_IF(dimNum != 2,
                 OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "attn_mask", (std::to_string(dimNum) + "D").c_str(), "2D"),
                 return ge::GRAPH_FAILED);
 
-    int64_t dim0 = attnMaskTensor->GetStorageShape().GetDim(DIM_0);
-    int64_t dim1 = attnMaskTensor->GetStorageShape().GetDim(DIM_1);
+    int64_t dim0 = attnMaskShape->GetStorageShape().GetDim(DIM_0);
+    int64_t dim1 = attnMaskShape->GetStorageShape().GetDim(DIM_1);
     OP_CHECK_IF(
         dim0 != SPARSE_OPTIMIZE_ATTENTION_SIZE || dim1 != SPARSE_OPTIMIZE_ATTENTION_SIZE,
         OP_LOGE_FOR_INVALID_SHAPE(
@@ -117,10 +117,10 @@ ge::graphStatus MaskChecker::CheckSinglePara(const FaTilingInfo& faInfo)
 
 ge::graphStatus MaskChecker::CheckParaExistence(const FaTilingInfo& faInfo)
 {
-    auto& attnMaskTensor = faInfo.opParamInfo.attnMask.tensor;
+    auto& attnMaskShape = faInfo.opParamInfo.attnMask.shape;
 
     if (faInfo.maskMode == static_cast<int64_t>(MaskMode::NO_MASK)) {
-        OP_CHECK_IF(attnMaskTensor != nullptr,
+        OP_CHECK_IF(attnMaskShape != nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         faInfo.opName, "attn_mask", "When mask_mode is 0 (no mask mode), attn_mask must be empty"),
                     return ge::GRAPH_FAILED);
@@ -136,7 +136,7 @@ ge::graphStatus MaskChecker::CheckParaExistence(const FaTilingInfo& faInfo)
             return ge::GRAPH_FAILED);
     }
     if (faInfo.maskMode == static_cast<int64_t>(MaskMode::CAUSAL)) {
-        OP_CHECK_IF(attnMaskTensor == nullptr,
+        OP_CHECK_IF(attnMaskShape == nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         faInfo.opName, "attn_mask", "When mask_mode is 3 (causal mode), attn_mask cannot be empty"),
                     return ge::GRAPH_FAILED);
@@ -152,7 +152,7 @@ ge::graphStatus MaskChecker::CheckParaExistence(const FaTilingInfo& faInfo)
             return ge::GRAPH_FAILED);
     }
     if (faInfo.maskMode == static_cast<int64_t>(MaskMode::BAND)) {
-        OP_CHECK_IF(attnMaskTensor == nullptr,
+        OP_CHECK_IF(attnMaskShape == nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         faInfo.opName, "attn_mask", "When mask_mode is 4 (window mode), attn_mask cannot be empty"),
                     return ge::GRAPH_FAILED);

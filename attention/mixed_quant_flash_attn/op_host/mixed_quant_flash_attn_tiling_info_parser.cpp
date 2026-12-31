@@ -181,12 +181,12 @@ ge::graphStatus FaInfoParser::CheckRequiredParaExistence() const
 
 ge::graphStatus FaInfoParser::GetCuSeqLenQSize(int64_t& size)
 {
-    if (opParamInfo_.cuSeqlensQ.tensor == nullptr) {
+    if (opParamInfo_.cuSeqlensQ.shape == nullptr) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "cu_seqlens_q",
                                                  "When layout_q is TND, cu_seqlens_q cannot be empty");
         return ge::GRAPH_FAILED;
     }
-    int64_t shapeSize = opParamInfo_.cuSeqlensQ.tensor->GetShapeSize();
+    int64_t shapeSize = opParamInfo_.cuSeqlensQ.shape->GetStorageShape().GetShapeSize();
     if (shapeSize <= 1) {
         OP_LOGE_FOR_INVALID_SHAPESIZE(opName_, "cu_seqlens_q", std::to_string(shapeSize).c_str(), "greater than 1");
         return ge::GRAPH_FAILED;
@@ -233,31 +233,31 @@ void FaInfoParser::GetOptionalInputParaInfo()
 
 void FaInfoParser::GetOptionalInputParaMaskInfo()
 {
-    opParamInfo_.attnMask.tensor = context_->GetOptionalInputTensor(ATTN_MASK_INDEX);
+    opParamInfo_.attnMask.shape = context_->GetOptionalInputShape(ATTN_MASK_INDEX);
     opParamInfo_.attnMask.desc = context_->GetOptionalInputDesc(ATTN_MASK_INDEX);
 }
 
 void FaInfoParser::GetOptionalInputParaSeqLengthInfo()
 {
-    opParamInfo_.cuSeqlensQ.tensor = context_->GetOptionalInputTensor(CU_SEQLENS_Q_INDEX);
+    opParamInfo_.cuSeqlensQ.shape = context_->GetOptionalInputShape(CU_SEQLENS_Q_INDEX);
     opParamInfo_.cuSeqlensQ.desc = context_->GetOptionalInputDesc(CU_SEQLENS_Q_INDEX);
-    opParamInfo_.seqUsedQ.tensor = context_->GetOptionalInputTensor(SEQUSED_Q_INDEX);
+    opParamInfo_.seqUsedQ.shape = context_->GetOptionalInputShape(SEQUSED_Q_INDEX);
     opParamInfo_.seqUsedQ.desc = context_->GetOptionalInputDesc(SEQUSED_Q_INDEX);
-    opParamInfo_.seqUsedKv.tensor = context_->GetOptionalInputTensor(SEQUSED_KV_INDEX);
+    opParamInfo_.seqUsedKv.shape = context_->GetOptionalInputShape(SEQUSED_KV_INDEX);
     opParamInfo_.seqUsedKv.desc = context_->GetOptionalInputDesc(SEQUSED_KV_INDEX);
 }
 
 void FaInfoParser::GetOptionalInputParaPageAttentionInfo()
 {
-    opParamInfo_.blockTable.tensor = context_->GetOptionalInputTensor(BLOCK_TABLE_INDEX);
+    opParamInfo_.blockTable.shape = context_->GetOptionalInputShape(BLOCK_TABLE_INDEX);
     opParamInfo_.blockTable.desc = context_->GetOptionalInputDesc(BLOCK_TABLE_INDEX);
 }
 
 void FaInfoParser::GetOptionalInputParaSinksInfo()
 {
-    opParamInfo_.sinks.tensor = context_->GetOptionalInputTensor(SINKS_INDEX);
+    opParamInfo_.sinks.shape = context_->GetOptionalInputShape(SINKS_INDEX);
     opParamInfo_.sinks.desc = context_->GetOptionalInputDesc(SINKS_INDEX);
-    opParamInfo_.metadata.tensor = context_->GetOptionalInputTensor(METADATA_INDEX);
+    opParamInfo_.metadata.shape = context_->GetOptionalInputShape(METADATA_INDEX);
     opParamInfo_.metadata.desc = context_->GetOptionalInputDesc(METADATA_INDEX);
 }
 
@@ -415,7 +415,7 @@ ge::graphStatus FaInfoParser::GetS1Size()
 
 ge::graphStatus FaInfoParser::GetKvStorageMode()
 {
-    if (opParamInfo_.blockTable.tensor != nullptr) {
+    if (opParamInfo_.blockTable.shape != nullptr) {
         kvStorageMode_ = KvStorageMode::PAGE_ATTENTION;
         return ge::GRAPH_SUCCESS;
     }
@@ -464,11 +464,11 @@ ge::graphStatus FaInfoParser::GetBlockNum()
 ge::graphStatus FaInfoParser::GetMaxBlockNumPerBatch()
 {
     OP_CHECK_IF(
-        opParamInfo_.blockTable.tensor == nullptr,
+        opParamInfo_.blockTable.shape == nullptr,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             opName_, "block_table", "When PagedAttention is used in mixed quant mode, block_table cannot be empty"),
         return ge::GRAPH_FAILED);
-    const gert::Shape& blockTableShape = opParamInfo_.blockTable.tensor->GetStorageShape();
+    const gert::Shape& blockTableShape = opParamInfo_.blockTable.shape->GetStorageShape();
     OP_CHECK_IF(blockTableShape.GetDimNum() != DIM_NUM_2,
                 OP_LOGE_FOR_INVALID_SHAPEDIM(opName_, "block_table",
                                              (std::to_string(blockTableShape.GetDimNum()) + "D").c_str(), "2D"),
@@ -602,9 +602,12 @@ ge::graphStatus FaInfoParser::GetGSize()
 
 ge::graphStatus FaInfoParser::GetActualSeqInfo()
 {
-    seqUsedQSize_ = opParamInfo_.seqUsedQ.tensor == nullptr ? 0 : opParamInfo_.seqUsedQ.tensor->GetShapeSize();
-    seqUsedKvSize_ = opParamInfo_.seqUsedKv.tensor == nullptr ? 0 : opParamInfo_.seqUsedKv.tensor->GetShapeSize();
-    cuSeqLensQSize_ = opParamInfo_.cuSeqlensQ.tensor == nullptr ? 0 : opParamInfo_.cuSeqlensQ.tensor->GetShapeSize();
+    seqUsedQSize_ =
+        opParamInfo_.seqUsedQ.shape == nullptr ? 0 : opParamInfo_.seqUsedQ.shape->GetStorageShape().GetShapeSize();
+    seqUsedKvSize_ =
+        opParamInfo_.seqUsedKv.shape == nullptr ? 0 : opParamInfo_.seqUsedKv.shape->GetStorageShape().GetShapeSize();
+    cuSeqLensQSize_ =
+        opParamInfo_.cuSeqlensQ.shape == nullptr ? 0 : opParamInfo_.cuSeqlensQ.shape->GetStorageShape().GetShapeSize();
     return ge::GRAPH_SUCCESS;
 }
 
@@ -708,7 +711,11 @@ ge::graphStatus FaInfoParser::Parse(FaTilingInfo& faInfo)
     if (ge::GRAPH_SUCCESS != GetEmptyTensorFlag()) {
         return ge::GRAPH_FAILED;
     }
-    sinksFlag_ = opParamInfo_.sinks.tensor != nullptr;
+    sinksFlag_ = opParamInfo_.sinks.shape != nullptr;
+    if (sinksFlag_) {
+        const auto& sinksShape = opParamInfo_.sinks.shape->GetStorageShape();
+        sinksFlag_ = !(sinksShape.GetDimNum() == DIM_NUM_1 && sinksShape.GetDim(DIM_0) == 0);
+    }
     if (emptyTensorFlag_) {
         SetFaShape();
         if (ge::GRAPH_SUCCESS != GetBatchSize() || ge::GRAPH_SUCCESS != GetN1Size() ||

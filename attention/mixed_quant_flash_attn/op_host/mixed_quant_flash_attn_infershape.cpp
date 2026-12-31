@@ -71,9 +71,9 @@ ge::graphStatus InferShapeMixedQuantFlashAttn(gert::InferShapeContext* context)
     OP_CHECK_NULL_WITH_CONTEXT(context, layoutKv);
     OP_CHECK_NULL_WITH_CONTEXT(context, layoutOut);
 
-    auto returnSoftmaxLsePtr = attrs->GetAttrPointer<int64_t>(ATTR_IDX_RETURN_SOFTMAX_LSE);
+    auto returnSoftmaxLsePtr = attrs->GetAttrPointer<bool>(ATTR_IDX_RETURN_SOFTMAX_LSE);
     OP_CHECK_NULL_WITH_CONTEXT(context, returnSoftmaxLsePtr);
-    int64_t returnSoftmaxLse = *returnSoftmaxLsePtr;
+    bool returnSoftmaxLse = *returnSoftmaxLsePtr;
 
     std::string layoutQStr = std::string(layoutQ);
     std::string layoutKvStr = std::string(layoutKv);
@@ -89,7 +89,7 @@ ge::graphStatus InferShapeMixedQuantFlashAttn(gert::InferShapeContext* context)
         c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
     }
 
-    OP_LOGI(context, "MixedQuantFlashAttn InferShape: layoutQ=%s, layoutKv=%s, layoutOut=%s, returnLSE=%ld.",
+    OP_LOGI(context, "MixedQuantFlashAttn InferShape: layoutQ=%s, layoutKv=%s, layoutOut=%s, returnLSE=%d.",
             layoutQStr.c_str(), layoutKvStr.c_str(), layoutOutStr.c_str(), returnSoftmaxLse);
 
     int64_t batchSize = 1;

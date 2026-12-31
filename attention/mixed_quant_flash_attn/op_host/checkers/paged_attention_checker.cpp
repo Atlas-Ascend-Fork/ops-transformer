@@ -71,9 +71,9 @@ ge::graphStatus PagedAttentionChecker::CheckSinglePara(const FaTilingInfo& faInf
                 .c_str()),
         return ge::GRAPH_FAILED);
 
-    auto& blockTableTensor = faInfo.opParamInfo.blockTable.tensor;
+    auto& blockTableShape = faInfo.opParamInfo.blockTable.shape;
     // 这里和存在性校验冲突了，但是为了在单参数校验校验dtype需要先判空
-    OP_CHECK_IF(blockTableTensor == nullptr, OP_LOGE_WITH_INVALID_INPUT(faInfo.opName, "block_table"),
+    OP_CHECK_IF(blockTableShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(faInfo.opName, "block_table"),
                 return ge::GRAPH_FAILED);
 
     const gert::CompileTimeTensorDesc* blockTableDesc = faInfo.opParamInfo.blockTable.desc;
@@ -89,7 +89,7 @@ ge::graphStatus PagedAttentionChecker::CheckSinglePara(const FaTilingInfo& faInf
         return ge::GRAPH_FAILED;
     }
 
-    uint32_t dimNum = blockTableTensor->GetStorageShape().GetDimNum();
+    uint32_t dimNum = blockTableShape->GetStorageShape().GetDimNum();
     OP_CHECK_IF(
         dimNum != 2,
         OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "block_table", (std::to_string(dimNum) + "D").c_str(), "2D"),
@@ -100,8 +100,8 @@ ge::graphStatus PagedAttentionChecker::CheckSinglePara(const FaTilingInfo& faInf
 
 ge::graphStatus PagedAttentionChecker::CheckParaExistence(const FaTilingInfo& faInfo)
 {
-    auto& blockTableTensor = faInfo.opParamInfo.blockTable.tensor;
-    OP_CHECK_IF(blockTableTensor == nullptr,
+    auto& blockTableShape = faInfo.opParamInfo.blockTable.shape;
+    OP_CHECK_IF(blockTableShape == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "block_table", "block_table cannot be empty"),
                 return ge::GRAPH_FAILED);
 
@@ -114,13 +114,13 @@ ge::graphStatus PagedAttentionChecker::CheckMultiPara(const FaTilingInfo& faInfo
         return ge::GRAPH_SUCCESS;
     }
 
-    auto& blockTableTensor = faInfo.opParamInfo.blockTable.tensor;
-    int64_t dim0 = blockTableTensor->GetStorageShape().GetDim(DIM_0);
+    auto& blockTableShape = faInfo.opParamInfo.blockTable.shape;
+    int64_t dim0 = blockTableShape->GetStorageShape().GetDim(DIM_0);
     if (dim0 != faInfo.bSize) {
-        std::string shapeStr = Ops::Base::ToString(blockTableTensor->GetStorageShape());
+        std::string shapeStr = Ops::Base::ToString(blockTableShape->GetStorageShape());
         std::string reason;
         if (faInfo.qLayout == FaLayout::TND) {
-            int64_t cuSeqLenQSize = faInfo.opParamInfo.cuSeqlensQ.tensor->GetShapeSize();
+            int64_t cuSeqLenQSize = faInfo.opParamInfo.cuSeqlensQ.shape->GetStorageShape().GetShapeSize();
             reason = "When layout_q is TND, the size of the 0th axis of block_table must be equal to the shape "
                      "size (" +
                      std::to_string(cuSeqLenQSize) + ") of the cu_seqlens_q minus 1";

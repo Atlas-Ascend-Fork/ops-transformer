@@ -55,13 +55,13 @@ inline void AdjustSinnerAndSouter(uint32_t vHeadDim, uint32_t gSize, int64_t max
     // D>128时 S2 块取 256，其余维持 512；
     const uint32_t sInnerSelect = (vHeadDim > DSIZE_128) ? SINNER_256 : SINNER_512;
     if (maxSeqQ != -1) {
-        if (maxSeqQ * gSize <= SOUTER_32) {
+        if (maxSeqQ <= SOUTER_32 / gSize) {
             sOuterFactor = SOUTER_32;
             sInnerFactor = sInnerSelect;
-        } else if (maxSeqQ * gSize <= SOUTER_48) {
+        } else if (maxSeqQ <= SOUTER_48 / gSize) {
             sOuterFactor = SOUTER_48;
             sInnerFactor = sInnerSelect;
-        } else if (maxSeqQ * gSize <= SOUTER_64) {
+        } else if (maxSeqQ <= SOUTER_64 / gSize) {
             sOuterFactor = SOUTER_64;
             sInnerFactor = sInnerSelect;
         } else {

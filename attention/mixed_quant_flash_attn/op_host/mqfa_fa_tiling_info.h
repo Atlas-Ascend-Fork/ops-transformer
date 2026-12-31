@@ -185,7 +185,7 @@ struct FARequiredParaInfo {
 
 struct FAOptionalParaInfo {
     const gert::CompileTimeTensorDesc* desc;
-    const gert::Tensor* tensor;
+    const gert::StorageShape* shape;
 };
 
 struct FAParaInfo {
