@@ -259,7 +259,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>sinksOptional (aclTensor)</td>
       <td>Input</td>
       <td>Learnable sinks information in the attention structure.</td>
-      <td>Does not support null tensor.</td>
+      <td>Empty tensors are not supported.</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>          <ul>
@@ -469,6 +469,16 @@ aclnnStatus aclnnSparseFlashAttentionV2(
                 <td>161002</td>
                 <td>The data types and data formats of query, key, value, sparseIndices, blockTableOptional, actualSeqLengthsQueryOptional, actualSeqLengthsKvOptional, queryRopeOptional, keyRopeOptional, sinksOptional, scaleValue, sparseBlockSizeOptional, layoutQueryOptional, layoutKvOptional, sparseMode, attentionMode, returnSoftmaxLse, attentionOut, softmaxMax, and softmaxSum are not within the supported range.</td>
             </tr>
+            <tr>
+                <td>ACLNN_ERR_RUNTIME_ERROR</td>
+                <td>361001</td>
+                <td>A non-null pointer is passed for sinksOptional on Atlas A2/A3.</td>
+            </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>The value of a parameter such as sparseMode, sparseBlockSizeOptional, preTokens, or nextTokens is out of the supported range, and validation fails during the Tiling phase.</td>
+            </tr>
         </tbody>
     </table>
 
@@ -567,8 +577,11 @@ aclnnStatus aclnnSparseFlashAttentionV2(
 - For PA_BSND on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of keyRopeOptional may differ.
 <!-- end id15 -->
 <!-- npu="950,960" id16 -->
-- The sinks parameter is supported only on Ascend 950PR&950DT and Ascend 960DT products.
+- The sinksOptional parameter is supported only on Ascend 950PR&950DT and Ascend 960DT products.
 <!-- end id16 -->
+<!-- npu="A3,910b" id17 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: A null pointer must be passed for sinksOptional.
+<!-- end id17 -->
 
 ## Example
 

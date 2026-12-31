@@ -380,7 +380,7 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>softmaxMax (aclTensor)</td>
       <td>Output</td>
       <td>softmaxMax is obtained by taking the max of the result of multiplying query by key in the Attention algorithm.</td>
-      <td>Does not support null tensor.</td>
+      <td>When returnSoftmaxLse is False, softmaxMax and softmaxSum can both be null pointers. Empty tensors are not supported.</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>          <ul>
@@ -394,7 +394,7 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>softmaxSum (aclTensor)</td>
       <td>Output</td>
       <td>In the Attention algorithm, softmaxSum is obtained by subtracting softmaxMax from the result of query multiplied by key, applying exp, and then computing the sum.</td>
-      <td>Does not support null tensors.</td>
+      <td>When returnSoftmaxLse is False, softmaxMax and softmaxSum can both be null pointers. Empty tensors are not supported.</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>          <ul>
@@ -447,7 +447,7 @@ aclnnStatus aclnnSparseFlashAttention(
             <tr>
                 <td>ACLNN_ERR_PARAM_NULLPTR</td>
                 <td>161001</td>
-                <td>If a mandatory input, output, or mandatory attribute is a null pointer, 161001 is returned. When value is a null pointer, key is used as value, and this error code is not returned due to a null value.</td>
+                <td>If a mandatory input, output, or mandatory attribute is a null pointer, 161001 is returned. When value is a null pointer, key is used as value, and this error code is not returned due to a null value. When returnSoftmaxLse is True, softmaxMax and softmaxSum are mandatory outputs. When returnSoftmaxLse is False and both are null pointers, the API automatically creates placeholder tensors and continues.</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>

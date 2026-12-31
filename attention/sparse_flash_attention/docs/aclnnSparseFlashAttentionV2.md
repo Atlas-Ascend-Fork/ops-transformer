@@ -488,6 +488,16 @@ aclnnStatus aclnnSparseFlashAttentionV2(
                 <td>161002</td>
                 <td>query、key、value、sparseIndices、blockTableOptional、actualSeqLengthsQueryOptional、actualSeqLengthsKvOptional、queryRopeOptional、keyRopeOptional、sinksOptional、scaleValue、sparseBlockSizeOptional、layoutQueryOptional、layoutKvOptional、sparseMode、attentionMode、returnSoftmaxLse、attentionOut、softmaxMax、softmaxSum的数据类型和数据格式不在支持的范围内。</td>
             </tr>
+            <tr>
+                <td>ACLNN_ERR_RUNTIME_ERROR</td>
+                <td>361001</td>
+                <td>在Atlas A2/A3系列产品上，sinksOptional传入非空指针。</td>
+            </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>sparseMode、sparseBlockSizeOptional、preTokens、nextTokens等参数的取值不在支持范围内，且在Tiling阶段校验失败。</td>
+            </tr>
         </tbody>
     </table>
 
@@ -588,6 +598,9 @@ aclnnStatus aclnnSparseFlashAttentionV2(
 <!-- npu="950,960" id16 -->
 - 参数sinksOptional仅支持Ascend 950PR&950DT和Ascend 960DT系列产品。
 <!-- end id16 -->
+<!-- npu="A3,910b" id17 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：参数sinksOptional须传入空指针。
+<!-- end id17 -->
 
 ## 调用示例
 

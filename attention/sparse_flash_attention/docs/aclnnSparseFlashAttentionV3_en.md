@@ -156,6 +156,16 @@ aclnnStatus aclnnSparseFlashAttentionV3(
                 <td>161002</td>
                 <td>The data types and data formats of query, key, value, sparseIndices, blockTableOptional, actualSeqLengthsQueryOptional, actualSeqLengthsKvOptional, cuSeqLengthsQueryOptional, cuSeqLengthsKvOptional, queryRopeOptional, keyRopeOptional, sinksOptional, scaleValue, sparseBlockSizeOptional, layoutQueryOptional, layoutKvOptional, sparseMode, attentionMode, returnSoftmaxLse, attentionOut, softmaxMax, and softmaxSum are out of the supported range.</td>
             </tr>
+            <tr>
+                <td>ACLNN_ERR_RUNTIME_ERROR</td>
+                <td>361001</td>
+                <td>A non-null pointer is passed for sinksOptional on Atlas A2/A3.</td>
+            </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>The value of a parameter such as sparseMode, sparseBlockSizeOptional, preTokens, or nextTokens is out of the supported range, and validation fails during the Tiling phase.</td>
+            </tr>
         </tbody>
     </table>
 
@@ -217,7 +227,9 @@ aclnnStatus aclnnSparseFlashAttentionV3(
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: In the PA_BSND scenario, the axis-0 stride of key, value, and the passed keyRopeOptional must be an integer multiple of the number of elements per token of each. The physical page pitches after conversion to token rows must be at least the logical page size. The pitches of key and value must match. The RoPE cache can use a different pitch.
   <!-- end id12 -->
 
-- The sinksOptional parameter does not support being passed.
+<!-- npu="A3,910b" id13 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: A null pointer must be passed for sinksOptional.
+<!-- end id13 -->
 
 ## Example
 

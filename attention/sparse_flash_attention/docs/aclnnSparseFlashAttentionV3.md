@@ -154,6 +154,16 @@ aclnnStatus aclnnSparseFlashAttentionV3(
                 <td>161002</td>
                 <td>query、key、value、sparseIndices、blockTableOptional、actualSeqLengthsQueryOptional、actualSeqLengthsKvOptional、cuSeqLengthsQueryOptional、cuSeqLengthsKvOptional、queryRopeOptional、keyRopeOptional、sinksOptional、scaleValue、sparseBlockSizeOptional、layoutQueryOptional、layoutKvOptional、sparseMode、attentionMode、returnSoftmaxLse、attentionOut、softmaxMax、softmaxSum的数据类型和数据格式不在支持的范围内。</td>
             </tr>
+            <tr>
+                <td>ACLNN_ERR_RUNTIME_ERROR</td>
+                <td>361001</td>
+                <td>在Atlas A2/A3系列产品上，sinksOptional传入非空指针。</td>
+            </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>sparseMode、sparseBlockSizeOptional、preTokens、nextTokens等参数的取值不在支持范围内，且在Tiling阶段校验失败。</td>
+            </tr>
         </tbody>
     </table>
 
@@ -215,7 +225,9 @@ aclnnStatus aclnnSparseFlashAttentionV3(
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。key和value的物理页间距必须一致，RoPE缓存可使用独立的物理页间距。
   <!-- end id12 -->
 
-- 参数sinksOptional不支持传入。
+<!-- npu="A3,910b" id13 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：参数sinksOptional须传入空指针。
+<!-- end id13 -->
 
 ## 调用示例
 

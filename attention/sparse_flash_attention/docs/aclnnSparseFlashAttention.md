@@ -396,7 +396,7 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>softmaxMax（aclTensor）</td>
       <td>输出</td>
       <td>Attention算法对query乘key的结果，取max得到softmaxMax。</td>
-      <td>不支持空tensor。</td>
+      <td>returnSoftmaxLse为False时，可与softmaxSum同时传入空指针。不支持空tensor。</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>
@@ -411,7 +411,7 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>softmaxSum（aclTensor）</td>
       <td>输出</td>
       <td>Attention算法对query乘key的结果减去softmaxMax，再取exp，接着求sum，得到softmaxSum。</td>
-      <td>不支持空tensor。</td>
+      <td>returnSoftmaxLse为False时，可与softmaxMax同时传入空指针。不支持空tensor。</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>
@@ -465,7 +465,7 @@ aclnnStatus aclnnSparseFlashAttention(
             <tr>
                 <td>ACLNN_ERR_PARAM_NULLPTR</td>
                 <td>161001</td>
-                <td>如果传入参数是必选输入、输出或者必选属性，且是空指针，则返回161001。value传入空指针时，使用key作为value，不因value为空指针返回该错误码。</td>
+                <td>如果传入参数是必选输入、输出或者必选属性，且是空指针，则返回161001。value传入空指针时，使用key作为value，不因value为空指针返回该错误码。returnSoftmaxLse为True时，softmaxMax和softmaxSum均为必选输出。returnSoftmaxLse为False且两者均为空指针时，接口自动创建占位tensor并继续执行。</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>
