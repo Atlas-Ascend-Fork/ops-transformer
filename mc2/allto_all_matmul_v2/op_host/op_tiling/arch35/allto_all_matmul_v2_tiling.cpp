@@ -642,7 +642,7 @@ ge::graphStatus AlltoAllMatmulV2TilingClass::DoOpTiling()
     if (static_cast<uint64_t>(usedCoreNum_) < worldSize_) {
         OP_LOGE_WITHOUT_REPORT(opName,
                                "[coreNum] usedCoreNum(%u) is less than rankSize(%lu), "
-                               "matmul tiling 分配核数不足以覆盖所有 rank",
+                               "the number of cores allocated by matmul tiling is insufficient to cover all ranks",
                                usedCoreNum_, worldSize_);
         return ge::GRAPH_FAILED;
     }

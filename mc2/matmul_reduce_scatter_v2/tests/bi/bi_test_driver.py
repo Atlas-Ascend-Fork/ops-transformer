@@ -249,14 +249,19 @@ def main():
             flush=True,
         )
         if fail_examples:
-            print("  BI_FAIL (real BI 违例 — deterministic but A != B):", flush=True)
+            print(
+                "  BI_FAIL (real BI violation — deterministic but A != B):", flush=True
+            )
             for ex in fail_examples[:5]:
                 print(
                     f"    M_total={ex[0]} K={ex[1]} N={ex[2]} A_sha={ex[3]} B_sha={ex[4]}",
                     flush=True,
                 )
         if nondet_examples:
-            print("  NON_DET (同 input 跨 trial 不一致 — 无法判别 BI):", flush=True)
+            print(
+                "  NON_DET (same input differs across trials — cannot judge BI):",
+                flush=True,
+            )
             for ex in nondet_examples[:5]:
                 print(
                     f"    M_total={ex[0]} K={ex[1]} N={ex[2]} A_trials={ex[3]} B_trials={ex[4]}",

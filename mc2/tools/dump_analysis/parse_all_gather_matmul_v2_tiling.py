@@ -103,17 +103,17 @@ def get_layout():
     try:
         layout = compute_layout()
     except LayoutError as e:
-        logging.error("布局计算失败: %s", e)
+        logging.error("Layout computation failed: %s", e)
         sys.exit(1)
     for h in layout["headers"]:
-        logging.info("布局头文件: %s", h)
+        logging.info("Layout header file: %s", h)
     for key, name in (
         ("v2", "AllGatherMatmulTilingDataV2"),
         ("fp8", "AllGatherMatmulTilingDataFp8"),
     ):
         o = layout[key]["offsets"]
         logging.info(
-            "布局计算: %s: %dB, dumpInfo@%d, param@%d, workspaceLayout@%d",
+            "Layout computed: %s: %dB, dumpInfo@%d, param@%d, workspaceLayout@%d",
             name,
             layout[key]["size"],
             o["dumpInfo"],
@@ -274,8 +274,9 @@ def select_branch(data: bytes, layout: dict):
     if validate_ws_layout(ws, wsinfo):
         return is_quant, ws
     logging.warning(
-        "offset %d 的 WorkspaceLayoutInfo 未通过合法性校验，"
-        "该 dump 可能不是当前 mc2Init/mc2Cc/dumpInfo 布局，或段表尚未写入",
+        "WorkspaceLayoutInfo at offset %d failed validation; "
+        "this dump may not use the current mc2Init/mc2Cc/dumpInfo layout, "
+        "or the segment table has not been written yet",
         off,
     )
     return is_quant, None
@@ -315,9 +316,11 @@ def parse_runtime_info_segment(
         if slot.get("magicValid", False):
             active_count += 1
             if aic_core_num is not None:
-                slot["coreType"] = "C核" if slot["coreId"] < aic_core_num else "V核"
+                slot["coreType"] = (
+                    "C core" if slot["coreId"] < aic_core_num else "V core"
+                )
             else:
-                slot["coreType"] = "未知"
+                slot["coreType"] = "unknown"
             slots.append(slot)
         else:
             slots.append(slot)
@@ -344,7 +347,7 @@ def parse_workspace_segment_file(
         result["runtimeInfo"] = rt_info
     else:
         result["hexPreview"] = data[:256].hex()
-        result["note"] = f"段类型 {type_name}，原始二进制数据。"
+        result["note"] = f"Segment type {type_name}, raw binary data."
     return result
 
 
@@ -424,8 +427,8 @@ def print_args_info(result: dict):
             continue
         logging.info("  %-30s: %s", name, addr)
     logging.info("")
-    logging.info("  有效 args 数量: %d", valid_arg_count)
-    logging.info("  dump 文件大小: %d bytes", dump_file_size)
+    logging.info("  Valid args count: %d", valid_arg_count)
+    logging.info("  Dump file size: %d bytes", dump_file_size)
 
 
 def print_workspace_layout_info(ws_layout: dict, layout_info_size: int):
@@ -464,24 +467,27 @@ def print_runtime_info_segment(rt_info: dict):
         rt_info["maxSlots"],
     )
     if rt_info.get("aicCoreNum") is None:
-        logging.warning("  未提供 --aic-core-num，C/V 核分类不可靠（显示为'未知'）。")
+        logging.warning(
+            "  --aic-core-num not provided; C/V core classification is unreliable (shown as 'unknown')."
+        )
     else:
         logging.info(
-            "  %-30s: %d (coreId < %d 为 C核, 否则为 V核)",
+            "  %-30s: %d (coreId < %d is C core, otherwise V core)",
             "aicCoreNum",
             rt_info["aicCoreNum"],
             rt_info["aicCoreNum"],
         )
     logging.info("")
     logging.info(
-        "  --- 仅显示 magicNum 校验通过的 slot (0x%08X) ---", RUNTIME_INFO_MAGIC
+        "  --- Showing only slots that passed magicNum validation (0x%08X) ---",
+        RUNTIME_INFO_MAGIC,
     )
     active_slots = [s for s in rt_info["slots"] if s.get("magicValid", False)]
     if not active_slots:
-        logging.warning("  无有效 slot，可能 runtime info 未被写入。")
+        logging.warning("  No valid slots; runtime info may not have been written.")
     else:
         for slot in active_slots:
-            core_type = slot.get("coreType", "未知")
+            core_type = slot.get("coreType", "unknown")
             logging.info(
                 "  Core %-4d (%s):  turn=%d, pos=%d (%s), phase=%s, commit=%d, wait=%d",
                 slot["coreId"],
@@ -504,9 +510,9 @@ def print_workspace_segment(result: dict):
     if seg_type == 12:
         print_runtime_info_segment(result["runtimeInfo"])
     else:
-        logging.info("  段类型: %d (%s)", seg_type, type_name)
-        logging.info("  文件大小: %d bytes", result["fileSize"])
-        logging.info("  Hex 预览 (前 256 字节):")
+        logging.info("  Segment type: %d (%s)", seg_type, type_name)
+        logging.info("  File size: %d bytes", result["fileSize"])
+        logging.info("  Hex preview (first 256 bytes):")
         hex_str = result.get("hexPreview", "")
         for i in range(0, min(len(hex_str), 512), 64):
             offset_hex = f"{i // 2:04x}"
@@ -535,13 +541,13 @@ def main():
     args = parser.parse_args()
 
     if not os.path.isfile(args.bin_file):
-        logging.error("文件不存在: %s", args.bin_file)
+        logging.error("File does not exist: %s", args.bin_file)
         sys.exit(1)
 
     with open(args.bin_file, "rb") as f:
         data = f.read()
 
-    logging.info("读取文件: %s (%d bytes)", args.bin_file, len(data))
+    logging.info("Read file: %s (%d bytes)", args.bin_file, len(data))
 
     if args.args:
         result = parse_args_info(data)
@@ -553,17 +559,21 @@ def main():
     if args.workspace:
         seg_info = detect_workspace_seg_from_filename(args.bin_file)
         if seg_info is None:
-            logging.error("文件名不匹配 workspace_seg{idx}_type{type}_* 模式")
+            logging.error(
+                "Filename does not match workspace_seg{idx}_type{type}_* pattern"
+            )
             sys.exit(1)
         seg_idx, seg_type = seg_info
         logging.info(
-            "检测到 workspace 段文件: segIdx=%d, segType=%d (%s)",
+            "Detected workspace segment file: segIdx=%d, segType=%d (%s)",
             seg_idx,
             seg_type,
             WS_SEG_TYPE_MAP.get(seg_type, "UNKNOWN"),
         )
         if args.aic_core_num is not None:
-            logging.info("使用 --aic-core-num=%d 区分 C/V 核", args.aic_core_num)
+            logging.info(
+                "Using --aic-core-num=%d to distinguish C/V cores", args.aic_core_num
+            )
         result = parse_workspace_segment_file(
             data,
             seg_type,
@@ -576,20 +586,23 @@ def main():
 
     # 默认: tiling_data 解析
     is_quant, ws_layout = select_branch(data, layout)
-    mode_str = "量化" if is_quant else "非量化"
+    mode_str = "quantized" if is_quant else "non-quantized"
     key = "fp8" if is_quant else "v2"
     struct_name = (
         "AllGatherMatmulTilingDataFp8" if is_quant else "AllGatherMatmulTilingDataV2"
     )
-    logging.info("解析模式: %s（新版 TilingData 不再保存 quantMode 字段）", mode_str)
-    logging.info("结构体 %s: %dB", struct_name, layout[key]["size"])
+    logging.info(
+        "Parsing mode: %s (newer TilingData no longer stores the quantMode field)",
+        mode_str,
+    )
+    logging.info("Struct %s: %dB", struct_name, layout[key]["size"])
 
     result = parse_tiling_data(data, layout, is_quant)
 
     if ws_layout is not None:
         result["workspaceLayout"] = ws_layout
         logging.info(
-            "检测到 WorkspaceLayoutInfo (offset=%d, segCount=%d)",
+            "Detected WorkspaceLayoutInfo (offset=%d, segCount=%d)",
             layout[key]["offsets"]["workspaceLayout"],
             ws_layout["segCount"],
         )

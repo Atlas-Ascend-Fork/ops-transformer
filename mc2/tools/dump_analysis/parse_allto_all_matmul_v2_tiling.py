@@ -88,7 +88,9 @@ def parse_segment_layout(data, offset, type_map):
 def parse_tiling_data(data):
     if len(data) < TILING_DATA_SIZE:
         logging.warning(
-            "文件大小 %d < 结构体大小 %d，解析可能不完整", len(data), TILING_DATA_SIZE
+            "file size %d < struct size %d, parsing may be incomplete",
+            len(data),
+            TILING_DATA_SIZE,
         )
     return {
         "commTilingData": common.parse_comm_tiling_data(data, OFFSET_COMM_TILING),
@@ -142,9 +144,9 @@ def parse_runtime_info(data, aic_core_num=None):
                 "magicNum": magic_num,
                 "magicValid": active,
                 "coreId": core_id,
-                "coreType": ("C核" if core_id < aic_core_num else "V核")
+                "coreType": ("AIC" if core_id < aic_core_num else "AIV")
                 if active and aic_core_num is not None
-                else "未知",
+                else "unknown",
                 "execTurn": turn,
                 "execPosition": position,
                 "execPositionName": POS_TAG_MAP.get(position, f"UNKNOWN({position})"),
@@ -189,11 +191,11 @@ def main():
     args = parser.parse_args()
 
     if not os.path.isfile(args.bin_file):
-        logging.error("文件不存在: %s", args.bin_file)
+        logging.error("File does not exist: %s", args.bin_file)
         return 1
     with open(args.bin_file, "rb") as file_handle:
         data = file_handle.read()
-    logging.info("读取文件: %s (%d bytes)", args.bin_file, len(data))
+    logging.info("Reading file: %s (%d bytes)", args.bin_file, len(data))
 
     title = "AlltoAllMatmulV2"
     if args.args:
@@ -202,7 +204,9 @@ def main():
     elif args.workspace:
         seg_info = workspace_segment_info(args.bin_file)
         if seg_info is None:
-            logging.error("文件名不匹配 workspace_seg{idx}_type{type}_* 模式")
+            logging.error(
+                "File name does not match workspace_seg{idx}_type{type}_* pattern"
+            )
             return 1
         seg_index, seg_type = seg_info
         result = {

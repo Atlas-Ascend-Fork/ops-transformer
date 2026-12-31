@@ -82,7 +82,7 @@ def init_layout(cann=None):
     try:
         layout = compute_allto_all_layout(cann=cann)
     except LayoutError as e:
-        logging.error("布局计算失败: %s", e)
+        logging.error("Layout computation failed: %s", e)
         sys.exit(1)
     _LAYOUT = layout
     g = globals()
@@ -111,7 +111,7 @@ def init_layout(cann=None):
     g["OFFSET_TILE_QUANT_MM_TILING"] = layout["quant"]["tileOffset"]
     g["OFFSET_TAIL_QUANT_MM_TILING"] = layout["quant"]["tailOffset"]
     for h in layout["headers"]:
-        logging.info("布局头文件: %s", h)
+        logging.info("Layout header file: %s", h)
     for key, name in (
         ("nonQuant", "AlltoAllMatmulTilingData"),
         ("quant", "AlltoAllQuantMatmulTilingData"),
@@ -119,7 +119,7 @@ def init_layout(cann=None):
     ):
         b = layout[key]
         logging.info(
-            "布局计算: %s: %dB, workspaceLayout@%d",
+            "Layout computation: %s: %dB, workspaceLayout@%d",
             name,
             b["size"],
             b["wsLayoutOffset"],
@@ -688,8 +688,8 @@ def parse_args_info(data: bytes) -> dict:
         args["_dumpFileSize"] = len(data)
     args["_validArgCount"] = num_ptrs
     args["_note"] = (
-        f"dump 代码固定拷贝 min(devArgsLen, 256) 字节，AlltoAllMatmul 有效 args 为 {num_ptrs} 个。"
-        f" 实际 devArgsLen 请查看日志中 'Tiling dump start' 行的 devArgsLen 字段。"
+        f"dump code copies a fixed min(devArgsLen, 256) bytes, AlltoAllMatmul has {num_ptrs} valid args."
+        f" For actual devArgsLen see the devArgsLen field of the 'Tiling dump start' line in the log."
     )
     return args
 
@@ -773,9 +773,11 @@ def parse_runtime_info_segment(
         if slot.get("magicValid", False):
             active_count += 1
             if aic_core_num is not None:
-                slot["coreType"] = "C核" if slot["coreId"] < aic_core_num else "V核"
+                slot["coreType"] = (
+                    "C core" if slot["coreId"] < aic_core_num else "V core"
+                )
             else:
-                slot["coreType"] = "未知"
+                slot["coreType"] = "unknown"
             slots.append(slot)
         else:
             # 未写入的 slot 也保留，但标记为 inactive
@@ -817,7 +819,7 @@ def parse_workspace_segment_file(
         # 非 RuntimeInfo 段：做基础 hex 统计
         result["hexPreview"] = data[:256].hex()
         result["note"] = (
-            f"段类型 {type_name}，原始二进制数据，请结合 tiling 参数人工分析。"
+            f"Segment type {type_name}, raw binary data, analyze manually with tiling parameters."
         )
     return result
 
@@ -859,10 +861,10 @@ def print_tiling_data(result: dict, is_quant: bool):
     )
     print_kv(info_key, result[info_key])
 
-    print_section("Matmul Tile Tiling (头块)")
+    print_section("Matmul Tile Tiling (head block)")
     print_kv(mm_tile_key, result[mm_tile_key])
 
-    print_section("Matmul Tail Tiling (尾块)")
+    print_section("Matmul Tail Tiling (tail block)")
     print_kv(mm_tail_key, result[mm_tail_key])
 
 
@@ -877,10 +879,10 @@ def print_args_info(result: dict):
         logging.info("  %-30s: %s", name, addr)
     logging.info("")
     logging.info(
-        "  有效 args 数量: %d (index 0-%d)", valid_arg_count, valid_arg_count - 1
+        "  Valid args count: %d (index 0-%d)", valid_arg_count, valid_arg_count - 1
     )
-    logging.info("  dump 文件大小: %d bytes", dump_file_size)
-    logging.info("  提示: tilingGM 应在 [12] 位置 (offset=96)")
+    logging.info("  dump file size: %d bytes", dump_file_size)
+    logging.info("  Hint: tilingGM should be at position [12] (offset=96)")
     tiling_gm = result.get("[12] tilingGM", "N/A")
     logging.info("  [12] tilingGM = %s", tiling_gm)
 
@@ -923,29 +925,31 @@ def print_runtime_info_segment(rt_info: dict):
         rt_info["maxSlots"],
     )
     if rt_info.get("aicCoreNum") is None:
-        logging.warning("  未提供 --aic-core-num，C/V 核分类不可靠（显示为'未知'）。")
         logging.warning(
-            "  请先解析 tiling_data_*.bin 获取 aicCoreNum，再通过 --aic-core-num N 传入。"
+            "  --aic-core-num not provided, C/V core classification unreliable (shown as 'unknown')."
+        )
+        logging.warning(
+            "  Please parse tiling_data_*.bin first to get aicCoreNum, then pass via --aic-core-num N."
         )
     else:
         logging.info(
-            "  %-30s: %d (coreId < %d 为 C核, 否则为 V核)",
+            "  %-30s: %d (coreId < %d is C core, otherwise V core)",
             "aicCoreNum",
             rt_info["aicCoreNum"],
             rt_info["aicCoreNum"],
         )
     logging.info("")
     logging.info(
-        "  --- 仅显示 magicNum 校验通过的 slot (0x%08X) ---", RUNTIME_INFO_MAGIC
+        "  --- Only slots passing magicNum check shown (0x%08X) ---", RUNTIME_INFO_MAGIC
     )
     active_slots = [s for s in rt_info["slots"] if s.get("magicValid", False)]
     if not active_slots:
         logging.warning(
-            "  无有效 slot，可能 runtime info 未被写入（异常发生在 Init 之前）。"
+            "  No valid slots, runtime info may not have been written (exception occurred before Init)."
         )
     else:
         for slot in active_slots:
-            core_type = slot.get("coreType", "未知")
+            core_type = slot.get("coreType", "unknown")
             logging.info(
                 "  Core %-4d (%s):  turn=%d, pos=%d (%s), phase=%s, commit=%d, wait=%d",
                 slot["coreId"],
@@ -969,9 +973,9 @@ def print_workspace_segment(result: dict):
     if seg_type == 12:  # RUNTIME_INFO
         print_runtime_info_segment(result["runtimeInfo"])
     else:
-        logging.info("  段类型: %d (%s)", seg_type, type_name)
-        logging.info("  文件大小: %d bytes", result["fileSize"])
-        logging.info("  Hex 预览 (前 256 字节):")
+        logging.info("  Segment type: %d (%s)", seg_type, type_name)
+        logging.info("  File size: %d bytes", result["fileSize"])
+        logging.info("  Hex preview (first 256 bytes):")
         hex_str = result.get("hexPreview", "")
         for i in range(0, min(len(hex_str), 512), 64):
             offset_hex = f"{i // 2:04x}"
@@ -1027,37 +1031,40 @@ def main():
     args = parser.parse_args()
 
     if not os.path.isfile(args.bin_file):
-        logging.error("文件不存在: %s", args.bin_file)
+        logging.error("File does not exist: %s", args.bin_file)
         sys.exit(1)
 
     with open(args.bin_file, "rb") as f:
         data = f.read()
 
-    logging.info("读取文件: %s (%d bytes)", args.bin_file, len(data))
+    logging.info("Reading file: %s (%d bytes)", args.bin_file, len(data))
 
     # --- workspace 段文件解析 ---
     if args.workspace:
         seg_info = detect_workspace_seg_from_filename(args.bin_file)
         if seg_info is None:
             logging.error(
-                "文件名不匹配 workspace_seg{idx}_type{type}_* 模式: %s", args.bin_file
+                "Filename does not match workspace_seg{idx}_type{type}_* pattern: %s",
+                args.bin_file,
             )
-            logging.error("请确保文件名格式为 workspace_segN_typeM_*。")
+            logging.error("Please ensure filename format is workspace_segN_typeM_*.")
             sys.exit(1)
         seg_idx, seg_type = seg_info
         logging.info(
-            "检测到 workspace 段文件: segIdx=%d, segType=%d (%s)",
+            "Detected workspace segment file: segIdx=%d, segType=%d (%s)",
             seg_idx,
             seg_type,
             WS_SEG_TYPE_MAP.get(seg_type, "UNKNOWN"),
         )
         if args.aic_core_num is not None:
-            logging.info("使用 --aic-core-num=%d 区分 C/V 核", args.aic_core_num)
+            logging.info(
+                "Using --aic-core-num=%d to distinguish C/V cores", args.aic_core_num
+            )
         pos_tag_map = (
             POS_TAG_MAP_ALLTO_ALL_APACE if args.apace else POS_TAG_MAP_ALLTO_ALL
         )
         if args.apace:
-            logging.info("使用 Apace 路径 position 枚举标签")
+            logging.info("Using Apace path position enum labels")
         result = parse_workspace_segment_file(
             data, seg_type, args.aic_core_num, pos_tag_map
         )
@@ -1075,12 +1082,12 @@ def main():
     tiling_format = detect_tiling_format(data)
     if tiling_format == "apace":
         logging.info(
-            "解析模式: Apace CCU (usingApaceImpl_=true, workspaceLayout offset=%d)",
+            "Parse mode: Apace CCU (usingApaceImpl_=true, workspaceLayout offset=%d)",
             OFFSET_WS_LAYOUT_APACE,
         )
         result = parse_apace_tiling_data(data)
         if "error" in result:
-            logging.error("解析失败: %s", result["error"])
+            logging.error("Parse failed: %s", result["error"])
             sys.exit(1)
         print_section("Apace hcommAllToAllMatmulTilingData")
         print_kv("tilingData", result)
@@ -1089,9 +1096,11 @@ def main():
 
     is_quant = tiling_format == "quant"
     if is_quant:
-        logging.info("解析模式: 主线量化（新版 TilingData 不再保存 x1/x2QuantMode）")
+        logging.info(
+            "Parse mode: mainline quant (new TilingData no longer saves x1/x2QuantMode)"
+        )
     else:
-        logging.info("解析模式: 主线非量化")
+        logging.info("Parse mode: mainline non-quant")
 
     struct_size = (
         ALLTO_ALL_QUANT_MATMUL_TILING_DATA_SIZE
@@ -1100,13 +1109,15 @@ def main():
     )
     if len(data) < struct_size:
         logging.warning(
-            "文件大小 %d < 结构体大小 %d，解析可能不完整", len(data), struct_size
+            "File size %d < struct size %d, parsing may be incomplete",
+            len(data),
+            struct_size,
         )
 
     if is_quant:
         result = parse_quant_tiling_data(data)
         logging.info(
-            "结构体 AlltoAllQuantMatmulTilingData: %dB, dump 文件 %dB, 尾部 %dB 为 padding",
+            "Struct AlltoAllQuantMatmulTilingData: %dB, dump file %dB, tail %dB is padding",
             struct_size,
             len(data),
             len(data) - struct_size,
@@ -1114,7 +1125,7 @@ def main():
     else:
         result = parse_non_quant_tiling_data(data)
         logging.info(
-            "结构体 AlltoAllMatmulTilingData: %dB, dump 文件 %dB, 尾部 %dB 为 padding",
+            "Struct AlltoAllMatmulTilingData: %dB, dump file %dB, tail %dB is padding",
             struct_size,
             len(data),
             len(data) - struct_size,
@@ -1127,7 +1138,7 @@ def main():
         if "error" not in ws_layout and ws_layout.get("segCount", 0) > 0:
             result["workspaceLayout"] = ws_layout
             logging.info(
-                "检测到 WorkspaceLayoutInfo (offset=%d, segCount=%d, totalSize=%d)",
+                "Detected WorkspaceLayoutInfo (offset=%d, segCount=%d, totalSize=%d)",
                 ws_offset,
                 ws_layout["segCount"],
                 ws_layout["totalSize"],

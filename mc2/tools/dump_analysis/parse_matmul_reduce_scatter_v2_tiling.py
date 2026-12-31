@@ -104,21 +104,21 @@ WS_SEG_TYPE_MAP = {
 }
 
 WS_SEG_DESCRIPTION_MAP = {
-    0: "系统库预留 Workspace，不属于算子用户数据",
-    1: "ND 到 NZ 格式转换的中间缓冲区",
-    2: "Gather 通信数据缓冲区",
-    3: "Gather 的第一路 Scale 缓冲区",
-    4: "Gather Scale 缓冲区",
-    5: "通信输出缓冲区",
-    6: "转置输出缓冲区",
-    7: "Bias 缓冲区",
-    8: "Matmul 结果；MMRS 中也可作为通信发送缓冲区",
-    9: "通信接收缓冲区；A2A 路径中供后续 ReduceSum 使用",
-    10: "INT8 通信临时缓冲区",
-    11: "动态量化临时缓冲区",
-    12: "每核 StateDump，记录执行位置和通信 commit/wait 情况",
-    13: "Matmul 内部临时 Workspace，不是 Matmul 结果，元素类型和逻辑形状不固定",
-    255: "对齐或预留空间",
+    0: "System library reserved Workspace, not user data of the operator",
+    1: "Intermediate buffer for ND to NZ format conversion",
+    2: "Gather communication data buffer",
+    3: "First Scale buffer for Gather",
+    4: "Gather Scale buffer",
+    5: "Communication output buffer",
+    6: "Transpose output buffer",
+    7: "Bias buffer",
+    8: "Matmul result; in MMRS it can also serve as the communication send buffer",
+    9: "Communication receive buffer; used by the subsequent ReduceSum on the A2A path",
+    10: "INT8 communication temporary buffer",
+    11: "Dynamic quantization temporary buffer",
+    12: "Per-core StateDump, recording the execution position and communication commit/wait status",
+    13: "Matmul internal temporary Workspace, not the Matmul result; element type and logical shape are not fixed",
+    255: "Alignment or reserved space",
 }
 
 
@@ -127,17 +127,17 @@ def get_layout():
     try:
         layout = compute_mrs_v2_layout()
     except LayoutError as e:
-        logging.error("布局计算失败: %s", e)
+        logging.error("Layout computation failed: %s", e)
         sys.exit(1)
     for h in layout["headers"]:
-        logging.info("布局头文件: %s", h)
+        logging.info("Layout header: %s", h)
     for key, name in (
         ("nonQuant", "MatmulReduceScatterV2TilingData"),
         ("quant", "QuantBatchMatmulV3ReduceScatterTilingData"),
     ):
         b = layout[key]
         logging.info(
-            "布局计算: %s: %dB, dumpInfo@%d, param@%d, workspaceLayout@%d",
+            "Layout computation: %s: %dB, dumpInfo@%d, param@%d, workspaceLayout@%d",
             name,
             b["size"],
             layout["offsets"]["dumpInfo"],
@@ -286,13 +286,13 @@ def parse_runtime_info_segment(data, aic_core_num=None, per_core_size=512):
         slot = parse_runtime_info_per_core(data, i * per_core_size)
         slot["slotIdx"] = i
         if aic_core_num is None:
-            slot["coreType"] = "未知"
+            slot["coreType"] = "unknown"
         elif i < aic_core_num:
-            slot["coreType"] = "C核"
+            slot["coreType"] = "AIC"
         elif i < aic_core_num * (1 + MMRS_AIV_PER_AIC):
-            slot["coreType"] = "V核"
+            slot["coreType"] = "AIV"
         else:
-            slot["coreType"] = "未使用"
+            slot["coreType"] = "unused"
         if slot.get("magicValid", False):
             active_count += 1
         slots.append(slot)
@@ -338,7 +338,9 @@ def parse_workspace_segment_file(data, seg_type, aic_core_num=None, per_core_siz
     result = {
         "segmentType": seg_type,
         "segmentTypeName": WS_SEG_TYPE_MAP.get(seg_type, f"UNKNOWN({seg_type})"),
-        "segmentDescription": WS_SEG_DESCRIPTION_MAP.get(seg_type, "未知 Workspace 段"),
+        "segmentDescription": WS_SEG_DESCRIPTION_MAP.get(
+            seg_type, "unknown Workspace segment"
+        ),
         "fileSize": len(data),
     }
     if seg_type == 12:
@@ -419,7 +421,8 @@ def print_runtime_info_segment(rt_info):
     )
     if rt_info.get("aicCoreNum") is None:
         logging.warning(
-            "  未提供 --aic-core-num，将显示文件中的全部 slot，C/V 核分类未知。"
+            "  --aic-core-num not provided; all slots in the file will be shown and the AIC/AIV classification "
+            "is unknown."
         )
     else:
         logging.info("  %-30s: %d", "aicCoreNum", rt_info["aicCoreNum"])
@@ -429,23 +432,26 @@ def print_runtime_info_segment(rt_info):
     logging.info("")
     if rt_info["validExpectedSlots"] == 0:
         logging.warning(
-            "  预期核对应的 slot 均未发现 magic 0x%08X。", RUNTIME_INFO_MAGIC
+            "  No magic 0x%08X found in any slot corresponding to an expected core.",
+            RUNTIME_INFO_MAGIC,
         )
         logging.warning(
-            "  这表示 StateDump 未被 Kernel 写入，或 Dump 的 StateDump 起始地址/时机不正确；"
-            "下表仍显示每个 slot 的原始 commit/wait 字节。"
+            "  This means StateDump was not written by the Kernel, or the StateDump start address/timing of the "
+            "Dump is incorrect; the table below still shows the raw commit/wait bytes for each slot."
         )
     if rt_info["unalignedMagicOffsets"]:
         logging.warning(
-            "  在非 512B 对齐位置发现 magic，可能存在段起点错位: %s",
+            "  Magic found at a non-512B-aligned position; the segment start may be misaligned: %s",
             rt_info["unalignedMagicOffsets"],
         )
 
-    logging.info("  --- 每核通信计数（valid=no 时数值只是未初始化的原始字节） ---")
+    logging.info(
+        "  --- Per-core communication counters (values are uninitialized raw bytes when valid=no) ---"
+    )
     logging.info(
         "  %-5s %-4s %-5s %-10s %-5s %-22s %-14s %-6s %-6s",
         "slot",
-        "核型",
+        "coreType",
         "valid",
         "storedCore",
         "turn",
@@ -489,7 +495,9 @@ def print_workspace_segment(result):
         logging.info("  %-30s: %s", "previewType", result.get("previewType"))
         logging.info("  %-30s: %s", "previewRange", f"byte[0:{len(values)}]")
         logging.info("  %-30s: %s", "previewAllZero", result.get("previewAllZero"))
-        logging.info("  --- 十进制预览（每个值对应一个原始 uint8 字节） ---")
+        logging.info(
+            "  --- Decimal preview (each value corresponds to one raw uint8 byte) ---"
+        )
         for offset in range(0, len(values), 16):
             row = values[offset : offset + 16]
             logging.info(
@@ -499,7 +507,8 @@ def print_workspace_segment(result):
                 " ".join(f"{value:3d}" for value in row),
             )
         logging.info(
-            "  如需按 BF16/FP16/FP8 等真实类型查看矩阵，请使用 parse_matrix.py 并指定 dtype/rows/cols。"
+            "  To view the matrix as a real type such as BF16/FP16/FP8, use parse_matrix.py and specify "
+            "dtype/rows/cols."
         )
 
 
@@ -512,8 +521,9 @@ def select_branch(data, layout):
     if workspace_layout_is_valid(ws_layout, ws):
         return is_quant, ws_layout
     logging.warning(
-        "offset %d 的 WorkspaceLayoutInfo 未通过合法性校验，"
-        "该 dump 可能不是当前 mc2Init/mc2Cc/dumpInfo 布局，或段表尚未写入",
+        "WorkspaceLayoutInfo at offset %d failed the validity check; "
+        "this dump may not match the current mc2Init/mc2Cc/dumpInfo layout, "
+        "or the segment table has not been written yet",
         off,
     )
     return is_quant, None
@@ -528,18 +538,20 @@ def main():
     args = parser.parse_args()
 
     if not os.path.isfile(args.bin_file):
-        logging.error("文件不存在: %s", args.bin_file)
+        logging.error("File does not exist: %s", args.bin_file)
         sys.exit(1)
 
     with open(args.bin_file, "rb") as f:
         data = f.read()
-    logging.info("读取文件: %s (%d bytes)", args.bin_file, len(data))
+    logging.info("Read file: %s (%d bytes)", args.bin_file, len(data))
 
     if args.workspace:
         layout = get_layout()
         seg_info = detect_workspace_seg_from_filename(args.bin_file)
         if seg_info is None:
-            logging.error("文件名不匹配 workspace_seg{idx}_type{type}_* 模式")
+            logging.error(
+                "File name does not match the workspace_seg{idx}_type{type}_* pattern"
+            )
             sys.exit(1)
         seg_idx, seg_type = seg_info
         result = parse_workspace_segment_file(
@@ -564,8 +576,8 @@ def main():
 
     is_quant, ws_layout = select_branch(data, layout)
     logging.info(
-        "解析模式: %s（新版 TilingData 不再保存 quantMode 字段）",
-        "量化" if is_quant else "非量化",
+        "Parse mode: %s (the new TilingData no longer stores the quantMode field)",
+        "quant" if is_quant else "non-quant",
     )
     result = parse_tiling_data(data, layout, is_quant)
     if ws_layout is not None:

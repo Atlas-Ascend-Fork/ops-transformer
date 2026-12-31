@@ -261,7 +261,7 @@ def parse_tiling_data(data: bytes) -> dict:
     """解析 AllGatherMxMatmulUrmaTilingData（536B）。"""
     if len(data) < ALL_GATHER_MX_MATMUL_URMA_TILING_DATA_SIZE:
         logging.warning(
-            "文件大小 %d < 结构体大小 %d，解析可能不完整",
+            "File size %d < struct size %d, parsing may be incomplete",
             len(data),
             ALL_GATHER_MX_MATMUL_URMA_TILING_DATA_SIZE,
         )
@@ -293,8 +293,8 @@ def parse_args_info(data: bytes) -> dict:
     args["_dumpFileSize"] = len(data)
     args["_validArgCount"] = num_ptrs
     args["_note"] = (
-        f"dump 代码固定拷贝 min(devArgsLen, 256) 字节，AllGatherMatmulV3 有效 args 为 {num_ptrs} 个。"
-        f" 实际 devArgsLen 请查看日志中 'Tiling dump start' 行的 devArgsLen 字段。"
+        f"The dump code always copies min(devArgsLen, 256) bytes; AllGatherMatmulV3 has {num_ptrs} valid args."
+        f" For the actual devArgsLen, see the devArgsLen field in the 'Tiling dump start' log line."
     )
     return args
 
@@ -341,9 +341,11 @@ def parse_runtime_info_segment(data: bytes, aic_core_num=None) -> dict:
         if slot.get("magicValid", False):
             active_count += 1
             if aic_core_num is not None:
-                slot["coreType"] = "C核" if slot["coreId"] < aic_core_num else "V核"
+                slot["coreType"] = (
+                    "C core" if slot["coreId"] < aic_core_num else "V core"
+                )
             else:
-                slot["coreType"] = "未知"
+                slot["coreType"] = "unknown"
             slots.append(slot)
         else:
             slots.append(slot)
@@ -381,7 +383,7 @@ def parse_workspace_segment_file(data: bytes, seg_type: int, aic_core_num=None) 
     else:
         result["hexPreview"] = data[:256].hex()
         result["note"] = (
-            f"段类型 {type_name}，原始二进制数据，请结合 tiling 参数人工分析。"
+            f"Segment type {type_name}, raw binary data; analyze manually together with the tiling parameters."
         )
     return result
 
@@ -505,10 +507,10 @@ def print_args_info(result: dict):
         logging.info("  %-30s: %s", name, addr)
     logging.info("")
     logging.info(
-        "  有效 args 数量: %d (index 0-%d)", valid_arg_count, valid_arg_count - 1
+        "  Valid arg count: %d (index 0-%d)", valid_arg_count, valid_arg_count - 1
     )
-    logging.info("  dump 文件大小: %d bytes", dump_file_size)
-    logging.info("  提示: tilingGM 应在 [10] 位置 (offset=80)")
+    logging.info("  Dump file size: %d bytes", dump_file_size)
+    logging.info("  Hint: tilingGM should be at [10] (offset=80)")
     tiling_gm = result.get("[10] tilingGM", "N/A")
     logging.info("  [10] tilingGM = %s", tiling_gm)
     if note:
@@ -553,29 +555,32 @@ def print_runtime_info_segment(rt_info: dict):
         rt_info["maxSlots"],
     )
     if rt_info.get("aicCoreNum") is None:
-        logging.warning("  未提供 --aic-core-num，C/V 核分类不可靠（显示为'未知'）。")
         logging.warning(
-            "  请先解析 tiling_data_*.bin 获取 mmTile.usedCoreNum，再通过 --aic-core-num N 传入。"
+            "  --aic-core-num not provided; C/V core classification is unreliable (shown as 'unknown')."
+        )
+        logging.warning(
+            "  Parse tiling_data_*.bin first to get mmTile.usedCoreNum, then pass it via --aic-core-num N."
         )
     else:
         logging.info(
-            "  %-30s: %d (coreId < %d 为 C核, 否则为 V核)",
+            "  %-30s: %d (C core if coreId < %d, otherwise V core)",
             "aicCoreNum",
             rt_info["aicCoreNum"],
             rt_info["aicCoreNum"],
         )
     logging.info("")
     logging.info(
-        "  --- 仅显示 magicNum 校验通过的 slot (0x%08X) ---", RUNTIME_INFO_MAGIC
+        "  --- Showing only slots that passed magicNum validation (0x%08X) ---",
+        RUNTIME_INFO_MAGIC,
     )
     active_slots = [s for s in rt_info["slots"] if s.get("magicValid", False)]
     if not active_slots:
         logging.warning(
-            "  无有效 slot，可能 runtime info 未被写入（异常发生在 Init 之前）。"
+            "  No valid slot; runtime info may not have been written (the exception happened before Init)."
         )
     else:
         for slot in active_slots:
-            core_type = slot.get("coreType", "未知")
+            core_type = slot.get("coreType", "unknown")
             logging.info(
                 "  Core %-4d (%s):  turn=%d, pos=%d (%s), phase=%s, commit=%d, wait=%d",
                 slot["coreId"],
@@ -599,9 +604,9 @@ def print_workspace_segment(result: dict):
     if seg_type == 12:  # RUNTIME_INFO
         print_runtime_info_segment(result["runtimeInfo"])
     else:
-        logging.info("  段类型: %d (%s)", seg_type, type_name)
-        logging.info("  文件大小: %d bytes", result["fileSize"])
-        logging.info("  Hex 预览 (前 256 字节):")
+        logging.info("  Segment type: %d (%s)", seg_type, type_name)
+        logging.info("  File size: %d bytes", result["fileSize"])
+        logging.info("  Hex preview (first 256 bytes):")
         hex_str = result.get("hexPreview", "")
         for i in range(0, min(len(hex_str), 512), 64):
             offset_hex = f"{i // 2:04x}"
@@ -621,23 +626,25 @@ def print_urma_comm_context(result: dict):
     print_section(
         f"CommContext (CommUdmaContext + CommUbmemContext, {result['fileSize']}B)"
     )
-    logging.info("  --- udmaCtx (数据面, offset 0, %dB) ---", COMM_UDMA_CONTEXT_SIZE)
+    logging.info(
+        "  --- udmaCtx (data plane, offset 0, %dB) ---", COMM_UDMA_CONTEXT_SIZE
+    )
     logging.info("  %-30s: %d", "rankId", result["rankId"])
     logging.info("  %-30s: %d", "rankSize", result["rankSize"])
     logging.info("  %-30s: %s", "selfWinAddr", result["selfWinAddr"])
     logging.info("")
-    logging.info("  --- channelHandles (非零) ---")
+    logging.info("  --- channelHandles (non-zero) ---")
     for idx, addr in result["channelHandles"].items():
         logging.info("    %-28s: %s", f"channel[{idx}]", addr)
     logging.info("")
-    logging.info("  --- commBufferAddrs (非零) ---")
+    logging.info("  --- commBufferAddrs (non-zero) ---")
     for idx, addr in result["commBufferAddrs"].items():
         logging.info("    %-28s: %s", f"buffer[{idx}]", addr)
 
     ubmem = result.get("ubmemCtx", {})
     logging.info("")
     logging.info(
-        "  --- ubmemCtx (同步面, offset %d, %dB) ---",
+        "  --- ubmemCtx (sync plane, offset %d, %dB) ---",
         COMM_UDMA_CONTEXT_SIZE,
         COMM_UBMEM_CONTEXT_SIZE,
     )
@@ -645,7 +652,7 @@ def print_urma_comm_context(result: dict):
     logging.info("  %-30s: %s", "rankSize", ubmem.get("rankSize"))
     logging.info("  %-30s: %s", "selfSyncBufAddr", ubmem.get("selfSyncBufAddr"))
     logging.info("")
-    logging.info("  --- ubmemCtx commBufferAddrs (非零) ---")
+    logging.info("  --- ubmemCtx commBufferAddrs (non-zero) ---")
     for idx, addr in ubmem.get("commBufferAddrs", {}).items():
         logging.info("    %-28s: %s", f"syncBuf[{idx}]", addr)
 
@@ -700,13 +707,13 @@ def main():
     args = parser.parse_args()
 
     if not os.path.isfile(args.bin_file):
-        logging.error("文件不存在: %s", args.bin_file)
+        logging.error("File does not exist: %s", args.bin_file)
         sys.exit(1)
 
     with open(args.bin_file, "rb") as f:
         data = f.read()
 
-    logging.info("读取文件: %s (%d bytes)", args.bin_file, len(data))
+    logging.info("Reading file: %s (%d bytes)", args.bin_file, len(data))
 
     # --- comm_context 解析 ---
     if args.comm_ctx:
@@ -719,19 +726,24 @@ def main():
         seg_info = detect_workspace_seg_from_filename(args.bin_file)
         if seg_info is None:
             logging.error(
-                "文件名不匹配 workspace_seg{idx}_type{type}_* 模式: %s", args.bin_file
+                "Filename does not match the workspace_seg{idx}_type{type}_* pattern: %s",
+                args.bin_file,
             )
-            logging.error("请确保文件名格式为 workspace_segN_typeM_*。")
+            logging.error(
+                "Please ensure the filename has the form workspace_segN_typeM_*."
+            )
             sys.exit(1)
         seg_idx, seg_type = seg_info
         logging.info(
-            "检测到 workspace 段文件: segIdx=%d, segType=%d (%s)",
+            "Detected workspace segment file: segIdx=%d, segType=%d (%s)",
             seg_idx,
             seg_type,
             WS_SEG_TYPE_MAP.get(seg_type, "UNKNOWN"),
         )
         if args.aic_core_num is not None:
-            logging.info("使用 --aic-core-num=%d 区分 C/V 核", args.aic_core_num)
+            logging.info(
+                "Using --aic-core-num=%d to distinguish C/V cores", args.aic_core_num
+            )
         result = parse_workspace_segment_file(data, seg_type, args.aic_core_num)
         result["segIdx"] = seg_idx
         print_workspace_segment(result)
@@ -744,17 +756,21 @@ def main():
         return
 
     # --- 默认: tiling_data 解析 ---
-    logging.info("解析模式: AllGatherMxMatmulUrmaTilingData (MX量化, 544B)")
+    logging.info(
+        "Parsing mode: AllGatherMxMatmulUrmaTilingData (MX quantization, 544B)"
+    )
 
     struct_size = ALL_GATHER_MX_MATMUL_URMA_TILING_DATA_SIZE
     if len(data) < struct_size:
         logging.warning(
-            "文件大小 %d < 结构体大小 %d，解析可能不完整", len(data), struct_size
+            "File size %d < struct size %d, parsing may be incomplete",
+            len(data),
+            struct_size,
         )
 
     result = parse_tiling_data(data)
     logging.info(
-        "结构体 AllGatherMxMatmulUrmaTilingData: %dB, dump 文件 %dB, 尾部 %dB 为 padding",
+        "Struct AllGatherMxMatmulUrmaTilingData: %dB, dump file %dB, trailing %dB is padding",
         struct_size,
         len(data),
         max(0, len(data) - struct_size),

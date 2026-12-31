@@ -110,21 +110,21 @@ WORKSPACE_SEG_TYPE_NAMES = {
 }
 
 WORKSPACE_SEG_DESCRIPTIONS = {
-    0: "系统库预留 Workspace，不属于算子用户数据",
-    1: "ND 到 NZ 格式转换的中间缓冲区",
-    2: "Gather 通信数据缓冲区",
-    3: "Gather 的第一路 Scale 缓冲区",
-    4: "Gather Scale 缓冲区",
-    5: "通信输出缓冲区",
-    6: "转置输出缓冲区",
-    7: "Bias 缓冲区",
-    8: "Matmul 结果；在部分融合通路中也作为通信发送缓冲区",
-    9: "通信接收缓冲区",
-    10: "INT8 通信临时缓冲区",
-    11: "动态量化临时缓冲区",
-    12: "每核 StateDump，记录执行位置和通信 commit/wait 情况",
-    13: "Matmul 内部临时 Workspace，不是 Matmul 结果，元素类型和逻辑形状不固定",
-    255: "对齐或预留空间",
+    0: "System library reserved workspace, not operator user data",
+    1: "Intermediate buffer for ND to NZ format conversion",
+    2: "Gather communication data buffer",
+    3: "First scale buffer for Gather",
+    4: "Gather scale buffer",
+    5: "Communication output buffer",
+    6: "Transpose output buffer",
+    7: "Bias buffer",
+    8: "Matmul result; also used as communication send buffer in some fused paths",
+    9: "Communication receive buffer",
+    10: "INT8 communication temporary buffer",
+    11: "Dynamic quantization temporary buffer",
+    12: "Per-core StateDump recording execution position and communication commit/wait status",
+    13: "Matmul internal temporary workspace, not the Matmul result; element type and logical shape are not fixed",
+    255: "Alignment or reserved space",
 }
 
 WORKSPACE_PREVIEW_SIZE = 64
@@ -145,7 +145,7 @@ def resolve_profile(operator_name):
     if key not in PROFILES:
         choices = ", ".join(profile["name"] for profile in PROFILES.values())
         raise ValueError(
-            f"不支持的算子名 {operator_name!r}。支持: {choices}; 别名: mmrs/a2amm/agmmv2/agmmv3"
+            f"Unsupported operator name {operator_name!r}. Supported: {choices}; aliases: mmrs/a2amm/agmmv2/agmmv3"
         )
     return key, PROFILES[key]
 
@@ -190,9 +190,12 @@ def detect_profile_from_file(path):
     if len(matched_keys) != 1:
         if matched_keys:
             names = ", ".join(PROFILES[key]["name"] for key in matched_keys)
-            raise ValueError(f"无法唯一确定 {path.name} 所属的算子，候选: {names}")
+            raise ValueError(
+                f"Cannot uniquely determine the operator for {path.name}; candidates: {names}"
+            )
         raise ValueError(
-            f"无法从文件名 {path.name!r} 识别算子；文件名中应包含受支持的标准算子名"
+            f"Cannot identify the operator from file name {path.name!r}; "
+            "the file name must contain a supported standard operator name"
         )
     profile_key = matched_keys[0]
     return profile_key, PROFILES[profile_key]
@@ -430,7 +433,9 @@ def parse_address_table(input_path):
     byte_size = input_path.stat().st_size
     row_size = 64 * 8
     if byte_size % row_size != 0:
-        raise ValueError(f"文件大小 {byte_size} 不是完整 512 字节行的整数倍")
+        raise ValueError(
+            f"file size {byte_size} is not an integer multiple of a complete 512-byte row"
+        )
     data = read_data(input_path)
     table = [
         struct.unpack_from("<64Q", data, offset)
@@ -519,8 +524,8 @@ def parse_single_file(input_path, parser):
     kind = classify_file(input_path)
     if kind is None:
         parser.error(
-            "不支持的文件名；支持 tiling_data_*、args_info_*、workspace_segN_typeM_*、"
-            "xn_addr_info_*、cke_addr_info_* 和 comm_context_*"
+            "unsupported file name; supported prefixes: tiling_data_*, args_info_*, workspace_segN_typeM_*, "
+            "xn_addr_info_*, cke_addr_info_*, and comm_context_*"
         )
     try:
         profile_key, profile = detect_profile_from_file(input_path)
@@ -558,7 +563,7 @@ def parse_single_file(input_path, parser):
             parsed_lines = [
                 f"segIdx: {seg_index}",
                 f"segType: {seg_type} ({WORKSPACE_SEG_TYPE_NAMES.get(seg_type, 'UNKNOWN')})",
-                f"dataMeaning: {WORKSPACE_SEG_DESCRIPTIONS.get(seg_type, '未知 Workspace 段')}",
+                f"dataMeaning: {WORKSPACE_SEG_DESCRIPTIONS.get(seg_type, 'unknown workspace segment')}",
                 f"fileSize: {input_path.stat().st_size} bytes",
             ]
             emit_decimal_byte_preview(
@@ -567,7 +572,7 @@ def parse_single_file(input_path, parser):
                 echo=False,
             )
             parsed_lines.append(
-                "typedViewHint: 使用 parse_matrix.py 并指定 dtype/rows/cols 查看真实数值"
+                "typedViewHint: use parse_matrix.py with dtype/rows/cols to view the real values"
             )
             for line in parsed_lines:
                 emit(result_lines, line)
@@ -600,7 +605,7 @@ def parse_single_file(input_path, parser):
         emit(result_lines, "")
         emit(
             result_lines,
-            "rawDataHint: 如需按十进制查看 comm_context 原始字节，可使用 parse_matrix.py：",
+            "rawDataHint: to view comm_context raw bytes in decimal, use parse_matrix.py:",
         )
         emit(
             result_lines,
@@ -637,7 +642,7 @@ def main(argv=None):
     if args.dump_dir is None and (target_path.exists() or looks_like_dump):
         input_path = target_path.resolve()
         if not input_path.is_file():
-            parser.error(f"Dump 文件不存在: {input_path}")
+            parser.error(f"dump file does not exist: {input_path}")
         return parse_single_file(input_path, parser)
 
     try:
@@ -647,7 +652,7 @@ def main(argv=None):
 
     dump_dir = Path(args.dump_dir or ".").expanduser().resolve()
     if not dump_dir.is_dir():
-        parser.error(f"dump 目录不存在: {dump_dir}")
+        parser.error(f"dump directory does not exist: {dump_dir}")
     output_dir = dump_dir / "mc2_dump_analysis" / profile["name"]
     output_dir.mkdir(parents=True, exist_ok=True)
     # Old versions wrote one combined report.  Remove it so users do not read
@@ -656,7 +661,9 @@ def main(argv=None):
 
     files = discover_files(dump_dir, output_dir, profile_key)
     if not files:
-        parser.error(f"在 {dump_dir} 中没有找到 {profile['name']} 的受支持 dump 文件")
+        parser.error(
+            f"no supported dump files found in {dump_dir} for {profile['name']}"
+        )
 
     tiling_files = [path for kind, path in files if kind == "tiling"]
     core_index = build_core_index(profile, tiling_files)
@@ -716,7 +723,7 @@ def main(argv=None):
                 )
                 emit(
                     result_lines,
-                    f"dataMeaning: {WORKSPACE_SEG_DESCRIPTIONS.get(seg_type, '未知 Workspace 段')}",
+                    f"dataMeaning: {WORKSPACE_SEG_DESCRIPTIONS.get(seg_type, 'unknown workspace segment')}",
                 )
                 emit(result_lines, f"fileSize: {path.stat().st_size} bytes")
                 emit_decimal_byte_preview(
@@ -724,7 +731,7 @@ def main(argv=None):
                 )
                 emit(
                     result_lines,
-                    "typedViewHint: 使用 parse_matrix.py 并指定 dtype/rows/cols 查看真实数值",
+                    "typedViewHint: use parse_matrix.py with dtype/rows/cols to view the real values",
                 )
                 save_text_result(
                     output_path, profile, kind, relative_path, result_lines
@@ -750,7 +757,7 @@ def main(argv=None):
             emit(result_lines, "")
             emit(
                 result_lines,
-                "rawDataHint: 如需按十进制查看 comm_context 原始字节，可使用 parse_matrix.py：",
+                "rawDataHint: to view comm_context raw bytes in decimal, use parse_matrix.py:",
             )
             emit(
                 result_lines,
@@ -764,8 +771,8 @@ def main(argv=None):
         emit(console_lines, f"saved TXT: {output_path}")
 
     print()
-    print(f"解析完成: {len(files) - failures}/{len(files)} 个文件成功")
-    print(f"逐文件 TXT 位于: {output_dir}")
+    print(f"parsing complete: {len(files) - failures}/{len(files)} files succeeded")
+    print(f"per-file TXT located in: {output_dir}")
     return 1 if failures else 0
 
 

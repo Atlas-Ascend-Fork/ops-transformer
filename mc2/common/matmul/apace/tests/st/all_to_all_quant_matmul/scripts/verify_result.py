@@ -124,14 +124,14 @@ def verify_single_rank(m, n, rank_id, base_dir="./output", dtype="bf16"):
     fail_cnt = fail_mask.sum().item()
     fail_rate = fail_cnt / numel if numel > 0 else 0.0
     print(
-        f"[Rank {rank_id}] 双千分之一: fail_rate={fail_rate * 100:.5f}% "
+        f"[Rank {rank_id}] two-per-thousand: fail_rate={fail_rate * 100:.5f}% "
         f"({fail_cnt}/{numel}, limit {FAIL_RATE_LIMIT * 100}%)"
     )
     mismatch_cnt = nonfinite_mismatch.sum().item()
     if mismatch_cnt > 0:
         print(
-            f"[Rank {rank_id}] [WARN] {mismatch_cnt} 个元素 NaN/Inf 不一致"
-            f"（含 NPU 输出为 NaN 而 golden 为有限值的情况）"
+            f"[Rank {rank_id}] [WARN] {mismatch_cnt} elements have NaN/Inf mismatch"
+            f" (including cases where NPU output is NaN and golden is finite)"
         )
     return fail_rate <= FAIL_RATE_LIMIT
 
@@ -156,7 +156,7 @@ def verify_result(m, n, rank_num, base_dir="./output", dtype="bf16"):
                 print(f"[PASS] Rank {rank_id}: NPU results match CPU golden")
             else:
                 print(
-                    f"[FAIL] Rank {rank_id}: 双千分之一 fail_rate exceeded "
+                    f"[FAIL] Rank {rank_id}: two-per-thousand fail_rate exceeded "
                     f"(ERROR_TOL={ERROR_TOL}, limit={FAIL_RATE_LIMIT})"
                 )
                 all_pass = False
