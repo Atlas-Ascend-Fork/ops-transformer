@@ -133,6 +133,17 @@ _op_cpp_files = [
         ),
     ),
     (
+        os.path.join("common", "moe", "moe_ep_metadata_layout.h"),
+        os.path.join(
+            OPS_TRANSFORMER_ROOT,
+            "mc2",
+            "common",
+            "moe",
+            "op_host",
+            "moe_ep_metadata_layout.h",
+        ),
+    ),
+    (
         os.path.join("common", "moe_ep_comm_alg_def.h"),
         os.path.join(
             OPS_TRANSFORMER_ROOT,

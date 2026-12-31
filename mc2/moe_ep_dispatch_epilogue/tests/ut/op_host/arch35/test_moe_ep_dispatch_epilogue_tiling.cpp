@@ -39,7 +39,7 @@ static int64_t CalcPackedElements(int64_t epWorldSize, int64_t numTokens, int64_
     uint64_t slotEndsOffset =
         localRecvIndexOffset + AlignWin(static_cast<uint64_t>(numTokens) * static_cast<uint64_t>(topK) * 4UL);
     uint64_t slotRecvXIdsOffset = slotEndsOffset + AlignWin(static_cast<uint64_t>(aAlloc) * 4UL);
-    return static_cast<int64_t>((slotRecvXIdsOffset + 2UL * AlignWin(static_cast<uint64_t>(aAlloc) * 4UL)) / 4UL);
+    return static_cast<int64_t>((slotRecvXIdsOffset + 3UL * AlignWin(static_cast<uint64_t>(aAlloc) * 4UL)) / 4UL);
 }
 
 struct MoeEpDispatchEpilogueTestParam {
@@ -172,6 +172,10 @@ TEST_P(MoeEpDispatchEpilogueArch35TilingTest, BatchAndRouteLayoutAreSerialized)
     ASSERT_GE(result.tilingDataSize, sizeof(MoeEpDispatchEpilogueTilingData));
     const auto* tiling = reinterpret_cast<const MoeEpDispatchEpilogueTilingData*>(result.tilingData.get());
     const auto& info = tiling->moeEpDispatchEpilogueInfo;
+    const uint64_t columnBytes = AlignWin(static_cast<uint64_t>(param.aAlloc) * sizeof(int32_t));
+    EXPECT_EQ(info.slotTokenIdsOffset, info.slotTopkIdsOffset + columnBytes);
+    EXPECT_EQ(info.slotTokenIdsOffset + columnBytes,
+              CalcPackedElements(param.epWorldSize, param.numTokens, param.topK, param.aAlloc) * sizeof(int32_t));
     EXPECT_GT(info.tokenBatch, 0U);
     EXPECT_LE(info.tokenBatch, 8U);
     if (info.cached) {
@@ -187,6 +191,33 @@ TEST_P(MoeEpDispatchEpilogueArch35TilingTest, BatchAndRouteLayoutAreSerialized)
 
 INSTANTIATE_TEST_CASE_P(MoeEpDispatchEpilogueTilingUT, MoeEpDispatchEpilogueArch35TilingTest,
                         testing::ValuesIn(g_testCases));
+
+TEST(MoeEpDispatchEpilogueArch35RoutingTest, TokenCountLimit)
+{
+    auto param = g_testCases[0];
+    param.numTokens = param.nmt;
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(BuildTilingContextPara(param), result));
+    ++param.numTokens;
+    ExecuteTestCase(BuildTilingContextPara(param), ge::GRAPH_FAILED, SKIP_KEY, "", {});
+}
+
+TEST(MoeEpDispatchEpilogueArch35RoutingTest, CachedCloneRequiresFullPackedMetadata)
+{
+    auto param = g_testCases[0];
+    param.withCached = true;
+    auto inputs = BuildTilingContextPara(param);
+    const int64_t full = CalcPackedElements(param.epWorldSize, param.numTokens, param.topK, param.aAlloc);
+    const int64_t truncated = full - AlignWin(param.aAlloc * sizeof(int32_t)) / sizeof(int32_t);
+    auto& cached = inputs.inputTensorDesc_.back().shape_;
+    auto& output = inputs.outputTensorDesc_[1].shape_;
+    cached = {{truncated}, {truncated}};
+    ExecuteTestCase(inputs, ge::GRAPH_FAILED, SKIP_KEY, "", {});
+    output = cached;
+    ExecuteTestCase(inputs, ge::GRAPH_FAILED, SKIP_KEY, "", {});
+    cached = {{full}, {full}};
+    ExecuteTestCase(inputs, ge::GRAPH_FAILED, SKIP_KEY, "", {});
+}
 
 TEST(MoeEpDispatchEpilogueArch35RoutingTest, ClosOnlyAlwaysUsesSharedTemplate)
 {

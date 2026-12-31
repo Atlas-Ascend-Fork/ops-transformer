@@ -33,22 +33,29 @@
 #include "moe_ep_combine_tiling.h"
 #include "moe_ep_combine.h"
 #include "moe_ep_combine_clos_only.h"
+#include "moe_ep_combine_local_reduce.h"
 
 using namespace MoeEpCombineImpl;
 using namespace Mc2Tiling;
 using namespace AscendC;
 
-template <uint32_t HasTopkWeight, uint32_t ArchTag, bool ClosOnly>
+template <uint32_t HasTopkWeight, uint32_t ArchTag, bool ClosOnly, bool AllowMultipleReduction>
 __global__ __aicore__ void moe_ep_combine(GM_ADDR context, GM_ADDR x, GM_ADDR topkIdx, GM_ADDR recvSrcMetadata,
-                                          GM_ADDR numRecvPerExpert, GM_ADDR topkWeights, GM_ADDR workspace,
-                                          GM_ADDR tilingGM)
+                                          GM_ADDR numRecvPerExpert, GM_ADDR topkWeights, GM_ADDR numRecvPerRank,
+                                          GM_ADDR workspace, GM_ADDR tilingGM)
 {
+    static_assert(!(ClosOnly && AllowMultipleReduction), "Local Reduce requires the auto communication algorithm.");
     REGISTER_TILING_DEFAULT(MoeEpCombineTilingData);
     REGISTER_TILING_FOR_TILINGKEY("ArchTag == TILINGKEY_TPL_A5", MoeEpCombineTilingData);
     TPipe pipe;
     GET_TILING_DATA_WITH_STRUCT(MoeEpCombineTilingData, tilingData, tilingGM);
 #if defined(ENABLE_MOE_EP_COMBINE_KERNEL)
-    if constexpr (ClosOnly) {
+    if constexpr (AllowMultipleReduction) {
+        MoeEpCombineImpl::MoeEpCombineLocalReduce<DTYPE_X, HasTopkWeight> op;
+        op.Init(context, x, recvSrcMetadata, numRecvPerRank, topkWeights, tilingGM, &pipe,
+                &tilingData.moeEpCombineInfo);
+        op.Process();
+    } else if constexpr (ClosOnly) {
         MoeEpCombineClosOnlyImpl::MoeEpCombine<DTYPE_X, HasTopkWeight> op;
         op.Init(context, x, topkIdx, recvSrcMetadata, numRecvPerExpert, topkWeights, workspace, tilingGM, &pipe,
                 &tilingData.moeEpCombineInfo);

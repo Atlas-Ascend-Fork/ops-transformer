@@ -195,6 +195,10 @@ static bool CheckInputTensorShape(const gert::TilingContext* context, const char
                         "The second dimension of topk_idx must be in the range (0, min(K_MAX, num_experts)]"),
                     return false);
 
+    OP_TILING_CHECK(topkDim0 > INT32_MAX / topkDim1,
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(nodeName, "topk_idx", std::to_string(topkDim0 * topkDim1).c_str(),
+                                                  ("<= " + std::to_string(INT32_MAX)).c_str()),
+                    return false);
     info.cfg.numTokens = static_cast<uint32_t>(xDim0);
     info.cfg.hidden = static_cast<uint32_t>(xDim1);
     info.cfg.topK = static_cast<uint32_t>(topkDim1);
@@ -913,10 +917,10 @@ static ge::graphStatus CheckComputeAttr(const gert::TilingContext* context, cons
             nodeName, "num_experts", std::to_string(*numExpertsPtr).c_str(),
             "The value of num_experts must be in the supported range and divisible by ep_world_size"),
         return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        (*nmtPtr <= 0),
-        OP_LOGE_FOR_INVALID_VALUE(nodeName, "num_max_tokens_per_rank", std::to_string(*nmtPtr).c_str(), "positive"),
-        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(*nmtPtr <= 0 || *nmtPtr > UINT32_MAX,
+                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "num_max_tokens_per_rank", std::to_string(*nmtPtr).c_str(),
+                                              "(0, UINT32_MAX]"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         (*expertAlignmentPtr != 1),
         OP_LOGE_FOR_INVALID_VALUE(nodeName, "expert_alignment", std::to_string(*expertAlignmentPtr).c_str(), "1"),
@@ -1128,6 +1132,7 @@ static ge::graphStatus BuildAndCheckWindowLayout(const gert::TilingContext* cont
                                             info.hybrid.rankNumPerServer,
                                             info.hybrid.serverNum,
                                             commAlg};
+    // Use a fresh zero-initialized layout because DIRECT leaves the HYBRID-only scaleout fields untouched.
     MoeEpWindowLayout layout{};
     OP_TILING_CHECK(CalcMoeEpWindowLayout(params, layout) != ge::GRAPH_SUCCESS,
                     OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(nodeName, "moeEpWindow", "invalid",

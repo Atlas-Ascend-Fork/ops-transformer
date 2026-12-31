@@ -10,7 +10,7 @@
 
 #include "./moe_ep_window_layout.h"
 
-#include <cstring>
+#include <algorithm>
 
 #include "mc2_log.h"
 
@@ -43,7 +43,10 @@ ge::graphStatus ResolveMoeEpTopology(uint32_t epWorldSize, int64_t requestedNetw
 
 ge::graphStatus CalcMoeEpWindowLayout(const MoeEpWindowLayoutParams& params, MoeEpWindowLayout& layout)
 {
-    std::memset(&layout, 0, sizeof(layout));
+    const bool supportsLocalReduce = params.commAlg == MOE_EP_COMM_ALG_AUTO;
+    if (params.epWorldSize < 2U || (params.allowMultipleReduction && !supportsLocalReduce)) {
+        return ge::GRAPH_FAILED;
+    }
 
     layout.metadataOffset = 0UL;
     layout.metadataSize = MOE_EP_DUMP_METADATA_BYTES;
@@ -94,6 +97,17 @@ ge::graphStatus CalcMoeEpWindowLayout(const MoeEpWindowLayoutParams& params, Moe
     layout.combineReservedPerSlotBytes = AlignMoeEpWin(hiddenAlign + MOE_EP_UB_ALIGN);
     layout.dispatchRecvDataSize = epWorldSize * nmt * layout.dispatchReservedPerSlotBytes;
     layout.combineDataSize = nmt * topK * layout.combineReservedPerSlotBytes;
+    layout.combineWeightOffset = params.hidden * MOE_EP_MAX_OUT_DTYPE_SIZE;
+    if (supportsLocalReduce) {
+        // Dispatch and both Combine modes must agree on the stash address before the mode is selected.
+        const uint64_t partialSlotBytes = AlignMoeEpWin(hiddenAlign + topKAlign);
+        const uint64_t partialDataSize = nmt * std::min(epWorldSize, topK) * partialSlotBytes;
+        layout.combineDataSize = std::max(layout.combineDataSize, partialDataSize);
+        if (params.allowMultipleReduction) {
+            layout.combineReservedPerSlotBytes = partialSlotBytes;
+            layout.combineWeightOffset = hiddenAlign;
+        }
+    }
 
     if (params.networkMode == MOE_EP_NETWORK_HYBRID) {
         layout.scaleoutRecvDataOffset = dataBase;
@@ -102,14 +116,13 @@ ge::graphStatus CalcMoeEpWindowLayout(const MoeEpWindowLayoutParams& params, Moe
         layout.scaleoutRecvStatusOffset = layout.winDataOffset + layout.dispatchRecvDataSize;
         layout.scaleoutRecvStatusSize = serverNum * nmt * MOE_EP_WIN_ALIGN;
         layout.combineDataWinOffset = layout.scaleoutRecvStatusOffset + layout.scaleoutRecvStatusSize;
-        layout.payloadStashWinOffset = layout.combineDataWinOffset + layout.combineDataSize;
         layout.payloadStashWinSize = nmt * layout.scaleoutReservedPerSlotBytes;
     } else {
         layout.winDataOffset = dataBase;
         layout.combineDataWinOffset = layout.winDataOffset + layout.dispatchRecvDataSize;
-        layout.payloadStashWinOffset = layout.combineDataWinOffset + layout.combineDataSize;
         layout.payloadStashWinSize = nmt * layout.dispatchMetaPerSlotBytes;
     }
+    layout.payloadStashWinOffset = layout.combineDataWinOffset + layout.combineDataSize;
     layout.requiredBytes = layout.payloadStashWinOffset + layout.payloadStashWinSize;
     return ge::GRAPH_SUCCESS;
 }

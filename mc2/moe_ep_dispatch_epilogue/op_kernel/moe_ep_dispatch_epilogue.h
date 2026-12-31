@@ -170,6 +170,8 @@ private:
     GlobalTensor<int32_t> slotEndsGm_;
     GlobalTensor<int32_t> slotRecvXIdsGm_;
     GlobalTensor<int32_t> slotTopkIdsGm_;
+    GlobalTensor<int32_t> slotTokenIdsGm_;
+    GlobalTensor<int32_t> cachedSlotTokenIdsGm_;
     GlobalTensor<int32_t> cachedSlotEndsGm_;
     GlobalTensor<int32_t> cachedSlotRecvXIdsGm_;
     GlobalTensor<int32_t> cachedSlotTopkIdsGm_;
@@ -359,6 +361,8 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
     slotRecvXIdsGm_.SetGlobalBuffer(
         reinterpret_cast<__gm__ int32_t*>(recvSrcMetadata + tilingData->slotRecvXIdsOffset));
     slotTopkIdsGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(recvSrcMetadata + tilingData->slotTopkIdsOffset));
+    slotTokenIdsGm_.SetGlobalBuffer(
+        reinterpret_cast<__gm__ int32_t*>(recvSrcMetadata + tilingData->slotTokenIdsOffset));
     if constexpr (IsCached) {
         cachedSlotEndsGm_.SetGlobalBuffer(
             reinterpret_cast<__gm__ int32_t*>(cachedRecvSrcMetadata + tilingData->slotEndsOffset));
@@ -366,6 +370,8 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
             reinterpret_cast<__gm__ int32_t*>(cachedRecvSrcMetadata + tilingData->slotRecvXIdsOffset));
         cachedSlotTopkIdsGm_.SetGlobalBuffer(
             reinterpret_cast<__gm__ int32_t*>(cachedRecvSrcMetadata + tilingData->slotTopkIdsOffset));
+        cachedSlotTokenIdsGm_.SetGlobalBuffer(
+            reinterpret_cast<__gm__ int32_t*>(cachedRecvSrcMetadata + tilingData->slotTokenIdsOffset));
     }
     xGm_.SetGlobalBuffer((__gm__ XType*)x);
     recvXGm_.SetGlobalBuffer((__gm__ XType*)recvX);
@@ -1056,8 +1062,12 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
         }
     }
     const uint32_t hits = static_cast<uint32_t>(plan.GetValue(MOE_EP_ROUTE_HIT_COUNT_OFFSET));
-    asc_copy_ub2gm_align((__gm__ uint8_t*)slotEndsGm_[GlobalSlot(rank, slot)].GetPhyAddr(),
-                         (__ubuf__ uint8_t*)plan[routeLayout_.ends].GetPhyAddr(), count * sizeof(int32_t));
+    const uint32_t globalSlot = GlobalSlot(rank, slot);
+    const uint32_t slotBytes = count * sizeof(int32_t);
+    asc_copy_ub2gm_align((__gm__ uint8_t*)slotEndsGm_[globalSlot].GetPhyAddr(),
+                         (__ubuf__ uint8_t*)plan[routeLayout_.ends].GetPhyAddr(), slotBytes);
+    asc_copy_ub2gm_align((__gm__ uint8_t*)slotTokenIdsGm_[globalSlot].GetPhyAddr(),
+                         (__ubuf__ uint8_t*)plan[routeLayout_.token].GetPhyAddr(), slotBytes);
     if (hits != 0U) {
         uint32_t copyLen = hits * sizeof(int32_t);
         asc_copy_ub2gm_align((__gm__ uint8_t*)slotRecvXIdsGm_[planBase].GetPhyAddr(),
@@ -1356,8 +1366,18 @@ template <typename XType, typename ScalesType, uint32_t IsCached, bool HasTopkWe
 __aicore__ inline void
 MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTopkWeights, ClosOnly>::CopyCachedMetadata()
 {
-    CopyCachedArray(cachedRecvSrcMetadataGm_, recvSrcMetadataGm_, expertSum_ * MOE_EP_RECV_META_FIELDS);
-    CopyCachedArray(cachedSlotEndsGm_, slotEndsGm_, GlobalSlot(epWorldSize_, 0U));
+    // A four-field row array can exceed UINT32_MAX elements. Split on aligned boundaries
+    // so the per-core ranges and DMA loop counters in CopyCachedArray remain 32-bit.
+    constexpr uint32_t MAX_COPY_ELEMENTS = UINT32_MAX / 2U + 1U;
+    const uint64_t metadataElements = static_cast<uint64_t>(expertSum_) * MOE_EP_RECV_META_FIELDS;
+    for (uint64_t offset = 0; offset < metadataElements; offset += MAX_COPY_ELEMENTS) {
+        const uint64_t remaining = metadataElements - offset;
+        const uint32_t count = remaining < MAX_COPY_ELEMENTS ? static_cast<uint32_t>(remaining) : MAX_COPY_ELEMENTS;
+        CopyCachedArray(cachedRecvSrcMetadataGm_[offset], recvSrcMetadataGm_[offset], count);
+    }
+    const uint32_t numSlots = GlobalSlot(epWorldSize_, 0U);
+    CopyCachedArray(cachedSlotEndsGm_, slotEndsGm_, numSlots);
+    CopyCachedArray(cachedSlotTokenIdsGm_, slotTokenIdsGm_, numSlots);
     CopyCachedArray(cachedSlotRecvXIdsGm_, slotRecvXIdsGm_, expertSum_);
     // Preserve the complete reusable handle, even when this invocation does not output weights.
     CopyCachedArray(cachedSlotTopkIdsGm_, slotTopkIdsGm_, expertSum_);

@@ -102,6 +102,7 @@ class ElasticBuffer:
         topk_weights: Optional[torch.Tensor] = None,
         bias: Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor], None] = None,
         async_with_compute_stream: bool = False,
+        allow_multiple_reduction: bool = False,
     ) -> Union[Tuple[torch.Tensor, Optional[torch.Tensor]], object]
 
     @staticmethod
@@ -459,7 +460,8 @@ Here `slot(i,k)` is the expert output row for valid route `k` of token `i`. If a
 
 ```python
 ElasticBuffer.combine(
-    x, handle, *, topk_weights=None, bias=None, async_with_compute_stream=False
+    x, handle, *, topk_weights=None, bias=None, async_with_compute_stream=False,
+    allow_multiple_reduction=False
 ) -> (Tensor, Tensor?) | object
 ```
 
@@ -471,6 +473,8 @@ ElasticBuffer.combine(
 - **topk_weights** (`Tensor`): Optional `float32` tensor of shape `(A_alloc,)` in $ND$ format. In the backward pass, it holds one expert weight gradient per expert output row. Combine returns the values in `combined_topk_weights` in the order of the `topk_idx` supplied to [dispatch](#dispatch). If the argument is omitted, `combined_topk_weights` is `None`.
 - **bias** (`Tensor` or `Tuple[Tensor, Tensor]`): Optional parameter. bias is not supported in the current version; pass `None`. Reserved for supporting a single bias tensor or the dual-tensor mode with `bias_0` and `bias_1`.
 - **async_with_compute_stream** (`bool`): Optional flag for asynchronous combine. Defaults to `False`. When enabled, the call returns an event. Call `event.current_stream_wait()` on the launch stream to obtain the result.
+- **allow_multiple_reduction** (`bool`) defaults to `False`. When set to `True`, each rank uses the original dispatch handle to reduce its expert outputs to one partial per contributing token. Both DIRECT and HYBRID topologies are supported with `comm_alg="auto"` and sufficient unified buffer (UB) space. `comm_alg="clos_only"` is unsupported. Unsupported configurations raise an error without falling back to the default path.
+  - Local sums use the input dtype (FP16 or BF16). The partials from different ranks are accumulated in FP32. The changed addition order and intermediate rounding can change results. A local sum can overflow even when the final sum would be representable.
 
 **Output description**:
 
@@ -592,6 +596,7 @@ Note: The host pinned memory for Engram communication (including the self-create
   - [dispatch](#dispatch) and [combine](#combine) must be used in conjunction.
   - The values of the `num_experts` and `num_max_tokens_per_rank` parameters used when calling the APIs must be consistent across all devices, and the corresponding parameters of [dispatch](#dispatch) and [combine](#combine) must also be consistent.
   - `comm_alg` is determined when the ElasticBuffer instance is constructed. All ranks in the same EP communicator must use the same value; the dispatch, dispatch epilogue, combine, and combine epilogue of the same instance use the same communication algorithm.
+  - All ranks in the same EP communicator must use the same `allow_multiple_reduction` value for each combine call.
   - When `comm_alg="auto"`, both FullMesh and Clos ports in the network are used.
   - When `comm_alg="clos_only"`, only Clos ports are used and FullMesh ports are not used. In clos_only mode, UBG (UB_RTP) protocol links are not supported.
   - The bias parameter is not supported in the current version. `bias` must be set to `None`.

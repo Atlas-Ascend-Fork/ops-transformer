@@ -62,14 +62,12 @@ enum NnopbaseHcclServerType {
     NNOPBASE_HCCL_SERVER_TYPE_MTE
 };
 
-aclnnStatus MoeEpCombineEpilogueGetWorkspaceSize(const aclTensor* context, const aclTensor* x, const aclTensor* topkIdx,
-                                                 const aclTensor* recvSrcMetadata, const aclTensor* topkWeights,
-                                                 int64_t epWorldSize, int64_t epRankId, int64_t numExperts,
-                                                 int64_t numMaxTokensPerRank, int64_t cclBufferSize,
-                                                 bool hasTopkWeights, int64_t topoType, int64_t rankNumPerServer,
-                                                 const char* commAlg, aclTensor* combinedX,
-                                                 aclTensor* combinedTopkWeights, uint64_t* workspaceSize,
-                                                 aclOpExecutor** executor)
+aclnnStatus aclnnMoeEpCombineEpilogueGetWorkspaceSize(
+    const aclTensor* context, const aclTensor* x, const aclTensor* topkIdx, const aclTensor* recvSrcMetadata,
+    const aclTensor* topkWeights, int64_t epWorldSize, int64_t epRankId, int64_t numExperts,
+    int64_t numMaxTokensPerRank, int64_t cclBufferSize, bool hasTopkWeights, int64_t topoType, int64_t rankNumPerServer,
+    const char* commAlg, bool allowMultipleReduction, aclTensor* combinedX, aclTensor* combinedTopkWeights,
+    uint64_t* workspaceSize, aclOpExecutor** executor)
 {
     OP_LOGD("MoeEpCombineEpilogue", "Begin to do MoeEpCombineEpilogueGetWorkspaceSize");
     auto retNotNull = CheckNotNull(context, x, topkIdx, recvSrcMetadata, combinedX);
@@ -80,23 +78,8 @@ aclnnStatus MoeEpCombineEpilogueGetWorkspaceSize(const aclTensor* context, const
 
     return aclnnInnerMoeEpCombineEpilogueGetWorkspaceSize(
         context, x, topkIdx, recvSrcMetadata, topkWeights, epWorldSize, epRankId, numExperts, numMaxTokensPerRank,
-        cclBufferSize, hasTopkWeights, topoType, rankNumPerServer, const_cast<char*>(commAlg), combinedX,
-        combinedTopkWeights, workspaceSize, executor);
-}
-
-aclnnStatus aclnnMoeEpCombineEpilogueGetWorkspaceSize(const aclTensor* context, const aclTensor* x,
-                                                      const aclTensor* topkIdx, const aclTensor* recvSrcMetadata,
-                                                      const aclTensor* topkWeights, int64_t epWorldSize,
-                                                      int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank,
-                                                      int64_t cclBufferSize, bool hasTopkWeights, int64_t topoType,
-                                                      int64_t rankNumPerServer, const char* commAlg,
-                                                      aclTensor* combinedX, aclTensor* combinedTopkWeights,
-                                                      uint64_t* workspaceSize, aclOpExecutor** executor)
-{
-    return MoeEpCombineEpilogueGetWorkspaceSize(context, x, topkIdx, recvSrcMetadata, topkWeights, epWorldSize,
-                                                epRankId, numExperts, numMaxTokensPerRank, cclBufferSize,
-                                                hasTopkWeights, topoType, rankNumPerServer, commAlg, combinedX,
-                                                combinedTopkWeights, workspaceSize, executor);
+        cclBufferSize, hasTopkWeights, topoType, rankNumPerServer, const_cast<char*>(commAlg), allowMultipleReduction,
+        combinedX, combinedTopkWeights, workspaceSize, executor);
 }
 
 extern "C" void __attribute__((weak)) NnopbaseSetHcclServerType(void* executor, NnopbaseHcclServerType sType);

@@ -19,11 +19,18 @@ namespace Mc2Tiling {
 
 ASCENDC_TPL_ARGS_DECL(MoeEpCombineEpilogue, ASCENDC_TPL_BOOL_DECL(TILINGKEY_HAS_TOPK_WEIGHTS, 0, 1),
                       ASCENDC_TPL_UINT_DECL(ARCH_TAG, ASCENDC_TPL_2_BW, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_A5),
-                      ASCENDC_TPL_BOOL_DECL(TILINGKEY_CLOS_ONLY, 0, 1));
+                      ASCENDC_TPL_BOOL_DECL(TILINGKEY_CLOS_ONLY, 0, 1),
+                      ASCENDC_TPL_BOOL_DECL(TILINGKEY_ALLOW_MULTIPLE_REDUCTION, 0, 1));
 
 ASCENDC_TPL_SEL(ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_BOOL_SEL(TILINGKEY_HAS_TOPK_WEIGHTS, 0, 1),
                                      ASCENDC_TPL_UINT_SEL(ARCH_TAG, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_A5),
                                      ASCENDC_TPL_BOOL_SEL(TILINGKEY_CLOS_ONLY, 0, 1),
+                                     ASCENDC_TPL_BOOL_SEL(TILINGKEY_ALLOW_MULTIPLE_REDUCTION, 0),
+                                     ASCENDC_TPL_TILING_STRUCT_SEL(MoeEpCombineEpilogueTilingData)),
+                ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_BOOL_SEL(TILINGKEY_HAS_TOPK_WEIGHTS, 0, 1),
+                                     ASCENDC_TPL_UINT_SEL(ARCH_TAG, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_A5),
+                                     ASCENDC_TPL_BOOL_SEL(TILINGKEY_CLOS_ONLY, 0),
+                                     ASCENDC_TPL_BOOL_SEL(TILINGKEY_ALLOW_MULTIPLE_REDUCTION, 1),
                                      ASCENDC_TPL_TILING_STRUCT_SEL(MoeEpCombineEpilogueTilingData)));
 
 } // namespace Mc2Tiling

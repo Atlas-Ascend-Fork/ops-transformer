@@ -13,10 +13,14 @@
  * \brief MoeEpCombineEpilogue host tiling UT
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <gtest/gtest.h>
 #include "tiling_case_executor.h"
+#include "../../../../op_kernel/moe_ep_combine_epilogue_base.h"
+#include "../../../../op_kernel/moe_ep_combine_epilogue_tiling.h"
+#include "../../../../../common/moe/op_host/op_tiling/moe_ep_window_layout.h"
 #include "../../../../../common/moe/op_kernel/moe_shared_jetty_context.h"
 
 namespace MoeEpCombineEpilogueUT {
@@ -37,7 +41,7 @@ static int64_t CalcPackedMetadataElements(int64_t epWorldSize, int64_t numTokens
         metadataRankOffsetsOffset + AlignWin((static_cast<uint64_t>(epWorldSize) + 1UL) * sizeof(int32_t));
     uint64_t packedBytes = localRecvIndexOffset +
                            AlignWin(static_cast<uint64_t>(numTokens) * static_cast<uint64_t>(topK) * sizeof(int32_t)) +
-                           3UL * AlignWin(static_cast<uint64_t>(recvCapacity) * sizeof(int32_t));
+                           4UL * AlignWin(static_cast<uint64_t>(recvCapacity) * sizeof(int32_t));
     return static_cast<int64_t>(packedBytes / sizeof(int32_t));
 }
 
@@ -419,7 +423,8 @@ static struct MoeEpCombineEpilogueCompileInfo {
 } compileInfo;
 
 static gert::TilingContextPara BuildTilingContextPara(const MoeEpCombineEpilogueTestParam& param,
-                                                      const std::string& commAlg = "auto", int64_t contextElements = 0)
+                                                      const std::string& commAlg = "auto", int64_t contextElements = 0,
+                                                      bool allowMultipleReduction = false)
 {
     std::cout << "[TEST_CASE] " << param.caseName << std::endl;
     using TD = gert::TilingContextPara::TensorDescription;
@@ -483,6 +488,7 @@ static gert::TilingContextPara BuildTilingContextPara(const MoeEpCombineEpilogue
         {"topo_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.topoType)},
         {"rank_num_per_server", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.rankNumPerServer)},
         {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>(commAlg)},
+        {"allow_multiple_reduction", Ops::Transformer::AnyValue::CreateFrom<bool>(allowMultipleReduction)},
     };
 
     return gert::TilingContextPara(OP_NAME, inputTensorDesc_, outputTensorDesc_, attrs_, &compileInfo, "3510");
@@ -497,6 +503,153 @@ TEST_P(MoeEpCombineEpilogueArch35TilingTest, GeneralCases)
 
 INSTANTIATE_TEST_CASE_P(MoeEpCombineEpilogueTilingUT, MoeEpCombineEpilogueArch35TilingTest,
                         testing::ValuesIn(g_testCases));
+
+TEST(MoeEpCombineEpilogueArch35RoutingTest, RejectsMissingSlotTokenIds)
+{
+    const auto& param = g_testCases[0];
+    auto inputs = BuildTilingContextPara(param);
+    auto& shape = inputs.inputTensorDesc_[3].shape_; // recv_src_metadata
+    const int64_t capacity = *param.xShape.begin();
+    const int64_t truncated =
+        shape.GetStorageShape().GetDim(0) - AlignWin(capacity * sizeof(int32_t)) / sizeof(int32_t);
+    shape = {{truncated}, {truncated}};
+    ExecuteTestCase(inputs, ge::GRAPH_FAILED, SKIP_KEY, "", {});
+}
+
+TEST(MoeEpCombineEpilogueArch35RoutingTest, MissingReductionAttrUsesDefaultKey)
+{
+    auto params = BuildTilingContextPara(g_testCases[0]);
+    TilingInfo explicitDefault;
+    ASSERT_TRUE(ExecuteTiling(params, explicitDefault));
+    params.attrs_.pop_back();
+    TilingInfo implicitDefault;
+    ASSERT_TRUE(ExecuteTiling(params, implicitDefault));
+    EXPECT_EQ(implicitDefault.tilingKey, explicitDefault.tilingKey);
+}
+
+TEST(MoeEpCombineEpilogueArch35RoutingTest, TokenCountLimit)
+{
+    auto param = g_testCases[0];
+    const std::initializer_list<int64_t> atLimit = {param.nmt, 2};
+    const std::initializer_list<int64_t> overLimit = {param.nmt + 1, 2};
+    param.topkIdxShape = atLimit;
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(BuildTilingContextPara(param), result));
+    param.topkIdxShape = overLimit;
+    ExecuteTestCase(BuildTilingContextPara(param), ge::GRAPH_FAILED, SKIP_KEY, "", {});
+}
+
+TEST(MoeEpCombineEpilogueArch35RoutingTest, SelectsLocalReduceWithAndWithoutWeights)
+{
+    TilingInfo weighted;
+    TilingInfo unweighted;
+    TilingInfo regular;
+    ASSERT_TRUE(ExecuteTiling(BuildTilingContextPara(g_testCases[0], "auto", 2052, true), weighted));
+    ASSERT_TRUE(ExecuteTiling(BuildTilingContextPara(g_testCases[1], "auto", 2052, true), unweighted));
+    ASSERT_TRUE(ExecuteTiling(BuildTilingContextPara(g_testCases[0]), regular));
+    EXPECT_NE(weighted.tilingKey, unweighted.tilingKey);
+    EXPECT_NE(weighted.tilingKey, regular.tilingKey);
+}
+
+TEST(MoeEpCombineEpilogueArch35RoutingTest, LocalReduceUsesPairBatchesWithinUbBudget)
+{
+    using namespace MoeEpPartialLayout;
+    for (const auto k : {1, 6, 7, 8, 32}) {
+        for (const bool weighted : {false, true}) {
+            auto param = g_testCases[0];
+            const std::initializer_list<int64_t> xShape = {64, k == 6 ? 7168 : 8192};
+            const std::initializer_list<int64_t> topkShape = {4, k};
+            param.xShape = xShape;
+            param.topkIdxShape = topkShape;
+            param.epWorldSize = 8;
+            param.nmt = 8;
+            param.rankNumPerServer = 8;
+            param.numExperts = 256;
+            param.cclBufferSize = 64 * 1024 * 1024;
+            param.hasTopkWeights = weighted;
+            TilingInfo result;
+            auto args = BuildTilingContextPara(param, "auto", 2052, true);
+            ASSERT_TRUE(ExecuteTiling(args, result));
+            ASSERT_GE(result.tilingDataSize, sizeof(MoeEpCombineEpilogueTilingData));
+            const auto* data = reinterpret_cast<const MoeEpCombineEpilogueTilingData*>(result.tilingData.get());
+            const auto& info = data->moeEpCombineEpilogueInfo;
+            EXPECT_EQ(info.localRecvIndexOffset, AlignWin(64U * 4U * sizeof(int32_t)) + AlignWin(9U * sizeof(int32_t)));
+            const uint64_t fixed = MOE_EP_CORE_DIAG_RECORD_BYTES + 4U * Mc2Tiling::MOE_EP_UB_ALIGN +
+                                   Mc2Tiling::MOE_EP_FULLMESH_COMBINE_CHANNEL_HANDLE_COUNT * Mc2Tiling::MOE_EP_UB_ALIGN;
+            const uint64_t route = 2UL * ROUTE_TILE_TOKENS * k * sizeof(int32_t);
+            const uint64_t budget = std::min<uint64_t>(info.totalUbSize, LOCAL_REDUCE_UB_LIMIT);
+            const uint32_t packets = k == 1 ? 1U : MAX_PACKETS_PER_BATCH;
+            EXPECT_EQ(info.packetsPerBatch, packets);
+            EXPECT_GE(info.accumulatorBytes, info.cfg.hidden * sizeof(float));
+            const uint64_t used = fixed + route + info.accumulatorBytes +
+                                  (PACKET_BUFFERS * info.packetsPerBatch + 1U) * info.packetBufferBytes;
+            EXPECT_LE(used, budget);
+            EXPECT_LE(used, info.totalUbSize);
+            EXPECT_LE(used, 248UL * 1024U);
+        }
+    }
+}
+
+TEST(MoeEpCombineEpilogueArch35RoutingTest, LocalReduceUbThresholds)
+{
+    using namespace MoeEpPartialLayout;
+    auto param = g_testCases[0];
+    constexpr int64_t hidden = 8192;
+    constexpr int64_t topK = 8;
+    const std::initializer_list<int64_t> xShape = {64, hidden};
+    const std::initializer_list<int64_t> topkShape = {4, topK};
+    param.xShape = xShape;
+    param.topkIdxShape = topkShape;
+    param.epWorldSize = 8;
+    param.rankNumPerServer = 8;
+    param.nmt = 8;
+    param.numExperts = 256;
+    param.cclBufferSize = 64 * 1024 * 1024;
+    param.hasTopkWeights = true;
+    auto args = BuildTilingContextPara(param, "auto", 2052, true);
+
+    // H is register-aligned. Each weighted packet reserves one extra register.
+    constexpr uint64_t fixed = MOE_EP_CORE_DIAG_RECORD_BYTES + 4U * Mc2Tiling::MOE_EP_UB_ALIGN +
+                               Mc2Tiling::MOE_EP_FULLMESH_COMBINE_CHANNEL_HANDLE_COUNT * Mc2Tiling::MOE_EP_UB_ALIGN;
+    constexpr uint64_t route = 2UL * ROUTE_TILE_TOKENS * topK * sizeof(int32_t);
+    constexpr uint64_t packet = hidden * sizeof(uint16_t) + REGISTER_BYTES;
+    constexpr uint64_t single = fixed + route + hidden * sizeof(float) + (PACKET_BUFFERS + 1U) * packet;
+    constexpr uint64_t pair = single + PACKET_BUFFERS * packet;
+    for (const uint64_t bytes : {single, pair - 1U, pair}) {
+        args.ubSize_ = bytes;
+        TilingInfo result;
+        ASSERT_TRUE(ExecuteTiling(args, result));
+        ASSERT_GE(result.tilingDataSize, sizeof(MoeEpCombineEpilogueTilingData));
+        const auto* data = reinterpret_cast<const MoeEpCombineEpilogueTilingData*>(result.tilingData.get());
+        const auto& info = data->moeEpCombineEpilogueInfo;
+        EXPECT_EQ(info.totalUbSize, bytes);
+        EXPECT_EQ(info.packetsPerBatch, bytes < pair ? 1U : 2U);
+    }
+    args.ubSize_ = single - 1U;
+    ExecuteTestCase(args, ge::GRAPH_FAILED, SKIP_KEY, "", {});
+}
+
+TEST(MoeEpCombineEpilogueArch35RoutingTest, HybridLocalReduceUsesAutoTemplate)
+{
+    for (bool weights : {false, true}) {
+        auto param = g_testCases[2];
+        param.hasTopkWeights = weights;
+        auto args = BuildTilingContextPara(param, "auto", 2052, true);
+        TilingInfo reduced;
+        ASSERT_TRUE(ExecuteTiling(args, reduced));
+        auto regular = BuildTilingContextPara(param);
+        TilingInfo ordinary;
+        ASSERT_TRUE(ExecuteTiling(regular, ordinary));
+        EXPECT_NE(reduced.tilingKey, ordinary.tilingKey);
+    }
+}
+
+TEST(MoeEpCombineEpilogueArch35RoutingTest, RejectsClosOnlyLocalReduce)
+{
+    ExecuteTestCase(BuildTilingContextPara(g_testCases[0], "clos_only",
+                                           sizeof(Mc2Kernel::MoeSharedJettyContext) / sizeof(int32_t), true),
+                    ge::GRAPH_FAILED, SKIP_KEY, "", {});
+}
 
 TEST(MoeEpCombineEpilogueArch35RoutingTest, ClosOnlyAlwaysUsesSharedTemplate)
 {

@@ -24,6 +24,7 @@
 #include "mc2_log.h"
 #include "graph/utils/type_utils.h"
 #include "mc2_tiling_utils.h"
+#include "../../../common/moe/op_host/moe_ep_metadata_layout.h"
 #include "../../../common/moe/op_host/op_tiling/moe_ep_window_layout.h"
 #include "../../../common/moe/utils/moe_ep_exception_dump.h"
 #include "register/op_def_registry.h"
@@ -81,7 +82,6 @@ constexpr uint64_t UB_ALIGN = 32UL;
 constexpr uint64_t MAX_OUT_DTYPE_SIZE = 2UL;
 constexpr uint64_t FP8_DTYPE_SIZE = 1UL;
 constexpr uint64_t METADATA_DTYPE_SIZE = 4UL; // sizeof(int32)=sizeof(float)=4
-constexpr uint64_t METADATA_FIELDS = 4UL;
 constexpr int64_t SCALES_GROUP_SIZE_MXFP = 32;
 constexpr int64_t SCALES_GROUP_SIZE_PERGROUP = 128;
 constexpr int64_t SCALES_ALIGN_EVEN = 2; // fp8 align 2
@@ -190,10 +190,10 @@ static ge::graphStatus CheckAttrParams(const gert::TilingContext* context, const
             nodeName, "num_experts", std::to_string(*numExpertsPtr).c_str(),
             "The value of num_experts must be in the supported range and divisible by ep_world_size"),
         return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        *nmtPtr <= 0,
-        OP_LOGE_FOR_INVALID_VALUE(nodeName, "num_max_tokens_per_rank", std::to_string(*nmtPtr).c_str(), "positive"),
-        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(*nmtPtr <= 0 || *nmtPtr > UINT32_MAX,
+                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "num_max_tokens_per_rank", std::to_string(*nmtPtr).c_str(),
+                                              "(0, UINT32_MAX]"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         *cclBufferSizePtr <= 0,
         OP_LOGE_FOR_INVALID_VALUE(nodeName, "ccl_buffer_size", std::to_string(*cclBufferSizePtr).c_str(), "positive"),
@@ -330,9 +330,10 @@ static ge::graphStatus CheckInputTensorShape(const gert::TilingContext* context,
                     return ge::GRAPH_FAILED);
     const int64_t numTokens = xShape->GetStorageShape().GetDim(0);
     const int64_t hidden = xShape->GetStorageShape().GetDim(1);
-    OP_TILING_CHECK(numTokens <= 0,
-                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "x", std::to_string(numTokens).c_str(), "positive"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        numTokens <= 0 || numTokens > info.cfg.numMaxTokensPerRank,
+        OP_LOGE_FOR_INVALID_VALUE(nodeName, "x", std::to_string(numTokens).c_str(), "[1, num_max_tokens_per_rank]"),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK((hidden <= 0) || (hidden > H_MAX),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "x", std::to_string(hidden).c_str(),
                                                           "The second dimension of x must be in the range (0, H_MAX]"),
@@ -359,6 +360,10 @@ static ge::graphStatus CheckInputTensorShape(const gert::TilingContext* context,
             (std::to_string(topkIdxShape->GetStorageShape().GetDim(0)) + " and " + std::to_string(numTokens)).c_str(),
             "The first dimension of topk_idx must be equal to the first dimension of x"),
         return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(numTokens > INT32_MAX / topK,
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(nodeName, "topk_idx", std::to_string(numTokens * topK).c_str(),
+                                                  ("<= " + std::to_string(INT32_MAX)).c_str()),
+                    return ge::GRAPH_FAILED);
     info.cfg.numTokens = static_cast<uint32_t>(numTokens);
     info.cfg.hidden = static_cast<uint32_t>(hidden);
     info.cfg.topK = static_cast<uint32_t>(topK);
@@ -529,30 +534,25 @@ static ge::graphStatus CheckOutputTensors(const gert::TilingContext* context, co
             return ge::GRAPH_FAILED);
     }
 
-    // Four-column rows, rank offsets, local reverse index and three compact cache-index columns.
-    info.metadataRankOffsetsOffset =
-        AlignMoeEpWin(static_cast<uint64_t>(aAlloc) * METADATA_FIELDS * METADATA_DTYPE_SIZE);
-    info.localRecvIndexOffset = info.metadataRankOffsetsOffset +
-                                AlignMoeEpWin((static_cast<uint64_t>(info.cfg.epWorldSize) + 1U) * METADATA_DTYPE_SIZE);
-    // The two copy-entry columns share slotEnds ranges; each column has A_alloc capacity.
-    info.slotEndsOffset = info.localRecvIndexOffset + AlignMoeEpWin(static_cast<uint64_t>(info.cfg.numTokens) *
-                                                                    info.cfg.topK * METADATA_DTYPE_SIZE);
-    info.slotRecvXIdsOffset = info.slotEndsOffset + AlignMoeEpWin(static_cast<uint64_t>(aAlloc) * METADATA_DTYPE_SIZE);
-    info.slotTopkIdsOffset =
-        info.slotRecvXIdsOffset + AlignMoeEpWin(static_cast<uint64_t>(aAlloc) * METADATA_DTYPE_SIZE);
-    const uint64_t packedElements =
-        (info.slotTopkIdsOffset + AlignMoeEpWin(static_cast<uint64_t>(aAlloc) * METADATA_DTYPE_SIZE)) /
-        METADATA_DTYPE_SIZE;
+    const auto layout = MakeMoeEpMetadataLayout(aAlloc, info.cfg.epWorldSize,
+                                                static_cast<uint64_t>(info.cfg.numTokens) * info.cfg.topK);
+    info.metadataRankOffsetsOffset = layout.rankOffsetsOffset;
+    info.localRecvIndexOffset = layout.localRecvIndexOffset;
+    info.slotEndsOffset = layout.slotEndsOffset;
+    info.slotRecvXIdsOffset = layout.slotRecvXIdsOffset;
+    info.slotTopkIdsOffset = layout.slotTopkIdsOffset;
     auto recvSrcMetaShape = context->GetOutputShape(OUT_RECV_SRC_METADATA_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, recvSrcMetaShape);
     OP_TILING_CHECK(recvSrcMetaShape->GetStorageShape().GetDimNum() != ONE_DIM,
                     OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(nodeName, "recv_src_metadata", "unknown",
                                                              "The shape dim of recv_src_metadata must be 1D"),
                     return ge::GRAPH_FAILED);
+    const int64_t packedElements = recvSrcMetaShape->GetStorageShape().GetDim(0);
     OP_TILING_CHECK(
-        recvSrcMetaShape->GetStorageShape().GetDim(0) != static_cast<int64_t>(packedElements),
-        OP_LOGE_FOR_INVALID_SHAPESIZE(nodeName, "recv_src_metadata", "unknown", std::to_string(packedElements).c_str()),
+        !layout.IsValidLength(packedElements),
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "recv_src_metadata", "Invalid packed metadata length"),
         return ge::GRAPH_FAILED);
+    info.slotTokenIdsOffset = layout.slotTokenIdsOffset;
     auto recvSrcMetaDesc = context->GetOutputDesc(OUT_RECV_SRC_METADATA_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, recvSrcMetaDesc);
     OP_TILING_CHECK(recvSrcMetaDesc->GetDataType() != ge::DT_INT32,
@@ -567,8 +567,8 @@ static ge::graphStatus CheckOutputTensors(const gert::TilingContext* context, co
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(nodeName, "cached_recv_src_metadata", "unknown",
                                                      "The shape dim of cached_recv_src_metadata must be 1D"),
             return ge::GRAPH_FAILED);
-        // Cached input and output use the same A_alloc, hence the same tail offset.
-        OP_TILING_CHECK(cachedShape->GetStorageShape().GetDim(0) != static_cast<int64_t>(packedElements),
+        // Clone only matching layouts so both GM views have the same columns.
+        OP_TILING_CHECK(cachedShape->GetStorageShape().GetDim(0) != packedElements,
                         OP_LOGE_FOR_INVALID_SHAPESIZE(nodeName, "cached_recv_src_metadata", "unknown",
                                                       std::to_string(packedElements).c_str()),
                         return ge::GRAPH_FAILED);
@@ -598,6 +598,7 @@ static ge::graphStatus BuildAndCheckWindowLayout(const gert::TilingContext* cont
                                             rankNumPerServer,
                                             serverNum,
                                             commAlg};
+    // Use a fresh zero-initialized layout because DIRECT leaves the HYBRID-only scaleout fields untouched.
     MoeEpWindowLayout layout{};
     OP_TILING_CHECK(CalcMoeEpWindowLayout(params, layout) != ge::GRAPH_SUCCESS,
                     OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(nodeName, "moeEpWindow", "invalid",

@@ -100,6 +100,7 @@ class ElasticBuffer:
         topk_weights: Optional[torch.Tensor] = None,
         bias: Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor], None] = None,
         async_with_compute_stream: bool = False,
+        allow_multiple_reduction: bool = False,
     ) -> Union[Tuple[torch.Tensor, Optional[torch.Tensor]], object]
 
     @staticmethod
@@ -461,7 +462,8 @@ $$combined\_x_i = \sum_{\substack{0 \le k < K \\ topk\_idx_{i,k} \ge 0}} x_{slot
 
 ```python
 ElasticBuffer.combine(
-    x, handle, *, topk_weights=None, bias=None, async_with_compute_stream=False
+    x, handle, *, topk_weights=None, bias=None, async_with_compute_stream=False,
+    allow_multiple_reduction=False
 ) -> (Tensor, Tensor?) | object
 ```
 
@@ -473,6 +475,8 @@ ElasticBuffer.combine(
 - **topk_weights** (`Tensor`)：可选参数，用于训练反向场景，表示专家权重的梯度，要求为1 维张量，shape为 `(A_alloc,)`，数据类型支持 `float32`，数据格式为 $ND$，传入时按[dispatch](#dispatch) 输入的 `topk_idx` 顺序输出`combined_topk_weights`。若不提供，输出 `combined_topk_weights` 为 `None`。
 - **bias** (`Tensor` 或 `Tuple[Tensor, Tensor]`)：可选参数，当前版本不支持bias，传入 `None` 即可。预留支持单个bias张量或 `bias_0`、`bias_1` 双张量模式。
 - **async_with_compute_stream** (`bool`)：可选参数，表示是否启用异步调用，默认为 `False`。设为 `True` 时返回event对象，可在执行独立计算后调用 `event.current_stream_wait()` 获取combine结果。
+- **allow_multiple_reduction** (`bool`) 默认为 `False`。设为 `True` 时，各 rank 使用原始 dispatch handle，将同一 token 在本 rank 上的专家输出先归约为一个部分和。在 `comm_alg="auto"` 下支持 DIRECT 和 HYBRID 拓扑，要求统一缓冲区（UB）空间充足。`comm_alg="clos_only"` 不支持该功能。条件不满足时会报错，不会自动切回默认路径。
+  - 本地按输入类型（FP16 或 BF16）累加，各 rank 的部分和再以 FP32 累加。加法顺序和中间舍入会影响结果。即使最终结果在输入类型的表示范围内，本地部分和也可能溢出。
 
 **输出说明**：
 
@@ -595,6 +599,7 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
   - [dispatch](#dispatch) 和 [combine](#combine) 必须配套使用。
   - 调用接口过程中使用的 `num_experts`、`num_max_tokens_per_rank` 参数取值所有卡需保持一致，且 [dispatch](#dispatch) 和 [combine](#combine) 对应参数也需保持一致。
   - `comm_alg` 在构造ElasticBuffer实例时确定，同一EP通信域中的所有rank必须使用相同取值；同一实例的dispatch、dispatch epilogue、combine和combine epilogue使用同一种通信算法。
+  - 同一 EP 通信域内，所有 rank 在同一次 combine 调用中必须使用相同的 `allow_multiple_reduction` 取值。
   - `comm_alg="auto"` 时，组网中的FullMesh端口和Clos端口都会使用。
   - `comm_alg="clos_only"` 时只使用Clos端口、不使用FullMesh端口。在clos_only下，不支持UBG（UB_RTP）协议链路。
   - 当前版本不支持bias参数，`bias` 必须传入 `None`。

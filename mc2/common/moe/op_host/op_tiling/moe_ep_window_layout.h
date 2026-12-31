@@ -41,6 +41,7 @@ struct MoeEpWindowLayoutParams {
     uint32_t rankNumPerServer;
     uint32_t serverNum;
     uint32_t commAlg;
+    bool allowMultipleReduction = false;
 };
 
 struct MoeEpTopology {
@@ -74,7 +75,7 @@ struct MoeEpWindowLayout {
     uint64_t scaleoutRecvStatusOffset;
     uint64_t scaleoutRecvStatusSize;
     uint64_t combineDataWinOffset;
-    uint64_t combineDataSize;
+    uint64_t combineDataSize; // Reserved receive capacity shared by the supported Combine modes.
     uint64_t payloadStashWinOffset;
     uint64_t payloadStashWinSize;
 
@@ -82,16 +83,26 @@ struct MoeEpWindowLayout {
     uint64_t dispatchMetaPerSlotBytes; // dispatch stash 的纯元数据（无 x）
     uint64_t scaleoutReservedPerSlotBytes;
     uint64_t combineReservedPerSlotBytes;
+    uint64_t combineWeightOffset; // Byte offset within a Combine packet.
     uint64_t requiredBytes;
 };
 
-uint64_t AlignMoeEpUb(uint64_t value);
+#if defined(ASCEND_OPTILING_UT)
+#define MOE_EP_UT_VISIBLE __attribute__((visibility("default")))
+#else
+#define MOE_EP_UT_VISIBLE
+#endif
+
+MOE_EP_UT_VISIBLE uint64_t AlignMoeEpUb(uint64_t value);
 uint64_t AlignMoeEpWin(uint64_t value);
 
 ge::graphStatus ResolveMoeEpTopology(uint32_t epWorldSize, int64_t requestedNetworkMode, int64_t rankNumPerServer,
                                      MoeEpTopology& topology);
 
-ge::graphStatus CalcMoeEpWindowLayout(const MoeEpWindowLayoutParams& params, MoeEpWindowLayout& layout);
+MOE_EP_UT_VISIBLE ge::graphStatus CalcMoeEpWindowLayout(const MoeEpWindowLayoutParams& params,
+                                                        MoeEpWindowLayout& layout);
+
+#undef MOE_EP_UT_VISIBLE
 
 ge::graphStatus CheckMoeEpWindowCapacity(uint64_t requiredBytes, uint64_t cclBufferSize, const char* nodeName);
 

@@ -203,6 +203,29 @@ class MoeEpWindowLayoutTest(unittest.TestCase):
                 self.assertLess(allocated - required, ALIGNMENT)
                 self.assertEqual(allocated % ALIGNMENT, 0)
 
+    def test_auto_reserves_larger_combine_region(self):
+        # H=4080, K=16 puts the weight vector past an 8192-byte slot boundary.
+        # Both topologies reserve space for either Combine mode before Dispatch runs.
+        cases = [
+            (16, 1024, 4080, 256, 16, 16, 0),
+            (16, 1024, 4080, 256, 16, 16, 1),
+            (16, 1024, 4080, 256, 32, 16, 0),
+            (16, 1024, 4080, 256, 16, 8, 0),
+            (16, 1024, 4080, 256, 32, 4, 0),
+        ]
+        expected = []
+        for case in cases:
+            ep, nmt, _, _, k, ranks_per_server, clos = case
+            state = 1214976 if clos else 192512
+            regular = k * 8192
+            reduced = 0 if clos else min(k, ep) * 8704
+            # Hybrid reserves a scale-out slot and status per domain, plus a full stash slot.
+            domains = ep // ranks_per_server
+            extra = 4608 if domains == 1 else domains * (13312 + 512) + 13312
+            raw = state + nmt * (ep * 12800 + max(regular, reduced) + extra)
+            expected.append((raw + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT)
+        self.assertEqual(self.window_bytes(cases), expected)
+
     def test_actual_topology_selects_window_capacity(self):
         cases = [
             (64, 4096, 5120, 256, 10, r, clos)
@@ -231,7 +254,93 @@ class MoeEpWindowLayoutTest(unittest.TestCase):
         )
 
 
+class MoeEpArgumentValidationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source = SOURCE_DIR / "elastic_buffer.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_check_moe_ep_args"
+        )
+
+        def check(condition, message):
+            if not condition:
+                raise RuntimeError(message())
+
+        scope = {"torch": SimpleNamespace(_check=check)}
+        exec(
+            compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"),
+            scope,
+        )
+        cls.check_args = staticmethod(scope["_check_moe_ep_args"])
+
+    def test_accepts_all_supported_boundaries(self):
+        cases = [
+            (2, 1, 1, 2, 1),
+            (1024, 2**32 - 1, 8192, 2048, 32),
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                self.check_args(*case)
+
+    def test_rejects_each_invalid_argument(self):
+        cases = [
+            ((2, 1, 1, 1, 1), "num_experts only support"),
+            ((2, 1, 1, 2049, 1), "num_experts only support"),
+            ((2, 1, 1, 2, 0), "topk only support"),
+            ((2, 1, 1, 2, 33), "topk only support"),
+            ((1, 1, 1, 2, 1), "world_size must be"),
+            ((1025, 1, 1, 2048, 1), "world_size must be"),
+            ((2, 1, 1, 3, 1), "divisible by world_size"),
+            ((2, 1, 0, 2, 1), "hidden must be"),
+            ((2, 1, 8193, 2, 1), "hidden must be"),
+            ((2, 0, 1, 2, 1), "num_max_tokens_per_rank must be"),
+            ((2, 2**32, 1, 2, 1), "num_max_tokens_per_rank must be"),
+        ]
+        for case, message in cases:
+            with self.subTest(case=case):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.check_args(*case)
+
+
 class MoeEpCommAlgorithmTest(unittest.TestCase):
+    def test_comm_alg_accepts_supported_values(self):
+        source = SOURCE_DIR / "elastic_buffer.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        nodes = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_check_moe_comm_alg"
+        ]
+        constants = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name)
+                and target.id
+                in {"_MOE_COMM_ALG_AUTO", "_MOE_COMM_ALG_CLOS_ONLY", "_MOE_COMM_ALGS"}
+                for target in node.targets
+            )
+        ]
+
+        def check(condition, message):
+            if not condition:
+                raise RuntimeError(message())
+
+        scope = {"torch": SimpleNamespace(_check=check)}
+        exec(
+            compile(
+                ast.Module(body=constants + nodes, type_ignores=[]), str(source), "exec"
+            ),
+            scope,
+        )
+        for algorithm in ("auto", "clos_only"):
+            with self.subTest(algorithm=algorithm):
+                scope["_check_moe_comm_alg"](algorithm)
+
     def test_comm_alg_rejects_empty_and_unknown_values(self):
         source = SOURCE_DIR / "elastic_buffer.py"
         tree = ast.parse(source.read_text(encoding="utf-8"))

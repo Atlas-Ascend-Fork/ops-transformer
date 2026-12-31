@@ -32,24 +32,33 @@
 #include "moe_ep_combine_epilogue_tiling_key.h"
 #include "moe_ep_combine_epilogue_tiling.h"
 #include "moe_ep_combine_epilogue.h"
+#include "moe_ep_combine_epilogue_local_reduce.h"
 
 using namespace MoeEpCombineEpilogueImpl;
 using namespace Mc2Tiling;
 using namespace AscendC;
 
-template <uint32_t HasTopkWeight, uint32_t ArchTag, bool ClosOnly>
+template <uint32_t HasTopkWeight, uint32_t ArchTag, bool ClosOnly, bool AllowMultipleReduction>
 __global__ __aicore__ void moe_ep_combine_epilogue(GM_ADDR context, GM_ADDR x, GM_ADDR topkIdx, GM_ADDR recvSrcMetadata,
                                                    GM_ADDR topkWeights, GM_ADDR combinedX, GM_ADDR combinedTopkWeights,
                                                    GM_ADDR workspace, GM_ADDR tilingGM)
 {
+    static_assert(!(ClosOnly && AllowMultipleReduction), "Local Reduce requires the auto communication algorithm.");
     REGISTER_TILING_DEFAULT(MoeEpCombineEpilogueTilingData);
     REGISTER_TILING_FOR_TILINGKEY("ArchTag == TILINGKEY_TPL_A5", MoeEpCombineEpilogueTilingData);
     TPipe pipe;
     GET_TILING_DATA_WITH_STRUCT(MoeEpCombineEpilogueTilingData, tilingData, tilingGM);
 #if defined(ENABLE_MOE_EP_COMBINE_EPILOGUE_KERNEL)
-    MoeEpCombineEpilogue<DTYPE_COMBINED_X, HasTopkWeight, ClosOnly> op;
-    op.Init(context, x, topkIdx, recvSrcMetadata, topkWeights, combinedX, combinedTopkWeights, workspace, tilingGM,
-            &pipe, &tilingData.moeEpCombineEpilogueInfo);
-    op.Process();
+    if constexpr (AllowMultipleReduction) {
+        MoeEpCombineLocalReduceEpilogue<DTYPE_COMBINED_X, HasTopkWeight> op;
+        op.Init(context, x, topkIdx, recvSrcMetadata, topkWeights, combinedX, combinedTopkWeights, tilingGM, &pipe,
+                &tilingData.moeEpCombineEpilogueInfo);
+        op.Process();
+    } else {
+        MoeEpCombineEpilogue<DTYPE_COMBINED_X, HasTopkWeight, ClosOnly> op;
+        op.Init(context, x, topkIdx, recvSrcMetadata, topkWeights, combinedX, combinedTopkWeights, workspace, tilingGM,
+                &pipe, &tilingData.moeEpCombineEpilogueInfo);
+        op.Process();
+    }
 #endif
 }

@@ -39,6 +39,10 @@ struct MoeEpCombineEpilogueInfo {
     uint64_t combineStateWinOffset = 0;
     uint64_t combineDataWinOffset = 0;
     uint64_t totalWinSizeEp = 0; // 通信窗口总字节数（OOM 检查地址范围登记用）
+    uint32_t weightOffset = 0;
+    uint32_t packetBufferBytes = 0;
+    uint32_t accumulatorBytes = 0;
+    uint32_t packetsPerBatch = 1;
 };
 
 struct MoeEpCombineEpilogueTilingData {

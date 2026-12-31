@@ -67,6 +67,7 @@ struct MoeEpDispatchEpilogueInfo {
     uint32_t tokenBatch = 1U;                     // tokens per copy batch, planned from the UB budget
     uint32_t routeFrameSlots = 0U;                // source slots per route frame in the non-cached path
     uint64_t slotTopkIdsOffset = 0;               // matching top-k positions, separate compact column
+    uint64_t slotTokenIdsOffset = 0;              // source token per global slot
 };
 
 struct MoeEpDispatchEpilogueTilingData {

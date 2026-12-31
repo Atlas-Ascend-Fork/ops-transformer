@@ -61,12 +61,14 @@ enum NnopbaseHcclServerType {
     NNOPBASE_HCCL_SERVER_TYPE_MTE
 };
 
-aclnnStatus MoeEpCombineGetWorkspaceSize(const aclTensor* context, const aclTensor* x, const aclTensor* topkIdx,
-                                         const aclTensor* recvSrcMetadata, const aclTensor* numRecvTokensPerExpert,
-                                         const aclTensor* topkWeights, int64_t epWorldSize, int64_t epRankId,
-                                         int64_t numExperts, int64_t numMaxTokensPerRank, int64_t cclBufferSize,
-                                         int64_t topoType, int64_t rankNumPerServer, const char* commAlg,
-                                         uint64_t* workspaceSize, aclOpExecutor** executor)
+aclnnStatus aclnnMoeEpCombineGetWorkspaceSize(const aclTensor* context, const aclTensor* x, const aclTensor* topkIdx,
+                                              const aclTensor* recvSrcMetadata, const aclTensor* numRecvTokensPerExpert,
+                                              const aclTensor* topkWeights, const aclTensor* numRecvTokensPerRank,
+                                              int64_t epWorldSize, int64_t epRankId, int64_t numExperts,
+                                              int64_t numMaxTokensPerRank, int64_t cclBufferSize, int64_t topoType,
+                                              int64_t rankNumPerServer, const char* commAlg,
+                                              bool allowMultipleReduction, uint64_t* workspaceSize,
+                                              aclOpExecutor** executor)
 {
     OP_LOGD("MoeEpCombine", "Begin to do MoeEpCombineGetWorkspaceSize");
     auto retNotNull = CheckNotNull(context, x, topkIdx, recvSrcMetadata, numRecvTokensPerExpert);
@@ -75,22 +77,10 @@ aclnnStatus MoeEpCombineGetWorkspaceSize(const aclTensor* context, const aclTens
                                  rankNumPerServer, commAlg);
     CHECK_RET(retParams == ACLNN_SUCCESS, retParams);
 
-    return aclnnInnerMoeEpCombineGetWorkspaceSize(context, x, topkIdx, recvSrcMetadata, numRecvTokensPerExpert,
-                                                  topkWeights, epWorldSize, epRankId, numExperts, numMaxTokensPerRank,
-                                                  cclBufferSize, topoType, rankNumPerServer, const_cast<char*>(commAlg),
-                                                  workspaceSize, executor);
-}
-
-aclnnStatus aclnnMoeEpCombineGetWorkspaceSize(const aclTensor* context, const aclTensor* x, const aclTensor* topkIdx,
-                                              const aclTensor* recvSrcMetadata, const aclTensor* numRecvTokensPerExpert,
-                                              const aclTensor* topkWeights, int64_t epWorldSize, int64_t epRankId,
-                                              int64_t numExperts, int64_t numMaxTokensPerRank, int64_t cclBufferSize,
-                                              int64_t topoType, int64_t rankNumPerServer, const char* commAlg,
-                                              uint64_t* workspaceSize, aclOpExecutor** executor)
-{
-    return MoeEpCombineGetWorkspaceSize(context, x, topkIdx, recvSrcMetadata, numRecvTokensPerExpert, topkWeights,
-                                        epWorldSize, epRankId, numExperts, numMaxTokensPerRank, cclBufferSize, topoType,
-                                        rankNumPerServer, commAlg, workspaceSize, executor);
+    return aclnnInnerMoeEpCombineGetWorkspaceSize(
+        context, x, topkIdx, recvSrcMetadata, numRecvTokensPerExpert, topkWeights, numRecvTokensPerRank, epWorldSize,
+        epRankId, numExperts, numMaxTokensPerRank, cclBufferSize, topoType, rankNumPerServer,
+        const_cast<char*>(commAlg), allowMultipleReduction, workspaceSize, executor);
 }
 
 extern "C" void __attribute__((weak)) NnopbaseSetHcclServerType(void* executor, NnopbaseHcclServerType sType);

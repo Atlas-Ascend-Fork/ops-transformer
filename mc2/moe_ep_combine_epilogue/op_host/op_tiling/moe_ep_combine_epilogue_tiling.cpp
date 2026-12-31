@@ -20,11 +20,13 @@
 #include "mc2_log.h"
 #include "graph/utils/type_utils.h"
 #include "mc2_tiling_utils.h"
+#include "../../../common/moe/op_host/moe_ep_metadata_layout.h"
 #include "../../../common/moe/op_host/op_tiling/moe_ep_window_layout.h"
 #include "../../../common/moe/utils/moe_ep_exception_dump.h"
 #include "register/op_def_registry.h"
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
+#include "../../op_kernel/moe_ep_combine_epilogue_base.h"
 #include "../../op_kernel/moe_ep_combine_epilogue_tiling.h"
 #include "../../../common/moe/op_kernel/moe_shared_jetty_context.h"
 #include "../../../common/moe/op_api/moe_ep_comm_alg.h"
@@ -54,6 +56,7 @@ constexpr uint32_t ATTR_HAS_TOPK_WEIGHTS_INDEX = 5;
 constexpr uint32_t ATTR_TOPO_TYPE_INDEX = 6;
 constexpr uint32_t ATTR_RANK_NUM_PER_SERVER_INDEX = 7;
 constexpr uint32_t ATTR_COMM_ALG_INDEX = 8;
+constexpr uint32_t ATTR_ALLOW_MULTIPLE_REDUCTION_INDEX = 9;
 
 constexpr uint32_t ONE_DIMS = 1U;
 constexpr uint32_t TWO_DIMS = 2U;
@@ -62,14 +65,10 @@ constexpr int64_t MIN_EP_WORLD_SIZE = 2;
 constexpr int64_t MAX_NUM_EXPERTS = 2048;
 constexpr int64_t MIN_NUM_EXPERTS = 2;
 constexpr uint32_t SYSTEM_NEED_WORKSPACE = 16U * 1024U * 1024U;
-constexpr uint64_t UB_ALIGN = 32UL;
-constexpr uint64_t COMM_ALIGN = 512UL;
 constexpr uint64_t MASK_ALIGN = 256UL;
-constexpr uint64_t METADATA_FIELDS = 4UL;
-constexpr uint64_t MAX_OUT_DTYPE_SIZE = 2UL;
 constexpr int64_t H_MIN = 1;
 constexpr int64_t H_MAX = 8192;
-constexpr int64_t K_MAX = 32;
+constexpr int64_t K_MAX = MoeEpPartialLayout::MAX_TOP_K;
 constexpr uint32_t NETWORK_DIRECT = 0U;
 constexpr uint32_t NETWORK_HYBRID = 1U;
 
@@ -136,8 +135,9 @@ static ge::graphStatus CheckInputTensorShape(const gert::TilingContext* context,
     const int64_t topkDim0 = topkIdxShape->GetStorageShape().GetDim(0);
     const int64_t topkDim1 = topkIdxShape->GetStorageShape().GetDim(1);
     int64_t numExperts = static_cast<int64_t>(info.cfg.numExperts);
-    OP_TILING_CHECK(topkDim0 <= 0,
-                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "topk_idx", std::to_string(topkDim0).c_str(), "positive"),
+    OP_TILING_CHECK(topkDim0 <= 0 || topkDim0 > info.cfg.numMaxTokensPerRank,
+                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "topk_idx", std::to_string(topkDim0).c_str(),
+                                              "[1, num_max_tokens_per_rank]"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK((topkDim1 <= 0) || (topkDim1 > K_MAX) || (topkDim1 > numExperts),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
@@ -160,30 +160,30 @@ static ge::graphStatus CheckInputTensorShape(const gert::TilingContext* context,
                 .data()),
         return ge::GRAPH_FAILED);
 
+    OP_TILING_CHECK(topkDim0 > INT32_MAX / topkDim1,
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(nodeName, "topk_idx", std::to_string(topkDim0 * topkDim1).c_str(),
+                                                  ("<= " + std::to_string(INT32_MAX)).c_str()),
+                    return ge::GRAPH_FAILED);
     info.cfg.numTokens = static_cast<uint32_t>(topkDim0);
     info.cfg.topK = static_cast<uint32_t>(topkDim1);
     info.recvCapacity = static_cast<uint64_t>(xDim0);
-    info.metadataRankOffsetsOffset = AlignMoeEpWin(info.recvCapacity * METADATA_FIELDS * sizeof(int32_t));
-    info.localRecvIndexOffset = info.metadataRankOffsetsOffset +
-                                AlignMoeEpWin((static_cast<uint64_t>(info.cfg.epWorldSize) + 1U) * sizeof(int32_t));
+    const auto layout = MakeMoeEpMetadataLayout(info.recvCapacity, info.cfg.epWorldSize,
+                                                static_cast<uint64_t>(info.cfg.numTokens) * info.cfg.topK);
+    info.metadataRankOffsetsOffset = layout.rankOffsetsOffset;
+    info.localRecvIndexOffset = layout.localRecvIndexOffset;
 
     const gert::StorageShape* recvSrcMetadataShape = context->GetInputShape(RECV_SRC_METADATA_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, recvSrcMetadataShape);
-    const uint64_t packedElements =
-        (info.localRecvIndexOffset +
-         AlignMoeEpWin(static_cast<uint64_t>(info.cfg.numTokens) * info.cfg.topK * sizeof(int32_t)) +
-         3U * AlignMoeEpWin(info.recvCapacity * sizeof(int32_t))) /
-        sizeof(int32_t);
     OP_TILING_CHECK(recvSrcMetadataShape->GetStorageShape().GetDimNum() != ONE_DIMS,
                     OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(nodeName, "recv_src_metadata", "unknown",
                                                              "The shape dim of recv_src_metadata must be 1D"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
-        recvSrcMetadataShape->GetStorageShape().GetDim(0) != static_cast<int64_t>(packedElements),
-        OP_LOGE_FOR_INVALID_SHAPESIZE(nodeName, "recv_src_metadata", "unknown", std::to_string(packedElements).c_str()),
+        !layout.IsValidLength(recvSrcMetadataShape->GetStorageShape().GetDim(0)),
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "recv_src_metadata", "Invalid packed metadata length"),
         return ge::GRAPH_FAILED);
 
-    const gert::StorageShape* topkWeightsShape = context->GetInputShape(TOPK_WEIGHTS_INDEX);
+    const gert::StorageShape* topkWeightsShape = context->GetOptionalInputShape(TOPK_WEIGHTS_INDEX);
     if (info.hasTopkWeights) {
         OP_CHECK_NULL_WITH_CONTEXT(context, topkWeightsShape);
     }
@@ -339,8 +339,7 @@ static ge::graphStatus CheckInputDataType(const gert::TilingContext* context, co
 }
 
 static ge::graphStatus CheckAttrParams(const gert::TilingContext* context, const char* nodeName,
-                                       MoeEpCombineEpilogueInfo& info, uint32_t& networkMode, uint32_t& serverNum,
-                                       uint32_t& rankNumPerServerOut, uint32_t& commAlg)
+                                       MoeEpCombineEpilogueInfo& info, MoeEpTopology& topology, uint32_t& commAlg)
 {
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr,
@@ -409,10 +408,10 @@ static ge::graphStatus CheckAttrParams(const gert::TilingContext* context, const
             nodeName, "num_experts", std::to_string(*numExpertsPtr).c_str(),
             "The value of num_experts must be in the supported range and divisible by ep_world_size"),
         return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        *nmtPtr <= 0,
-        OP_LOGE_FOR_INVALID_VALUE(nodeName, "num_max_tokens_per_rank", std::to_string(*nmtPtr).c_str(), "positive"),
-        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(*nmtPtr <= 0 || *nmtPtr > UINT32_MAX,
+                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "num_max_tokens_per_rank", std::to_string(*nmtPtr).c_str(),
+                                              "(0, UINT32_MAX]"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         *cclBufferSizePtr <= 0,
         OP_LOGE_FOR_INVALID_VALUE(nodeName, "ccl_buffer_size", std::to_string(*cclBufferSizePtr).c_str(), "positive"),
@@ -433,7 +432,6 @@ static ge::graphStatus CheckAttrParams(const gert::TilingContext* context, const
                                                   "clos_only combine epilogue supports direct topology only"),
             return ge::GRAPH_FAILED);
     }
-    MoeEpTopology topology{};
     OP_TILING_CHECK(ResolveMoeEpTopology(static_cast<uint32_t>(epWorldSize), requestedNetworkMode, rankNumPerServer,
                                          topology) != ge::GRAPH_SUCCESS,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
@@ -446,57 +444,80 @@ static ge::graphStatus CheckAttrParams(const gert::TilingContext* context, const
     info.cfg.numExperts = static_cast<uint32_t>(*numExpertsPtr);
     info.cfg.numLocalExperts = static_cast<uint32_t>(*numExpertsPtr / epWorldSize);
     info.cfg.numMaxTokensPerRank = static_cast<uint32_t>(*nmtPtr);
+    info.totalWinSizeEp = static_cast<uint64_t>(*cclBufferSizePtr);
     info.hasTopkWeights = *hasTopkWeightsPtr ? 1 : 0;
-    rankNumPerServerOut = topology.rankNumPerServer;
-    serverNum = topology.serverNum;
-    networkMode = topology.networkMode;
     commAlg = Mc2Aclnn::ParseMoeEpCommAlg(commAlgPtr);
 
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus BuildAndCheckWindowLayout(const gert::TilingContext* context, MoeEpCombineEpilogueInfo& info,
-                                                 uint32_t networkMode, uint32_t serverNum, uint32_t rankNumPerServer,
-                                                 const char* nodeName, const uint32_t commAlg)
+static ge::graphStatus BuildAndCheckWindowLayout(MoeEpCombineEpilogueInfo& info, const MoeEpTopology& topology,
+                                                 uint32_t commAlg, bool allowMultipleReduction, const char* nodeName)
 {
-    auto attrs = context->GetAttrs();
-    auto cclBufferSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_CCL_BUFFER_SIZE_INDEX);
-    auto nmtPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_MAX_TPR_INDEX);
-
-    const uint64_t maxWindowSize = static_cast<uint64_t>(*cclBufferSizePtr);
     const MoeEpWindowLayoutParams params = {info.cfg.epWorldSize,
                                             info.cfg.numLocalExperts,
-                                            static_cast<uint32_t>(*nmtPtr),
+                                            info.cfg.numMaxTokensPerRank,
                                             info.cfg.topK,
                                             info.cfg.hidden,
-                                            networkMode,
-                                            rankNumPerServer,
-                                            serverNum,
-                                            commAlg};
+                                            topology.networkMode,
+                                            topology.rankNumPerServer,
+                                            topology.serverNum,
+                                            commAlg,
+                                            allowMultipleReduction};
+    // Use a fresh zero-initialized layout because DIRECT leaves the HYBRID-only scaleout fields untouched.
     MoeEpWindowLayout layout{};
     OP_TILING_CHECK(CalcMoeEpWindowLayout(params, layout) != ge::GRAPH_SUCCESS,
                     OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(nodeName, "moeEpWindow", "invalid",
                                                            "Calculate Moe EP window layout failed."),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckMoeEpWindowCapacity(layout.requiredBytes, maxWindowSize, nodeName) != ge::GRAPH_SUCCESS,
+    OP_TILING_CHECK(CheckMoeEpWindowCapacity(layout.requiredBytes, info.totalWinSizeEp, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "Check Moe EP window capacity failed."), return ge::GRAPH_FAILED);
 
     info.dumpMetadata = BuildMoeEpDumpMetadata(params, layout, info.aivNum);
     info.combineStateWinOffset = layout.combineStateWinOffset;
+    info.cfg.perSlotBytes = static_cast<uint32_t>(layout.combineReservedPerSlotBytes);
+    info.weightOffset = static_cast<uint32_t>(layout.combineWeightOffset);
     info.combineDataWinOffset = layout.combineDataWinOffset;
-    info.totalWinSizeEp = maxWindowSize;
 
     return ge::GRAPH_SUCCESS;
 }
 
+static bool SetLocalReduceBuffers(MoeEpCombineEpilogueInfo& info)
+{
+    using namespace MoeEpPartialLayout;
+    const uint32_t accumulator = info.cfg.hidden * sizeof(float);
+    info.accumulatorBytes = (accumulator + REGISTER_BYTES - 1U) / REGISTER_BYTES * REGISTER_BYTES;
+    // A full-register load at the aligned weight offset must stay inside each UB allocation.
+    info.packetBufferBytes = info.weightOffset + (info.hasTopkWeights ? REGISTER_BYTES : 0U);
+    const uint64_t flagSlots = info.cfg.epWorldSize > MOE_EP_FULLMESH_COMBINE_CHANNEL_HANDLE_COUNT ?
+                                   info.cfg.epWorldSize :
+                                   MOE_EP_FULLMESH_COMBINE_CHANNEL_HANDLE_COUNT;
+    // Two int32 route tiles: expert IDs and the original token/k -> local X row map.
+    const uint64_t routeBytes = 2UL * ROUTE_TILE_TOKENS * info.cfg.topK * sizeof(int32_t);
+    const uint64_t required = MOE_EP_CORE_DIAG_RECORD_BYTES + 4U * MOE_EP_UB_ALIGN + flagSlots * MOE_EP_UB_ALIGN +
+                              routeBytes + info.accumulatorBytes + (PACKET_BUFFERS + 1U) * info.packetBufferBytes;
+    const uint64_t limit = info.totalUbSize < LOCAL_REDUCE_UB_LIMIT ? info.totalUbSize : LOCAL_REDUCE_UB_LIMIT;
+    if (required > limit) {
+        return false;
+    }
+    const uint64_t extraBytes = (MAX_PACKETS_PER_BATCH - 1U) * PACKET_BUFFERS * info.packetBufferBytes;
+    info.packetsPerBatch = (info.cfg.topK >= MAX_PACKETS_PER_BATCH && info.cfg.epWorldSize >= MAX_PACKETS_PER_BATCH &&
+                            limit - required >= extraBytes) ?
+                               MAX_PACKETS_PER_BATCH :
+                               1U;
+    return true;
+}
+
 static ge::graphStatus MoeEpCombineEpilogueTilingFunc(gert::TilingContext* context)
 {
-    context->SetScheduleMode(1U);
     const char* nodeName = context->GetNodeName();
     OP_TILING_CHECK(nodeName == nullptr,
                     REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
                                               (std::vector<const char*>{"unKnownNodeName", "nodeName is nullptr."})),
                     return ge::GRAPH_FAILED);
+
+    OP_TILING_CHECK(context->SetScheduleMode(1U) != ge::GRAPH_SUCCESS,
+                    OP_LOGE(nodeName, "Failed to set batch schedule mode."), return ge::GRAPH_FAILED);
 
     MoeEpCombineEpilogueTilingData* tilingData = context->GetTilingData<MoeEpCombineEpilogueTilingData>();
     OP_TILING_CHECK(tilingData == nullptr,
@@ -507,15 +528,18 @@ static ge::graphStatus MoeEpCombineEpilogueTilingFunc(gert::TilingContext* conte
 
     MoeEpCombineEpilogueInfo& info = tilingData->moeEpCombineEpilogueInfo;
     uint32_t commAlg = Mc2Tiling::MOE_EP_COMM_ALG_AUTO;
-    uint32_t networkMode = NETWORK_DIRECT;
-    uint32_t serverNum = 1U;
-    uint32_t rankNumPerServer = 1U;
+    MoeEpTopology topology{};
 
-    OP_TILING_CHECK(CheckAttrParams(context, nodeName, info, networkMode, serverNum, rankNumPerServer, commAlg) !=
-                        ge::GRAPH_SUCCESS,
+    OP_TILING_CHECK(CheckAttrParams(context, nodeName, info, topology, commAlg) != ge::GRAPH_SUCCESS,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "operator attributes",
                                                              "One or more operator attributes are invalid"),
                     return ge::GRAPH_FAILED);
+
+    const auto* attrs = context->GetAttrs(); // Validated by CheckAttrParams.
+    const bool* reductionAttr = attrs->GetAttrNum() > ATTR_ALLOW_MULTIPLE_REDUCTION_INDEX ?
+                                    attrs->GetAttrPointer<bool>(ATTR_ALLOW_MULTIPLE_REDUCTION_INDEX) :
+                                    nullptr;
+    const bool allowMultipleReduction = reductionAttr != nullptr && *reductionAttr;
 
     OP_TILING_CHECK(
         CheckInputTensorShape(context, nodeName, info, commAlg) != ge::GRAPH_SUCCESS,
@@ -527,9 +551,6 @@ static ge::graphStatus MoeEpCombineEpilogueTilingFunc(gert::TilingContext* conte
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "input tensors", "The dtype of an input tensor is invalid"),
         return ge::GRAPH_FAILED);
 
-    uint32_t hAlign32 = ((info.cfg.hidden * MAX_OUT_DTYPE_SIZE + UB_ALIGN - 1UL) / UB_ALIGN) * UB_ALIGN;
-    info.cfg.perSlotBytes = static_cast<uint32_t>(((hAlign32 + UB_ALIGN + COMM_ALIGN - 1UL) / COMM_ALIGN) * COMM_ALIGN);
-
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
     OP_TILING_CHECK(aivNum == 0U || aivNum > MOE_EP_PER_CORE_DIAG_SLOT_COUNT,
@@ -540,15 +561,18 @@ static ge::graphStatus MoeEpCombineEpilogueTilingFunc(gert::TilingContext* conte
     uint64_t ubSize = 0UL;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     uint32_t blockDim = ascendcPlatform.CalcTschBlockDim(aivNum, 0, aivNum);
-    context->SetBlockDim(blockDim);
+    OP_TILING_CHECK(context->SetBlockDim(blockDim) != ge::GRAPH_SUCCESS,
+                    OP_LOGE(nodeName, "Failed to set blockDim to %u.", blockDim), return ge::GRAPH_FAILED);
     info.aivNum = aivNum;
     info.totalUbSize = ubSize;
 
     OP_TILING_CHECK(
-        BuildAndCheckWindowLayout(context, info, networkMode, serverNum, rankNumPerServer, nodeName, commAlg) !=
-            ge::GRAPH_SUCCESS,
+        BuildAndCheckWindowLayout(info, topology, commAlg, allowMultipleReduction, nodeName) != ge::GRAPH_SUCCESS,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "window layout", "The computed window size is invalid"),
         return ge::GRAPH_FAILED);
+
+    OP_TILING_CHECK(allowMultipleReduction && !SetLocalReduceBuffers(info),
+                    OP_LOGE(nodeName, "Insufficient UB capacity for Local Reduce."), return ge::GRAPH_FAILED);
 
     size_t* workSpaces = context->GetWorkspaceSizes(1);
     OP_TILING_CHECK(workSpaces == nullptr,
@@ -559,11 +583,11 @@ static ge::graphStatus MoeEpCombineEpilogueTilingFunc(gert::TilingContext* conte
                                                     aivNum * static_cast<uint64_t>(info.cfg.topK) +
                                                 MASK_ALIGN - 1UL) /
                                                MASK_ALIGN * MASK_ALIGN);
-    workSpaces[0] = SYSTEM_NEED_WORKSPACE + maskCalcWorkspaceSize;
+    workSpaces[0] = SYSTEM_NEED_WORKSPACE + (allowMultipleReduction ? 0UL : maskCalcWorkspaceSize);
 
     uint32_t tplHasTopkWeights = info.hasTopkWeights ? 1 : 0;
-    uint64_t tilingKey =
-        GET_TPL_TILING_KEY(tplHasTopkWeights, TILINGKEY_TPL_A5, commAlg == Mc2Tiling::MOE_EP_COMM_ALG_SHARED_JETTY);
+    uint64_t tilingKey = GET_TPL_TILING_KEY(tplHasTopkWeights, TILINGKEY_TPL_A5,
+                                            commAlg == Mc2Tiling::MOE_EP_COMM_ALG_SHARED_JETTY, allowMultipleReduction);
     context->SetTilingKey(tilingKey);
 
     OP_LOGD(nodeName, "tilingKey=%lu, blockDim=%u, aivNum=%u", tilingKey, blockDim, aivNum);

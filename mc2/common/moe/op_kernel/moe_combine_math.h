@@ -16,6 +16,14 @@
 
 namespace Mc2Combine {
 
+// Skip the stage padding on the wire for every weighted top-k slot with an
+// unaligned row, even when a sender's local capacity prevents direct X.
+template <typename Config>
+__aicore__ inline bool UseSplitWeights(const Config& cfg, uint32_t xBytes, uint32_t weightOffset)
+{
+    return cfg.epWorldSize >= cfg.topK && xBytes != weightOffset;
+}
+
 template <typename T>
 __aicore__ inline T RoundUp(const T val, const T align)
 {

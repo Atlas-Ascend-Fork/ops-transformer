@@ -122,17 +122,19 @@ def _metadata_buffer_layout(capacity: int, ep_world_size: int, route_slots: int)
     local_index_offset = (
         rank_offsets_offset + (ep_world_size + 1 + align - 1) // align * align
     )
-    total = local_index_offset + (route_slots + align - 1) // align * align
-    # Each valid source slot has a hit. The three capacity-sized columns are
-    # inclusive slot ends, recv-X IDs and top-k IDs; the latter two share entry indices.
-    total += 3 * ((capacity + align - 1) // align * align)
-    return rank_offsets_offset, local_index_offset, total
+    slot_ends_offset = local_index_offset + (route_slots + align - 1) // align * align
+    column_elements = (capacity + align - 1) // align * align
+    total = slot_ends_offset + 4 * column_elements
+    return rank_offsets_offset, total
 
 
 def _metadata_buffer_views(
-    buffer: torch.Tensor, capacity: int, ep_world_size: int, route_slots: int
+    buffer: torch.Tensor,
+    capacity: int,
+    ep_world_size: int,
+    route_slots: int,
 ):
-    rank_offsets_offset, _, total = _metadata_buffer_layout(
+    rank_offsets_offset, total = _metadata_buffer_layout(
         capacity, ep_world_size, route_slots
     )
     torch._check(
@@ -152,14 +154,23 @@ def _metadata_buffer_views(
 
 
 def _checked_handle_metadata_buffer(
-    handle, capacity: int, ep_world_size: int, route_slots: int, device
+    handle,
+    capacity: int,
+    ep_world_size: int,
+    route_slots: int,
+    device,
 ):
     buffer = handle.recv_metadata_buffer
     torch._check(
         buffer is not None,
-        lambda: "EPHandle requires packed recv_metadata_buffer; regenerate or explicitly repack the old handle",
+        lambda: "EPHandle requires packed recv_metadata_buffer",
     )
-    rows, offsets = _metadata_buffer_views(buffer, capacity, ep_world_size, route_slots)
+    rows, offsets = _metadata_buffer_views(
+        buffer,
+        capacity,
+        ep_world_size,
+        route_slots,
+    )
     torch._check(
         buffer.device == device,
         lambda: "metadata buffer and x must be on the same device",
@@ -1489,8 +1500,26 @@ class ElasticBuffer:
         topk_weights: Optional[torch.Tensor] = None,
         bias: Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor], None] = None,
         async_with_compute_stream: bool = False,
+        allow_multiple_reduction: bool = False,
     ) -> Union[Tuple[torch.Tensor, Optional[torch.Tensor]], _EPEpilogueEvent]:
+        """Combine expert outputs for the dispatch recorded in handle.
+
+        All ranks must pass the same allow_multiple_reduction value for each combine
+        call (default False). True supports DIRECT and HYBRID with comm_alg="auto"
+        and sufficient unified buffer (UB) space. Unsupported configurations,
+        including comm_alg="clos_only", raise an error without falling back to the default path.
+
+        With True, each rank uses the original dispatch handle to reduce its expert
+        outputs to one partial per contributing token. Local sums use the input
+        dtype (FP16 or BF16), then partials are accumulated in FP32. The different
+        addition order and intermediate rounding can change results. A local sum
+        can overflow even when the final sum would be representable.
+        """
         self._ensure_moe_config()
+        torch._check(
+            isinstance(allow_multiple_reduction, bool),
+            lambda: "allow_multiple_reduction must be a boolean.",
+        )
         self._check_moe_epilogue_events(async_with_compute_stream)
         torch._check(
             isinstance(x, torch.Tensor),
@@ -1508,6 +1537,17 @@ class ElasticBuffer:
             bias is None or isinstance(bias, (torch.Tensor, tuple)),
             lambda: f"bias must be a tensor, a tuple, or None, but got {type(bias).__name__}.",
         )
+        num_recv_tokens_per_rank = (
+            handle.num_recv_tokens_per_rank if allow_multiple_reduction else None
+        )
+        if allow_multiple_reduction:
+            torch._check(
+                isinstance(num_recv_tokens_per_rank, torch.Tensor)
+                and num_recv_tokens_per_rank.dtype == torch.int32
+                and num_recv_tokens_per_rank.device == x.device
+                and num_recv_tokens_per_rank.shape == (self._ep_world_size,),
+                lambda: "num_recv_tokens_per_rank must be an int32 tensor of shape (ep_world_size,) on x.device.",
+            )
         bias_0, bias_1 = self._unpack_bias(bias)
         torch._check(
             ((bias_0 is None) and (bias_1 is None)),
@@ -1537,10 +1577,30 @@ class ElasticBuffer:
             handle.topk_idx.numel(),
             x.device,
         )
+        if allow_multiple_reduction:
+            self._runtime.check_moe_local_reduce_topology(
+                self._ep_world_size,
+                handle.num_max_tokens_per_rank,
+                hidden,
+                handle.num_experts,
+                topk,
+            )
+            # URMA may read a singleton directly until the epilogue drains the channel.
+            # Retain the actual contiguous source instead of a temporary inside the operator.
+            if self._ep_world_size >= topk:
+                x = x.contiguous()
         event = self._reserve_moe_epilogue(
             async_with_compute_stream,
             # Combine退出后发送输入仍可能被访问，保留到完成检查后回收。
-            (x, handle, metadata, topk_weights, combined_x, combined_topk_weights),
+            (
+                x,
+                handle,
+                metadata,
+                num_recv_tokens_per_rank,
+                topk_weights,
+                combined_x,
+                combined_topk_weights,
+            ),
         )
         self._runtime.moe_ep_combine(
             x,
@@ -1552,6 +1612,8 @@ class ElasticBuffer:
             self._rank_id,
             handle.num_experts,
             handle.num_max_tokens_per_rank,
+            num_recv_tokens_per_rank,
+            allow_multiple_reduction,
         )
 
         def epilogue():
@@ -1566,6 +1628,7 @@ class ElasticBuffer:
                 handle.num_max_tokens_per_rank,
                 combined_x,
                 combined_topk_weights,
+                allow_multiple_reduction,
             )
 
         if event is not None:
@@ -1945,7 +2008,7 @@ class ElasticBuffer:
         recv_x = torch.empty(
             (actual_a, self._hidden), dtype=args.x.dtype, device=args.x.device
         )
-        _, _, packed_elements = _metadata_buffer_layout(
+        _, packed_elements = _metadata_buffer_layout(
             actual_a, self._ep_world_size, args.topk_idx.numel()
         )
         recv_src_meta = torch.empty(

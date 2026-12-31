@@ -25,7 +25,8 @@ aclnnStatus aclnnMoeEpCombineEpilogueGetWorkspaceSize(
     const aclTensor* context, const aclTensor* x, const aclTensor* topkIdx, const aclTensor* recvSrcMetadata,
     const aclTensor* topkWeights, int64_t epWorldSize, int64_t epRankId, int64_t numExperts,
     int64_t numMaxTokensPerRank, int64_t cclBufferSize, bool hasTopkWeights, int64_t topoType, int64_t rankNumPerServer,
-    aclTensor* combinedX, aclTensor* combinedTopkWeights, uint64_t* workspaceSize, aclOpExecutor** executor);
+    const char* commAlg, bool allowMultipleReduction, aclTensor* combinedX, aclTensor* combinedTopkWeights,
+    uint64_t* workspaceSize, aclOpExecutor** executor);
 aclnnStatus aclnnMoeEpCombineEpilogue(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor,
                                       aclrtStream stream);
 }
@@ -44,13 +45,13 @@ TEST_F(AclnnMoeEpCombineEpilogueTest, nullptr_context)
 {
     auto x = TensorDesc({8, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
     auto topkIdx = TensorDesc({8, 8}, ACL_INT32, ACL_FORMAT_ND);
-    auto recvSrcMetadata = TensorDesc({768}, ACL_INT32, ACL_FORMAT_ND);
-    auto topkWeights = TensorDesc({8, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto recvSrcMetadata = TensorDesc({896}, ACL_INT32, ACL_FORMAT_ND);
+    auto topkWeights = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND);
     auto combinedX = TensorDesc({8, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
     auto combinedTopkWeights = TensorDesc({8, 8}, ACL_FLOAT, ACL_FORMAT_ND);
     auto ut = OP_API_UT(aclnnMoeEpCombineEpilogue,
-                        INPUT(nullptr, x, topkIdx, recvSrcMetadata, topkWeights, 8, 0, 32, 8, 12000, true, 0, 8,
-                              combinedX, combinedTopkWeights),
+                        INPUT(nullptr, x, topkIdx, recvSrcMetadata, topkWeights, 8, 0, 32, 8, 12000, true, 0, 8, "auto",
+                              false, combinedX, combinedTopkWeights),
                         OUTPUT());
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
@@ -62,17 +63,35 @@ TEST_F(AclnnMoeEpCombineEpilogueTest, invalid_epWorldSize)
     auto context = TensorDesc({2052}, ACL_INT32, ACL_FORMAT_ND);
     auto x = TensorDesc({8, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
     auto topkIdx = TensorDesc({8, 8}, ACL_INT32, ACL_FORMAT_ND);
-    auto recvSrcMetadata = TensorDesc({768}, ACL_INT32, ACL_FORMAT_ND);
-    auto topkWeights = TensorDesc({8, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto recvSrcMetadata = TensorDesc({896}, ACL_INT32, ACL_FORMAT_ND);
+    auto topkWeights = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND);
     auto combinedX = TensorDesc({8, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
     auto combinedTopkWeights = TensorDesc({8, 8}, ACL_FLOAT, ACL_FORMAT_ND);
     auto ut = OP_API_UT(aclnnMoeEpCombineEpilogue,
-                        INPUT(context, x, topkIdx, recvSrcMetadata, topkWeights, 1, 0, 32, 8, 12000, true, 0, 1,
-                              combinedX, combinedTopkWeights),
+                        INPUT(context, x, topkIdx, recvSrcMetadata, topkWeights, 1, 0, 32, 8, 12000, true, 0, 1, "auto",
+                              false, combinedX, combinedTopkWeights),
                         OUTPUT());
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(AclnnMoeEpCombineEpilogueTest, local_reduce_auto_reaches_inner)
+{
+    auto context = TensorDesc({2052}, ACL_INT32, ACL_FORMAT_ND);
+    auto x = TensorDesc({8, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto topkIdx = TensorDesc({8, 8}, ACL_INT32, ACL_FORMAT_ND);
+    auto recvSrcMetadata = TensorDesc({896}, ACL_INT32, ACL_FORMAT_ND);
+    auto topkWeights = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto combinedX = TensorDesc({8, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto combinedTopkWeights = TensorDesc({8, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMoeEpCombineEpilogue,
+                        INPUT(context, x, topkIdx, recvSrcMetadata, topkWeights, 8, 0, 32, 8, 16 * 1024 * 1024, true, 0,
+                              8, "auto", true, combinedX, combinedTopkWeights),
+                        OUTPUT());
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, nullptr);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
 }
 
 TEST_F(AclnnMoeEpCombineEpilogueTest, execute_entry)
