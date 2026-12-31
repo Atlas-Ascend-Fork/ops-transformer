@@ -402,6 +402,29 @@ TEST_F(RotaryPositionEmbeddingTiling, RotaryPositionEmbedding_fail_rotate_not_sq
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
 
+TEST_F(RotaryPositionEmbeddingTiling, RotaryPositionEmbedding_fail_rotate_matrix_unsupported_broadcast)
+{
+    optiling::RotaryPositionEmbeddingCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("RotaryPositionEmbedding",
+                                              {
+                                                  // input info
+                                                  {{{3, 2, 2, 128}, {3, 2, 2, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{128, 128}, {128, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // output info
+                                                  {{{3, 2, 2, 128}, {3, 2, 2, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // attr
+                                                  {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                              },
+                                              &compileInfo);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
 // Test rotate matrix mode with variable S dimension
 // Verify S dimension variability (S=64 vs S=32 in test_001)
 TEST_F(RotaryPositionEmbeddingTiling, RotaryPositionEmbedding_rotate_matrix_bf16_002_variable_s)

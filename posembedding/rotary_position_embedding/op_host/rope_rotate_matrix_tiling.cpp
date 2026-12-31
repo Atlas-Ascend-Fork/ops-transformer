@@ -143,28 +143,28 @@ private:
     ge::graphStatus GetDimLen();
     ge::graphStatus MatmulTilingProcess();
     ge::graphStatus CheckShapeSupport(const gert::Shape& xShape, const gert::Shape& cosShape,
-                                      const gert::Shape& sinShape, const gert::Shape& rotateShape, uint64_t dLength);
+                                      const gert::Shape& sinShape, const gert::Shape& rotateShape);
 };
 
 inline void RotateMatrixTiling::PrintTilingParams()
 {
     auto nodeName = context->GetNodeName();
     OP_LOGD(nodeName, ">>>>>>>>>>>>>>> Start to print Rotate tiling data <<<<<<<<<<<<<<<<");
-    OP_LOGD(nodeName, ">>> tilingKey:           %ld", tilingKey);
-    OP_LOGD(nodeName, ">>> coreNum:             %ld", coreNum);
-    OP_LOGD(nodeName, ">>> tilingMode:          %ld", tilingData_.get_tilingMode());
-    OP_LOGD(nodeName, ">>> tilingDtype:         %ld", tilingDtype);
-    OP_LOGD(nodeName, ">>> gmLength:            %ld", tilingData_.get_gmLength());
-    OP_LOGD(nodeName, ">>> broadcastFirstDim:   %ld", tilingData_.get_broadcastFirstDim());
-    OP_LOGD(nodeName, ">>> broadcastSecondDim:  %ld", tilingData_.get_broadcastSecondDim());
-    OP_LOGD(nodeName, ">>> broadcastThirdDim:   %ld", tilingData_.get_broadcastThirdDim());
-    OP_LOGD(nodeName, ">>> dLength:             %ld", tilingData_.get_dLength());
-    OP_LOGD(nodeName, ">>> xFirstDim:           %ld", tilingData_.get_xFirstDim());
-    OP_LOGD(nodeName, ">>> xSecondDim:          %ld", tilingData_.get_xSecondDim());
-    OP_LOGD(nodeName, ">>> xThirdDim:           %ld", tilingData_.get_xThirdDim());
-    OP_LOGD(nodeName, ">>> cosSinFirstDim:      %ld", tilingData_.get_cosSinFirstDim());
-    OP_LOGD(nodeName, ">>> cosSinSecondDim:     %ld", tilingData_.get_cosSinSecondDim());
-    OP_LOGD(nodeName, ">>> cosSinThirdDim:      %ld", tilingData_.get_cosSinThirdDim());
+    OP_LOGD(nodeName, ">>> tilingKey:           %lu", tilingKey);
+    OP_LOGD(nodeName, ">>> coreNum:             %lu", coreNum);
+    OP_LOGD(nodeName, ">>> tilingMode:          %lu", tilingData_.get_tilingMode());
+    OP_LOGD(nodeName, ">>> tilingDtype:         %lu", tilingDtype);
+    OP_LOGD(nodeName, ">>> gmLength:            %lu", tilingData_.get_gmLength());
+    OP_LOGD(nodeName, ">>> broadcastFirstDim:   %lu", tilingData_.get_broadcastFirstDim());
+    OP_LOGD(nodeName, ">>> broadcastSecondDim:  %lu", tilingData_.get_broadcastSecondDim());
+    OP_LOGD(nodeName, ">>> broadcastThirdDim:   %lu", tilingData_.get_broadcastThirdDim());
+    OP_LOGD(nodeName, ">>> dLength:             %lu", tilingData_.get_dLength());
+    OP_LOGD(nodeName, ">>> xFirstDim:           %lu", tilingData_.get_xFirstDim());
+    OP_LOGD(nodeName, ">>> xSecondDim:          %lu", tilingData_.get_xSecondDim());
+    OP_LOGD(nodeName, ">>> xThirdDim:           %lu", tilingData_.get_xThirdDim());
+    OP_LOGD(nodeName, ">>> cosSinFirstDim:      %lu", tilingData_.get_cosSinFirstDim());
+    OP_LOGD(nodeName, ">>> cosSinSecondDim:     %lu", tilingData_.get_cosSinSecondDim());
+    OP_LOGD(nodeName, ">>> cosSinThirdDim:      %lu", tilingData_.get_cosSinThirdDim());
 }
 
 inline void RotateMatrixTiling::ChooseTilingMode(const gert::Shape& xShape, const gert::Shape& rShape)
@@ -208,8 +208,7 @@ inline void RotateMatrixTiling::ChooseTilingMode(const gert::Shape& xShape, cons
 }
 
 ge::graphStatus RotateMatrixTiling::CheckShapeSupport(const gert::Shape& xShape, const gert::Shape& cosShape,
-                                                      const gert::Shape& sinShape, const gert::Shape& rotateShape,
-                                                      uint64_t dLength)
+                                                      const gert::Shape& sinShape, const gert::Shape& rotateShape)
 {
     if (xShape.GetDimNum() != DIM_NUM || cosShape.GetDimNum() != DIM_NUM || sinShape.GetDimNum() != DIM_NUM) {
         std::string dimNumMsg = std::to_string(xShape.GetDimNum()) + ", " + std::to_string(cosShape.GetDimNum()) +
@@ -225,6 +224,7 @@ ge::graphStatus RotateMatrixTiling::CheckShapeSupport(const gert::Shape& xShape,
         OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "rotate", dimNumStr.c_str(), "2D");
         return ge::GRAPH_FAILED;
     }
+    uint64_t dLength = static_cast<uint64_t>(xShape.GetDim(DIM_FOURTH));
     if (dLength > D_LENGTH_LIMIT) {
         std::string reasonMsg = "The D-dimension of input x must be less than or equal to " +
                                 std::to_string(D_LENGTH_LIMIT) + ", where D is the last axis";
@@ -284,13 +284,21 @@ ge::graphStatus RotateMatrixTiling::CheckShape()
     OP_CHECK_NULL_WITH_CONTEXT(context, inputRotateShapePtr);
     const gert::Shape& rotateShape = inputRotateShapePtr->GetStorageShape();
 
-    uint64_t gmLength = static_cast<uint64_t>(xShape.GetShapeSize());
-    uint64_t dLength = static_cast<uint64_t>(xShape.GetDim(DIM_FOURTH));
-    tilingData_.set_gmLength(gmLength);
-    tilingData_.set_dLength(dLength);
-    auto shapeCheckRes = CheckShapeSupport(xShape, cosShape, sinShape, rotateShape, dLength);
+    auto shapeCheckRes = CheckShapeSupport(xShape, cosShape, sinShape, rotateShape);
+    if (shapeCheckRes != ge::GRAPH_SUCCESS) {
+        return shapeCheckRes;
+    }
     ChooseTilingMode(xShape, cosShape);
-    return shapeCheckRes;
+    if (tilingData_.get_tilingMode() == TILING_MODE_UNKNOWN) {
+        std::string shapeMsg = ToString(xShape) + " and " + ToString(cosShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            context->GetNodeName(), "x and cos", shapeMsg.c_str(),
+            "Each of the first three dimensions of cos must be 1 or match x, and at least one must match x");
+        return ge::GRAPH_FAILED;
+    }
+    tilingData_.set_gmLength(static_cast<uint64_t>(xShape.GetShapeSize()));
+    tilingData_.set_dLength(static_cast<uint64_t>(xShape.GetDim(DIM_FOURTH)));
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus RotateMatrixTiling::CheckDtype()
@@ -490,7 +498,7 @@ ge::graphStatus RotateMatrixTiling::MatmulTilingProcess()
         OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", tilingFailMsg.c_str());
         return ge::GRAPH_FAILED;
     }
-    OP_LOGD(context->GetNodeName(), "ROPE_tiling: baseM is %d, baseK is %d, baseN is %d.", baseM, baseK, baseN);
+    OP_LOGD(context->GetNodeName(), "ROPE_tiling: baseM is %lu, baseK is %lu, baseN is %lu.", baseM, baseK, baseN);
     tilingData_.matmulTiling.set_dbL0C(TWO);
     tilingData_.matmulTiling.set_stepKa(FOUR);
     tilingData_.matmulTiling.set_stepKb(FOUR);
@@ -521,13 +529,18 @@ ge::graphStatus RotateMatrixTiling::DoRotateMatrixTiling()
         return ge::GRAPH_FAILED;
     }
 
-    GetDimLen();
+    if (ge::GRAPH_SUCCESS != GetDimLen()) {
+        return ge::GRAPH_FAILED;
+    }
 
     if (ge::GRAPH_SUCCESS != CheckMode()) {
         OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "input mode and tiling mode do not meet the requirements.");
         return ge::GRAPH_FAILED;
     }
-    MatmulTilingProcess();
+    auto matmulStatus = MatmulTilingProcess();
+    if (matmulStatus != ge::GRAPH_SUCCESS) {
+        return matmulStatus;
+    }
 
     tilingKey = GetTilingKey(tilingDtype);
     PrintTilingParams();
