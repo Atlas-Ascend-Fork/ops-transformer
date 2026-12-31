@@ -33,6 +33,95 @@ using namespace AscendC;
 using namespace FaVectorApi;
 using namespace AttentionCommon;
 
+namespace FaVectorApi {
+// 16行(2个向量寄存器)版本的FD scale: 与 ComputeScaleValue_8_VF_FD 同语义，
+// 仅处理 dealRowCount in (8,16]；输出布局 [split][dealRowCount][8]，与ReduceFinalRes_VF一致。
+template <typename T>
+__simd_vf__ void QuantFmlaComputeScaleValue_16_VF_FD(__ubuf__ T* lseMax, __ubuf__ T* lseSum, __ubuf__ T* lseRes,
+                                                     __ubuf__ T* lseOutUb, __ubuf__ T* lseMaxReduce,
+                                                     uint32_t dealRowCount, uint32_t actualCombineLoopSize,
+                                                     uint16_t softmaxLseFlag, float minCheckValue)
+{
+    Reg::RegTensor<T> vregMax0;
+    Reg::RegTensor<T> vregMaxTmp0;
+    Reg::RegTensor<T> vregMax1;
+    Reg::RegTensor<T> vregMaxTmp1;
+    Reg::RegTensor<T> vregSum0;
+    Reg::RegTensor<T> vregSumTmp0;
+    Reg::RegTensor<T> vregSum1;
+    Reg::RegTensor<T> vregSumTmp1;
+    Reg::RegTensor<T> vregRes0;
+    Reg::RegTensor<T> vregRes1;
+    uint32_t dealCountSum = dealRowCount * 8U;
+    uint32_t n0 = 64U;
+    uint32_t n1 = dealCountSum - 64U;
+    Reg::MaskReg preg0 = Reg::UpdateMask<T>(n0);
+    Reg::MaskReg preg1 = Reg::UpdateMask<T>(n1);
+    uint16_t i = 0;
+
+    Reg::Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vregMax0, -FLT_MAX_NEW, preg0);
+    Reg::Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vregMax1, -FLT_MAX_NEW, preg1);
+    Reg::Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vregSum0, FLT_ZERO, preg0);
+    Reg::Duplicate<T, Reg::MaskMergeMode::ZEROING, float>(vregSum1, FLT_ZERO, preg1);
+
+    for (i = 0; i < static_cast<uint16_t>(actualCombineLoopSize); ++i) {
+        Reg::LoadAlign<T, Reg::LoadDist::DIST_NORM>(vregMaxTmp0, lseMax + i * dealCountSum);
+        Reg::LoadAlign<T, Reg::LoadDist::DIST_NORM>(vregMaxTmp1, lseMax + i * dealCountSum + 64U);
+        Reg::Max<T, Reg::MaskMergeMode::ZEROING>(vregMax0, vregMax0, vregMaxTmp0, preg0);
+        Reg::Max<T, Reg::MaskMergeMode::ZEROING>(vregMax1, vregMax1, vregMaxTmp1, preg1);
+    }
+    Reg::StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(lseMaxReduce, vregMax0, preg0);
+    Reg::StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(lseMaxReduce + 64U, vregMax1, preg1);
+
+    for (i = 0; i < static_cast<uint16_t>(actualCombineLoopSize); ++i) {
+        Reg::LoadAlign<T, Reg::LoadDist::DIST_NORM>(vregMaxTmp0, lseMax + i * dealCountSum);
+        Reg::LoadAlign<T, Reg::LoadDist::DIST_NORM>(vregMaxTmp1, lseMax + i * dealCountSum + 64U);
+        Reg::Sub<T, Reg::MaskMergeMode::ZEROING>(vregMaxTmp0, vregMaxTmp0, vregMax0, preg0);
+        Reg::Sub<T, Reg::MaskMergeMode::ZEROING>(vregMaxTmp1, vregMaxTmp1, vregMax1, preg1);
+        Reg::Exp<T, Reg::MaskMergeMode::ZEROING>(vregMaxTmp0, vregMaxTmp0, preg0);
+        Reg::Exp<T, Reg::MaskMergeMode::ZEROING>(vregMaxTmp1, vregMaxTmp1, preg1);
+        Reg::LoadAlign<T, Reg::LoadDist::DIST_NORM>(vregSumTmp0, lseSum + i * dealCountSum);
+        Reg::LoadAlign<T, Reg::LoadDist::DIST_NORM>(vregSumTmp1, lseSum + i * dealCountSum + 64U);
+        Reg::Mul<T, Reg::MaskMergeMode::ZEROING>(vregSumTmp0, vregSumTmp0, vregMaxTmp0, preg0);
+        Reg::Mul<T, Reg::MaskMergeMode::ZEROING>(vregSumTmp1, vregSumTmp1, vregMaxTmp1, preg1);
+        Reg::Add<T, Reg::MaskMergeMode::ZEROING>(vregSum0, vregSum0, vregSumTmp0, preg0);
+        Reg::Add<T, Reg::MaskMergeMode::ZEROING>(vregSum1, vregSum1, vregSumTmp1, preg1);
+        Reg::StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(lseSum + i * dealCountSum, vregSumTmp0, preg0);
+        Reg::StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(lseSum + i * dealCountSum + 64U, vregSumTmp1, preg1);
+    }
+
+    if (softmaxLseFlag != 0U) {
+        Reg::RegTensor<float> vregMinValue;
+        Reg::RegTensor<float> vregInfValue;
+        Reg::MaskReg pregCompare0;
+        Reg::MaskReg pregCompare1;
+        constexpr float infValue = 3e+99;
+        Reg::Duplicate<float, float>(vregInfValue, infValue);
+        Reg::Duplicate<float, float>(vregMinValue, minCheckValue);
+        Reg::Log<T, Reg::MaskMergeMode::ZEROING>(vregRes0, vregSum0, preg0);
+        Reg::Log<T, Reg::MaskMergeMode::ZEROING>(vregRes1, vregSum1, preg1);
+        Reg::Add<T, Reg::MaskMergeMode::ZEROING>(vregRes0, vregRes0, vregMax0, preg0);
+        Reg::Add<T, Reg::MaskMergeMode::ZEROING>(vregRes1, vregRes1, vregMax1, preg1);
+        Reg::Compare<float, CMPMODE::EQ>(pregCompare0, vregMax0, vregMinValue, preg0);
+        Reg::Compare<float, CMPMODE::EQ>(pregCompare1, vregMax1, vregMinValue, preg1);
+        Reg::Select<T>(vregRes0, vregInfValue, vregRes0, pregCompare0);
+        Reg::Select<T>(vregRes1, vregInfValue, vregRes1, pregCompare1);
+        Reg::StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(lseOutUb, vregRes0, preg0);
+        Reg::StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(lseOutUb + 64U, vregRes1, preg1);
+    }
+
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    for (i = 0; i < static_cast<uint16_t>(actualCombineLoopSize); ++i) {
+        Reg::LoadAlign<T, Reg::LoadDist::DIST_NORM>(vregSumTmp0, lseSum + i * dealCountSum);
+        Reg::LoadAlign<T, Reg::LoadDist::DIST_NORM>(vregSumTmp1, lseSum + i * dealCountSum + 64U);
+        Reg::Div<T, Reg::MaskMergeMode::ZEROING>(vregSumTmp0, vregSumTmp0, vregSum0, preg0);
+        Reg::Div<T, Reg::MaskMergeMode::ZEROING>(vregSumTmp1, vregSumTmp1, vregSum1, preg1);
+        Reg::StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(lseRes + i * dealCountSum, vregSumTmp0, preg0);
+        Reg::StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(lseRes + i * dealCountSum + 64U, vregSumTmp1, preg1);
+    }
+}
+} // namespace FaVectorApi
+
 namespace BaseApi {
 using ArchInfo::CV_RATIO;
 template <
@@ -66,13 +155,15 @@ private:
     static constexpr uint32_t BUFFER_SIZE_BYTE_256B = 256;
     static constexpr uint32_t BUFFER_SIZE_BYTE_2K = 2048;
     static constexpr uint32_t BUFFER_SIZE_BYTE_4K = 4096;
+    static constexpr uint32_t BUFFER_SIZE_BYTE_512B = 512;
     static constexpr uint32_t BUFFER_SIZE_BYTE_16K = 16384;
+    static constexpr uint32_t FD_MM2RES_BUF_BYTES = 32768;
 
     static constexpr uint32_t BLOCK_ELEMENT_NUM = BYTE_BLOCK / sizeof(T); // 32/4=8
     static constexpr uint32_t FP32_REPEAT_ELEMENT_NUM = REPEAT_BLOCK_BYTE / sizeof(float);
 
     static constexpr float FLOAT_INF = 3e+99;
-    uint32_t preLoadNum = 3U;
+    uint32_t preLoadNum = 1U;
     uint32_t dSizeV_Align;
     using ConstInfoX = QfmlaConstInfo;
     // 基本块大小（与metadata分核mBaseSize=64一致）
@@ -111,16 +202,17 @@ private:
     static constexpr uint32_t OFF_FD_LSEEXP = FD_BASE + 4U * LSE_STRIDE;
     static constexpr uint32_t OFF_FD_MM2RES1 = FD_BASE + 5U * LSE_STRIDE;
     static constexpr uint32_t OFF_FD_MM2RES2 = OFF_FD_MM2RES1 + BUFFER_SIZE_BYTE_16K;
+    // 16行/块: reduce 需 16*512*4=32K; LSE 小缓冲 512B(16行*8lane*4B)
     static constexpr uint32_t OFF_FD_REDUCE = OFF_FD_MM2RES2 + BUFFER_SIZE_BYTE_16K;
-    static constexpr uint32_t OFF_FD_OUTPUT = OFF_FD_REDUCE + BUFFER_SIZE_BYTE_16K;
+    static constexpr uint32_t OFF_FD_OUTPUT = OFF_FD_REDUCE + FD_MM2RES_BUF_BYTES;
     static constexpr uint32_t OFF_FD_LSEMAXUB1 = OFF_FD_OUTPUT + BUFFER_SIZE_BYTE_16K;
-    static constexpr uint32_t OFF_FD_LSEMAXUB2 = OFF_FD_LSEMAXUB1 + BUFFER_SIZE_BYTE_256B;
-    static constexpr uint32_t OFF_FD_LSEUB = OFF_FD_LSEMAXUB2 + BUFFER_SIZE_BYTE_256B;
-    static constexpr uint32_t OFF_FD_SINKEXP = OFF_FD_LSEUB + BUFFER_SIZE_BYTE_256B;
+    static constexpr uint32_t OFF_FD_LSEMAXUB2 = OFF_FD_LSEMAXUB1 + BUFFER_SIZE_BYTE_512B;
+    static constexpr uint32_t OFF_FD_LSEUB = OFF_FD_LSEMAXUB2 + BUFFER_SIZE_BYTE_512B;
+    static constexpr uint32_t OFF_FD_SINKEXP = OFF_FD_LSEUB + BUFFER_SIZE_BYTE_512B;
     // accumOut 预取再放两块: 复用 FD 区末端之后的空间(原 stage2Out 尾部, FA 期间不持存, FD 期间为 scratch)
-    static constexpr uint32_t OFF_FD_MM2RES3 = OFF_FD_SINKEXP + BUFFER_SIZE_BYTE_256B;
+    static constexpr uint32_t OFF_FD_MM2RES3 = OFF_FD_SINKEXP + BUFFER_SIZE_BYTE_512B;
     static constexpr uint32_t OFF_FD_MM2RES4 = OFF_FD_MM2RES3 + BUFFER_SIZE_BYTE_16K;
-    static constexpr uint32_t MM2RES_BUFCNT = 4U;
+    static constexpr uint32_t MM2RES_BUFCNT = 2U;
 
 protected:
     GlobalTensor<float> lseSumFdGm_;
@@ -203,25 +295,21 @@ public:
             fdMaxBuf2_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MAX2, LSE_STRIDE).template ReinterpretCast<T>();
             fdLseExpBuf_ =
                 LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_LSEEXP, LSE_STRIDE).template ReinterpretCast<T>();
-            fdMm2ResBuf1_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MM2RES1, BUFFER_SIZE_BYTE_16K)
+            fdMm2ResBuf1_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MM2RES1, FD_MM2RES_BUF_BYTES)
                                 .template ReinterpretCast<T>();
-            fdMm2ResBuf2_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MM2RES2, BUFFER_SIZE_BYTE_16K)
+            fdMm2ResBuf2_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MM2RES3, FD_MM2RES_BUF_BYTES)
                                 .template ReinterpretCast<T>();
-            fdMm2ResBuf3_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MM2RES3, BUFFER_SIZE_BYTE_16K)
-                                .template ReinterpretCast<T>();
-            fdMm2ResBuf4_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MM2RES4, BUFFER_SIZE_BYTE_16K)
-                                .template ReinterpretCast<T>();
-            fdReduceBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_REDUCE, BUFFER_SIZE_BYTE_16K)
+            fdReduceBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_REDUCE, FD_MM2RES_BUF_BYTES)
                                .template ReinterpretCast<T>();
             fdOutputBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_OUTPUT, BUFFER_SIZE_BYTE_16K)
                                .template ReinterpretCast<OUTPUT_T>();
-            fdLseMaxUbBuf1_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_LSEMAXUB1, BUFFER_SIZE_BYTE_256B)
+            fdLseMaxUbBuf1_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_LSEMAXUB1, BUFFER_SIZE_BYTE_512B)
                                   .template ReinterpretCast<T>();
-            fdLseMaxUbBuf2_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_LSEMAXUB2, BUFFER_SIZE_BYTE_256B)
+            fdLseMaxUbBuf2_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_LSEMAXUB2, BUFFER_SIZE_BYTE_512B)
                                   .template ReinterpretCast<T>();
-            fdLseUbBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_LSEUB, BUFFER_SIZE_BYTE_256B)
+            fdLseUbBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_LSEUB, BUFFER_SIZE_BYTE_512B)
                               .template ReinterpretCast<T>();
-            fdSinkExpBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_SINKEXP, BUFFER_SIZE_BYTE_256B)
+            fdSinkExpBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_SINKEXP, BUFFER_SIZE_BYTE_512B)
                                 .template ReinterpretCast<T>();
         }
     }
@@ -290,13 +378,7 @@ protected:
         if (bufId == 0U) {
             return fdMm2ResBuf1_;
         }
-        if (bufId == 1U) {
-            return fdMm2ResBuf2_;
-        }
-        if (bufId == 2U) {
-            return fdMm2ResBuf3_;
-        }
-        return fdMm2ResBuf4_;
+        return fdMm2ResBuf2_;
     }
 
     __aicore__ inline void CopyLseIn(uint32_t startRow, uint32_t dealRowCount, uint64_t baseOffset, uint32_t cntM)
@@ -334,8 +416,17 @@ protected:
 
         LocalTensor<T> sinkExpBuf = fdSinkExpBuf_;
         LocalTensor<T> maxLseUb = fdLseUbBuf_;
-        ComputeScaleValue_VF_FD(sinkExpBuf, lseMax, lseSum, lseExp, maxLseUb, lseMaxUb, dealRowCount,
-                                actualCombineLoopSize, constInfo_.isSoftmaxLseEnable, false);
+        if (dealRowCount <= 8U) {
+            ComputeScaleValue_VF_FD(sinkExpBuf, lseMax, lseSum, lseExp, maxLseUb, lseMaxUb, dealRowCount,
+                                    actualCombineLoopSize, constInfo_.isSoftmaxLseEnable, false);
+        } else {
+            QuantFmlaComputeScaleValue_16_VF_FD<T>(
+                reinterpret_cast<__ubuf__ T*>(lseMax.GetPhyAddr()), reinterpret_cast<__ubuf__ T*>(lseSum.GetPhyAddr()),
+                reinterpret_cast<__ubuf__ T*>(lseExp.GetPhyAddr()),
+                reinterpret_cast<__ubuf__ T*>(maxLseUb.GetPhyAddr()),
+                reinterpret_cast<__ubuf__ T*>(lseMaxUb.GetPhyAddr()), dealRowCount, actualCombineLoopSize,
+                constInfo_.isSoftmaxLseEnable ? static_cast<uint16_t>(1U) : static_cast<uint16_t>(0U), -FLT_MAX_NEW);
+        }
     }
 
     __aicore__ inline void Bmm2DataCopyOutTrans(LocalTensor<OUTPUT_T>& attenOutUb, uint32_t startRow,
@@ -498,9 +589,8 @@ public:
             uint64_t perSplitElems = static_cast<uint64_t>(actualGSplitSize) * constInfo_.dSizeV;
             uint64_t perSplitBytes = perSplitElems * sizeof(T);
             uint32_t batchSpan = 1U;
-            if (this->dSizeV_Align == constInfo_.dSizeV && perSplitBytes > 0U &&
-                perSplitBytes <= BUFFER_SIZE_BYTE_16K) {
-                batchSpan = static_cast<uint32_t>(BUFFER_SIZE_BYTE_16K / perSplitBytes);
+            if (this->dSizeV_Align == constInfo_.dSizeV && perSplitBytes > 0U && perSplitBytes <= FD_MM2RES_BUF_BYTES) {
+                batchSpan = static_cast<uint32_t>(FD_MM2RES_BUF_BYTES / perSplitBytes);
             }
             if (batchSpan == 0U) {
                 batchSpan = 1U;

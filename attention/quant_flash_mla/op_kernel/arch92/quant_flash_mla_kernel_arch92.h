@@ -80,6 +80,8 @@ public:
     // scheduler params
     uint64_t actSeqLensKv_ = 0;
     uint64_t actSeqLensQ_ = 0;
+    uint64_t s2LoopTimes_ = 0;
+    uint64_t gS1LoopTimes_ = 0;
     uint32_t curS2Start_ = 0;
     uint32_t curS2End_ = 0;
     uint32_t prevBIdx_ = 0;
@@ -144,6 +146,20 @@ public:
                                    sizeof(uint32_t)),
             metadataAivNum_ * QFMLA_FD_METADATA_SIZE * sectionNum_);
 
+        if ASCEND_IS_AIV {
+            // 提前预取本核(section0) FD metadata 那一行，避免 FA 结束 SyncAll 后
+            // GetFDSectionInfo 冷读 GM 时产生 dcache miss
+            const uint64_t fdMetaBase =
+                (static_cast<uint64_t>(QFMLA_METADATA_HEADER_SIZE) +
+                 static_cast<uint64_t>(sectionNum_) * metadataAicNum_ * QFMLA_FA_METADATA_SIZE) *
+                sizeof(uint32_t);
+            const uint64_t fdLineOff =
+                fdMetaBase + static_cast<uint64_t>(constInfo_.aivIdx) * QFMLA_FD_METADATA_SIZE * sizeof(uint32_t);
+            AscendC::GlobalTensor<uint64_t> fdMetaGt;
+            fdMetaGt.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(metadata + fdLineOff), 8U);
+            AscendC::MultiDataCachelinePreload(fdMetaGt, 1U);
+        }
+
         // Q: cumulative offsets for TND, per-batch lengths for BSND/BNSD.
         // cuSeqLensQSize为tiling已算好的元素个数(B+1), 此处不得再+1:
         // 重复+1会使GetTSize()越界读cu_seqlens_q[B+1], 批跑时该位置残留前序case脏数据导致死循环
@@ -171,17 +187,13 @@ public:
             cubeBlock_.InitCubeBlock(query, key, key, blockTable, qDescale, kDescale, kDescale, qCuSeqLensParser_,
                                      kvSeqUsedParser_);
         }
-        if constexpr (FLASH_DECODE) {
-            if ASCEND_IS_AIV {
-                vecFdBlock_.InitParams();
-                vecFdBlock_.InitGlobalTensor(this->vecFaBlock_.softmaxFDMaxGm_, this->vecFaBlock_.softmaxFDSumGm_,
-                                             this->vecFaBlock_.accumOutGm_, this->vecFaBlock_.attentionOutGm_);
-                vecFdBlock_.SetCuSeqLensParsers(qCuSeqLensParser_);
-                if (constInfo_.isSoftmaxLseEnable) {
-                    softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLse);
-                    vecFdBlock_.InitSoftmaxLseGm(softmaxLseGm_);
-                }
-            }
+        if (constInfo_.isSoftmaxLseEnable) {
+            softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLse);
+        }
+        if ASCEND_IS_AIV {
+            // 预取 FA vec 代码段：首轮 ProcessVec1 的冷 icache miss 会推迟首块 P 产出，
+            // 放大 cube 等首个 P 的空泡
+            AscendC::ICachePreLoad(6);
         }
         (void)attnMask;
     }
@@ -282,7 +294,11 @@ public:
         }
 
         GetFASectionInfo(sectionIdx);
-        RunInfoX taskRunInfo[PRELOAD_TASK_CACHE_SIZE] = {};
+        RunInfoX taskRunInfo[PRELOAD_TASK_CACHE_SIZE];
+#pragma unroll
+        for (uint32_t i = 0; i < PRELOAD_TASK_CACHE_SIZE; ++i) {
+            taskRunInfo[i].isValid = false;
+        }
 
         createdTaskCount_ = 0;
         uint32_t executedTaskCount = 0;
@@ -304,6 +320,16 @@ public:
                 TASK_DEAL_MODE taskDealMode = GetTaskDealMode(bN2Cur, gS1Cur, s2Cur);
                 if (taskDealMode == TASK_DEAL_MODE::CREATE_TASK) {
                     CreateTask(createdTaskCount_, bN2Cur, gS1Cur, s2Cur, taskRunInfo);
+                    // Start the first transfers before constructing the look-ahead task.
+                    if (createdTaskCount_ == 0U) {
+                        if ASCEND_IS_AIC {
+                            RunInfoX& firstTask = taskRunInfo[0];
+                            if (firstTask.isFirstS2Loop) {
+                                ComputeQPreload(firstTask);
+                            }
+                            ComputeKeyPreload(firstTask);
+                        }
+                    }
                     createdTaskCount_++;
                     validTaskCount++;
                     UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
@@ -348,10 +374,11 @@ public:
             actSeqLensKv_ = kvSeqUsedParser_.GetActualSeqLength(bIdx);
             // Q实际长度: cu_seq+seq_used解析
             actSeqLensQ_ = qCuSeqLensParser_.GetActualSeqLength(bIdx);
+            s2LoopTimes_ = (actSeqLensKv_ + s2BaseSize - 1) / s2BaseSize;
+            gS1LoopTimes_ = (actSeqLensQ_ * constInfo_.realGSize + mBaseSize - 1) / mBaseSize;
         }
-        uint64_t s2LoopTimes = (actSeqLensKv_ + s2BaseSize - 1) / s2BaseSize;
-        uint64_t gS1Size = actSeqLensQ_ * constInfo_.realGSize;
-        uint64_t gS1LoopTimes = (gS1Size + mBaseSize - 1) / mBaseSize;
+        const uint64_t s2LoopTimes = s2LoopTimes_;
+        const uint64_t gS1LoopTimes = gS1LoopTimes_;
         if (s2LoopTimes == 0 || gS1LoopTimes == 0) {
             if (gS1Cur == 0 && s2Cur == 0) {
                 return TASK_DEAL_MODE::DEAL_ZERO;
@@ -417,7 +444,7 @@ public:
             if (runInfo0.isValid) {
                 if ASCEND_IS_AIC {
                     // Q的MTE2与首任务同拍发出(仅首任务安全: 无前序Q的MTE1读)
-                    if (runInfo0.isFirstS2Loop) {
+                    if (runInfo0.isFirstS2Loop && !runInfo0.qPreloaded) {
                         ComputeQPreload(runInfo0);
                     }
                 }
@@ -555,9 +582,8 @@ public:
     __aicore__ inline void UpdateAxisInfo(TASK_DEAL_MODE taskDealMode, uint32_t& bN2Cur, uint32_t& gS1Cur,
                                           uint32_t& s2Cur)
     {
-        uint64_t s2LoopTimes = (actSeqLensKv_ + s2BaseSize - 1) / s2BaseSize;
-        uint64_t gS1Size = actSeqLensQ_ * constInfo_.realGSize;
-        uint64_t gS1LoopTimes = (gS1Size + mBaseSize - 1) / mBaseSize;
+        const uint64_t s2LoopTimes = s2LoopTimes_;
+        const uint64_t gS1LoopTimes = gS1LoopTimes_;
         if (taskDealMode == TASK_DEAL_MODE::NOT_START) {
             s2Cur = curS2Start_;
             return;
@@ -585,10 +611,17 @@ public:
             return;
         }
         GetFDSectionInfo(sectionIdx);
+        vecFdBlock_.InitParams();
+        vecFdBlock_.InitGlobalTensor(this->vecFaBlock_.softmaxFDMaxGm_, this->vecFaBlock_.softmaxFDSumGm_,
+                                     this->vecFaBlock_.accumOutGm_, this->vecFaBlock_.attentionOutGm_);
+        vecFdBlock_.SetCuSeqLensParsers(qCuSeqLensParser_);
+        if (constInfo_.isSoftmaxLseEnable) {
+            vecFdBlock_.InitSoftmaxLseGm(softmaxLseGm_);
+        }
         // FD buffers为绝对偏移LocalTensor纯标量构造（不触碰TPipe），SyncAll前调用无副作用，
         // 与flash_attn FD保持一致；FD内部用Mutex轮转双buffer，不占用EventID池
         vecFdBlock_.InitBuffers();
-        AscendC::ICachePreLoad(2); // 2: PreLoad number
+        AscendC::ICachePreLoad(3); // FD instruction cache preload
         // FA→FD切换前排空本核全部在途流水线：FA最后tile的workspace GM写（MTE3）与
         // brdcst源buffer读（UB区域与FD工作区重叠）必须全部落地，FD的MTE2/V才能安全覆写；
         // PipeBarrier<PIPE_ALL>等待所有流水线（MTE1/2/3/SCALAR/VECTOR/FIX）在途操作完成，
@@ -599,7 +632,9 @@ public:
         // FD→FA(i+1)切换前排空本核全部在途流水线：FD的attenOut/lse GM写与fdOutputBuf_源读
         // 必须全部完成，FA(i+1)的V/MTE2才能安全覆写FD曾用UB区域
         AscendC::PipeBarrier<PIPE_ALL>();
-        AscendC::SyncAll();
+        if (sectionIdx + 1U < sectionNum_) {
+            AscendC::SyncAll();
+        }
     }
 
     __aicore__ inline void GetFDSectionInfo(uint32_t sectionIdx)
@@ -624,14 +659,14 @@ public:
 
     __aicore__ inline void GetFASectionInfo(uint32_t sectionIdx)
     {
-        bN2Start_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFMLA_FA_BN_START_INDEX, sectionIdx));
-        gS1OStart_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFMLA_FA_M_START_INDEX, sectionIdx));
-        s2OStart_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFMLA_FA_S2_START_INDEX, sectionIdx));
-        bN2End_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFMLA_FA_BN_END_INDEX, sectionIdx));
-        gS1OEnd_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFMLA_FA_M_END_INDEX, sectionIdx));
-        s2OEnd_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFMLA_FA_S2_END_INDEX, sectionIdx));
-        coreFirstTmpOutWsPos_ = faMetaDataGm_.GetValue(
-            GetFAMetaDataIndex(constInfo_.aicIdx, QFMLA_FA_FIRST_FD_DATA_WORKSPACE_IDX_INDEX, sectionIdx));
+        const uint32_t sectionBase = GetFAMetaDataIndex(constInfo_.aicIdx, 0U, sectionIdx);
+        bN2Start_ = faMetaDataGm_.GetValue(sectionBase + QFMLA_FA_BN_START_INDEX);
+        gS1OStart_ = faMetaDataGm_.GetValue(sectionBase + QFMLA_FA_M_START_INDEX);
+        s2OStart_ = faMetaDataGm_.GetValue(sectionBase + QFMLA_FA_S2_START_INDEX);
+        bN2End_ = faMetaDataGm_.GetValue(sectionBase + QFMLA_FA_BN_END_INDEX);
+        gS1OEnd_ = faMetaDataGm_.GetValue(sectionBase + QFMLA_FA_M_END_INDEX);
+        s2OEnd_ = faMetaDataGm_.GetValue(sectionBase + QFMLA_FA_S2_END_INDEX);
+        coreFirstTmpOutWsPos_ = faMetaDataGm_.GetValue(sectionBase + QFMLA_FA_FIRST_FD_DATA_WORKSPACE_IDX_INDEX);
     }
 
     __aicore__ inline void Process()

@@ -325,13 +325,13 @@ public:
     /* =====================核间同步ID（与cube block一致）==================== */
     // Cross-core sync (CROSS_CORE_SYNC_MODE = 4)
     static constexpr uint64_t CROSS_CORE_SYNC_MODE = 4U;
-    static constexpr uint32_t CC_MM_0 = 0U;  // bmm1 result slot 0
-    static constexpr uint32_t CC_MM_1 = 1U;  // bmm1 result slot 1
-    static constexpr uint32_t CC_MM_2 = 2U;  // bmm2 result slot 0
-    static constexpr uint32_t CC_MM_3 = 3U;  // bmm2 result slot 1
-    static constexpr uint32_t CC_L1P_0 = 4U; // L1 P slot 0 (AIV→AIC)
-    static constexpr uint32_t CC_L1P_1 = 5U;
-    static constexpr uint32_t CC_L1P_2 = 6U;
+    static constexpr uint32_t CROSS_CORE_SYNC_C1_V1_BUFFER_0 =
+        0U; // slot 0: C1/FIX -> V1 result ready; V1 returns buffer ownership to Cube.
+    static constexpr uint32_t CROSS_CORE_SYNC_C2_V2_BUFFER_0 =
+        2U; // slot 0: C2/FIX -> V2 result ready; V2 returns buffer ownership to Cube.
+    static constexpr uint32_t CROSS_CORE_SYNC_V1_C2_P_READY_0 = 4U; // P L1 slot 0: V1/MTE3 -> C2/MTE1, P data ready.
+    static constexpr uint32_t CROSS_CORE_SYNC_V1_C2_P_READY_1 = 5U; // P L1 slot 1: V1/MTE3 -> C2/MTE1, P data ready.
+    static constexpr uint32_t CROSS_CORE_SYNC_V1_C2_P_READY_2 = 6U; // P L1 slot 2: V1/MTE3 -> C2/MTE1, P data ready.
 
     // Vec internal Mutex/Event IDs
     // Mutex ID 和 SetFlag/WaitFlag Event ID 共享同一硬件池(0-27)
@@ -413,7 +413,6 @@ public:
     LocalTensor<uint8_t> vselrIndexesBuf_;
 
     // Buffer ID trackers
-    uint32_t vec1ResUbBufId_ = 0U;
     // 当前tile整块是否无掩码(由AttenMaskCopyIn按tile刷新), 用于softmax选MASK=false快路径
     bool maskSkipped_ = false;
     uint32_t lseOutUbBufId_ = 0U;
@@ -466,7 +465,8 @@ public:
         }
         if (dequantScaleValue != nullptr) {
             deScaleVGm_.SetGlobalBuffer((__gm__ float*)dequantScaleValue);
-            deScaleVValue_ = this->deScaleVGm_.GetValue(0);
+            // QFMLA reuses K descale for V; retain the generic fallback.
+            deScaleVValue_ = dequantScaleValue == dequantScaleKey ? deScaleKValue_ : this->deScaleVGm_.GetValue(0);
         }
 
         if constexpr (FLASH_DECODE) {
@@ -585,16 +585,11 @@ public:
 
         LocalTensor<uint8_t> vselrIndexesTensor =
             vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_64_AND_LTE_128_INDEX) * UB_VSELR_INDEXES_BUF_BYTES];
-        vselrIndexesTensor.SetValue(0, 0x7f);
         for (uint32_t i = 0; i < VSELR_LEN_GT64_LTE128; i++) {
             vselrIndexesTensor.SetValue(i, i << 1);
         }
-        vselrIndexesTensor =
-            vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_0_AND_LTE_64_INDEX) * UB_VSELR_INDEXES_BUF_BYTES];
-        for (uint32_t i = 0; i < VSELR_LEN_GT0_LTE64; i++) {
-            // 2: 左移 2 位即索引步长 4，originN<=64 时 4 路交织，dst[i] 取 src[4i]
-            vselrIndexesTensor.SetValue(i, i << 2);
-        }
+        // Only GT_64_AND_LTE_128_INDEX is consumed by the current Softmax256 path.
+        // Keep the reserved UB layout, but skip initializing the unused second table.
     }
 
     __aicore__ inline void AllocEventID()
@@ -613,11 +608,9 @@ public:
     __aicore__ inline void InitCrossCoreSync()
     {
         // CROSS_CORE_SYNC: 每个slot set一个flag
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM_0);
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM_1);
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CROSS_CORE_SYNC_C1_V1_BUFFER_0);
         if constexpr (BMM2_TOUB) {
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM_2);
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_MM_3);
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CROSS_CORE_SYNC_C2_V2_BUFFER_0);
         }
     }
 
@@ -665,8 +658,8 @@ public:
         static_assert(UB_MM1_RES_BUFCNT == 1U, "rotation removed: UB_MM1_RES_BUFCNT must stay 1");
         constexpr uint32_t mmResUbBufId = 0U;
         uint32_t pL1BufId = runInfo.loop % L1_P_BUFCNT;
-        constexpr uint32_t mmSyncIdx = CC_MM_0;
-        uint32_t l1CrossCoreSyncIdx = CC_L1P_0 + pL1BufId;
+        constexpr uint32_t mmSyncIdx = CROSS_CORE_SYNC_C1_V1_BUFFER_0;
+        uint32_t l1CrossCoreSyncIdx = CROSS_CORE_SYNC_V1_C2_P_READY_0 + pL1BufId;
 
         LocalTensor<INPUT_T> pL1Tensor =
             l1PBuffers_[pL1BufId * 576U * s2BaseSize + 512U * s2BaseSize].template ReinterpretCast<INPUT_T>();
@@ -812,7 +805,7 @@ public:
         __ubuf__ uint8_t* maskPtr = (__ubuf__ uint8_t*)attenMaskUb.GetPhyAddr();
         __ubuf__ uint8_t* idxPtr = (__ubuf__ uint8_t*)idx.GetPhyAddr();
         // 两个运行期快路径开关, 均不改变数值语义:
-        // useMask: 整块无掩码(mask缓冲已由AttenMaskCopyIn填0) -> 跳过每行4次mask load+select
+        // useMask: 当前tile无需掩码时走MASK=false路径, 不读取mask buffer, 跳过每行4次mask load+select
         // fullCols: 本tile的S2正好填满256列 -> 跳过每行4次UpdateMask+Select(-INF占位)
         const bool useMask = HAS_MASK && !maskSkipped_;
         const bool fullCols = (s2CalcSize == 256U); // 本VF固定处理256列宽
@@ -878,7 +871,6 @@ public:
         }
 
         Mutex::Unlock<PIPE_MTE3>(UB_OUT_VEC1_RES_EVENT0 + stage1Offset);
-        vec1ResUbBufId_ = (vec1ResUbBufId_ + 1) % UB_STAGE1_OUT_BUFCNT;
     }
 
     __aicore__ inline void Vec1PostProcess(const RunInfoX& runInfo)
@@ -1000,7 +992,7 @@ public:
     {
         // bmm2 result UB双buffer: 消费slot n时cube并行写slot n^1
         uint32_t mm2ResUbBufId = runInfo.loop % UB_MM2_RES_BUFCNT;
-        uint32_t mmSyncIdx = CC_MM_2 + mm2ResUbBufId;
+        uint32_t mmSyncIdx = CROSS_CORE_SYNC_C2_V2_BUFFER_0 + mm2ResUbBufId;
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmSyncIdx);
         if constexpr (BMM2_TOUB) {
             ProcessVec2OnUb(runInfo, mmSyncIdx, mm2ResUbBufId);

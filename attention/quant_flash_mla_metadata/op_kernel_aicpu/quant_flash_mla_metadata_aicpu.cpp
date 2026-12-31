@@ -358,7 +358,9 @@ void QuantFlashMlaMetadataCpuKernel::SelectFdStrategyOn960()
     param.s2BaseSize = s2BaseSize_;
     // fdTolerance 在函数开头一次性设定：原来只在默认分支设，走第一道门（varlen 整行装得下）
     // 时该字段保持结构体默认值 0，与其它出口不一致；kernel 侧若也读该字段会得到不同的阈值
+    // 开始处理一行的固定代价为32
     param.fdTolerance = 3;
+    param.v0Cost = 32;
     // varlen: KV 长度逐 batch 不均匀（负载均衡场景）。
     // 关掉 FD 后每核按「整条 M 行」分核，只有当一行的块数超过每核平均块数时，
     // 整行才会吃不下、必须靠切 s2 摊平。实测各分布的比值（= 最大行块数 / 每核平均块数）：

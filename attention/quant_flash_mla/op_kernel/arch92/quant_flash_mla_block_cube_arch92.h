@@ -105,13 +105,13 @@ public:
     /* =====================核间同步ID==================== */
     // Cross-core sync (CROSS_CORE_SYNC_MODE = 4, AIV0_AIV1_OFFSET = 16)
     static constexpr uint64_t CROSS_CORE_SYNC_MODE = 4U;
-    static constexpr uint32_t CROSSCORE_MM_0 = 0U;  // bmm1 result slot 0
-    static constexpr uint32_t CROSSCORE_MM_1 = 1U;  // bmm1 result slot 1
-    static constexpr uint32_t CROSSCORE_MM_2 = 2U;  // bmm2 result slot 0
-    static constexpr uint32_t CROSSCORE_MM_3 = 3U;  // bmm2 result slot 1
-    static constexpr uint32_t CROSSCORE_L1P_0 = 4U; // L1 P slot 0 (AIV→AIC)
-    static constexpr uint32_t CROSSCORE_L1P_1 = 5U;
-    static constexpr uint32_t CROSSCORE_L1P_2 = 6U;
+    static constexpr uint32_t CROSS_CORE_SYNC_C1_V1_BUFFER_0 =
+        0U; // slot 0: C1/FIX -> V1 result ready; V1 returns buffer ownership to Cube.
+    static constexpr uint32_t CROSS_CORE_SYNC_C2_V2_BUFFER_0 =
+        2U; // slot 0: C2/FIX -> V2 result ready; V2 returns buffer ownership to Cube.
+    static constexpr uint32_t CROSS_CORE_SYNC_V1_C2_P_READY_0 = 4U; // P L1 slot 0: V1/MTE3 -> C2/MTE1, P data ready.
+    static constexpr uint32_t CROSS_CORE_SYNC_V1_C2_P_READY_1 = 5U; // P L1 slot 1: V1/MTE3 -> C2/MTE1, P data ready.
+    static constexpr uint32_t CROSS_CORE_SYNC_V1_C2_P_READY_2 = 6U; // P L1 slot 2: V1/MTE3 -> C2/MTE1, P data ready.
 
     // Cube internal Mutex IDs
     static constexpr uint32_t Q_L1_BUFFER_ID0 = 0U;
@@ -308,10 +308,8 @@ public:
 
     __aicore__ inline void UnInitCrossCoreSync()
     {
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_0);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_1);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_2);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_3);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1_BUFFER_0);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2_BUFFER_0);
     }
 
     __aicore__ inline void AllocEventID() {}
@@ -606,7 +604,7 @@ public:
         // UB_MM1_RES_BUFCNT == 1：只有唯一 UB slot，跨核同步 ID 也随之固定，无需轮转
         static_assert(UB_MM1_RES_BUFCNT == 1U, "rotation removed: UB_MM1_RES_BUFCNT must stay 1");
         LocalTensor<T> mm1ResUbTensor = ubMmResBuffers_[0].template ReinterpretCast<T>();
-        constexpr uint32_t mmSyncIdx = CROSSCORE_MM_0;
+        constexpr uint32_t mmSyncIdx = CROSS_CORE_SYNC_C1_V1_BUFFER_0;
 
         // 等待AIV释放UB bmm1 result slot的同步下移到Fixpipe之前(见IterateBmm1Internal):
         // 该等待只约束Fixpipe写UB, 不能挡住本轮Mmad发射, 否则bmm1(本轮)无法与vec1(上轮)重叠
@@ -687,11 +685,11 @@ public:
 
         // UB_MM2_RES_BUFCNT == 1：只有唯一 UB slot，跨核同步 ID 也随之固定，无需轮转
         static_assert(UB_MM2_RES_BUFCNT == 1U, "rotation removed: UB_MM2_RES_BUFCNT must stay 1");
-        constexpr uint32_t mm2SyncIdx = CROSSCORE_MM_2;
+        constexpr uint32_t mm2SyncIdx = CROSS_CORE_SYNC_C2_V2_BUFFER_0;
 
         // a. 等待AIV vec1通知L1 P就绪
         uint32_t pL1BufId = runInfo.loop % L1_P_BUFCNT;
-        uint32_t v1c2CrossCoreSyncIdx = CROSSCORE_L1P_0 + pL1BufId;
+        uint32_t v1c2CrossCoreSyncIdx = CROSS_CORE_SYNC_V1_C2_P_READY_0 + pL1BufId;
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(v1c2CrossCoreSyncIdx);
         LocalTensor<INPUT_T> pL1Tensor =
             l1PBuffers_[pL1BufId * L1_KV_BUF_BYTES + 512U * s2BaseSize].template ReinterpretCast<INPUT_T>();
