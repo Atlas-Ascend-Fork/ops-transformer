@@ -192,15 +192,21 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> NpuAllGatherQuantMatmul(
 }
 
 using ApaceCommUbmemContext = Apace::AivComm::CommUbmemContext;
-using UbmemCommChannelBuilder = CommChannelBuilder<ChannelMode::UBMEM>; // apace内comm_channel_builder.h
+using UbmemCommChannelBuilder =
+    CommChannelBuilder<ChannelMode::UBMEM, ChannelMode::UBMEM>; // apace内comm_channel_builder.h
+
+struct AGCommUbmemContext {
+    ApaceCommUbmemContext dataCtx;
+    ApaceCommUbmemContext barrierCtx;
+};
 
 /*!
  * \brief 创建 UBMEM 模式 device context 并包装为 at::Tensor 返回
  *
  * 内部流程：
  * 1. 动态加载 HCCL 函数指针，从 group name 获取 HcclComm handle
- * 2. CommChannelBuilder<UBMEM>::CreateDeviceContext：engine ctx 按 tag 幂等复用，新建时
- *    清零内置 buffer、建链并填充 rankId/rankSize/commBufferAddrs[]
+ * 2. CommChannelBuilder<UBMEM, UBMEM>::CreateDeviceContextTensor：engine ctx 按 tag 幂等复用，
+ *    新建时清零独立 barrierBuf、建链并填充 dataCtx/barrierCtx
  */
 at::Tensor CreateUbmemContext(std::string group, std::string ctxTag)
 {
@@ -211,12 +217,10 @@ at::Tensor CreateUbmemContext(std::string group, std::string ctxTag)
     TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Get HCCL handle failed, group: ", group, ", ret: ", hcclRet);
 
     UbmemCommChannelBuilder builder(comm);
-    ApaceCommUbmemContext hostCtx = {};
-    void* devCtx = builder.CreateDeviceContext(&hostCtx, sizeof(ApaceCommUbmemContext), ctxTag.c_str(), &hostCtx);
-    TORCH_CHECK(devCtx != nullptr, "CreateDeviceContext failed, ctxTag: ", ctxTag);
-
-    at::Tensor context =
-        at::from_blob(devCtx, {static_cast<int64_t>(sizeof(ApaceCommUbmemContext) / sizeof(int32_t))}, at::kInt);
+    AGCommUbmemContext hostCtx = {};
+    at::Tensor context = builder.CreateDeviceContextTensor(&hostCtx, sizeof(AGCommUbmemContext), ctxTag.c_str(),
+                                                           &hostCtx.dataCtx, &hostCtx.barrierCtx);
+    TORCH_CHECK(context.defined(), "CreateDeviceContext failed, ctxTag: ", ctxTag);
     return context;
 }
 

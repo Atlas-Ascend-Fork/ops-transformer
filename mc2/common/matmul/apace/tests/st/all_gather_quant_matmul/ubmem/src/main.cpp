@@ -136,12 +136,12 @@ int CreateTilingDataAndContext(const char* hcomName, int m, int k, int n, int ra
     int ret = HcomGetCommHandleByGroup(hcomName, reinterpret_cast<void**>(&commHandle));
     CHECK_RET(ret == ACL_SUCCESS, ERROR_LOG("HcomGetCommHandleByGroup failed. ret = %d", ret); return ret);
 
-    // 与 torch-ext 一致：CommChannelBuilder<UBMEM>::CreateDeviceContext 按 tag 幂等复用 engine ctx，
-    // 建链时清零内置 buffer 并填充 rankId/rankSize/commBufferAddrs[]
-    CommChannelBuilder<ChannelMode::UBMEM> builder(commHandle);
-    Apace::AivComm::CommUbmemContext hostContext = {};
-    void* ubmemContext =
-        builder.CreateDeviceContext(&hostContext, sizeof(hostContext), "apace_agm_ubmem", &hostContext);
+    // 与 torch-ext 一致：CommChannelBuilder<UBMEM, UBMEM>::CreateDeviceContext 按 tag 幂等复用 engine ctx，
+    // 建链时清零独立 barrier buffer 并填充 dataCtx/barrierCtx
+    CommChannelBuilder<ChannelMode::UBMEM, ChannelMode::UBMEM> builder(commHandle);
+    Apace::AivComm::AGCommUbmemContext hostContext = {};
+    void* ubmemContext = builder.CreateDeviceContext(&hostContext, sizeof(hostContext), "apace_agm_ubmem",
+                                                     &hostContext.dataCtx, &hostContext.barrierCtx);
     CHECK_RET(ubmemContext != nullptr, ERROR_LOG("CreateDeviceContext failed"); return -1);
 
     int mmTileSize = sizeof(QuantMatmulTilingData);

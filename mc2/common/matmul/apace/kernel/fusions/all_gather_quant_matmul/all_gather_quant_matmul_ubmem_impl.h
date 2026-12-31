@@ -18,6 +18,8 @@
 #include "blaze/gemm/kernel/kernel_qbmm_mx.h"
 #include "blaze/gemm/utils/common_utils.h"
 #include "apace/core/aiv_comm/collective_comm_context.h"
+#include "apace/core/aiv_comm/barrier/barrier_ubmem.h"
+#include "apace/kernel/fusions/all_gather_quant_matmul/all_gather_mx_matmul_tiling_data.h"
 #include "apace/tiling/matmul_tiling/quant_matmul_tiling_data.h"
 
 #if ASC_DEVKIT_MAJOR >= 9
@@ -59,7 +61,11 @@ public:
     static constexpr uint32_t X_PER_BLOCK_NUM = 512U;
     static constexpr uint64_t WIN_ADDR_ALIGN = 512UL;
     static constexpr uint64_t DATA_START_OFFSET = 4UL * 1024UL;
+    static constexpr uint64_t STATUS_WIN_OFFSET = 64UL * 1024UL;
     static constexpr uint64_t UB_AVAIL_SIZE = 248UL * 1024UL;
+    static constexpr uint32_t ENTRY_BARRIER_UB_OFFSET = 0U;
+    static constexpr uint32_t ENTRY_EPOCH_UB_OFFSET = UB_ALIGN_BYTES;
+    static constexpr uint32_t BARRIER_FLAG_INT64_ELEMS = AivComm::BARRIER_FLAG_SIZE / sizeof(int64_t);
     static constexpr uint16_t CROSS_CORE_FLAG_NUM_NINE = 9;
     static constexpr uint16_t CROSS_CORE_INNER_CUBE_VEC_SYNC = 0x2;
     static constexpr float STATUS_FLAG_VAL = 1.0f;
@@ -116,6 +122,8 @@ private:
     __aicore__ inline void MatmulProcess(Params& params);
 
     __aicore__ inline void AllGatherInit(const Params& params);
+    __aicore__ inline void EntryBarrier();
+    __aicore__ inline int64_t ReadBarrierEpoch();
     __aicore__ inline void InitUbBufferLayout();
     __aicore__ inline void CopyLocalData();
     __aicore__ inline void CopyLocalXData();
@@ -137,7 +145,7 @@ private:
     }
     __aicore__ inline GM_ADDR WinStatusAddr(uint32_t rankId)
     {
-        return (GM_ADDR)(hcclContext_->commBufferAddrs[rankId]);
+        return (GM_ADDR)(barrierCtx_->commBufferAddrs[rankId] + STATUS_WIN_OFFSET);
     }
 
     // x1 每行字节数: fp4(2 元素/字节) 为 K/2, fp8 系为 K
@@ -147,7 +155,11 @@ private:
     }
 
 private:
+    __gm__ Apace::AivComm::AGCommUbmemContext* ctxPair_{nullptr};
     __gm__ Apace::AivComm::CommUbmemContext* hcclContext_{nullptr};
+    __gm__ Apace::AivComm::CommUbmemContext* barrierCtx_{nullptr};
+    AivComm::TeamBarrier teamBarrier_;
+    int64_t epoch_{0};
 
     uint32_t aivId_{0};
     uint32_t curRankId_{0};
@@ -199,18 +211,59 @@ __aicore__ inline void AllGatherQuantMatmulUbmemImpl<ProblemShape, BlockMmad, Bl
                                                      BlockScheduler>::AllGatherProcess(const Params& params)
 {
     AllGatherInit(params);
+    EntryBarrier();
     CopyLocalData();
     SyncAll<true>();
     WriteStatusToWin();
     ReadStatus();
+    SyncAll<true>();
     ExecuteAllGather();
+}
+
+template <class ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>
+__aicore__ inline void
+AllGatherQuantMatmulUbmemImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockScheduler>::EntryBarrier()
+{
+    auto barrierUb = asc::te::make_mem_ptr<asc::te::location::ub, uint8_t>(ENTRY_BARRIER_UB_OFFSET);
+    teamBarrier_.Init(barrierUb.get(), barrierCtx_, rankSize_, aivId_);
+    teamBarrier_.CrossDevice();
+    if (aivId_ < rankSize_) {
+        epoch_ = ReadBarrierEpoch();
+    }
+    AscendC::SyncAll<true>();
+}
+
+template <class ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>
+__aicore__ inline int64_t
+AllGatherQuantMatmulUbmemImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockScheduler>::ReadBarrierEpoch()
+{
+    __gm__ int64_t* counterGm = reinterpret_cast<__gm__ int64_t*>(
+        barrierCtx_->commBufferAddrs[curRankId_] + static_cast<uint64_t>(rankSize_) * AivComm::BARRIER_FLAG_SIZE +
+        static_cast<uint64_t>(aivId_) * AivComm::BARRIER_FLAG_SIZE);
+    auto layoutStatus =
+        asc::te::frame_layout_format<asc::te::nd_ext_layout_ptn, asc::te::layout_trait_default<int64_t>>{}(
+            1, BARRIER_FLAG_INT64_ELEMS);
+    auto ubEpochTensor = asc::te::make_tensor(
+        asc::te::make_mem_ptr<asc::te::location::ub, int64_t>(ENTRY_EPOCH_UB_OFFSET), layoutStatus);
+    auto gmEpochTensor = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(counterGm), layoutStatus);
+
+    AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(EVT_ID);
+    AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(EVT_ID);
+    asc::te::copy(copyGM2UB_, ubEpochTensor, gmEpochTensor);
+    AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVT_ID);
+    AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(EVT_ID);
+
+    auto epochUb = asc::te::make_mem_ptr<asc::te::location::ub, uint8_t>(ENTRY_EPOCH_UB_OFFSET);
+    return *reinterpret_cast<__ubuf__ int64_t*>(epochUb.get());
 }
 
 template <class ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>
 __aicore__ inline void AllGatherQuantMatmulUbmemImpl<ProblemShape, BlockMmad, BlockEpilogue,
                                                      BlockScheduler>::AllGatherInit(const Params& params)
 {
-    hcclContext_ = (__gm__ Apace::AivComm::CommUbmemContext*)params.hcclContext;
+    ctxPair_ = (__gm__ Apace::AivComm::AGCommUbmemContext*)params.hcclContext;
+    hcclContext_ = &(ctxPair_->dataCtx);
+    barrierCtx_ = &(ctxPair_->barrierCtx);
     rankSize_ = hcclContext_->rankSize;
     curRankId_ = hcclContext_->rankId;
     inputXAddr_ = params.x1Addr;
@@ -294,7 +347,8 @@ AllGatherQuantMatmulUbmemImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockSched
 {
     const QuantMatmulTilingData* tilingData = params.tilingData;
 
-    auto* hcclCtx = (__gm__ Apace::AivComm::CommUbmemContext*)params.hcclContext;
+    auto* ctxPair = (__gm__ Apace::AivComm::AGCommUbmemContext*)params.hcclContext;
+    auto* hcclCtx = &(ctxPair->dataCtx);
     uint32_t curRankId = hcclCtx->rankId;
     uint32_t rankSize = hcclCtx->rankSize;
 
@@ -538,68 +592,55 @@ template <class ProblemShape, class BlockMmad, class BlockEpilogue, class BlockS
 __aicore__ inline void
 AllGatherQuantMatmulUbmemImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockScheduler>::WriteStatusToWin()
 {
-    if (isLeftover_) {
+    if (aivId_ >= rankSize_) {
         return;
     }
-    // 每个非 leftover 核向一个 peer 的窗口写一个 flag，共覆盖 (rankSize-1) 个 peer × groupSize 槽位。
-    uint32_t peerIdx = aivId_ / groupSize_;
-    uint32_t statusSlot = curRankId_ * groupSize_ + (aivId_ % groupSize_);
-    uint32_t peerRank = (curRankId_ + 1U + peerIdx) % rankSize_;
-    uint64_t curOffset = statusSlot * FLOAT_UB_ALIGN_NUM;
+    auto layoutStatus =
+        asc::te::frame_layout_format<asc::te::nd_ext_layout_ptn, asc::te::layout_trait_default<int64_t>>{}(
+            1, BARRIER_FLAG_INT64_ELEMS);
+    auto ubStatusTensor =
+        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int64_t>(ubWriteStateOffset_), layoutStatus);
+    auto gmStatusTensor = asc::te::make_tensor(
+        asc::te::make_mem_ptr<asc::te::location::gm>(
+            reinterpret_cast<__gm__ int64_t*>(barrierCtx_->commBufferAddrs[aivId_] + STATUS_WIN_OFFSET +
+                                              static_cast<uint64_t>(curRankId_) * AivComm::BARRIER_FLAG_SIZE)),
+        layoutStatus);
 
-    auto statusUbLayout = MakeLayoutStatusUB{}(1, FLOAT_UB_ALIGN_NUM);
-    auto statusUbTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(ubWriteStateOffset_), statusUbLayout);
-
-    statusUbTensor[asc::te::make_coord(0, 0)] = STATUS_FLAG_VAL;
-
+    auto statusUb = asc::te::make_mem_ptr<asc::te::location::ub, uint8_t>(ubWriteStateOffset_);
+    *reinterpret_cast<__ubuf__ int64_t*>(statusUb.get()) = epoch_;
     AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVT_ID);
     AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVT_ID);
-
-    GM_ADDR dstAddr = WinStatusAddr(peerRank) + curOffset * sizeof(float);
-    auto dstLayout = MakeLayoutStatusGM{}(1, FLOAT_UB_ALIGN_NUM);
-    auto dstTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>((__gm__ float*)(dstAddr)), dstLayout);
-    asc::te::copy(copyUB2GM_, dstTensor, statusUbTensor);
-
-    AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVT_ID);
-    AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(EVT_ID);
+    asc::te::copy(copyUB2GM_, gmStatusTensor, ubStatusTensor);
 }
 
 template <class ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>
 __aicore__ inline void
 AllGatherQuantMatmulUbmemImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockScheduler>::ReadStatus()
 {
-    if (isLeftover_) {
+    if (aivId_ >= rankSize_) {
         return;
     }
-    uint32_t statusSlot = remoteRankId_ * groupSize_ + groupCoreIdx_;
-    uint32_t offset = statusSlot * FLOAT_UB_ALIGN_NUM;
-    GM_ADDR statusAddr = WinStatusAddr(curRankId_) + offset * sizeof(float);
+    auto layoutStatus =
+        asc::te::frame_layout_format<asc::te::nd_ext_layout_ptn, asc::te::layout_trait_default<int64_t>>{}(
+            1, BARRIER_FLAG_INT64_ELEMS);
+    auto ubStatusTensor =
+        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int64_t>(ubReadStateOffset_), layoutStatus);
+    auto gmStatusTensor = asc::te::make_tensor(
+        asc::te::make_mem_ptr<asc::te::location::gm>(
+            reinterpret_cast<__gm__ int64_t*>(barrierCtx_->commBufferAddrs[curRankId_] + STATUS_WIN_OFFSET +
+                                              static_cast<uint64_t>(aivId_) * AivComm::BARRIER_FLAG_SIZE)),
+        layoutStatus);
+    auto statusUb = asc::te::make_mem_ptr<asc::te::location::ub, uint8_t>(ubReadStateOffset_);
 
-    auto statusGmLayout = MakeLayoutStatusGM{}(1, FLOAT_UB_ALIGN_NUM);
-    auto statusGmTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>((__gm__ float*)(statusAddr)), statusGmLayout);
-
-    auto statusUbLayout = MakeLayoutStatusUB{}(1, FLOAT_UB_ALIGN_NUM);
-    auto statusUbTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(ubReadStateOffset_), statusUbLayout);
-
-    float minTarget = STATUS_FLAG_VAL - STATUS_FLAG_THREDSHOLD;
-    float maxTarget = STATUS_FLAG_VAL + STATUS_FLAG_THREDSHOLD;
-    float flag = -1.0f;
-    while ((flag < minTarget) || (flag > maxTarget)) {
+    int64_t flag = -1;
+    while (flag != epoch_) {
         AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(EVT_ID);
         AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(EVT_ID);
-        asc::te::copy(copyGM2UB_, statusUbTensor, statusGmTensor);
+        asc::te::copy(copyGM2UB_, ubStatusTensor, gmStatusTensor);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVT_ID);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(EVT_ID);
-        flag = statusUbTensor[asc::te::make_coord(0, 0)];
+        flag = *reinterpret_cast<__ubuf__ int64_t*>(statusUb.get());
     }
-    statusUbTensor[asc::te::make_coord(0, 0)] = 0.0f;
-    AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVT_ID);
-    AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVT_ID);
-    asc::te::copy(copyUB2GM_, statusGmTensor, statusUbTensor);
 }
 
 template <class ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>

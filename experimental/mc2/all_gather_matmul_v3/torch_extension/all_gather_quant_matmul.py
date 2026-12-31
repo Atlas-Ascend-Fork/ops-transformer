@@ -18,7 +18,7 @@ from torch_npu.utils._error_code import ErrCode, ops_error
 
 _UBMEM_CTX_CACHE = {}
 
-UBMEM_CONTEXT_TAG = "all_gather_quant_matmul_ubmem"
+UBMEM_CONTEXT_TAG = "all_gather_quant_matmul_ubmem_pair"
 
 _logger = logging.getLogger(__name__)
 
