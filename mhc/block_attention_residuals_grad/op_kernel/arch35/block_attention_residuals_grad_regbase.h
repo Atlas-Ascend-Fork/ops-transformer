@@ -127,6 +127,7 @@ private:
     event_t eventVMTE2_;
     event_t eventSV_;
     event_t eventVS_;
+    event_t eventSMTE2_;
 };
 
 template <typename D_IN>
@@ -447,6 +448,8 @@ __aicore__ inline void BlockAttentionResidualsGradRegbase<D_IN>::ProcessOneToken
     for (uint32_t blk = 0; blk < blockCount_; ++blk) {
         ComputeBlockGrad(blk, tokenIdx);
     }
+    SetFlag<HardEvent::S_MTE2>(eventSMTE2_);
+    WaitFlag<HardEvent::S_MTE2>(eventSMTE2_);
     probsInQue_.FreeTensor(probs_);
     invRmsInQue_.FreeTensor(invRms_);
 }
@@ -560,6 +563,7 @@ __aicore__ inline void BlockAttentionResidualsGradRegbase<D_IN>::Process()
     eventVMTE2_ = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2));
     eventSV_ = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_V));
     eventVS_ = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
+    eventSMTE2_ = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE2));
     Duplicate(gswAcc_, 0.0f, hiddenSizeAlignFp32_);
     Duplicate(gswCmp_, 0.0f, hiddenSizeAlignFp32_);
     gswKahanPos_ = 0;
