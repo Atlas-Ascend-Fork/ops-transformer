@@ -132,14 +132,20 @@ def export_plan(source: Path, target="dav-3510"):
         "_resolve_chunk_template",
     }
     tree = ast.parse(source.read_text())
-    functions = [
+    declarations = [
         node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in names
+        if (isinstance(node, ast.FunctionDef) and node.name in names)
+        or (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "_FUSED_SAVED_VARIANTS"
+        )
     ]
     namespace = {}
     exec(
-        compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"),
+        compile(ast.Module(body=declarations, type_ignores=[]), str(source), "exec"),
         namespace,
     )
     variants = namespace["_all_export_variants"]
@@ -148,7 +154,8 @@ def export_plan(source: Path, target="dav-3510"):
 
 def compile_schedule(plan, jobs):
     weights = []
-    for recompute, _, full, masked, _, staged, _, cube_causal in plan:
+    # The four fused arch92 requests append two scheduling flags.
+    for recompute, _, full, masked, _, staged, _, cube_causal, *_ in plan:
         cost = 4 if full and masked else 2 if masked else 1
         if full and masked and cube_causal:
             cost *= 2

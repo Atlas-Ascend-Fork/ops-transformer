@@ -114,9 +114,14 @@ MAX_AIC_CORES = 64
 STAGED_FULL_VALUE_ROWS = SUPPORTED_HEAD_DIM
 STAGED_SPLIT_VALUE_ROWS = 64
 STAGED_NARROW_VALUE_ROWS = 32
+STAGED_TILE_VALUE_ROWS = 16
+STAGED_TILE_MIN_CHUNKS = 64
 # Persistent waves keep the same owner for a whole head. Bound the GM
 # footprint independently of sequence length, with one FP32 carry per window.
 PERSISTENT_WINDOW = 16
+# A reverse producer feeds the rest of its group through two GM windows.
+DENSE_GROUP_SIZE = 8
+DENSE_WORKER_CHUNKS = 2
 MAGIC = 0x4B444142
 ABI_VERSION = 3
 HEADER_MAGIC = 0
@@ -259,7 +264,7 @@ def _aicpu_boundary(a, plan, record, endpoint, target):
         sequence_cost = units * weight
         target_prefix = cost_prefix
         target_weight = weight
-        if plan == PLAN_STATE and parts == 4:
+        if plan == PLAN_STATE and parts >= 4:
             target_prefix = work_prefix
             target_weight = 1
         if target < target_prefix + units * target_weight:
@@ -399,6 +404,8 @@ def flash_kda_grad_meta(a: FlashKDAGradMetadataArgs):
     chunk_count = 0
     chunk_work = 0
     persistent_work = 0
+    min_chunks = INT32_MAX
+    max_chunks = 0
     token_count = 0
     hash1 = 1
     hash2 = 7
@@ -415,6 +422,8 @@ def flash_kda_grad_meta(a: FlashKDAGradMetadataArgs):
             return STATUS_OK
         token_count += length
         chunks = (length + CHUNK_SIZE - 1) // CHUNK_SIZE
+        min_chunks = min(min_chunks, chunks)
+        max_chunks = max(max_chunks, chunks)
         chunk_count += chunks
         chunk_work += max(chunks, 1)
         tail_extra = 0
@@ -430,6 +439,17 @@ def flash_kda_grad_meta(a: FlashKDAGradMetadataArgs):
         return STATUS_OK
     if a.batch <= a.core_num // 4 // a.value_heads and chunk_count >= a.batch * 8:
         parts = SUPPORTED_HEAD_DIM // STAGED_NARROW_VALUE_ROWS
+    # A single 16-row Cube tile keeps every sequence/head on a private
+    # reverse chain while filling up to eight cores per head. Only split
+    # long, dense, equal-length scans, where all owners run in lockstep
+    # and the shared Qg/Kg/W/Aqk reads can hit the same L2 working set.
+    if (
+        a.batch <= a.core_num // 8 // a.value_heads
+        and min_chunks >= STAGED_TILE_MIN_CHUNKS
+        and min_chunks == max_chunks
+        and a.metadata[HEADER_HAS_MASKED] == 0
+    ):
+        parts = SUPPORTED_HEAD_DIM // STAGED_TILE_VALUE_ROWS
     a.metadata[HEADER_STATE_PARTS] = parts
     if (
         (chunk_count + a.batch) * a.value_heads > INT32_MAX
@@ -455,7 +475,7 @@ def flash_kda_grad_meta(a: FlashKDAGradMetadataArgs):
             total_weight = total_weight * parts
             total_units = a.batch * a.value_heads * parts
         target_total = total_weight
-        if plan == PLAN_STATE and parts == 4:
+        if plan == PLAN_STATE and parts >= 4:
             target_total = total_units
         active_cores = 0
         max_load = 0
@@ -497,17 +517,19 @@ def flash_kda_grad_meta(a: FlashKDAGradMetadataArgs):
         if plan == PLAN_PERSISTENT:
             if total_weight * 10 >= max_load * a.core_num * 8:
                 a.metadata[HEADER_PERSIST_BALANCED] = 1
-    # When a full wave is followed by at most half a wave, the tail
-    # alone can exploit value shards. Never split a GQA reduction group.
-    tail = a.value_heads % a.core_num
+    # Flatten the sequence/head tasks only when they share a window
+    # pitch. Lengths may differ within their last chunk. A partial wave
+    # can split values without splitting a Q/K reduction group.
+    tasks = a.batch * a.value_heads
+    tail = tasks % a.core_num
     if (
         a.metadata[HEADER_PERSIST_BALANCED] == 0
-        and a.batch == 1
+        and min_chunks == max_chunks
         and a.query_heads == a.value_heads
-        and a.value_heads > a.core_num
+        and tasks > a.core_num
         and tail > 0
         and 2 * tail <= a.core_num
-        and chunk_count >= PERSISTENT_WINDOW
+        and min_chunks >= PERSISTENT_WINDOW
     ):
         a.metadata[HEADER_STAGED_TAIL] = tail
     return STATUS_OK
@@ -596,6 +618,7 @@ def metadata_host_info(metadata):
                 1,
                 SUPPORTED_HEAD_DIM // STAGED_SPLIT_VALUE_ROWS,
                 SUPPORTED_HEAD_DIM // STAGED_NARROW_VALUE_ROWS,
+                SUPPORTED_HEAD_DIM // STAGED_TILE_VALUE_ROWS,
             )
         ):
             raise ValueError("backward metadata input shape or layout does not match")
@@ -710,6 +733,48 @@ def _staged_chunk_bounds(
 
 
 @jit
+def _uniform_gate_writers(metadata, staged: Constexpr[bool]):
+    """Positive uniform width, negative hybrid tail width, or zero for all bins."""
+    cores = dtypes.int64(get_block_num())
+    heads = dtypes.int64(metadata[HEADER_VALUE_HEADS])
+    chunks = dtypes.int64(metadata[HEADER_CHUNK_COUNT])
+    tail = dtypes.int64(metadata[HEADER_STAGED_TAIL])
+    width = dtypes.int64(0)
+    if (
+        metadata[HEADER_STATUS] == STATUS_OK
+        and metadata[HEADER_MAGIC] == MAGIC
+        and metadata[HEADER_ABI_VERSION] == ABI_VERSION
+        and metadata[HEADER_CORE_NUM] == cores
+        and metadata[HEADER_BATCH] == 1
+        and metadata[HEADER_QUERY_HEADS] == heads
+        and heads > 0
+        and chunks > 0
+    ):
+        if const_expr(staged):
+            # PLAN_CHUNK assigns equal contiguous ranges in (head, chunk)
+            # order when every head divides evenly over its share of cores.
+            share = max(cores // max(heads, 1), 1)
+            if tail == 0 and heads * share == cores and chunks % share == 0:
+                width = share
+            elif (
+                tail > 0
+                and tail * 2 <= cores
+                and heads == cores + tail
+                and chunks >= PERSISTENT_WINDOW
+            ):
+                # One private head per block and an evenly split tail.
+                # Every private window keeps the same gate writer.
+                tail_share = max(cores // max(tail, 1), 1)
+                if tail * tail_share == cores and chunks % tail_share == 0:
+                    width = dtypes.int64(0) - tail_share
+        else:
+            # One equal-cost persistent task per core, in head order.
+            if tail == 0 and heads == cores:
+                width = 1
+    return width
+
+
+@jit
 def _chunk_task_loop_bounds(metadata, heads_per_key_head):
     record = HEADER_WORDS + (PLAN_CHUNK * MAX_AIC_CORES + get_block_idx()) * CORE_WORDS
     heads = dtypes.int64(metadata[HEADER_QUERY_HEADS])
@@ -762,7 +827,9 @@ def _staged_wave(metadata, task_count, tail, windows, wave):
     parts = dtypes.int64(metadata[HEADER_STATE_PARTS])
     if tail > 0:
         cores = dtypes.int64(metadata[HEADER_CORE_NUM])
-        chunks = dtypes.int64(metadata[HEADER_CHUNK_COUNT])
+        chunks = dtypes.int64(metadata[HEADER_CHUNK_COUNT]) // max(
+            dtypes.int64(metadata[HEADER_BATCH]), 1
+        )
         tail_slots = tail * chunks
         if wave == 0:
             # Tail consumers get contiguous slot ranges split at floor(T*b/P).
@@ -935,7 +1002,8 @@ def backward_gradient_slots(metadata, value_heads, core_num, staged):
     header = metadata_host_info(metadata).header
     tail = header[HEADER_STAGED_TAIL]
     if tail:
-        tail_slots = tail * header[HEADER_CHUNK_COUNT]
+        chunks = header[HEADER_CHUNK_COUNT] // header[HEADER_BATCH]
+        tail_slots = tail * chunks
         if tail_slots >= core_num * PERSISTENT_WINDOW:
             return tail_slots
         return core_num * PERSISTENT_WINDOW + tail_slots

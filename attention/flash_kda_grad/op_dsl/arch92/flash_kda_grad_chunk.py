@@ -18,6 +18,7 @@ from cannbotdsl import (
     make_layout,
     range_constexpr,
 )
+from cannbotdsl.lang.control_flow import range as drange
 from cannbotdsl.lang.jit import jit
 from cannbotdsl.lang.vf import vf
 from cannbotdsl.ops.arch import get_block_idx, get_subblock_dim, get_subblock_id
@@ -30,6 +31,7 @@ from cannbotdsl.ops.reg import (
     update_mask,
     vadd,
     vcast,
+    vdeinterleave,
     vdups,
     vexp,
     vload,
@@ -37,10 +39,8 @@ from cannbotdsl.ops.reg import (
     vload_unpack,
     vmem_bar,
     vmul,
-    vpack,
     vreduce_sum,
     vreinterpret,
-    vreinterpret_lanes,
     vstore,
     vstore_first,
     vstore_pack,
@@ -64,7 +64,7 @@ if __package__:
         BetaCombineVector,
         ChunkGradientVector,
         ValueBetaEpilogueVector,
-        _accumulate_staged_gate_bins,
+        _accumulate_gate_bins,
     )
     from .flash_kda_grad_buffer import (
         ChunkWorkspace,
@@ -78,6 +78,7 @@ if __package__:
         _cube_ring,
         _finish_aligned_chunk_handoff,
         _full_token_tile,
+        _split_bf16_odd,
         _sync_cube_vector_handoff,
         _sync_completed_cube_epilogue,
     )
@@ -95,7 +96,7 @@ else:
         BetaCombineVector,
         ChunkGradientVector,
         ValueBetaEpilogueVector,
-        _accumulate_staged_gate_bins,
+        _accumulate_gate_bins,
     )
     from flash_kda_grad_buffer import (
         ChunkWorkspace,
@@ -109,6 +110,7 @@ else:
         _cube_ring,
         _finish_aligned_chunk_handoff,
         _full_token_tile,
+        _split_bf16_odd,
         _sync_cube_vector_handoff,
         _sync_completed_cube_epilogue,
     )
@@ -132,6 +134,8 @@ class ChunkBackward:
         panel_scratch=None,
         resident_dkg=None,
         keep_key=False,
+        stage_norm=False,
+        staged=False,
     ):
         self.vector = ChunkGradientVector(
             batch_rows=True,
@@ -139,6 +143,7 @@ class ChunkBackward:
             resident_dr=resident_dr,
             resident_dw=resident_dw,
             cube_operands=cube_causal,
+            prefetch_norm=keep_key and stage_norm,
         )
         self.cube_causal = cube_causal
         self.resident_beta = resident_beta and not cube_causal
@@ -170,6 +175,7 @@ class ChunkBackward:
             pipeline_centered=staged_centered,
             panel_scratch=panel_scratch,
             keep_key=keep_key,
+            staged=staged,
         )
         dw_l1 = self.direct_delta.panel.wy_dw if prefetch_base_inputs else None
         self.matmul = ChunkGradientMatmul(self.vector.causal_l1, dw_l1)
@@ -307,11 +313,25 @@ class ChunkBackward:
         wy_d_v_new,
         wy_d_w,
         prepared_dr=None,
+        wy_ready: dtypes.int64 = 0,
         retain_qk_base: dtypes.int64 = 0,
         reuse_wy_for_qk: Constexpr[bool] = False,
         fused_gate: dtypes.int64 = 0,
         retained_query=None,
+        retained_key=None,
+        raw_input=None,
+        wy_sources=None,
+        saved_lambda=None,
+        staged: Constexpr[bool] = False,
+        beta_diagonal=None,
+        direct_outputs: dtypes.int64 = 0,
+        use_l2norm: dtypes.int64 = 0,
+        prescaled_a: Constexpr[bool] = False,
+        packed_wy: Constexpr[bool] = False,
+        clip_wy: Constexpr[bool] = False,
+        packed_output: Constexpr[bool] = False,
     ):
+        raw_ready = dtypes.int64(0)
         # These two contractions consume only prepared StageTwo gradients
         # and Akk. They can execute while AIV constructs weighted V/K.
         inverse = tile_slice(gm_inverse, (CHUNK_SIZE, CHUNK_SIZE), (chunk, 0))
@@ -327,7 +347,26 @@ class ChunkBackward:
         # coefficient storage during the WY inverse products.
         resident_wy_inputs = reuse_wy_for_qk and self.base_gradient.prefetch
         prefetched_dw = dw_operand
-        if const_expr(resident_wy_inputs):
+        reuse_lower = (
+            resident_wy_inputs and self.resident_beta and wy_sources is not None
+        )
+        reuse_wy = reuse_lower and not staged
+        early_lambda = reuse_wy and saved_lambda is not None
+        # A full saved-state tile can reuse the diagonal of lambda @ R.T.
+        # The sigmoid derivative cancels beta in the denominator. Keep the
+        # original reduction for tails, grouped heads and other activations.
+        cube_beta = dtypes.int64(0)
+        if const_expr(reuse_lower and beta_diagonal is not None):
+            if diagonal_ready and retain_qk_base and use_l2norm and fused_beta:
+                if self.direct_delta.bounded_decay and inverse_factor == 1.0:
+                    cube_beta = dtypes.int64(1)
+        lambda_l1 = None
+        if const_expr(reuse_lower and not early_lambda):
+            # Late lambda also supports staged schedules retaining explicit dW.
+            lambda_l1 = self.matmul.pair_left_l1.next_write()
+        if const_expr(reuse_wy):
+            prefetched_dw = None
+        elif const_expr(resident_wy_inputs):
             # The original FP32 dW stays live for the diagonal correction.
             # Its Cube operand can be published while Cube loads dR and Akk.
             self.wy_operands.publish_dw(
@@ -347,12 +386,15 @@ class ChunkBackward:
             key_product = tile_slice(
                 gm_d_beta_k, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (chunk, 0)
             )
-        cached_inverse, cached_dr = self.matmul.compute_weighted_beta_gradient(
-            inverse,
-            dr_operand,
-            value_product,
-            prefetch_dw=prefetched_dw,
-        )
+        split_wy = resident_wy_inputs and self.resident_beta
+        if const_expr(not early_lambda and (split_wy or not resident_wy_inputs)):
+            cached_inverse, cached_dr = self.matmul.compute_weighted_beta_gradient(
+                inverse,
+                dr_operand,
+                value_product,
+                prefetch_dw=prefetched_dw,
+                lambda_l1=lambda_l1,
+            )
         cached_dkbeta = None
         cached_gamma = None
         cached_key = None
@@ -360,20 +402,45 @@ class ChunkBackward:
         weighted_l1 = None
         if const_expr(resident_wy_inputs):
             cached_dkbeta = self.vector.wy_dkbeta
+            if const_expr(self.base_gradient.resident_dkg is not None):
+                # Qg/Kg stay in their own 32 KiB through the base epilogue.
+                if const_expr(clip_wy) and valid_rows < CHUNK_SIZE:
+                    # Load the five resident inputs after the dW publication.
+                    # No consumer reads the padded GM staging slots.
+                    self.vector.load_wy_tail(
+                        gm_values,
+                        gm_keys,
+                        gm_gamma,
+                        gm_qg,
+                        gm_kg,
+                        chunk,
+                        valid_rows,
+                        prefetched=packed_wy,
+                    )
+                    wy_ready = dtypes.int64(1)
+                else:
+                    self.base_gradient.load_resident_inputs(gm_qg, gm_kg, chunk)
+                if const_expr(not reuse_wy):
+                    cached_dkbeta = tile_slice(
+                        self.vector.value_gradient.next_write(),
+                        (CHUNK_SIZE, SUPPORTED_HEAD_DIM),
+                        (0, 0),
+                    )
             cached_gamma = self.vector.wy_gamma
-            # Rows 64..127 hold K through causal unpacking. The lower half
-            # holds V until WY reduces both panels and then becomes dV.
+            # Keep V in the first half until dBeta is reduced. Rows 64..127
+            # hold K until the subsequent causal unpacking.
             raw = self.vector.value_output.next_write()
             cached_key = tile_slice(raw, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (1, 0))
             cached_value = tile_slice(raw, (CHUNK_SIZE, VALUE_DIM), (0, 0))
-            # The coefficient matrix is unused until the causal handoff.
-            # Reuse its two halves and its existing L1 synchronization ID.
-            shape = (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
-            pool = self.direct_delta.panel.coeff_high
-            weighted_l1 = (
-                tile_slice(pool, shape, (0, 0)),
-                tile_slice(pool, shape, (1, 0)),
-            )
+            if const_expr(not reuse_lower):
+                # The coefficient matrix is unused until the causal handoff.
+                # Reuse its two halves and its existing L1 synchronization ID.
+                shape = (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
+                pool = self.direct_delta.panel.coeff_high
+                weighted_l1 = (
+                    tile_slice(pool, shape, (0, 0)),
+                    tile_slice(pool, shape, (1, 0)),
+                )
         self.wy_operands.process_chunk(
             gm_values,
             gm_keys,
@@ -387,54 +454,20 @@ class ChunkBackward:
             cached_key=cached_key,
             cached_value=cached_value,
             weighted_l1=weighted_l1,
+            wy_ready=wy_ready,
+            cache_only=reuse_lower,
         )
-        if const_expr(resident_wy_inputs):
-            # Weighted V/K have left the lower 32 KiB of this pool. Release
-            # the entire FIXPIPE tile before the next product reuses it.
-            gm_d_beta_v = tile_slice(
-                self.vector.value_gradient.next_write(),
-                (CHUNK_SIZE, SUPPORTED_HEAD_DIM),
-                (0, 0),
-            )
-            mem_copy(gm_d_beta_v, value_product)
-        cached_inverse, cached_dw = self.matmul.compute_weighted_beta_gradient(
-            inverse,
-            dw_operand,
-            key_product,
-            cached_inverse=cached_inverse,
-            key_gradient=True,
-            use_prefetched_dw=True,
-        )
-        if const_expr(resident_wy_inputs):
-            # Both FIXPIPE reads and the weighted L1 tiles carry their own
-            # producer/consumer events. No global memory is exchanged here.
-            mem_copy(cached_dkbeta, key_product)
-            gm_d_beta_k = cached_dkbeta
-        else:
-            _sync_cube_vector_handoff(0, reset_sync_id=True)
         resident_inverse = (
             resident_wy_inputs
             and gm_query.dtype == dtypes.bfloat16
             and gm_keys.dtype == dtypes.bfloat16
         )
         if const_expr(resident_inverse):
-            # The first feature promotes the raw inverse product before the
-            # column result can overwrite this scratch slot.
+            # Causal preparation consumes the raw lower product before
+            # its column result can overwrite this scratch slot.
             gm_d_lower_unmasked = tile_slice(
                 self.direct_delta.panel.result, (CHUNK_SIZE, CHUNK_SIZE), (2, 0)
             )
-        self.matmul.compute_inverse_chain(
-            inverse,
-            dr_operand,
-            dw_operand,
-            tile_slice(gm_weighted_v, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (chunk, 0)),
-            tile_slice(gm_weighted_k, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (chunk, 0)),
-            tile_slice(gm_d_lower_unmasked, (CHUNK_SIZE, CHUNK_SIZE), (chunk, 0)),
-            cached_inverse=cached_inverse,
-            cached_dr=cached_dr,
-            cached_dw=cached_dw,
-            weighted_l1=weighted_l1,
-        )
         wy_beta = None
         panels = None
         activated = None
@@ -444,25 +477,172 @@ class ChunkBackward:
             wy_beta = self.vector.beta_gradient_sum
             panels = self.vector.beta_panels
             activated = self.vector.beta_tile
-        self.wy_result.process_chunk(
-            gm_d_beta_v,
-            gm_d_beta_k,
-            gm_values,
-            gm_keys,
-            gm_gamma,
-            gm_d_beta_wy,
-            chunk,
-            diagonal_ready,
-            wy_d_v_new,
-            wy_d_w,
-            resident_wy=wy_beta,
-            gm_dv_out=wy_dv_out,
-            cached_dkbeta=cached_dkbeta,
-            cached_key=cached_key,
-            cached_value=cached_value,
-            valid_rows=valid_rows,
-            products_ready=resident_wy_inputs,
-        )
+        if const_expr(reuse_wy):
+            # Early lambda is already available in both precisions. Otherwise
+            # save its FP32 image before K reuses the panel FIXPIPE channel.
+            if const_expr(not early_lambda):
+                mem_copy(wy_d_w, value_product)
+            if cube_beta:
+                # dV and the dBeta residual only need the saved operands.
+                # The AIV can process them while Cube computes K and dLower.
+                self.base_gradient.prepare_private_value(
+                    wy_d_v_new, wy_d_w, cached_value, wy_beta, valid_rows
+                )
+            if const_expr(early_lambda):
+                self.matmul.compute_reused_wy(
+                    saved_lambda,
+                    wy_sources[0],
+                    wy_sources[1],
+                    key_product,
+                    gm_d_lower_unmasked,
+                )
+            else:
+                self.matmul.compute_reused_wy(
+                    self.matmul.pair_left_l1.next_read(),
+                    wy_sources[0],
+                    wy_sources[1],
+                    key_product,
+                    gm_d_lower_unmasked,
+                )
+        elif const_expr(split_wy):
+            # Consume V before K reuses the same FIXPIPE slot. When
+            # weighted operands are elided only one sum per row survives.
+            terms = self.vector.beta_panels.view(2 * CHUNK_SIZE)
+            if const_expr(beta_diagonal is not None) and cube_beta:
+                self.wy_result._beta_residual(
+                    value_product, cached_value, wy_d_v_new, wy_beta
+                )
+            else:
+                self.wy_result.accumulate_half(
+                    value_product,
+                    cached_value,
+                    wy_d_v_new,
+                    diagonal_ready,
+                    terms,
+                    fold_pairs=reuse_lower,
+                )
+            self.value_beta.store_wy_rows(
+                gm_d_value,
+                value_product,
+                chunk,
+                0,
+                valid_rows,
+                CHUNK_SIZE,
+                retired_dr=wy_d_v_new,
+            )
+            cached_inverse, cached_dw = self.matmul.compute_weighted_beta_gradient(
+                inverse,
+                dw_operand,
+                key_product,
+                cached_inverse=cached_inverse,
+                key_gradient=True,
+                use_prefetched_dw=True,
+                reuse_inverse_l0a=reuse_lower,
+            )
+            # Base consumes the original, uncorrected FP32 product. When the
+            # lower weight plane is free, write that copy in the K reduction.
+            beta_product = key_product
+            retained_product = cached_dkbeta
+            if const_expr(self.base_gradient.resident_dkg is None):
+                mem_copy(cached_dkbeta, key_product)
+                beta_product = cached_dkbeta
+                retained_product = None
+            gm_d_beta_k = cached_dkbeta
+            # Keep K consumption in the same specialization as the V terms
+            # and product aliases. The runtime branch captures all three.
+            shape = (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
+            exponential = tile_slice(
+                self.vector.value_gradient.next_read(), shape, (1, 0)
+            )
+            raw_gamma = None
+            if const_expr(reuse_lower):
+                # No weighted K publication. Form exp(g) once at the
+                # first consumer and keep it for the Base epilogue.
+                raw_gamma = cached_gamma
+            if const_expr(beta_diagonal is not None) and cube_beta:
+                self.wy_result._retain_key(
+                    beta_product, raw_gamma, retained_product, exponential
+                )
+            else:
+                self.wy_result.accumulate_half(
+                    beta_product,
+                    cached_key,
+                    wy_d_w,
+                    diagonal_ready,
+                    terms,
+                    gate=exponential,
+                    result=wy_beta,
+                    retain=retained_product,
+                    raw_gamma=raw_gamma,
+                    fold_pairs=reuse_lower,
+                )
+        elif const_expr(resident_wy_inputs):
+            cached_inverse, cached_dw = self.matmul.compute_weighted_beta_gradient(
+                inverse,
+                dw_operand,
+                key_product,
+                key_gradient=True,
+                use_prefetched_dw=True,
+            )
+            mem_copy(cached_dkbeta, key_product)
+            gm_d_beta_k = cached_dkbeta
+            cached_inverse, cached_dr = self.matmul.compute_weighted_beta_gradient(
+                inverse,
+                dr_operand,
+                value_product,
+                cached_inverse=cached_inverse,
+            )
+            gm_d_beta_v = value_product
+        else:
+            cached_inverse, cached_dw = self.matmul.compute_weighted_beta_gradient(
+                inverse,
+                dw_operand,
+                key_product,
+                cached_inverse=cached_inverse,
+                key_gradient=True,
+                use_prefetched_dw=True,
+            )
+            _sync_cube_vector_handoff(0, reset_sync_id=True)
+        if const_expr(not split_wy):
+            self.wy_result.process_chunk(
+                gm_d_beta_v,
+                gm_d_beta_k,
+                gm_values,
+                gm_keys,
+                gm_gamma,
+                gm_d_beta_wy,
+                chunk,
+                diagonal_ready,
+                wy_d_v_new,
+                wy_d_w,
+                resident_wy=wy_beta,
+                gm_dv_out=wy_dv_out,
+                cached_dkbeta=cached_dkbeta,
+                cached_key=cached_key,
+                cached_value=cached_value,
+                valid_rows=valid_rows,
+                products_ready=resident_wy_inputs,
+            )
+        if const_expr(staged and reuse_lower):
+            # Keep the FIXPIPE order V -> consume -> K -> consume -> lower.
+            # The next causal VF consumes the last tile in the same order
+            # as the explicit inverse chain, including on a tail chunk.
+            self.matmul.compute_saved_lower(
+                self.matmul.pair_left_l1.next_read(), wy_sources[1], gm_d_lower_unmasked
+            )
+        elif const_expr(not reuse_wy):
+            self.matmul.compute_inverse_chain(
+                inverse,
+                dr_operand,
+                dw_operand,
+                tile_slice(gm_weighted_v, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (chunk, 0)),
+                tile_slice(gm_weighted_k, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (chunk, 0)),
+                tile_slice(gm_d_lower_unmasked, (CHUNK_SIZE, CHUNK_SIZE), (chunk, 0)),
+                cached_inverse=cached_inverse,
+                cached_dr=cached_dr,
+                cached_dw=cached_dw,
+                weighted_l1=weighted_l1,
+            )
         if const_expr(not self.vector.fuse_base):
             keep_gate = 0
             if const_expr(resident_inverse):
@@ -470,23 +650,51 @@ class ChunkBackward:
             if const_expr(
                 resident_wy_inputs and self.base_gradient.resident_dkg is not None
             ):
-                # The WY diagonal has finished reading dR and dW. They now
-                # hold dQBase/dKBase, including the padded part of short tiles.
-                self.base_gradient.process_resident_chunk(
-                    gm_qg,
-                    gm_kg,
-                    gm_d_qg,
-                    gm_d_gate_last,
-                    wy_d_v_new,
-                    wy_d_w,
-                    gm_d_gate_base,
-                    chunk,
-                    valid_rows,
-                    cached_key,
-                    cached_gamma,
-                    cached_dkbeta,
-                    keep_gate,
-                )
+                # Both resident base producers can keep dGate in UB
+                # when the clipped gate epilogue retains the causal pair.
+                resident_tail = dtypes.int64(0)
+                if const_expr(raw_input is not None):
+                    resident_tail = raw_input[3]
+                if const_expr(reuse_wy):
+                    self.base_gradient.process_adjoint_chunk(
+                        wy_d_v_new,
+                        wy_d_w,
+                        key_product,
+                        cached_value,
+                        cached_key,
+                        cached_gamma,
+                        gm_d_qg,
+                        gm_d_gate_last,
+                        gm_d_value,
+                        wy_beta,
+                        gm_d_gate_base,
+                        chunk,
+                        valid_rows,
+                        keep_gate,
+                        diagonal_ready,
+                        cube_beta,
+                        keep_tail=resident_tail,
+                        packed_output=packed_output,
+                    )
+                else:
+                    # The WY diagonal has finished reading dR and dW. They now
+                    # hold dQBase/dKBase, including the padded part of short tiles.
+                    self.base_gradient.process_resident_chunk(
+                        gm_qg,
+                        gm_kg,
+                        gm_d_qg,
+                        gm_d_gate_last,
+                        wy_d_v_new,
+                        wy_d_w,
+                        gm_d_gate_base,
+                        chunk,
+                        valid_rows,
+                        cached_key,
+                        cached_gamma,
+                        cached_dkbeta,
+                        keep_gate,
+                        keep_tail=resident_tail,
+                    )
                 if not retain_qk_base:
                     shape = (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
                     mem_copy(tile_slice(gm_d_query_base, shape, (chunk, 0)), wy_d_v_new)
@@ -570,7 +778,7 @@ class ChunkBackward:
         else:
             # Cube completion is already published. Mask and round coefficients
             # at their consumer instead of writing an intermediate through GM.
-            self.direct_delta.process_chunk(
+            raw_ready = self.direct_delta.process_chunk(
                 gm_query,
                 gm_keys,
                 gm_gamma,
@@ -590,6 +798,11 @@ class ChunkBackward:
                 fused_gate=fused_gate,
                 retain_qk_pair=retain_qk_base,
                 retained_query=retained_query,
+                retained_key=retained_key,
+                raw_input=raw_input,
+                beta_diagonal=beta_diagonal,
+                cube_beta=cube_beta,
+                prescaled_a=prescaled_a,
             )
             if const_expr(not self.resident_beta):
                 self.value_beta.process_chunk(
@@ -603,8 +816,8 @@ class ChunkBackward:
                 # Only this path issues value/beta stores after the
                 # causal drain. Resident WY already wrote both halves.
                 _sync_completed_cube_epilogue(3, reset_sync_id=True)
-        # The AIV merges each row's WY and
-        # causal terms once, then writes in the requested gradient dtype.
+        # Apply the residual to the raw Cube diagonal, or merge the two
+        # original beta branches. Both paths round only at writeback.
         self.beta_combine.process_chunk_single_pair(
             gm_beta,
             gm_d_beta_wy,
@@ -616,11 +829,20 @@ class ChunkBackward:
             inverse_factor,
             panels=panels,
             cached_beta=activated,
+            beta_diagonal=beta_diagonal,
+            cube_beta=cube_beta,
+            packed_output=packed_output,
         )
-        if const_expr(not self.cube_causal):
-            _sync_completed_cube_epilogue(0, reset_sync_id=True)
-        else:
+        if const_expr(self.cube_causal):
             _sync_cube_vector_handoff(0, reset_sync_id=True)
+        elif const_expr(not early_lambda) or not (
+            cube_beta and raw_ready and direct_outputs
+        ):
+            # Scratch destinations can be read back in the same chunk. With
+            # both public stores issued and the raw gate already in UB, dBeta
+            # can drain alongside the gate VF until the final chunk handoff.
+            _sync_completed_cube_epilogue(0, reset_sync_id=True)
+        return raw_ready
 
 
 @jit
@@ -1162,18 +1384,41 @@ def _finish_masked_track_chunk(
     resident_dw=None,
     task_context=None,
     cached_dr_low=None,
-    staged_gate_bins=None,
-    use_staged_gate_bins=0,
-    publish_staged_gate_bins=0,
+    gate_bins=None,
+    gate_bias=None,
+    group_alog: dtypes.float32 = 0.0,
+    use_gate_bins=0,
+    publish_gate_bins=0,
     staged_slot=None,
     resident_dkg=None,
     resident_aux=None,
+    wy_ready: dtypes.int64 = 0,
+    following=None,
+    gate_writer=None,
+    carry_source=None,
+    qterm_sources=None,
+    wy_sources=None,
+    saved_lambda=None,
+    segmented_scan: Constexpr[bool] = False,
+    packed_track: Constexpr[bool] = False,
+    project_with_gate: Constexpr[bool] = False,
+    prescaled_a: Constexpr[bool] = False,
 ):
+    next_ready = dtypes.int64(0)
     # Both schedules may bind four 64-row gradient slots. The
     # schedule controls GM indices independently of local panel ownership.
     resident_pipeline = (
         resident_dqg is not None and resident_dr is not None and resident_dw is not None
     )
+    direct_bins = None
+    bins_added = dtypes.int64(0)
+    if const_expr(
+        resident_pipeline and gate_bins is not None and gate_bias is not None
+    ):
+        direct_bins = gate_bins
+    # Saved private chunks can use the same independent rstd channel
+    # as staged chunks. The scale loads do not touch the carry or dG.
+    early_scales = staged or wy_sources is not None
     process = ChunkBackward(
         bounded_decay=fused_gate * (1 - softplus),
         prefetch_base_inputs=resident_pipeline,
@@ -1181,6 +1426,8 @@ def _finish_masked_track_chunk(
         resident_beta=resident_pipeline,
         panel_scratch=resident_dqg,
         resident_dkg=resident_dkg,
+        stage_norm=early_scales,
+        staged=staged,
         keep_key=(
             resident_pipeline
             and resident_aux is not None
@@ -1247,18 +1494,19 @@ def _finish_masked_track_chunk(
     raw_gate_source = gm_raw_gate[raw_batch, value_head, None, None]
     gate_destination = gm_public_d_gate[raw_batch, value_head, None, None]
     chunk = selected_chunk
-    if fused_gate:
-        if chunk < chunks:
-            vector.begin_gate_task()
     if gm_inverse.shape[0] > 0:
         if chunk < chunks:
             # Preserve this head's contributions until the group is complete.
             scratch_chunk = (
                 block_idx * heads_per_key_head + value_head % heads_per_key_head
             )
-            valid_rows = seq_len - chunk * CHUNK_SIZE
-            if valid_rows > CHUNK_SIZE:
+            if const_expr(segmented_scan):
+                # Uniform saved-state segments only dispatch full, contiguous chunks.
                 valid_rows = CHUNK_SIZE
+            else:
+                valid_rows = seq_len - chunk * CHUNK_SIZE
+                if valid_rows > CHUNK_SIZE:
+                    valid_rows = CHUNK_SIZE
             raw_row_start = raw_token_start + chunk * CHUNK_SIZE
             compact_row_start = block_idx * CHUNK_SIZE
             value_row = gradient_slot * CHUNK_SIZE
@@ -1284,156 +1532,183 @@ def _finish_masked_track_chunk(
                 and kg_source.dtype == gm_kg.dtype
                 and gamma_source.dtype == gm_gamma.dtype
             ):
+                # In the packed saved specialization the five WY sources
+                # and causal query have clipped UB readers, including tails.
+                if const_expr(segmented_scan or packed_track):
+                    direct_inputs = 1
+                else:
+                    if (
+                        valid_rows == CHUNK_SIZE
+                        and query_source.physical_layout.stride[-1] == 1
+                        and key_source.physical_layout.stride[-1] == 1
+                        and value_source.physical_layout.stride[-1] == 1
+                        and inverse_source.physical_layout.stride[-1] == 1
+                        and qg_source.physical_layout.stride[-1] == 1
+                        and kg_source.physical_layout.stride[-1] == 1
+                        and gamma_source.physical_layout.stride[-1] == 1
+                    ):
+                        direct_inputs = 1
+            # V/K/gamma and Qg/Kg have a dedicated UB cache in this
+            # schedule. Only the valid prefix needs to cross from GM.
+            clip_wy = (
+                resident_pipeline
+                and resident_dkg is not None
+                and wy_sources is not None
+                and resident_aux is not None
+                and gm_query.dtype == dtypes.bfloat16
+                and key_source.dtype == gm_keys.dtype
+                and value_source.dtype == gm_values.dtype
+                and qg_source.dtype == gm_qg.dtype
+                and kg_source.dtype == gm_kg.dtype
+                and gamma_source.dtype == gm_gamma.dtype
+            )
+            direct_wy = direct_inputs
+            if const_expr(clip_wy and not packed_track) and valid_rows < CHUNK_SIZE:
                 if (
-                    valid_rows == CHUNK_SIZE
-                    and query_source.physical_layout.stride[-1] == 1
-                    and key_source.physical_layout.stride[-1] == 1
+                    key_source.physical_layout.stride[-1] == 1
                     and value_source.physical_layout.stride[-1] == 1
-                    and inverse_source.physical_layout.stride[-1] == 1
                     and qg_source.physical_layout.stride[-1] == 1
                     and kg_source.physical_layout.stride[-1] == 1
                     and gamma_source.physical_layout.stride[-1] == 1
                 ):
-                    direct_inputs = 1
+                    direct_wy = 1
+            # With lambda already in L1 the query is the last reason to
+            # round-trip through padded GM. Clip it at the causal UB load.
+            if const_expr(
+                not packed_track
+                and clip_wy
+                and saved_lambda is not None
+                and cached_dr_low is not None
+                and resident_dqg is not None
+                and process.direct_delta.normalized_key is not None
+                and query_source.dtype == dtypes.bfloat16
+                and gm_keys.dtype == dtypes.bfloat16
+            ):
+                if query_source.physical_layout.stride[-1] == 1:
+                    direct_inputs = direct_wy
+            # A direct tile already has full GM inputs and, on the resident
+            # path, all producer gradients. Keep both half-row loops off
+            # that path. Fallback copies still join at the same handoff.
             if direct_inputs == 0:
-                vector.load_full_chunk_rows(
-                    key_source,
-                    raw_row_start,
-                    gm_keys,
-                    scratch_chunk * CHUNK_SIZE,
-                    SUPPORTED_HEAD_DIM,
-                    valid_rows=valid_rows,
-                    rows=CHUNK_SIZE,
-                    fixed_tail_rows=True,
-                )
-            if direct_inputs == 0:
-                vector.load_full_chunk_rows(
-                    value_source,
-                    raw_row_start,
-                    gm_values,
-                    scratch_chunk * CHUNK_SIZE,
-                    SUPPORTED_HEAD_DIM,
-                    valid_rows=valid_rows,
-                    rows=CHUNK_SIZE,
-                    fixed_tail_rows=True,
-                )
-            diagonal_ready = 0
-            for row_half in range(get_subblock_id(), 2, get_subblock_dim()):
-                half_start = row_half * (CHUNK_SIZE // 2)
-                destination_row = scratch_chunk * CHUNK_SIZE + half_start
-                if direct_inputs == 0:
+                for row_half in range(get_subblock_id(), 2, get_subblock_dim()):
+                    half_start = row_half * (CHUNK_SIZE // 2)
+                    destination_row = scratch_chunk * CHUNK_SIZE + half_start
+                    half_rows = max(0, min(CHUNK_SIZE // 2, valid_rows - half_start))
+                    # Keep all masked inputs on the same half-tile path.
+                    # An empty second half clears its destination without reading GM.
                     vector.load_full_chunk_rows(
                         query_source,
                         raw_row_start + half_start,
                         gm_query,
                         destination_row,
                         SUPPORTED_HEAD_DIM,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
+                        valid_rows=half_rows,
                     )
-                if direct_inputs == 0:
-                    vector.load_full_chunk_rows(
-                        inverse_source,
-                        inverse_row_start + half_start,
-                        gm_inverse,
-                        destination_row,
-                        CHUNK_SIZE,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
-                        column_limit=valid_rows,
-                    )
-                if direct_inputs == 0:
-                    vector.load_full_chunk_rows(
-                        qg_source,
-                        raw_row_start + half_start,
-                        gm_qg,
-                        destination_row,
-                        SUPPORTED_HEAD_DIM,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
-                    )
-                if direct_inputs == 0:
-                    vector.load_full_chunk_rows(
-                        kg_source,
-                        raw_row_start + half_start,
-                        gm_kg,
-                        destination_row,
-                        SUPPORTED_HEAD_DIM,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
-                    )
-                if direct_inputs == 0:
-                    vector.load_full_chunk_rows(
-                        gamma_source,
-                        raw_row_start + half_start,
-                        gm_gamma,
-                        destination_row,
-                        SUPPORTED_HEAD_DIM,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
-                    )
-                if const_expr(cached_dr_low is None):
-                    vector.load_full_chunk_rows(
-                        d_v_new_source,
-                        value_row + half_start,
-                        gm_d_v_new_low,
-                        destination_row,
-                        SUPPORTED_HEAD_DIM,
-                        True,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
-                    )
-                if const_expr(not resident_pipeline):
-                    vector.load_full_chunk_rows(
-                        d_w_source,
-                        weight_row + half_start,
-                        gm_d_w_low,
-                        destination_row,
-                        SUPPORTED_HEAD_DIM,
-                        True,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
-                    )
-                if const_expr(resident_dqg is None):
-                    vector.load_full_chunk_rows(
-                        d_qg_source,
-                        query_row + half_start,
-                        gm_d_qg,
-                        destination_row,
-                        SUPPORTED_HEAD_DIM,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
-                    )
-                if const_expr(resident_dkg is None) and direct_inputs == 0:
-                    vector.load_full_chunk_rows(
-                        d_kg_source,
-                        compact_row_start + half_start,
-                        gm_d_kg,
-                        destination_row,
-                        SUPPORTED_HEAD_DIM,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
-                    )
-                if const_expr(resident_aux is None) and direct_inputs == 0:
-                    vector.load_full_chunk_rows(
-                        d_Aqk_source,
-                        half_start,
-                        gm_d_Aqk,
-                        destination_row,
-                        CHUNK_SIZE,
-                        valid_rows=max(
-                            0, min(CHUNK_SIZE // 2, valid_rows - half_start)
-                        ),
-                    )
+                    if not direct_wy:
+                        vector.load_full_chunk_rows(
+                            key_source,
+                            raw_row_start + half_start,
+                            gm_keys,
+                            destination_row,
+                            SUPPORTED_HEAD_DIM,
+                            valid_rows=half_rows,
+                        )
+                        vector.load_full_chunk_rows(
+                            value_source,
+                            raw_row_start + half_start,
+                            gm_values,
+                            destination_row,
+                            SUPPORTED_HEAD_DIM,
+                            valid_rows=half_rows,
+                        )
+                    if const_expr(saved_lambda is None):
+                        vector.load_full_chunk_rows(
+                            inverse_source,
+                            inverse_row_start + half_start,
+                            gm_inverse,
+                            destination_row,
+                            CHUNK_SIZE,
+                            valid_rows=half_rows,
+                            column_limit=valid_rows,
+                        )
+                    if not direct_wy:
+                        vector.load_full_chunk_rows(
+                            qg_source,
+                            raw_row_start + half_start,
+                            gm_qg,
+                            destination_row,
+                            SUPPORTED_HEAD_DIM,
+                            valid_rows=half_rows,
+                        )
+                        vector.load_full_chunk_rows(
+                            kg_source,
+                            raw_row_start + half_start,
+                            gm_kg,
+                            destination_row,
+                            SUPPORTED_HEAD_DIM,
+                            valid_rows=half_rows,
+                        )
+                        vector.load_full_chunk_rows(
+                            gamma_source,
+                            raw_row_start + half_start,
+                            gm_gamma,
+                            destination_row,
+                            SUPPORTED_HEAD_DIM,
+                            valid_rows=half_rows,
+                        )
+                    if const_expr(resident_dkg is None):
+                        vector.load_full_chunk_rows(
+                            d_kg_source,
+                            compact_row_start + half_start,
+                            gm_d_kg,
+                            destination_row,
+                            SUPPORTED_HEAD_DIM,
+                            valid_rows=half_rows,
+                        )
+                    if const_expr(resident_aux is None):
+                        vector.load_full_chunk_rows(
+                            d_Aqk_source,
+                            half_start,
+                            gm_d_Aqk,
+                            destination_row,
+                            CHUNK_SIZE,
+                            valid_rows=half_rows,
+                        )
+            if const_expr(cached_dr_low is None or not resident_pipeline):
+                for row_half in range(get_subblock_id(), 2, get_subblock_dim()):
+                    half_start = row_half * (CHUNK_SIZE // 2)
+                    destination_row = scratch_chunk * CHUNK_SIZE + half_start
+                    half_rows = max(0, min(CHUNK_SIZE // 2, valid_rows - half_start))
+                    if const_expr(cached_dr_low is None):
+                        vector.load_full_chunk_rows(
+                            d_v_new_source,
+                            value_row + half_start,
+                            gm_d_v_new_low,
+                            destination_row,
+                            SUPPORTED_HEAD_DIM,
+                            True,
+                            valid_rows=half_rows,
+                        )
+                    if const_expr(not resident_pipeline):
+                        vector.load_full_chunk_rows(
+                            d_w_source,
+                            weight_row + half_start,
+                            gm_d_w_low,
+                            destination_row,
+                            SUPPORTED_HEAD_DIM,
+                            True,
+                            valid_rows=half_rows,
+                        )
+                    if const_expr(resident_dqg is None):
+                        vector.load_full_chunk_rows(
+                            d_qg_source,
+                            query_row + half_start,
+                            gm_d_qg,
+                            destination_row,
+                            SUPPORTED_HEAD_DIM,
+                            valid_rows=half_rows,
+                        )
+            diagonal_ready = 0
             if const_expr(vector.correct_wy_diagonal):
                 if valid_rows == CHUNK_SIZE:
                     diagonal_ready = 1
@@ -1512,7 +1787,7 @@ def _finish_masked_track_chunk(
                 raw_row_start,
                 scratch_chunk,
                 SUPPORTED_HEAD_DIM,
-                direct_inputs,
+                direct_wy,
             )
             process_gm_keys = _select_chunk_input(
                 key_source,
@@ -1520,7 +1795,7 @@ def _finish_masked_track_chunk(
                 raw_row_start,
                 scratch_chunk,
                 SUPPORTED_HEAD_DIM,
-                direct_inputs,
+                direct_wy,
             )
             process_gm_gamma = _select_chunk_input(
                 gamma_source,
@@ -1528,7 +1803,7 @@ def _finish_masked_track_chunk(
                 raw_row_start,
                 scratch_chunk,
                 SUPPORTED_HEAD_DIM,
-                direct_inputs,
+                direct_wy,
             )
             process_gm_beta = tile_slice(gm_beta, (CHUNK_SIZE,), (scratch_chunk,))
             process_gm_d_v_new_low = tile_slice(
@@ -1561,7 +1836,7 @@ def _finish_masked_track_chunk(
                 raw_row_start,
                 scratch_chunk,
                 SUPPORTED_HEAD_DIM,
-                direct_inputs,
+                direct_wy,
             )
             process_gm_kg = _select_chunk_input(
                 kg_source,
@@ -1569,7 +1844,7 @@ def _finish_masked_track_chunk(
                 raw_row_start,
                 scratch_chunk,
                 SUPPORTED_HEAD_DIM,
-                direct_inputs,
+                direct_wy,
             )
             process_gm_d_qg = tile_slice(
                 gm_d_qg, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (scratch_chunk, 0)
@@ -1646,24 +1921,27 @@ def _finish_masked_track_chunk(
                 gm_d_value, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (scratch_chunk, 0)
             )
             process_gm_d_beta = tile_slice(gm_d_beta, (CHUNK_SIZE,), (scratch_chunk,))
-            # WY and the beta epilogue already produce the final dtypes. A
-            # complete output window needs no GM round trip through scratch.
-            direct_value = (
-                valid_rows == CHUNK_SIZE
-                and value_destination.physical_layout.stride[-1] == 1
-            )
+            # Packed saved outputs can retire the last partial tile at
+            # the producer. dBeta has a unit token stride by construction.
+            direct_value = 1
+            direct_beta = 1
+            if const_expr(not packed_track):
+                direct_value = (
+                    valid_rows == CHUNK_SIZE
+                    and value_destination.physical_layout.stride[-1] == 1
+                )
+                direct_beta = (
+                    valid_rows == CHUNK_SIZE
+                    and beta_destination.physical_layout.stride[-2] == 1
+                )
             if direct_value:
                 process_gm_d_value = _full_token_tile(
                     value_destination, raw_row_start, SUPPORTED_HEAD_DIM
                 )
-            direct_beta = (
-                valid_rows == CHUNK_SIZE
-                and beta_destination.physical_layout.stride[-2] == 1
-            )
             if direct_beta:
                 process_gm_d_beta = tile_slice(
                     beta_destination.view(beta_destination.shape[-2])[
-                        raw_row_start : raw_row_start + CHUNK_SIZE,
+                        raw_row_start : raw_row_start + valid_rows,
                     ],
                     (CHUNK_SIZE,),
                     (0,),
@@ -1678,21 +1956,94 @@ def _finish_masked_track_chunk(
                 and process_gm_query.dtype == dtypes.bfloat16
                 and process_gm_keys.dtype == dtypes.bfloat16
             )
-            # The causal pass reads dAqk once for both panels. Rebind its
-            # slot to the BF16 query, leaving the terminal gate row untouched.
+            # Query DMA may start as soon as WY releases its private slot.
+            # The cached key then replaces dAqk after coefficient preparation.
             retained_query = None
+            retained_key = None
             if const_expr(pair_panels and resident_aux is not None):
                 retained_query = from_tensor(
                     resident_aux,
                     dtype=dtypes.bfloat16,
                     layout=make_layout((CHUNK_SIZE, SUPPORTED_HEAD_DIM)),
                 )
+                if const_expr(process.direct_delta.normalized_key is not None):
+                    retained_key = retained_query
+                    retained_query = process.direct_delta.normalized_key
+            # Short tiles already have padded Q/K in scratch. Keep the
+            # two base tiles and both feature panels until the valid rows
+            # are normalized, including when the causal panel was rejected.
+            retain_tail = (
+                pair_panels
+                and resident_dkg is not None
+                and retained_query is not None
+                and process.direct_delta.normalized_key is not None
+            )
             retain_qk_base = 0
-            if const_expr(reuse_wy_for_qk):
+            if const_expr(retain_tail):
+                retain_qk_base = (
+                    direct_inputs or valid_rows < CHUNK_SIZE
+                ) and heads_per_key_head == 1
+            elif const_expr(reuse_wy_for_qk):
                 retain_qk_base = direct_inputs and heads_per_key_head == 1
             wy_d_r = _full_token_tile(d_v_new_source, value_row, SUPPORTED_HEAD_DIM)
             wy_d_w = _full_token_tile(d_w_source, weight_row, SUPPORTED_HEAD_DIM)
-            process.process_chunk(
+            resident_gate = (
+                pair_panels
+                and raw_gate_source.dtype == dtypes.bfloat16
+                and gate_destination.dtype == dtypes.bfloat16
+            )
+            raw_input = None
+            if const_expr(resident_gate):
+                # Only this tail consumer reads both causal panels directly
+                # from UB. Other tails still require the GM copies.
+                resident_tail = dtypes.int64(0)
+                if const_expr(resident_dkg is not None and direct_bins is not None):
+                    if use_gate_bins and has_bias and not softplus:
+                        resident_tail = dtypes.int64(1)
+                raw_input = (raw_gate_source, raw_row_start, fused_gate, resident_tail)
+            beta_diagonal = None
+            if const_expr(
+                pair_panels
+                and retained_query is not None
+                and resident_dkg is not None
+                and wy_sources is not None
+                and beta_destination.dtype == dtypes.bfloat16
+            ):
+                # Direct causal uses rows 12 and 13 for flags and centers.
+                # Row 14 is free through the beta store on this schedule.
+                beta_diagonal = vector.fp32_rows[14]
+            # Overlap the two small scale transfers with the WY contractions.
+            rstd_ready = None
+            if const_expr(
+                early_scales
+                and resident_gate
+                and retained_query is not None
+                and process.direct_delta.normalized_key is not None
+            ):
+                rstd_ready = dtypes.int64(0)
+                if const_expr(packed_track):
+                    # TND scales have independent storage until Q/K retire.
+                    # Only request the live rows on a partial final chunk.
+                    vector.prefetch_head_scales(
+                        gm_q_rstd,
+                        gm_k_rstd,
+                        raw_batch,
+                        qk_head,
+                        raw_row_start,
+                        live_rows=valid_rows,
+                    )
+                    rstd_ready = dtypes.int64(1)
+                elif (
+                    retain_qk_base
+                    and use_l2norm
+                    and fused_gate
+                    and valid_rows == CHUNK_SIZE
+                ):
+                    rstd_ready = dtypes.int64(1)
+                    vector.prefetch_head_scales(
+                        gm_q_rstd, gm_k_rstd, raw_batch, qk_head, raw_row_start
+                    )
+            raw_ready = process.process_chunk(
                 process_gm_inverse,
                 process_gm_values,
                 process_gm_keys,
@@ -1732,24 +2083,119 @@ def _finish_masked_track_chunk(
                 wy_d_r,
                 wy_d_w,
                 prepared_dr=prepared_dr,
+                # All live packed prefixes arrived through the state handoff.
+                packed_wy=packed_track,
+                wy_ready=1 if packed_track else wy_ready * direct_inputs,
+                clip_wy=clip_wy,
+                packed_output=packed_track,
                 retain_qk_base=retain_qk_base,
                 reuse_wy_for_qk=reuse_wy_for_qk,
                 fused_gate=fused_gate,
                 retained_query=retained_query,
+                retained_key=retained_key,
+                raw_input=raw_input,
+                wy_sources=wy_sources,
+                saved_lambda=saved_lambda,
+                prescaled_a=prescaled_a,
+                staged=staged,
+                beta_diagonal=beta_diagonal,
+                direct_outputs=direct_value and direct_beta,
+                use_l2norm=use_l2norm,
             )
-            # The resident beta epilogue just drained the AIV. No intervening
-            # work needs another drain before gate processing.
+            # Nonresident outputs need a drain before the gate reads scratch.
             if const_expr(not resident_pipeline):
                 _sync_completed_cube_epilogue(1, reset_sync_id=True)
-            alog = 0.0
-            if fused_gate:
+            alog = group_alog
+            if fused_gate and not use_gate_bins:
                 alog = gm_A_log[value_head]
-            resident_gate = (
-                pair_panels
-                and raw_gate_source.dtype == dtypes.bfloat16
-                and gate_destination.dtype == dtypes.bfloat16
-            )
+            if const_expr(qterm_sources is not None and saved_lambda is not None):
+                # WY has retired H, R and lambda. The chunk handoff drains
+                # these four AIC reads before the next reverse step. Reuse the
+                # 32 KiB H plane for two *dense* NZ planes, not two row views
+                # of H with the old 128-row pitch. Never cross an owner split.
+                if qterm_sources[5] and chunk > qterm_sources[4]:
+                    prior_row = raw_row_start - CHUNK_SIZE
+                    do_next = qterm_sources[0][raw_batch, value_head, None, None]
+                    qg_next = qterm_sources[1][raw_batch, value_head, None, None]
+                    kg_next = qterm_sources[2][raw_batch, value_head, None, None]
+                    w_next = qterm_sources[3][raw_batch, value_head, None, None]
+                    mem_copy(
+                        saved_lambda, _full_token_tile(do_next, prior_row, VALUE_DIM)
+                    )
+                    mem_copy(
+                        wy_sources[1], _full_token_tile(qg_next, prior_row, KEY_DIM)
+                    )
+                    kg_slot = from_tensor(
+                        wy_sources[0],
+                        layout=make_layout((CHUNK_SIZE, KEY_DIM)),
+                        data_format="nz",
+                        physical_layout=make_layout(
+                            (KEY_DIM // 16, CHUNK_SIZE // 16, 16, 16)
+                        ),
+                    )
+                    w_slot = from_tensor(
+                        wy_sources[0],
+                        offset=CHUNK_SIZE * KEY_DIM * 2,
+                        layout=make_layout((CHUNK_SIZE, KEY_DIM)),
+                        data_format="nz",
+                        physical_layout=make_layout(
+                            (KEY_DIM // 16, CHUNK_SIZE // 16, 16, 16)
+                        ),
+                    )
+                    mem_copy(kg_slot, _full_token_tile(kg_next, prior_row, KEY_DIM))
+                    mem_copy(w_slot, _full_token_tile(w_next, prior_row, KEY_DIM))
+            carry_tail_ready = dtypes.int64(0)
+            if const_expr(
+                carry_source is not None
+                and pair_panels
+                and resident_dkg is not None
+                and retained_query is not None
+                and process.direct_delta.normalized_key is not None
+            ):
+                if retain_qk_base and valid_rows == CHUNK_SIZE and chunk > 0:
+                    next_ready = dtypes.int64(1)
+                    if const_expr(resident_gate) and fused_gate:
+                        # The raw gate still occupies the lower 16 KiB of dKg.
+                        # The coefficient half is dead after the beta epilogue.
+                        # Start the next reverse step's last 32 rows during dG.
+                        half_tile = (CHUNK_SIZE // 2, SUPPORTED_HEAD_DIM)
+                        mem_copy(
+                            tile_slice(resident_dkg, half_tile, (1, 0)),
+                            tile_slice(
+                                carry_source[seq_idx, value_head, None, None],
+                                half_tile,
+                                (3, 0),
+                            ),
+                        )
+                        carry_tail_ready = dtypes.int64(1)
+            # Both reads must run before the next state pass skips its
+            # loads. Only a single head with full resident epilogues has
+            # two dead slots and a consecutive dR in this worker's range.
+            if const_expr(
+                following is not None
+                and resident_gate
+                and pair_panels
+                and resident_aux is not None
+                and resident_dkg is not None
+                and resident_dr is not None
+                and process.direct_delta.normalized_key is not None
+            ):
+                if const_expr(following[0].dtype == dtypes.bfloat16):
+                    if (
+                        retain_qk_base
+                        and fused_gate
+                        and chunk < following[2]
+                        and (chunk + 2) * CHUNK_SIZE <= seq_len
+                        and following[0].physical_layout.stride[-2] == KEY_DIM
+                        and following[0].physical_layout.stride[-1] == 1
+                    ):
+                        next_ready = dtypes.int64(1)
             if const_expr(resident_gate) and fused_gate and valid_rows == CHUNK_SIZE:
+                gate_key = None
+                if const_expr(project_with_gate):
+                    # The single-head private specialization has both K
+                    # panels and its scale in UB. Retire dK alongside dG.
+                    gate_key = (wy_d_w, resident_dqg, retained_key)
                 vector.gate_resident_chunk(
                     raw_gate_source,
                     gm_dt_bias,
@@ -1760,8 +2206,47 @@ def _finish_masked_track_chunk(
                     has_bias,
                     softplus,
                     lower_bound,
+                    raw_ready=raw_ready,
+                    next_state=(following, gradient_slot, next_ready),
+                    cached_bias=gate_bias,
+                    direct_bins=direct_bins,
+                    use_bins=use_gate_bins,
+                    gate_key=gate_key,
                 )
+                if (
+                    const_expr(direct_bins is not None)
+                    and use_gate_bins
+                    and has_bias
+                    and not softplus
+                ):
+                    bins_added = dtypes.int64(1)
+            elif (
+                const_expr(
+                    resident_gate
+                    and resident_dkg is not None
+                    and direct_bins is not None
+                )
+                and fused_gate
+                and use_gate_bins
+                and has_bias
+                and not softplus
+            ):
+                # Both gate planes are live until the value store reuses them.
+                vector.gate_resident_tail(
+                    raw_gate_source,
+                    gate_destination,
+                    raw_row_start,
+                    valid_rows,
+                    gate_bias,
+                    alog,
+                    lower_bound,
+                    direct_bins,
+                    raw_ready,
+                )
+                bins_added = dtypes.int64(1)
             else:
+                if fused_gate:
+                    vector.begin_gate_task()
                 vector.begin_gate_chunk()
                 for half in range(get_subblock_id(), 2, get_subblock_dim()):
                     vector.begin_gate_half()
@@ -1885,7 +2370,21 @@ def _finish_masked_track_chunk(
                                 resident_base=True,
                                 pair_tiles=pair_tiles,
                                 retained_query=retained_query,
-                                retained_key=process.direct_delta.normalized_key,
+                                retained_key=retained_key,
+                                carry_source=carry_source,
+                                carry_tail_ready=carry_tail_ready,
+                                projected_key=project_with_gate,
+                                rstd_ready=rstd_ready,
+                                next_args=(
+                                    following,
+                                    next_ready,
+                                    gradient_slot,
+                                    resident_dr,
+                                    context,
+                                    chunk,
+                                    padded_layout,
+                                    resident_dkg,
+                                ),
                             )
                             emit_gm_qk = 0
                     if emit_gm_qk:
@@ -1909,6 +2408,59 @@ def _finish_masked_track_chunk(
                             use_l2norm,
                         )
                     head_output_rows = 0
+                elif const_expr(retain_tail):
+                    # The gate and value stores use the two output slots.
+                    # The retained Q/K inputs are disjoint from both slots.
+                    if const_expr(packed_track):
+                        # The tail gate has released the whole dKg slot.
+                        # Hide the upper half of the next reverse input
+                        # under normalization, before dW becomes available.
+                        if chunk > 0:
+                            mem_copy(
+                                resident_dkg,
+                                tile_slice(
+                                    carry_source[seq_idx, value_head, None, None],
+                                    (CHUNK_SIZE, SUPPORTED_HEAD_DIM),
+                                    (1, 0),
+                                ),
+                            )
+                    vector.finish_single_head_chunk(
+                        wy_d_r,
+                        gm_d_query_pair,
+                        wy_d_w,
+                        gm_d_key_pair,
+                        gm_effective_query,
+                        gm_effective_key,
+                        gm_q_rstd,
+                        gm_k_rstd,
+                        gm_public_d_query,
+                        gm_public_d_key,
+                        scratch_chunk,
+                        raw_batch,
+                        qk_head,
+                        raw_row_start,
+                        raw_batch,
+                        raw_row_start,
+                        use_l2norm,
+                        valid_rows=valid_rows,
+                        resident_base=True,
+                        pair_tiles=(vector.wy_gamma, resident_dqg),
+                        retained_query=retained_query,
+                        retained_key=retained_key,
+                        clip_resident=True,
+                        rstd_ready=rstd_ready if packed_track else None,
+                    )
+                    if const_expr(packed_track) and chunk > 0:
+                        mem_copy(
+                            wy_d_w,
+                            tile_slice(
+                                carry_source[seq_idx, value_head, None, None],
+                                (CHUNK_SIZE, SUPPORTED_HEAD_DIM),
+                                (0, 0),
+                            ),
+                        )
+                        next_ready = dtypes.int64(1)
+                    head_output_start = valid_rows
                 elif valid_rows > 1:
                     # A single valid row uses the scalar path below. For
                     # larger tails clip all public transfers to valid_rows.
@@ -1962,28 +2514,38 @@ def _finish_masked_track_chunk(
                         use_l2norm,
                     )
             if const_expr(resident_pipeline):
-                # Only this AIV consumes the gate sums. Publish them and
-                # finish local stores without waking Cube until chunk exit.
-                _sync_completed_cube_epilogue(2, reset_sync_id=True)
+                # Drain staged stores before rebinding the chunk window.
+                # Private bins may queue behind the dQ/dK stores on MTE3.
+                if const_expr(staged) or not bins_added:
+                    _sync_completed_cube_epilogue(2, reset_sync_id=True)
             else:
                 _sync_cube_vector_handoff(2, reset_sync_id=True)
+    elif fused_gate and chunk < chunks:
+        # Empty inverse schedules still publish a zero contribution below.
+        vector.begin_gate_task()
     if fused_gate:
         if chunk < chunks:
-            if const_expr(staged_gate_bins is not None):
-                if use_staged_gate_bins:
-                    _accumulate_staged_gate_bins(
-                        staged_gate_bins,
+            if const_expr(gate_bins is not None):
+                if use_gate_bins:
+                    _accumulate_gate_bins(
+                        gate_bins,
                         vector.gate_task_bias_sum,
                         vector.gate_task_alog_sum,
                         gm_public_dA,
                         gm_public_dBias,
                         value_head,
                         has_bias,
-                        publish_staged_gate_bins,
+                        publish_gate_bins,
+                        writer=gate_writer,
+                        already_added=bins_added if direct_bins is not None else None,
                     )
-            if not use_staged_gate_bins:
+            if not use_gate_bins:
                 vector.finish_gate_task_atomic(
-                    gm_public_dA, gm_public_dBias, value_head, has_bias
+                    gm_public_dA,
+                    gm_public_dBias,
+                    value_head,
+                    has_bias,
+                    writer=gate_writer,
                 )
 
     # Keep the pre-merge boundary when scratch is read or reused below.
@@ -2066,7 +2628,25 @@ def _finish_masked_track_chunk(
             heads_per_key_head,
             seq_len,
         )
-    _sync_cube_vector_handoff(2, reset_sync_id=True)
+    # A resident local decision publishes no flag for an AIC scalar read.
+    # Even rejected panels have drained their FIXPIPE results. Keep the
+    # Vector -> Cube boundary for the next chunk's scratch rebind, and keep
+    # the two-way join whenever any input route can still use a GM flag.
+    retired = (
+        resident_pipeline
+        and resident_aux is not None
+        and resident_dkg is not None
+        and gm_effective_query.dtype == dtypes.bfloat16
+        and gm_effective_key.dtype == dtypes.bfloat16
+        and gm_query.dtype == dtypes.bfloat16
+        and gm_keys.dtype == dtypes.bfloat16
+        and process.resident_beta
+        and process.base_gradient.prefetch
+        and process.direct_delta.panel_scratch is not None
+        and process.direct_delta.panel.local_decision
+    )
+    _sync_cube_vector_handoff(2, reset_sync_id=True, cube_retired=retired)
+    return next_ready
 
 
 class ChunkGradientMatmul:
@@ -2074,7 +2654,7 @@ class ChunkGradientMatmul:
 
     def __init__(self, causal_l1=None, dw_l1=None):
         self.causal_l1 = causal_l1
-        # Each contraction consumes its L0 inputs before loading the next pair.
+        # Nonresident paths use compact views of the first L0 slot.
         self._operand_a_storage = _cube_ring(
             MemLoc.L0A,
             dtypes.bfloat16,
@@ -2087,7 +2667,6 @@ class ChunkGradientMatmul:
             make_layout((2 * CHUNK_SIZE, SUPPORTED_HEAD_DIM)),
             depth=1,
         )
-        # WY, inverse and causal products consume each result sequentially.
         self.shared_c = _cube_ring(
             MemLoc.L0C,
             dtypes.float32,
@@ -2123,6 +2702,21 @@ class ChunkGradientMatmul:
         self.gradient_l0c = _MatrixSlotView(
             self.shared_c, (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
         )
+        # Saved WY uses the two slots already allocated by _SharedCubeScope.
+        # Alternate B/C slots 0,1,0 for lambda, key and lower so that each
+        # next load and MMAD can overlap the preceding MMAD and FIXPIPE.
+        # The saved state and staged dW are mutually exclusive key operands.
+        lower_a = self._operand_a_storage
+        key_b = self._operand_b_storage
+        key_c = self.shared_c
+        if dw_l1 is not None:
+            layout = make_layout((2 * CHUNK_SIZE, SUPPORTED_HEAD_DIM))
+            lower_a = _cube_ring(MemLoc.L0A, dtypes.bfloat16, layout, depth=1, _slot=1)
+            key_b = _cube_ring(MemLoc.L0B, dtypes.bfloat16, layout, depth=1, _slot=1)
+            key_c = _cube_ring(MemLoc.L0C, dtypes.float32, layout, depth=1, _slot=1)
+        self.state_l0b = _MatrixSlotView(key_b, (VALUE_DIM, KEY_DIM))
+        self.key_l0b = _MatrixSlotView(key_b, (SUPPORTED_HEAD_DIM, CHUNK_SIZE))
+        self.key_l0c = _MatrixSlotView(key_c, (CHUNK_SIZE, SUPPORTED_HEAD_DIM))
         self.pair_left_l1 = RingBuffer(
             MemLoc.L1,
             dtypes.bfloat16,
@@ -2135,9 +2729,7 @@ class ChunkGradientMatmul:
             make_layout((CHUNK_SIZE, SUPPORTED_HEAD_DIM)),
             depth=1,
         )
-        self.pair_left_l0a = _MatrixSlotView(
-            self._operand_a_storage, (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
-        )
+        self.pair_left_l0a = _MatrixSlotView(lower_a, (CHUNK_SIZE, SUPPORTED_HEAD_DIM))
         self.pair_right_l0b = _MatrixSlotView(
             self._operand_b_storage, (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
         )
@@ -2187,6 +2779,8 @@ class ChunkGradientMatmul:
         key_gradient=False,
         prefetch_dw=None,
         use_prefetched_dw=False,
+        lambda_l1=None,
+        reuse_inverse_l0a=False,
     ):
         if cached_inverse is None:
             mem_copy(self.inverse_l1.next_write(), gm_inverse)
@@ -2200,22 +2794,57 @@ class ChunkGradientMatmul:
         cached_gradient = (
             gm_gradient if gm_gradient.memloc == MemLoc.L1 else gradient.next_read()
         )
-        mem_copy(self.inverse_l0a.next_write(), cached_inverse.permute((1, 0)))
-        mem_copy(
-            self.gradient_l0b.next_write(),
-            cached_gradient.permute((1, 0)),
-        )
+        right = self.gradient_l0b
+        result = self.gradient_l0c
+        if reuse_inverse_l0a:
+            # Only AIV work intervenes between Akk.T @ dR and Akk.T @ dW.
+            # Keep the first MMAD's transposed inverse resident in L0A.
+            right = self.key_l0b
+            result = self.key_l0c
+        else:
+            mem_copy(self.inverse_l0a.next_write(), cached_inverse.permute((1, 0)))
+        mem_copy(right.next_write(), cached_gradient.permute((1, 0)))
         matmul(
-            self.gradient_l0c.next_write(),
+            result.next_write(),
             self.inverse_l0a.next_read(),
-            self.gradient_l0b.next_read(),
+            right.next_read(),
             init=True,
         )
-        mem_copy(
-            gm_result,
-            self.gradient_l0c.next_read(),
-        )
+        product = result.next_read()
+        mem_copy(gm_result, product)
+        if lambda_l1 is not None:
+            mem_copy(lambda_l1, product)
         return cached_inverse, cached_gradient
+
+    def compute_reused_wy(
+        self, lambda_l1, state_l1, value_l1, key_product, lower_product
+    ):
+        # H is stored V-first. Cube transposes its right operand implicitly.
+        # Start the independent H load before waiting for lambda in L1.
+        mem_copy(self.state_l0b.next_write(), state_l1.permute((1, 0)))
+        mem_copy(self.pair_left_l0a.next_write(), lambda_l1)
+        left = self.pair_left_l0a.next_read()
+        matmul(self.key_l0c.next_write(), left, self.state_l0b.next_read(), init=True)
+        mem_copy(key_product, self.key_l0c.next_read())
+        mem_copy(self.pair_right_l0b.next_write(), value_l1)
+        matmul(
+            self.pair_l0c.next_write(), left, self.pair_right_l0b.next_read(), init=True
+        )
+        mem_copy(lower_product, self.pair_l0c.next_read())
+
+    def compute_saved_lower(self, lambda_l1, value_l1, lower_product):
+        # R = Akk @ (weighted_V - weighted_K @ H.T). In exact arithmetic
+        # (Akk.T @ dR) @ R.T is the complete inverse-chain product. Leave
+        # negation and strict triangular masking to the causal consumer.
+        mem_copy(self.pair_left_l0a.next_write(), lambda_l1)
+        mem_copy(self.pair_right_l0b.next_write(), value_l1)
+        matmul(
+            self.pair_l0c.next_write(),
+            self.pair_left_l0a.next_read(),
+            self.pair_right_l0b.next_read(),
+            init=True,
+        )
+        mem_copy(lower_product, self.pair_l0c.next_read())
 
     def compute_inverse_chain(
         self,
@@ -2482,10 +3111,12 @@ class WyOperandVector:
         cached_key=None,
         cached_value=None,
         weighted_l1=None,
+        wy_ready: dtypes.int64 = 0,
+        cache_only: Constexpr[bool] = False,
     ):
         shape = (CHUNK_SIZE // 2, SUPPORTED_HEAD_DIM)
         weighted_v, weighted_k = self.batch_values, self.batch_keys
-        if const_expr(weighted_l1 is not None):
+        if const_expr(weighted_l1 is not None and not cache_only):
             # The first 32 KiB are available until the diagonal correction.
             # Add one 32-byte block per column group to stagger UB bank access.
             half_rows = CHUNK_SIZE // 2
@@ -2510,65 +3141,94 @@ class WyOperandVector:
                 physical_layout=nz,
                 offset=aligned,
             )
-            value_l1 = weighted_l1[0]
-            key_l1 = weighted_l1[1]
         # Both row halves consume the same immutable coefficient tile.
         if const_expr(gm_beta is not None):
             mem_copy(
                 self.beta.next_write(), tile_slice(gm_beta, (CHUNK_SIZE,), (chunk,))
             )
-        # On the resident path all three source tiles have separate storage.
-        # Read each once and keep the two existing NZ publications to L1.
+        # Reuse the three input tiles from the preceding state pass only
+        # when the caller also selected the direct, unpadded input path.
         full = (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
-        if const_expr(cached_value is not None):
-            mem_copy(cached_value, tile_slice(gm_values, full, (chunk, 0)))
-        if const_expr(cached_key is not None):
-            mem_copy(cached_key, tile_slice(gm_keys, full, (chunk, 0)))
-        if const_expr(cached_gamma is not None):
-            mem_copy(cached_gamma, tile_slice(gm_gamma, full, (chunk, 0)))
-        for row_half in range(get_subblock_id(), 2, get_subblock_dim()):
-            row_tile = chunk * 2 + row_half
-            values = self.batch_values
+        if wy_ready == 0:
             if const_expr(cached_value is not None):
-                values = tile_slice(cached_value, shape, (row_half, 0))
-            else:
-                mem_copy(values, tile_slice(gm_values, shape, (row_tile, 0)))
-            keys = self.batch_keys
+                mem_copy(cached_value, tile_slice(gm_values, full, (chunk, 0)))
             if const_expr(cached_key is not None):
-                keys = tile_slice(cached_key, shape, (row_half, 0))
-            else:
-                mem_copy(keys, tile_slice(gm_keys, shape, (row_tile, 0)))
-            gamma = self.batch_gamma
+                mem_copy(cached_key, tile_slice(gm_keys, full, (chunk, 0)))
             if const_expr(cached_gamma is not None):
-                gamma = tile_slice(cached_gamma, shape, (row_half, 0))
-            else:
-                mem_copy(gamma, tile_slice(gm_gamma, shape, (row_tile, 0)))
-            cached = None
-            if const_expr(self.cache_exp):
-                # Base consumes these exponentials in place and leaves
-                # its FP32 gate result here on the resident path.
-                cached = tile_slice(
-                    self.exp_pool.next_write(), shape, (2 + row_half, 0)
+                mem_copy(cached_gamma, tile_slice(gm_gamma, full, (chunk, 0)))
+        if const_expr(not cache_only):
+            # The single AIV fills both halves before Cube consumes this L1
+            # bank. Keep its publication in the same scope as the dW write.
+            for row_half in range_constexpr(0, 2):
+                row_tile = chunk * 2 + row_half
+                values = self.batch_values
+                if const_expr(cached_value is not None):
+                    values = tile_slice(cached_value, shape, (row_half, 0))
+                else:
+                    mem_copy(values, tile_slice(gm_values, shape, (row_tile, 0)))
+                keys = self.batch_keys
+                if const_expr(cached_key is not None):
+                    keys = tile_slice(cached_key, shape, (row_half, 0))
+                else:
+                    mem_copy(keys, tile_slice(gm_keys, shape, (row_tile, 0)))
+                gamma = self.batch_gamma
+                if const_expr(cached_gamma is not None):
+                    gamma = tile_slice(cached_gamma, shape, (row_half, 0))
+                else:
+                    mem_copy(gamma, tile_slice(gm_gamma, shape, (row_tile, 0)))
+                cached = None
+                if const_expr(self.cache_exp):
+                    # Base consumes these exponentials in place and leaves
+                    # its FP32 gate result here on the resident path.
+                    cached = tile_slice(
+                        self.exp_pool.next_write(), shape, (2 + row_half, 0)
+                    )
+                self._weight_chunk(
+                    values,
+                    keys,
+                    gamma,
+                    self.beta.next_read(),
+                    row_half * (CHUNK_SIZE // 2),
+                    weighted_v,
+                    weighted_k,
+                    cached,
+                    publish_nz=weighted_l1 is not None,
                 )
-            self._weight_chunk(
-                values,
-                keys,
-                gamma,
-                self.beta.next_read(),
-                row_half * (CHUNK_SIZE // 2),
-                weighted_v,
-                weighted_k,
-                cached,
-                publish_nz=weighted_l1 is not None,
-            )
-            if const_expr(weighted_l1 is not None):
-                mem_copy(tile_slice(value_l1, shape, (row_half, 0)), weighted_v)
-                mem_copy(tile_slice(key_l1, shape, (row_half, 0)), weighted_k)
-            else:
-                mem_copy(
-                    tile_slice(gm_weighted_values, shape, (row_tile, 0)), weighted_v
-                )
-                mem_copy(tile_slice(gm_weighted_keys, shape, (row_tile, 0)), weighted_k)
+                if const_expr(weighted_l1 is not None):
+                    mem_copy(
+                        tile_slice(weighted_l1[0], shape, (row_half, 0)), weighted_v
+                    )
+                    mem_copy(
+                        tile_slice(weighted_l1[1], shape, (row_half, 0)), weighted_k
+                    )
+                else:
+                    mem_copy(
+                        tile_slice(gm_weighted_values, shape, (row_tile, 0)), weighted_v
+                    )
+                    mem_copy(
+                        tile_slice(gm_weighted_keys, shape, (row_tile, 0)), weighted_k
+                    )
+
+    @jit
+    def _weight_half(self, values, keys, gamma, offset, factor, full, cached):
+        value = vcast(
+            vload_unpack(values, offset, unpack_mode=UnpackMode.B16_TO_B32),
+            dtypes.float32,
+            mask=full,
+        )
+        key = vcast(
+            vload_unpack(keys, offset, unpack_mode=UnpackMode.B16_TO_B32),
+            dtypes.float32,
+            mask=full,
+        )
+        gate = vexp(vload(gamma, offset), mask=full)
+        if const_expr(cached is not None):
+            vstore(cached, offset, gate, full)
+        value_product = vmul(factor, value, mask=full)
+        key_product = vmul(factor, vmul(gate, key, mask=full), mask=full)
+        value_low = vcast(value_product, dtypes.bfloat16, mask=full)
+        key_low = vcast(key_product, dtypes.bfloat16, mask=full)
+        return value_low, key_low
 
     @jit
     def _weight_chunk(
@@ -2585,75 +3245,71 @@ class WyOperandVector:
     ):
         with vf(mode="simd"):
             full = create_mask(pattern="all")
+            active = full
             if const_expr(publish_nz):
-                active, _ = update_mask(LANES, elem_bits=16)
-            for row in range(CHUNK_SIZE // 2):
+                active, _ = update_mask(SUPPORTED_HEAD_DIM, elem_bits=16)
+            for row in drange(0, CHUNK_SIZE // 2, 1, unroll=4):
                 factor = vload_broadcast(beta, token_start + row)
-                for half in range(2):
-                    offset = row * SUPPORTED_HEAD_DIM + half * LANES
-                    value = vcast(
-                        vload_unpack(values, offset, unpack_mode=UnpackMode.B16_TO_B32),
-                        dtypes.float32,
-                        mask=full,
+                start = row * SUPPORTED_HEAD_DIM
+                value0, key0 = self._weight_half(
+                    values, keys, gamma, start, factor, full, cached
+                )
+                value1, key1 = self._weight_half(
+                    values, keys, gamma, start + LANES, factor, full, cached
+                )
+                if const_expr(publish_nz):
+                    # The two casts put BF16 in even halfwords. One store
+                    # publishes all eight NZ blocks, skipping the bank pad.
+                    packed_value, _ = vdeinterleave(
+                        vreinterpret(value0, dtypes.uint16),
+                        vreinterpret(value1, dtypes.uint16),
                     )
-                    key = vcast(
-                        vload_unpack(keys, offset, unpack_mode=UnpackMode.B16_TO_B32),
-                        dtypes.float32,
-                        mask=full,
+                    packed_key, _ = vdeinterleave(
+                        vreinterpret(key0, dtypes.uint16),
+                        vreinterpret(key1, dtypes.uint16),
                     )
-                    gate = vexp(vload(gamma, offset), mask=full)
-                    if const_expr(cached is not None):
-                        vstore(cached, offset, gate, full)
-                    value_product = vmul(factor, value, mask=full)
-                    key_product = vmul(factor, vmul(gate, key, mask=full), mask=full)
-                    value_low = vcast(value_product, dtypes.bfloat16, mask=full)
-                    key_low = vcast(key_product, dtypes.bfloat16, mask=full)
-                    if const_expr(publish_nz):
-                        step = weighted_values.physical_layout.stride[0]
-                        start = row * 16 + half * (LANES // 16) * step
-                        vstore_strided(
-                            weighted_values,
-                            start,
-                            vreinterpret(
-                                vpack(
-                                    vreinterpret_lanes(value_low, dtypes.uint32),
-                                    dtypes.uint16,
-                                ),
-                                dtypes.bfloat16,
-                            ),
-                            active,
-                            block_stride=step // 16,
-                            repeat_stride=0,
-                        )
-                        vstore_strided(
-                            weighted_keys,
-                            start,
-                            vreinterpret(
-                                vpack(
-                                    vreinterpret_lanes(key_low, dtypes.uint32),
-                                    dtypes.uint16,
-                                ),
-                                dtypes.bfloat16,
-                            ),
-                            active,
-                            block_stride=step // 16,
-                            repeat_stride=0,
-                        )
-                    else:
-                        vstore_pack(
-                            weighted_values,
-                            offset,
-                            value_low,
-                            full,
-                            pack_mode=PackMode.B32_TO_B16,
-                        )
-                        vstore_pack(
-                            weighted_keys,
-                            offset,
-                            key_low,
-                            full,
-                            pack_mode=PackMode.B32_TO_B16,
-                        )
+                    step = weighted_values.physical_layout.stride[0] // 16
+                    vstore_strided(
+                        weighted_values,
+                        row * 16,
+                        vreinterpret(packed_value, dtypes.bfloat16),
+                        active,
+                        block_stride=step,
+                        repeat_stride=0,
+                    )
+                    vstore_strided(
+                        weighted_keys,
+                        row * 16,
+                        vreinterpret(packed_key, dtypes.bfloat16),
+                        active,
+                        block_stride=step,
+                        repeat_stride=0,
+                    )
+                else:
+                    vstore_pack(
+                        weighted_values,
+                        start,
+                        value0,
+                        full,
+                        pack_mode=PackMode.B32_TO_B16,
+                    )
+                    vstore_pack(
+                        weighted_keys, start, key0, full, pack_mode=PackMode.B32_TO_B16
+                    )
+                    vstore_pack(
+                        weighted_values,
+                        start + LANES,
+                        value1,
+                        full,
+                        pack_mode=PackMode.B32_TO_B16,
+                    )
+                    vstore_pack(
+                        weighted_keys,
+                        start + LANES,
+                        key1,
+                        full,
+                        pack_mode=PackMode.B32_TO_B16,
+                    )
             vmem_bar("vst_vld")
 
 
@@ -2702,61 +3358,238 @@ class WyResultVector:
         )
         rows = CHUNK_SIZE if whole else CHUNK_SIZE // 2
         parts = CHUNK_SIZE // rows
-        for part in range(get_subblock_id(), parts, get_subblock_dim()):
-            row_tile = chunk * parts + part
-            shape = (rows, SUPPORTED_HEAD_DIM)
-            d_value, d_key, gamma = self.block_fp32
-            if const_expr(products_ready):
-                d_value = tile_slice(gm_d_value, shape, (part, 0))
-                d_key = tile_slice(cached_dkbeta, shape, (part, 0))
-            elif const_expr(cached_dkbeta is not None) and valid_rows == CHUNK_SIZE:
-                d_key = tile_slice(cached_dkbeta, shape, (part, 0))
-            values, keys = self.block_bf16
-            if const_expr(cached_key is not None):
-                keys = tile_slice(cached_key, shape, (part, 0))
-            if const_expr(not products_ready):
-                mem_copy(d_value, tile_slice(gm_d_value, shape, (row_tile, 0)))
-                mem_copy(d_key, tile_slice(gm_d_key, shape, (row_tile, 0)))
-            if const_expr(cached_value is not None):
-                values = tile_slice(cached_value, shape, (part, 0))
-            else:
-                mem_copy(values, tile_slice(gm_values, shape, (row_tile, 0)))
-            if const_expr(cached_key is None):
-                mem_copy(keys, tile_slice(gm_keys, shape, (row_tile, 0)))
-            if const_expr(self.cache_exp):
-                gamma = tile_slice(self.exp_pool.next_read(), shape, (parts + part, 0))
-            else:
-                mem_copy(gamma, tile_slice(gm_gamma, shape, (row_tile, 0)))
-            diagonal_value, diagonal_key = self.diagonal_value, self.diagonal_key
-            if const_expr(products_ready):
-                # Both FP32 residual sources are still resident until Base.
-                diagonal_value = tile_slice(wy_d_v_new, shape, (part, 0))
-                diagonal_key = tile_slice(wy_d_w, shape, (part, 0))
-            elif diagonal_ready:
-                mem_copy(diagonal_value, tile_slice(wy_d_v_new, shape, (part, 0)))
-                mem_copy(diagonal_key, tile_slice(wy_d_w, shape, (part, 0)))
-            out = self.block_beta
-            if const_expr(resident_wy is not None):
-                out = tile_slice(resident_wy, (rows,), (part,))
+        if const_expr(whole):
+            # One AIV owns the entire tile on A6. Make this consumer
+            # unconditional so the FIXPIPE slot can stay live through WY.
+            shape = (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
+            gamma = tile_slice(self.exp_pool.next_read(), shape, (1, 0))
             self._reduce_beta_chunk(
-                d_value,
-                d_key,
-                values,
-                keys,
+                gm_d_value,
+                cached_dkbeta,
+                cached_value,
+                cached_key,
                 gamma,
-                out,
-                diagonal_value,
-                diagonal_key,
+                resident_wy,
+                wy_d_v_new,
+                wy_d_w,
                 diagonal_ready,
             )
             if const_expr(gm_dv_out is not None):
-                # WY applies its diagonal correction in registers only.
-                # d_value still contains the original FP32 Cube product.
                 self.value_beta.store_wy_rows(
-                    gm_dv_out, d_value, row_tile, part, valid_rows, rows
+                    gm_dv_out, gm_d_value, chunk, 0, valid_rows, CHUNK_SIZE
                 )
-            if const_expr(resident_wy is None):
-                mem_copy(tile_slice(gm_d_beta, (rows,), (row_tile,)), out)
+        else:
+            for part in range(get_subblock_id(), parts, get_subblock_dim()):
+                row_tile = chunk * parts + part
+                shape = (rows, SUPPORTED_HEAD_DIM)
+                d_value, d_key, gamma = self.block_fp32
+                if const_expr(products_ready):
+                    d_value = tile_slice(gm_d_value, shape, (part, 0))
+                    d_key = tile_slice(cached_dkbeta, shape, (part, 0))
+                elif const_expr(cached_dkbeta is not None) and valid_rows == CHUNK_SIZE:
+                    d_key = tile_slice(cached_dkbeta, shape, (part, 0))
+                values, keys = self.block_bf16
+                if const_expr(cached_key is not None):
+                    keys = tile_slice(cached_key, shape, (part, 0))
+                if const_expr(not products_ready):
+                    mem_copy(d_value, tile_slice(gm_d_value, shape, (row_tile, 0)))
+                    mem_copy(d_key, tile_slice(gm_d_key, shape, (row_tile, 0)))
+                if const_expr(cached_value is not None):
+                    values = tile_slice(cached_value, shape, (part, 0))
+                else:
+                    mem_copy(values, tile_slice(gm_values, shape, (row_tile, 0)))
+                if const_expr(cached_key is None):
+                    mem_copy(keys, tile_slice(gm_keys, shape, (row_tile, 0)))
+                if const_expr(self.cache_exp):
+                    gamma = tile_slice(
+                        self.exp_pool.next_read(), shape, (parts + part, 0)
+                    )
+                else:
+                    mem_copy(gamma, tile_slice(gm_gamma, shape, (row_tile, 0)))
+                diagonal_value, diagonal_key = self.diagonal_value, self.diagonal_key
+                if const_expr(products_ready):
+                    # Both FP32 residual sources are still resident until Base.
+                    diagonal_value = tile_slice(wy_d_v_new, shape, (part, 0))
+                    diagonal_key = tile_slice(wy_d_w, shape, (part, 0))
+                elif diagonal_ready:
+                    mem_copy(diagonal_value, tile_slice(wy_d_v_new, shape, (part, 0)))
+                    mem_copy(diagonal_key, tile_slice(wy_d_w, shape, (part, 0)))
+                out = self.block_beta
+                if const_expr(resident_wy is not None):
+                    out = tile_slice(resident_wy, (rows,), (part,))
+                self._reduce_beta_chunk(
+                    d_value,
+                    d_key,
+                    values,
+                    keys,
+                    gamma,
+                    out,
+                    diagonal_value,
+                    diagonal_key,
+                    diagonal_ready,
+                )
+                if const_expr(gm_dv_out is not None):
+                    # WY applies its diagonal correction in registers only.
+                    # d_value still contains the original FP32 Cube product.
+                    self.value_beta.store_wy_rows(
+                        gm_dv_out, d_value, row_tile, part, valid_rows, rows
+                    )
+                if const_expr(resident_wy is None):
+                    mem_copy(tile_slice(gm_d_beta, (rows,), (row_tile,)), out)
+
+    @jit
+    def _beta_residual(self, product, features, dr, result):
+        # Cube rounded dR and lambda for the two GEMMs. Restore both low
+        # parts on V while the original FIXPIPE product and dR are live.
+        with vf(mode="simd"):
+            full = create_mask(pattern="all")
+            for row in drange(0, CHUNK_SIZE, 1, unroll=2):
+                total = vdups(0.0, dtypes.float32, mask=full)
+                for half in range_constexpr(0, 2):
+                    pos = row * SUPPORTED_HEAD_DIM + half * LANES
+                    grad = vload(dr, pos)
+                    _, residual = _split_bf16_odd(grad, full)
+                    lam = vload(product, pos)
+                    _, error = _split_bf16_odd(lam, full)
+                    residual = vadd(residual, error, mask=full)
+                    value = vcast(
+                        vload_unpack(features, pos, unpack_mode=UnpackMode.B16_TO_B32),
+                        dtypes.float32,
+                        mask=full,
+                    )
+                    term = vmul(residual, value, mask=full)
+                    if const_expr(half == 0):
+                        total = term
+                    else:
+                        total = vadd(total, term, mask=full)
+                vstore_first(result, row, vreduce_sum(total, mask=full))
+            vmem_bar("vst_vld")
+
+    @jit
+    def _retain_key(self, product, raw_gamma, retain, gate):
+        # Base still needs the uncorrected FIXPIPE result and exp(gamma).
+        with vf(mode="simd"):
+            full = create_mask(pattern="all")
+            for block in drange(0, CHUNK_SIZE * 2, 1, unroll=4):
+                pos = block * LANES
+                vstore(retain, pos, vload(product, pos), full)
+                vstore(gate, pos, vexp(vload(raw_gamma, pos), mask=full), full)
+            vmem_bar("vst_vld")
+
+    @jit
+    def accumulate_half(
+        self,
+        product,
+        features,
+        diagonal,
+        diagonal_ready,
+        terms,
+        gate=None,
+        result=None,
+        retain=None,
+        raw_gamma=None,
+        fold_pairs: Constexpr[bool] = False,
+    ):
+        if diagonal_ready:
+            self._accumulate_half(
+                product,
+                features,
+                diagonal,
+                terms,
+                gate,
+                result,
+                retain,
+                True,
+                raw_gamma,
+                fold_pairs,
+            )
+        else:
+            self._accumulate_half(
+                product,
+                features,
+                diagonal,
+                terms,
+                gate,
+                result,
+                retain,
+                False,
+                raw_gamma,
+                fold_pairs,
+            )
+
+    @jit
+    def _accumulate_half(
+        self,
+        product,
+        features,
+        diagonal,
+        terms,
+        gate,
+        result,
+        retain,
+        correct: Constexpr[bool],
+        raw_gamma=None,
+        fold_pairs: Constexpr[bool] = False,
+    ):
+        with vf(mode="simd"):
+            full = create_mask(pattern="all")
+            one, _ = update_mask(1, elem_bits=32)
+            for row in drange(0, CHUNK_SIZE, 1, unroll=2):
+                total = vdups(0.0, dtypes.float32, mask=one)
+                for half in range_constexpr(0, 2):
+                    pos = row * SUPPORTED_HEAD_DIM + half * LANES
+                    feature = vcast(
+                        vload_unpack(features, pos, unpack_mode=UnpackMode.B16_TO_B32),
+                        dtypes.float32,
+                        mask=full,
+                    )
+                    if const_expr(raw_gamma is not None):
+                        decay = vexp(vload(raw_gamma, pos), mask=full)
+                        vstore(gate, pos, decay, full)
+                        feature = vmul(decay, feature, mask=full)
+                    elif const_expr(gate is not None):
+                        feature = vmul(vload(gate, pos), feature, mask=full)
+                    grad = vload(product, pos)
+                    if const_expr(retain is not None):
+                        vstore(retain, pos, grad, full)
+                    if const_expr(correct):
+                        original = vload(diagonal, pos)
+                        rounded = vcast(original, dtypes.bfloat16, mask=full)
+                        diff = vsub(
+                            original,
+                            vcast(rounded, dtypes.float32, mask=full),
+                            mask=full,
+                        )
+                        grad = vadd(grad, diff, mask=full)
+                    if const_expr(fold_pairs):
+                        # V and K share the FIXPIPE slot. Fold each pair of
+                        # half-rows in registers and keep one scalar per row.
+                        term = vmul(grad, feature, mask=full)
+                        if const_expr(half == 0):
+                            total = term
+                        else:
+                            total = vadd(total, term, mask=full)
+                    else:
+                        subtotal = vreduce_sum(
+                            vmul(grad, feature, mask=full), mask=full
+                        )
+                        if const_expr(result is None):
+                            vstore_first(terms, row * 2 + half, subtotal)
+                        else:
+                            # Keep the original V0,K0,V1,K1 summation order.
+                            saved = vload_broadcast(terms, row * 2 + half)
+                            total = vadd(total, saved, mask=one)
+                            total = vadd(total, subtotal, mask=one)
+                if const_expr(fold_pairs):
+                    folded = vreduce_sum(total, mask=full)
+                    if const_expr(result is None):
+                        vstore_first(terms, row, folded)
+                    else:
+                        merged = vadd(vload_broadcast(terms, row), folded, mask=one)
+                        vstore_first(result, row, merged)
+                elif const_expr(result is not None):
+                    vstore_first(result, row, total)
+            vmem_bar("vst_vld")
 
     @jit
     def _reduce_beta_chunk(
@@ -2824,7 +3657,7 @@ class WyResultVector:
             one, _ = update_mask(1, elem_bits=32)
             for row in range(d_value.shape[0]):
                 total = vdups(0.0, dtypes.float32, mask=one)
-                for half in range(2):
+                for half in range_constexpr(0, 2):
                     offset = half * LANES
                     value = vcast(
                         vload_unpack(

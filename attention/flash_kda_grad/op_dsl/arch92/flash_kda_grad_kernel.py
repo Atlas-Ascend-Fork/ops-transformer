@@ -208,14 +208,19 @@ class FlashKDAGradKernel:
         has_dht: dtypes.int64,
         staged: Constexpr[bool],
         recompute: Constexpr[bool],
+        dense_track: Constexpr[bool] = False,
+        fused_saved: Constexpr[bool] = False,
     ):
         _prime_stage_barriers()
         with _SharedCubeScope():
-            _initialize_backward_gradients(
+            gate_writers = _initialize_backward_gradients(
                 stage_one_gm_public_dA,
                 stage_one_gm_public_dBias,
                 stage_two_gm_final_state_gradient,
                 stage_one_fused_gate,
+                stage_one_has_bias,
+                gm_owner_schedule,
+                (staged or not use_full_chunks) and needs_masked_chunks,
                 has_dht,
                 staged,
             )
@@ -259,7 +264,7 @@ class FlashKDAGradKernel:
                     _sync_cube_vector_handoff(2, grid=True, reset_sync_id=True)
                 else:
                     _sync_cube_vector_handoff(2, grid=True)
-            _backward_implementation(staged)(
+            sequence_writers = _backward_implementation(staged)(
                 stage_two_gm_Aqk,
                 stage_two_gm_qg,
                 stage_two_gm_kg,
@@ -366,14 +371,21 @@ class FlashKDAGradKernel:
                 stage_one_scale,
                 stage_one_inverse_factor,
                 stage_one_lower_bound,
+                recompute,
                 has_initial_state,
                 has_dht,
+                dense_track=dense_track,
+                fused_saved=fused_saved,
             )
 
+        if const_expr(staged):
+            sequence_writers = 0
         _finish_deterministic_gate_gradients(
             stage_one_gm_public_dA,
             stage_one_gm_public_dBias,
             stage_one_fused_gate,
             stage_one_has_bias,
+            gate_writers,
+            sequence_writers,
         )
         _drain_stage_barriers()

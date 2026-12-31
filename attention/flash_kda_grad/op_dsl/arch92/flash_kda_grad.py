@@ -140,7 +140,7 @@ class BackwardPlan:
 
     @property
     def strategy(self):
-        """The hybrid schedule reuses the staged kernel and its exchange ABI."""
+        """Hybrid identifies mixed head ownership independently of the kernel template."""
         return "hybrid" if self.staged_tail_heads else self.template
 
     @property
@@ -163,6 +163,26 @@ def make_backward_plan(
         and lower_bound is not None
         and abs(lower_bound) * (CHUNK_SIZE - 1) <= 70.0
     )
+    # A uniform half wave is already a hybrid plan. Its two stages
+    # can exchange one FP32 carry per head through the private template.
+    # Preserve the public strategy and the AICPU owner admission rule.
+    if (
+        staged
+        and owners.staged_tail_heads * 2 == core_num
+        and not recompute
+        and query_heads == value_heads
+        and use_gate
+    ):
+        header = _metadata.metadata_host_info(metadata).header
+        chunks = header[_metadata.HEADER_CHUNK_COUNT]
+        if (
+            header[_metadata.HEADER_BATCH] == 1
+            and header[_metadata.HEADER_FLAGS] == 3
+            and not header[_metadata.HEADER_HAS_MASKED]
+            and chunks >= _metadata.PERSISTENT_WINDOW
+            and chunks % 2 == 0
+        ):
+            staged = False
     return BackwardPlan(
         core_num,
         cube_causal,
@@ -606,7 +626,21 @@ class FlashKDAGrad:
         has_initial_state: dtypes.int64,
         has_dht: dtypes.int64,
         core_num: int,
+        fused_saved: Constexpr[bool] = False,
+        dense_track: Constexpr[bool] = False,
     ):
+        if fused_saved:
+            stage_one_fused_beta = 1
+            stage_one_heads_per_key_head = 1
+            stage_one_fused_gate = 1
+            stage_one_has_bias = 1
+            stage_one_use_l2norm = 1
+            stage_one_softplus = 0
+            if not staged:
+                if dense_track:
+                    padded_layout = 1
+                else:
+                    padded_layout = 0
         FlashKDAGradKernel()[core_num](
             stage_two_gm_Aqk,
             stage_two_gm_qg,
@@ -721,6 +755,8 @@ class FlashKDAGrad:
             has_dht,
             staged,
             False,
+            dense_track,
+            fused_saved,
         )
 
 
@@ -1111,6 +1147,8 @@ def backward_dynamic_compile_request(
     staged=False,
     beta_grad_fp32=False,
     cube_causal=False,
+    fused_saved=False,
+    dense_track=False,
 ):
     """Shared AOT/runtime ABI, independent of concrete shapes and gate settings.
 
@@ -1312,6 +1350,7 @@ def backward_dynamic_compile_request(
         dtypes.int64,
         dtypes.int64,
         dtypes.int64,
+        *((True, dense_track) if fused_saved else ()),
     )
 
 
@@ -1358,6 +1397,8 @@ def _compile_backward_program(
     staged=False,
     beta_grad_fp32=False,
     cube_causal=False,
+    fused_saved=False,
+    dense_track=False,
 ):
     """Use one compile factory for Native collection and runtime caching."""
     launcher = FlashKDAGrad()
@@ -1369,6 +1410,8 @@ def _compile_backward_program(
         staged,
         beta_grad_fp32,
         cube_causal,
+        fused_saved,
+        dense_track,
     )
     program = cannbotdsl.compile(launcher.run, *specs, *scalar_specs)
     return _BackwardProgramEntry(launcher, _cache_backward_program_abi(program), [])
@@ -1412,33 +1455,30 @@ def _launch_backward_program(
     *,
     has_initial_state=True,
     has_dht=True,
+    fused_saved=False,
+    dense_track=False,
 ):
     # Cache code by configuration. Tensor owners belong only to the pending
     # completion lease and are retired as soon as that call's event finishes.
     config = BackwardConfig.from_abi(config)
-    key = (
-        cannbotdsl.compile,
-        str(device),
+    flags = (
         config.beta_fp32,
         bool(config.use_full_chunks),
         bool(config.needs_masked_chunks),
-        bool(config.staged),
         specs[_BACKWARD_RAW_GATE_INDEX].dtype == dtypes.float32,
+        bool(config.staged),
         specs[_BACKWARD_BETA_GRAD_INDEX].dtype == dtypes.float32,
         bool(config.cube_causal),
     )
+    if fused_saved:
+        flags = (*flags, True, dense_track)
+        if flags not in _FUSED_SAVED_VARIANTS:
+            raise ValueError("Unsupported saved-state specialization")
+    key = (cannbotdsl.compile, str(device), *flags)
     with torch.npu.device(device), _BACKWARD_PROGRAM_LOCK:
         entry = _BACKWARD_PROGRAMS.get(key)
         if entry is None:
-            entry = _compile_backward_program(
-                config.beta_fp32,
-                config.use_full_chunks,
-                config.needs_masked_chunks,
-                key[-3],
-                config.staged,
-                key[-2],
-                key[-1],
-            )
+            entry = _compile_backward_program(*flags)
             _BACKWARD_PROGRAMS[key] = entry
         _BACKWARD_PROGRAMS.move_to_end(key)
         stream = torch.npu.current_stream(torch.npu.current_device())
@@ -2146,6 +2186,34 @@ def _allocate_recompute_caches(values, final_state_gradient, layout):
     return (*caches, states)
 
 
+def _use_segmented_staged(plan, metadata, layout, saved, tensors):
+    """Select a checkpoint scan only for uniform, contiguous saved-state shards."""
+    if not plan.staged or plan.staged_tail_heads or not saved or layout != "BNSD":
+        return False
+    header = _metadata.metadata_host_info(metadata).header
+    parts = header[_metadata.HEADER_STATE_PARTS]
+    heads = header[_metadata.HEADER_VALUE_HEADS]
+    batch = header[_metadata.HEADER_BATCH]
+    chunks = header[_metadata.HEADER_CHUNK_COUNT]
+    # Every (batch, head) gets one equal PLAN_CHUNK interval per state
+    # shard. With no partial chunks, the total equals capacity only when
+    # every sequence reaches the padded storage length.
+    # Only the streaming scan owns a complete (batch, head) task.
+    # The checkpoint scan still uses one carry plane indexed by head.
+    return (
+        batch > 0
+        and (batch == 1 or parts == _metadata.DENSE_GROUP_SIZE)
+        and header[_metadata.HEADER_QUERY_HEADS] == heads
+        and parts in (2, 4, 8)
+        and batch * heads * parts == plan.core_num
+        and chunks > 0
+        and chunks % (batch * parts) == 0
+        and header[_metadata.HEADER_HAS_MASKED] == 0
+        and batch * header[_metadata.HEADER_STORAGE_LENGTH] == chunks * CHUNK_SIZE
+        and all(t.stride(-1) == 1 and t.stride(-2) == t.shape[-1] for t in tensors)
+    )
+
+
 def _backward_variants():
     for staged in (False, True):
         paths = ((False, True),) if staged else ((False, True), (True, True))
@@ -2165,14 +2233,24 @@ def _backward_variants():
                         )
 
 
+# The original export prefix and the recompute ABI stay unchanged.
+# The last two booleans specialize fused saved inputs and dense scheduling.
+_FUSED_SAVED_VARIANTS = tuple(
+    (True, staged, True, False, staged, False, False, True, dense)
+    for staged in (False, True)
+    for dense in (False, True)
+)
+
+
 def _all_export_variants(target="dav-9201"):
     if target != "dav-9201":
         raise ValueError("arch92 requires dav-9201")
-    return tuple(
+    variants = tuple(
         (recompute, *variant)
         for recompute in (False, True)
         for variant in _backward_variants()
     )
+    return variants + tuple((False, *args) for args in _FUSED_SAVED_VARIANTS)
 
 
 def _backward_export_shard(variants):
@@ -2376,6 +2454,64 @@ def _flash_kda_grad_kernel_entry(
         recompute=not disable_recompute,
     )
     staged = plan.staged
+    caches = (Aqk, Akk, qg, kg, w, v_new, g_cumsum, chunk_states, do, dht, q, k, v, g)
+    segmented = _use_segmented_staged(plan, metadata, layout, disable_recompute, caches)
+    fused_saved = bool(
+        disable_recompute
+        and use_beta_sigmoid_in_kernel
+        and use_gate_in_kernel
+        and use_qk_l2norm_in_kernel
+        and dt_bias is not None
+        and lower_bound is not None
+        and q.shape[head_axis] == v.shape[head_axis]
+        and not plan.cube_causal
+        and g.dtype == torch.bfloat16
+        and g.stride(-1) == 1
+        and A_log is not None
+        and A_log.stride(-1) == 1
+        and dt_bias.stride(-1) == 1
+        and beta_sigmoid is not None
+        and beta_sigmoid.dtype == torch.float32
+        and (dbeta_dtype or beta.dtype) == torch.bfloat16
+        and (not staged or segmented)
+    )
+    dense_track = False
+    if fused_saved:
+        header = _metadata.metadata_host_info(metadata).header
+        if segmented:
+            # Use a producer team only when each team has a whole head.
+            dense_track = (
+                header[_metadata.HEADER_STATE_PARTS] == _metadata.DENSE_GROUP_SIZE
+                and core_num % _metadata.DENSE_GROUP_SIZE == 0
+            )
+        elif layout != "TND":
+            dense_track = (
+                layout == "BNSD"
+                and not header[_metadata.HEADER_HAS_MASKED]
+                and all(
+                    t is not None and t.stride(-1) == 1 and t.stride(-2) == t.shape[-1]
+                    for t in caches
+                )
+            )
+            fused_saved = dense_track
+    # Checkpoint exchange is shared by the fused saved kernels only.
+    # Unfused staged invocations keep the regular full-size workspace.
+    segmented = segmented and fused_saved
+    gradient_slots = core_num if segmented else plan.gradient_slots
+    if segmented and dense_track:
+        # The streaming producer and consumers address two banks of chunk
+        # payloads. Each (head, chunk) also owns a dBias row and a padded dA
+        # row. Size those rows from the owner domain, independent of the
+        # legacy per-chunk scratch estimate in HEADER_GRADIENT_SLOTS.
+        gate_rows = (
+            2
+            * header[_metadata.HEADER_VALUE_HEADS]
+            * header[_metadata.HEADER_CHUNK_COUNT]
+        )
+        gradient_slots = (
+            2 * core_num * _metadata.DENSE_WORKER_CHUNKS
+            + (gate_rows + SUPPORTED_HEAD_DIM - 1) // SUPPORTED_HEAD_DIM
+        )
     needs_masked_chunks = plan.needs_masked_chunks
     selected_template = plan.template
     with _BACKWARD_SCRATCH.acquire(
@@ -2399,7 +2535,7 @@ def _flash_kda_grad_kernel_entry(
             _workspace=workspace,
             _needs_masked_chunks=needs_masked_chunks,
             _staged=staged,
-            _gradient_slots=plan.gradient_slots,
+            _gradient_slots=gradient_slots,
         )
         stage_one_result, stage_one_arguments, stage_one_specs, stage_one_config = (
             _prepare_chunk_backward(
@@ -2437,7 +2573,9 @@ def _flash_kda_grad_kernel_entry(
         arguments = (*stage_two_arguments, *stage_one_arguments, owner_schedule)
         config = BackwardConfig(
             *stage_one_config,
-            plan.use_full_chunks,
+            # The saved staged + full combination specializes the scan.
+            # Keep the resident masked epilogue and its scratch allocation.
+            plan.use_full_chunks or segmented,
             plan.needs_masked_chunks,
             plan.staged,
             plan.cube_causal,
@@ -2456,6 +2594,8 @@ def _flash_kda_grad_kernel_entry(
                 core_num,
                 has_initial_state=has_initial_state,
                 has_dht=has_dht,
+                fused_saved=fused_saved,
+                dense_track=dense_track,
             )
         else:
             u_view = (
@@ -2791,6 +2931,8 @@ def _compile_export_variant(
     staged,
     beta_grad_fp32,
     cube_causal,
+    fused_saved=False,
+    dense_track=False,
 ):
     request = (
         _recompute_dynamic_compile_request
@@ -2806,6 +2948,7 @@ def _compile_export_variant(
         staged,
         beta_grad_fp32,
         cube_causal,
+        *((True, dense_track) if fused_saved else ()),
     )
     return cannbotdsl.compile(launcher.run, *specs, *scalars)
 

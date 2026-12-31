@@ -14,6 +14,7 @@ from cannbotdsl import (
     Constexpr,
     MemLoc,
     PIPE,
+    RoundingMode,
     const_expr,
     dtypes,
     from_tensor,
@@ -27,12 +28,16 @@ from cannbotdsl.ops.arch import (
 from cannbotdsl.ops.memcpy import copy_options, mem_copy
 from cannbotdsl.ops.reg import (
     PackMode,
+    RegLayout,
     update_mask,
     vcast,
     vdups,
     vmem_bar,
+    vreinterpret,
+    vreinterpret_lanes,
     vstore,
     vstore_pack,
+    vsub,
 )
 from cannbotdsl.ops.sync import (
     cube_sync_all,
@@ -130,8 +135,16 @@ def _rewind_grad_buffers(reset_sync_id):
 
 
 def _sync_cube_vector_handoff(
-    flag_id: int, grid: bool = False, reset_sync_id: bool = False
+    flag_id: int,
+    grid: bool = False,
+    reset_sync_id: bool = False,
+    cube_retired: bool = False,
 ):
+    if cube_retired and not grid:
+        # The final FIXPIPE result is already consumed on this AIV. Only
+        # its local stores must retire before Cube reuses the L1/UB epoch.
+        _publish_after_cube_read()
+        return
     cube_sync_all()
     vec_sync_all()
     # FlashKDA arch92 pair/global boundary. Only a uniform stage
@@ -152,6 +165,27 @@ def _sync_cube_vector_handoff(
     cube_sync_all()
     vec_sync_all()
     _rewind_grad_buffers(reset_sync_id)
+
+
+def _sync_causal_decision():
+    """Publish one resident AIV decision to both scalar readers."""
+    # The preceding WY products have already been consumed by this AIV.
+    _publish_after_cube_read()
+
+
+def _publish_after_cube_read():
+    # Drain MTE3 before signalling on V or loading locally. The corresponding
+    # FIXPIPE wait orders Cube against the AIV. AIV can enter the next epoch
+    # without waiting for a second acknowledgement on RELEASE.
+    vec_sync_all()
+    vec_sync_intra_wait(PIPE.V, _STAGE_READY)
+    vec_sync_intra_arrive(PIPE.V, _STAGE_READY)
+    cube_sync_intra_wait(PIPE.FIXPIPE, _STAGE_READY)
+    cube_sync_intra_arrive(PIPE.FIXPIPE, _STAGE_READY)
+    # Keep RELEASE primed for the next two-way handoff. In particular
+    # the chunk exit still protects the GM decision slot on panel rejection.
+    cube_sync_all()
+    _rewind_grad_buffers(False)
 
 
 def _sync_completed_cube_epilogue(flag_id: int, reset_sync_id: bool = False):
@@ -176,6 +210,25 @@ def _grad_gm_to_ub_options():
     """Use ordinary strided DMA on A6."""
 
     return copy_options(engine="auto")
+
+
+@jit
+def _split_bf16_odd(value, full, round_rn: Constexpr[bool] = False):
+    # Narrow into the odd halfwords. VCAST clears the even halfwords,
+    # so each pair already contains the exact FP32 expansion of RN(x).
+    # Preserve the caller's rounding mode and subtract in FP32.
+    if const_expr(round_rn):
+        high = vcast(
+            value,
+            dtypes.bfloat16,
+            mask=full,
+            rounding=RoundingMode.RN,
+            reg_layout=RegLayout.ONE,
+        )
+    else:
+        high = vcast(value, dtypes.bfloat16, mask=full, reg_layout=RegLayout.ONE)
+    words = vreinterpret_lanes(vreinterpret(high, dtypes.uint16), dtypes.uint32)
+    return high, vsub(value, vreinterpret(words, dtypes.float32), mask=full)
 
 
 @jit
@@ -234,11 +287,15 @@ def _shared_cube_slot(mem_loc, dtype, columns):
 class _SharedCubeScope:
     def __enter__(self):
         maximum = SUPPORTED_HEAD_DIM
+        # Separate depth-one slots give MTE1 and the current MMAD
+        # independent locks. At 128x128, each BF16 pair occupies 64 KiB.
         resources = {
-            MemLoc.L0A: _shared_cube_slot(MemLoc.L0A, dtypes.bfloat16, maximum),
-            MemLoc.L0B: _shared_cube_slot(MemLoc.L0B, dtypes.bfloat16, maximum),
-            # W and U retain disjoint NZ column panels during reconstruction.
-            MemLoc.L0C: _shared_cube_slot(MemLoc.L0C, dtypes.float32, 2 * maximum),
+            loc: tuple(_shared_cube_slot(loc, dtype, maximum) for _ in range(2))
+            for loc, dtype in (
+                (MemLoc.L0A, dtypes.bfloat16),
+                (MemLoc.L0B, dtypes.bfloat16),
+                (MemLoc.L0C, dtypes.float32),
+            )
         }
         self.token = _CUBE_SCRATCH_SCOPE.set(resources)
 
@@ -257,7 +314,9 @@ class _FixedScratchSlot:
         return self.tensor
 
 
-def _allocate_chunk_gradients(rows, keep_aux=False, restore_state=False):
+def _allocate_chunk_gradients(
+    rows, keep_aux=False, restore_state=False, early_state=False
+):
     """Reserve the FP32 gradient prefix in UB and the first dR operand in L1."""
     # A private reverse step placed dR in slot 1 and dH in slots 2-3.
     # dW and dKg are produced only after all dH consumers have finished.
@@ -270,8 +329,9 @@ def _allocate_chunk_gradients(rows, keep_aux=False, restore_state=False):
         gradients += tuple(tile_slice(state, (rows, KEY_DIM), (i, 0)) for i in range(2))
     # The producer and its WY consumer both bind the same leading L1 slot.
     # No other L1 allocation may precede this reservation after a rewind.
+    l1_rows = rows + (VALUE_DIM if early_state else 0)
     low = Buffer(
-        MemLoc.L1, dtypes.bfloat16, make_layout((rows, KEY_DIM)), data_format="nz"
+        MemLoc.L1, dtypes.bfloat16, make_layout((l1_rows, KEY_DIM)), data_format="nz"
     )
     # Store the masked attention gradient followed by the terminal gate
     # vector. The dedicated full-chunk path still uses the GM operands.
@@ -287,9 +347,28 @@ class _ChunkScratchScope:
     """Allocate shared full/tail temporaries after Stage 2 has retired."""
 
     def __init__(
-        self, resident_dr=None, resident_dw=None, resident_dqg=None, keep_aux=False
+        self,
+        resident_dr=None,
+        resident_dw=None,
+        resident_dqg=None,
+        keep_aux=False,
+        prefetch_state=False,
+        reuse_wy=False,
+        early_lambda=False,
     ):
+        # Both schedules rebind the NZ operands at the producer's addresses.
+        if early_lambda and not reuse_wy:
+            raise ValueError("An early lambda tile requires saved WY inputs")
+        self.early_lambda = early_lambda
+        self.saved_lambda = None
+        if reuse_wy and (resident_dqg is None or not keep_aux):
+            raise ValueError(
+                "WY reuse requires resident gradients and gate auxiliary storage"
+            )
+        self.reuse_wy = reuse_wy
+        self.wy_sources = None
         self.keep_aux = keep_aux
+        self.prefetch_state = prefetch_state
         self.resident_aux = None
         self.has_resident_gradients = resident_dqg is not None
         self.resident_dqg = resident_dqg
@@ -298,9 +377,11 @@ class _ChunkScratchScope:
         self.resident_dr_low = None
         self.resident_dkg = None
         half = CHUNK_SIZE // 2
+        self.split_residual = resident_dr is None and resident_dw is None
         self.fp32_rows = 15 + 2 * half
-        self.fp32_rows += half if resident_dr is None else 0
-        self.fp32_rows += half if resident_dw is None else 0
+        # Two missing half tiles form one independent Qg/Kg buffer.
+        if not self.split_residual and (resident_dr is None or resident_dw is None):
+            self.fp32_rows += half
         # Four 32-row FP32 head-gradient planes. Normalization scalars
         # reuse row temporaries after the gate epilogue.
         self.head_scratch_rows = 2 * CHUNK_SIZE
@@ -320,6 +401,45 @@ class _ChunkScratchScope:
                 self.resident_dr_low,
                 self.resident_aux,
             ) = _allocate_chunk_gradients(CHUNK_SIZE, self.keep_aux)
+            if self.reuse_wy:
+                # Match the producer's compact NZ prefix after rewind.
+                # dR occupies [0,16) KiB, H [16,48), and v_new [48,64).
+                self.wy_sources = (
+                    Buffer(
+                        MemLoc.L1,
+                        dtypes.bfloat16,
+                        make_layout((VALUE_DIM, KEY_DIM)),
+                        data_format="nz",
+                    ),
+                    Buffer(
+                        MemLoc.L1,
+                        dtypes.bfloat16,
+                        make_layout((CHUNK_SIZE, VALUE_DIM)),
+                        data_format="nz",
+                    ),
+                )
+                if self.early_lambda:
+                    # Lambda replaced dO in [64,80) KiB after the dQg product.
+                    self.saved_lambda = Buffer(
+                        MemLoc.L1,
+                        dtypes.bfloat16,
+                        make_layout((CHUNK_SIZE, VALUE_DIM)),
+                        data_format="nz",
+                    )
+        # Staged BF16 states keep the two WY residuals at the offset
+        # of the two dH inputs. The upper half can feed the next chunk.
+        residual = None
+        if self.split_residual and self.prefetch_state:
+            residual = Buffer(
+                MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, SUPPORTED_HEAD_DIM))
+            )
+        # Preserve the state pass offsets across rewind. Give the 32 KiB
+        # V/K prefix its own Buffer identity so its conditional DMA does
+        # not share a completion path with scalar reads of the FP32 flags.
+        output_shape = (2 * CHUNK_SIZE, VALUE_DIM)
+        value_output = RingBuffer(
+            MemLoc.UB, dtypes.bfloat16, make_layout(output_shape), depth=1
+        ).next_write()
         fields = [
             ("fp32", dtypes.float32, (self.fp32_rows, SUPPORTED_HEAD_DIM)),
             ("bf16", dtypes.bfloat16, (8, SUPPORTED_HEAD_DIM)),
@@ -327,15 +447,6 @@ class _ChunkScratchScope:
             ("batch_scalar", dtypes.float32, (1, half)),
             ("scalars", dtypes.float32, (1, 5 * CHUNK_SIZE + 16 + 592)),
             ("low_scalars", dtypes.bfloat16, (1, CHUNK_SIZE)),
-            (
-                "value_gradient",
-                dtypes.float32,
-                (
-                    max(3 * half, 12 * CAUSAL_BATCH_ROWS, self.head_scratch_rows),
-                    VALUE_DIM,
-                ),
-            ),
-            ("value_output", dtypes.bfloat16, (2 * CHUNK_SIZE, VALUE_DIM)),
         ]
         windows = []
         capacity = 0
@@ -354,6 +465,40 @@ class _ChunkScratchScope:
             )
             for name, dtype, shape, offset in windows
         }
+        pool[("value_output", dtypes.bfloat16, output_shape)] = value_output
+        # Causal packing and the first gradient half retire in turn. Reserve
+        # one 32-byte pad for each of the eight NZ planes before the gradient
+        # view. The last packed byte precedes the still-live FP32 gate.
+        gradient_shape = (
+            max(3 * half, 12 * CAUSAL_BATCH_ROWS, self.head_scratch_rows),
+            VALUE_DIM,
+        )
+        if self.has_resident_gradients and self.keep_aux:
+            prefix = VALUE_DIM * 2
+            size = prefix + gradient_shape[0] * gradient_shape[1] * 4
+            ring = RingBuffer(
+                MemLoc.UB, dtypes.uint8, make_layout((size,)), depth=1
+            ).next_write()
+            gradient = from_tensor(
+                ring,
+                dtype=dtypes.float32,
+                layout=make_layout(gradient_shape),
+                offset=prefix,
+            )
+            pack_shape = (2 * CHUNK_SIZE + 1, CHUNK_SIZE)
+            pool[("causal_pack", dtypes.float32, pack_shape)] = from_tensor(
+                ring, dtype=dtypes.float32, layout=make_layout(pack_shape), offset=0
+            )
+        else:
+            gradient = RingBuffer(
+                MemLoc.UB, dtypes.float32, make_layout(gradient_shape), depth=1
+            ).next_write()
+        pool[("value_gradient", dtypes.float32, gradient_shape)] = gradient
+        if self.split_residual:
+            shape = (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
+            if residual is None:
+                residual = Buffer(MemLoc.UB, dtypes.float32, make_layout(shape))
+            pool[("residual", dtypes.float32, shape)] = residual
         if self.has_resident_gradients:
             pool[("batch", dtypes.float32, (CHUNK_SIZE, SUPPORTED_HEAD_DIM))] = (
                 self.resident_dkg
@@ -395,20 +540,20 @@ def _cube_scratch_view(mem_loc, dtype, layout, physical_layout, data_format, slo
             f"got {tuple(shape)}"
         )
     expected_dtype = dtypes.float32 if mem_loc == MemLoc.L0C else dtypes.bfloat16
-    if dtype != expected_dtype:
+    # The resident causal products reinterpret a depth-one BF16 operand
+    # slot as FP16. The two formats have the same byte width and NZ pitch.
+    if dtype != expected_dtype and not (
+        mem_loc in (MemLoc.L0A, MemLoc.L0B) and dtype == dtypes.float16
+    ):
         raise ValueError(
             f"Shared scratch view at {mem_loc} requires {expected_dtype}, got {dtype}"
         )
-    tensor = resources[mem_loc]
-    if mem_loc == MemLoc.L0C:
-        if slot not in (0, 1):
-            raise ValueError(f"Shared L0C scratch has two slots, got {slot}")
-        tensor = tile_slice(tensor, (maximum, maximum), (0, slot))
-    else:
-        if slot != 0:
-            raise ValueError(f"Shared L1 scratch has a single slot, got {slot}")
+    if slot not in (0, 1):
+        raise ValueError(f"Shared {mem_loc} scratch has two slots, got {slot}")
+    tensor = resources[mem_loc][slot]
     return from_tensor(
         tensor,
+        dtype=dtype,
         layout=layout,
         physical_layout=physical_layout
         or make_layout(((shape[1] + 15) // 16, (shape[0] + 15) // 16, 16, 16)),
@@ -504,6 +649,7 @@ class ChunkWorkspace:
         fuse_base=False,
         resident_dr=None,
         resident_dw=None,
+        prefetch_norm=False,
     ):
         self.fuse_base = fuse_base
         if fuse_base:
@@ -531,9 +677,8 @@ class ChunkWorkspace:
         self.correct_wy_diagonal = batch_rows
         batch_height = CHUNK_SIZE // 2
         fp32_capacity = 15 + (2 * batch_height if batch_rows else 0)
-        if self.correct_wy_diagonal:
-            fp32_capacity += batch_height if resident_dr is None else 0
-            fp32_capacity += batch_height if resident_dw is None else 0
+        if self.correct_wy_diagonal and (resident_dr is None) != (resident_dw is None):
+            fp32_capacity += batch_height
         bf16_capacity = 8
         fp32_storage = _chunk_scratch(
             "fp32", dtypes.float32, (fp32_capacity, SUPPORTED_HEAD_DIM)
@@ -541,25 +686,39 @@ class ChunkWorkspace:
         bf16_storage = _chunk_scratch(
             "bf16", dtypes.bfloat16, (bf16_capacity, SUPPORTED_HEAD_DIM)
         )
-        fp32_row_pool = fp32_storage[:15, None]
-        # After the gate epilogue these eight FP32 rows are free. They
-        # fit two padded 64 x 8 norm scales without extending the pool.
-        self.head_rstd = fp32_storage[6:14, None]
+        # Keep the prefetched gamma tile before row temporaries and
+        # diagonal residuals. The non-batched route has only row storage.
+        row_start = CHUNK_SIZE if batch_rows else 0
+        fp32_row_pool = fp32_storage[row_start : row_start + 15, None]
+        # Resident gate and the two normalization reads overlap. Keep
+        # the incoming scales off the channel that supplies the bias.
+        if prefetch_norm:
+            self.head_rstd = Buffer(
+                MemLoc.UB, dtypes.float32, make_layout((2 * CHUNK_SIZE, 8))
+            )
+        else:
+            self.head_rstd = fp32_row_pool[6:14, None]
         bf16_row_pool = bf16_storage[:8, None]
-        offset = 15
+        residual_storage = fp32_storage
+        offset = row_start + 15
         self.wy_dkbeta = None
         if self.correct_wy_diagonal:
             if resident_dr is None and resident_dw is None:
-                # Resident WY reads the source diagonal tiles directly.
-                # Keep raw dKbeta here until Base finishes, before causal reuse.
-                self.wy_dkbeta = fp32_storage[offset : offset + CHUNK_SIZE, None]
+                # On the resident path these bytes hold BF16 Qg and Kg.
+                # Otherwise WY keeps its FP32 dBetaK in this same allocation.
+                # Both uses retire before causal rebinds the two half tiles.
+                self.wy_dkbeta = _chunk_scratch(
+                    "residual", dtypes.float32, (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
+                )
+                residual_storage = self.wy_dkbeta
+                offset = 0
             residual_v = resident_dr
             if resident_dr is None:
-                residual_v = fp32_storage[offset : offset + batch_height, None]
+                residual_v = residual_storage[offset : offset + batch_height, None]
                 offset += batch_height
             residual_w = resident_dw
             if resident_dw is None:
-                residual_w = fp32_storage[offset : offset + batch_height, None]
+                residual_w = residual_storage[offset : offset + batch_height, None]
                 offset += batch_height
             self.wy_diagonal_residual = (residual_v, residual_w)
         if batch_rows:
@@ -569,11 +728,11 @@ class ChunkWorkspace:
             batch = _chunk_scratch(
                 "batch", dtypes.float32, (CHUNK_SIZE, SUPPORTED_HEAD_DIM)
             )
-            self.wy_gamma = fp32_storage[offset : offset + CHUNK_SIZE, None]
+            self.wy_gamma = fp32_storage[:CHUNK_SIZE, None]
             self.batch_fp32 = (
                 batch[:batch_height, None],
-                fp32_storage[offset : offset + batch_height, None],
-                fp32_storage[offset + batch_height : offset + CHUNK_SIZE, None],
+                self.wy_gamma[:batch_height, None],
+                self.wy_gamma[batch_height:CHUNK_SIZE, None],
             )
             low_batch = from_tensor(
                 batch,
@@ -651,6 +810,13 @@ class ChunkWorkspace:
                 ),
             )
         )
+        # The padded pack is an alias of this same ring, never a new channel.
+        pool = _CHUNK_SCRATCH_SCOPE.get()
+        self.causal_pack = None
+        if pool is not None:
+            self.causal_pack = pool.get(
+                ("causal_pack", dtypes.float32, (2 * CHUNK_SIZE + 1, CHUNK_SIZE))
+            )
         output_rows = 2 * CHUNK_SIZE
         self.value_output = _FixedScratchSlot(
             _chunk_scratch(

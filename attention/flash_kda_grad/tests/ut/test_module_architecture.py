@@ -42,6 +42,14 @@ def _trees():
 def _mock_single_aiv(namespace):
     namespace.update(get_subblock_id=lambda: 0, get_subblock_dim=lambda: 1)
 
+    # Hardware unrolling must leave the trip count and row order unchanged.
+    def drange(*args, unroll=1):
+        assert unroll in (1, 2, 4)
+        return range(*args)
+
+    namespace["drange"] = drange
+    namespace.setdefault("range_constexpr", range)
+
 
 def _device_methods(module, name, methods, namespace):
     """Execute selected DSL method bodies against CPU operation adapters."""
@@ -54,7 +62,7 @@ def _device_methods(module, name, methods, namespace):
     node.decorator_list = []
     for method in node.body:
         method.decorator_list = []
-        for arg in method.args.args:
+        for arg in method.args.args + method.args.kwonlyargs:
             arg.annotation = None
     tree = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
     _mock_single_aiv(namespace)
@@ -93,6 +101,13 @@ def _device_functions(module, names, namespace, constants=False):
     )
 
 
+def _vmadd(x, y, z, **kwargs):
+    """Emulate the vector multiply-add with one final float32 rounding."""
+    import numpy as np
+
+    return (x.astype(np.float64) * y + z).astype(np.float32)
+
+
 class ArchitectureTest(unittest.TestCase):
     def test_causal_contraction_matches_relative_gate_derivatives(self):
         import numpy as np
@@ -106,6 +121,8 @@ class ArchitectureTest(unittest.TestCase):
             destination.reshape(-1)[offset : offset + 64] = value
 
         namespace = {
+            "vmadd": _vmadd,
+            "vmula": lambda acc, x, y, **kw: _vmadd(x, y, acc),
             "vf": lambda **kw: nullcontext(),
             "const_expr": bool,
             "CHUNK_SIZE": 64,
@@ -247,6 +264,13 @@ class ArchitectureTest(unittest.TestCase):
                     )
                 return self.data
 
+            def __getitem__(self, index):
+                return Tensor(
+                    self.logical()[
+                        tuple(slice(None) if i is None else i for i in index)
+                    ]
+                )
+
             def permute(self, axes):
                 return Tensor(self.logical().transpose(axes))
 
@@ -327,11 +351,12 @@ class ArchitectureTest(unittest.TestCase):
         }
 
         def ring(loc, dtype, shape, **kw):
-            data = (
-                l0_pools[loc][: int(np.prod(shape))].reshape(shape)
-                if loc in l0_pools
-                else np.empty(shape, dtype)
-            )
+            if loc in l0_pools:
+                # _cube_ring selects one of two independent physical slots.
+                pool = l0_pools[loc].reshape(2, -1)[kw.get("_slot", 0)]
+                data = pool[: int(np.prod(shape))].reshape(shape)
+            else:
+                data = np.empty(shape, dtype)
             tensor = Tensor(data)
             tensor.memloc = loc
             return SimpleNamespace(next_write=lambda: tensor, next_read=lambda: tensor)
@@ -343,12 +368,21 @@ class ArchitectureTest(unittest.TestCase):
         def high(x):
             return (x.astype(np.uint32) << 16).view(np.float32)
 
-        def cast(x, dtype, **kw):
+        odd = object()
+
+        def cast(x, dtype, reg_layout=None, **kw):
+            if reg_layout is not None:
+                # RegLayout.ONE puts the BF16 value in the high half of each word.
+                self.assertIs(reg_layout, odd)
+                self.assertEqual(dtype, np.uint16)
+                lanes = np.zeros(2 * x.size, np.uint16)
+                lanes[1::2] = low(x)
+                return lanes
             if dtype == np.uint16:
                 return low(x)
             return high(x) if x.dtype == np.uint16 else x.astype(np.float32)
 
-        def load(x, offset):
+        def load(x, offset, width=64):
             # In the pipelined case each first consumer waits on its own
             # FIXPIPE result. The row read precedes the column transfer.
             if pending_fixpipe and pending_fixpipe[0][0] is x:
@@ -364,10 +398,10 @@ class ArchitectureTest(unittest.TestCase):
                 and x.physical_layout.stride[0] == 128
             ):
                 return x.data[offset // 128].copy()
-            return x.data.reshape(-1)[offset : offset + 64].copy()
+            return x.data.reshape(-1)[offset : offset + width].copy()
 
         def store(x, offset, value, mask, **kw):
-            output = x.data.reshape(-1)[offset : offset + 64]
+            output = x.data.reshape(-1)[offset : offset + len(mask)]
             output[mask] = value[mask]
 
         calls = []
@@ -378,9 +412,21 @@ class ArchitectureTest(unittest.TestCase):
             dst.data[:] = product if init else dst.data + product
 
         namespace = {
+            "vmadd": _vmadd,
+            "vmula": lambda acc, x, y, **kw: _vmadd(x, y, acc),
             "CHUNK_SIZE": 64,
             "D_HALF": 64,
             "SUPPORTED_HEAD_DIM": 128,
+            "_GATHER_DIAG": True,
+            "BF16_ELEMENT_BYTES": 2,
+            "rr": SimpleNamespace(
+                varange=lambda start, dtype: np.arange(start, start + 64, dtype=dtype),
+                vadds=lambda x, y, **kw: x + y,
+                vgather=lambda src, offsets, mask: np.where(
+                    mask, src.data.reshape(-1)[offsets], np.float32(0)
+                ),
+            ),
+            "range_constexpr": range,
             "Buffer": lambda loc, dtype, layout, **kw: Tensor(
                 np.empty(layout, dtype),
                 nz=loc == "l1" and kw.get("data_format") != "nd",
@@ -399,23 +445,39 @@ class ArchitectureTest(unittest.TestCase):
                 float32=np.float32,
                 bfloat16=np.uint16,
                 int32=np.int32,
+                int64=np.int64,
                 uint32=np.uint32,
                 uint16=np.uint16,
                 uint8=np.uint8,
             ),
             "RoundingMode": SimpleNamespace(RN=0),
+            "RegLayout": SimpleNamespace(ONE=odd),
+            "vreinterpret": lambda value, dtype: value.view(dtype),
+            "vreinterpret_lanes": lambda value, dtype: value.view(dtype),
             "PackMode": SimpleNamespace(B32_TO_B16=0),
             "vf": lambda **kw: nullcontext(),
             "vmem_bar": lambda *a: None,
             "create_mask": lambda **kw: np.ones(64, bool),
-            "mask_and": lambda a, b, **kw: np.logical_and(a, b),
-            "update_mask": lambda n, **kw: (np.arange(64) < n, None),
-            "vload": load,
+            "vabs_sub": lambda x, y, *, mask: np.where(
+                mask, np.abs(np.subtract(x, y)), 0
+            ),
+            "vle": lambda x, y, *, mask: np.less_equal(x, y) & mask,
+            "vles": lambda x, y, *, mask: np.less_equal(x, y) & mask,
+            "update_mask": lambda n, elem_bits: (
+                np.arange(2048 // elem_bits) < n,
+                None,
+            ),
+            "vload": lambda x, i: load(x, i, 128 if x.dtype == np.uint16 else 64),
             "vstore": store,
             "vstore_pack": store,
             "vstore_strided": strided,
-            "vreinterpret_lanes": lambda value, dtype: value.astype(dtype),
-            "vreinterpret": lambda value, dtype: value,
+            "vdeinterleave": lambda a, b: (
+                np.concatenate((a[::2], b[::2])),
+                np.concatenate((a[1::2], b[1::2])),
+            ),
+            "vinterleave": lambda x, y: np.column_stack((x, y)).reshape(2, 128),
+            "vbitwise_and": lambda x, y, **kw: np.bitwise_and(x, y),
+            "vmax": lambda x, y, **kw: np.maximum(x, y),
             "vpack": lambda value, dtype: value.astype(dtype),
             "vstore_first": lambda x, offset, value: x.data.reshape(-1).__setitem__(
                 offset, value[0]
@@ -423,7 +485,7 @@ class ArchitectureTest(unittest.TestCase):
             "vload_broadcast": lambda x, offset: np.full(
                 64, x.data.reshape(-1)[offset], np.float32
             ),
-            "vdups": lambda value, dtype, **kw: np.full(64, value, dtype),
+            "vdups": lambda value, dtype, **kw: np.full(len(kw["mask"]), value, dtype),
             "vcast": cast,
             "vselect": lambda a, b, cond_mask: np.where(cond_mask, a, b),
             "vreduce_sum": lambda x, **kw: np.full(
@@ -433,14 +495,12 @@ class ArchitectureTest(unittest.TestCase):
             "load_bypass": lambda pointer: int(pointer[0].data[pointer[1]]),
             "mem_copy": copy,
             "_sync_cube_vector_handoff": handoff,
+            "_sync_causal_decision": handoff,
             "_sync_completed_cube_epilogue": handoff,
         }
         for name, op in (
             ("vadd", np.add),
             ("vsub", np.subtract),
-            ("vmul", np.multiply),
-            ("vmuls", np.multiply),
-            ("vles", np.less_equal),
             ("vlts", np.less),
             ("vabs", np.abs),
             ("vneg", np.negative),
@@ -454,6 +514,7 @@ class ArchitectureTest(unittest.TestCase):
             for n in n.body
             if isinstance(n, ast.FunctionDef)
         }
+        _device_functions("flash_kda_grad_buffer", {"_split_bf16_odd"}, namespace)
         cls = _device_methods(
             "flash_kda_grad_causal", "CenteredCausalMatmul", methods, namespace
         )
@@ -469,6 +530,17 @@ class ArchitectureTest(unittest.TestCase):
             return np.exp(value)
 
         namespace["vf"], namespace["vexp"] = counted_vf, counted_exp
+
+        # Masked arithmetic zeroes inactive lanes, including poisoned padding.
+        def masked_exp(x, y, *, mask):
+            value = np.subtract(x, y, where=mask, out=np.zeros_like(x))
+            return np.where(mask, counted_exp(value), np.float32(0))
+
+        namespace["vexp_sub"] = masked_exp
+        for op in ("vmul", "vmuls"):
+            namespace[op] = lambda x, y, *, mask: np.multiply(
+                x, y, where=mask, out=np.zeros_like(x)
+            )
         for valid in (16, 17, 31, 63, 64):
             for decay in (0.0, 0.01, 0.3, 2.5, 5.0):
                 # Keep actual aliases: lower is work[:64], dgate is work[64:].
@@ -564,7 +636,8 @@ class ArchitectureTest(unittest.TestCase):
                 self.assertEqual(ready, 1)
                 self.assertEqual(len(calls), 5)
                 self.assertEqual(handoffs, [0, 0, 2])
-                self.assertEqual(operations["exp"], 3 * valid)
+                # The strict triangle omits row zero and its exponential.
+                self.assertEqual(operations["exp"], 3 * valid - 1)
                 self.assertEqual(operations["vf"], 4)
                 self.assertFalse(pending_fixpipe)
                 # Re-run the old copy-based epilogue against the same raw Cube
@@ -725,12 +798,24 @@ class ArchitectureTest(unittest.TestCase):
                         rng.normal(size=(64, 64)).astype(np.float32) for _ in range(2)
                     )
                     observed = []
-                    for enabled, prefetch, resident in (
-                        (False, False, False),
-                        (True, False, False),
-                        (True, True, False),
-                        (True, True, True),
+                    common = (
+                        bf16
+                        and valid == 64
+                        and not wide
+                        and bad_qk is None
+                        and np.all(np.abs(gamma[:, 64:] - gamma[:, :1]) <= 8)
+                    )
+                    for enabled, prefetch, mode in (
+                        (False, False, None),
+                        (True, False, None),
+                        (True, True, None),
+                        (True, True, "independent"),
+                        (True, True, "repack"),
+                        (True, True, "resident"),
                     ):
+                        resident = mode is not None
+                        if mode in ("independent", "repack") and not common:
+                            continue
                         if resident and not bf16:
                             continue
 
@@ -741,6 +826,7 @@ class ArchitectureTest(unittest.TestCase):
                             )
 
                         shared = SimpleNamespace(
+                            causal_pack=None,
                             fp32_rows=[
                                 Tensor(np.zeros((1, 128), np.float32))
                                 for _ in range(15)
@@ -800,6 +886,22 @@ class ArchitectureTest(unittest.TestCase):
                         )
                         if not enabled:
                             obj.panel.run = lambda *args, **kw: 0
+                        if mode in ("independent", "repack"):
+                            run = obj.panel.run
+
+                            def explicit_pack(*args, **kw):
+                                # Compute the second pack explicitly, either with
+                                # its own center or the first panel's center.
+                                self.assertEqual(
+                                    kw["decision_bits"], np.float32(4).view(np.int32)
+                                )
+                                kw["decision_bits"] = np.float32(3).view(np.int32)
+                                if mode == "repack" and args[9] == 1:
+                                    centers = obj.panel.centers.data.reshape(-1)
+                                    centers[64:] = centers[:64]
+                                return run(*args, **kw)
+
+                            obj.panel.run = explicit_pack
                         outputs = [
                             Tensor(np.full((64, 128), np.nan, np.float32))
                             for _ in range(3)
@@ -859,7 +961,10 @@ class ArchitectureTest(unittest.TestCase):
                             retained_query=raw_query,
                         )
                         if resident:
-                            np.testing.assert_array_equal(raw_query.data, inputs[0])
+                            np.testing.assert_array_equal(
+                                raw_query.data[:valid], inputs[0][:valid]
+                            )
+                            np.testing.assert_array_equal(raw_query.data[valid:], 0)
                         if resident and valid == 64:
                             np.testing.assert_array_equal(
                                 obj.normalized_key.data, inputs[1]
@@ -878,7 +983,7 @@ class ArchitectureTest(unittest.TestCase):
                             )
                         if resident:
                             np.testing.assert_array_equal(base_gate, 12.5)
-                            self.assertEqual(panel_reads, [(0, (64, 128))])
+                            self.assertEqual(panel_reads, [(0, (valid, 128))])
                         # Both panels share one beta tile with or without prefetch.
                         self.assertEqual(len(beta_reads), 1)
                         if prefetch:
@@ -890,6 +995,11 @@ class ArchitectureTest(unittest.TestCase):
                             combine.d_beta_wy = channel(np.empty(64, np.float32))
                             combine.d_beta_out = channel(np.empty(64, np.uint16))
                             wy = np.linspace(-0.3, 0.3, 64, dtype=np.float32)
+                            gm_beta = observed[1][-1]
+                            if mode == "repack":
+                                gm_beta = panels.data[0, :64] + panels.data[0, 64:]
+                            elif common and mode == "resident":
+                                gm_beta = observed[-1][-1]
                             for dtype in (np.float32, np.uint16):
                                 for fused in (False, True):
                                     results = []
@@ -899,7 +1009,7 @@ class ArchitectureTest(unittest.TestCase):
                                         combine.process_chunk_single_pair(
                                             Tensor(shared.beta_tile.data.copy()),
                                             Tensor(wy),
-                                            Tensor(observed[1][-1]),
+                                            Tensor(gm_beta),
                                             out,
                                             0,
                                             valid,
@@ -946,6 +1056,8 @@ class ArchitectureTest(unittest.TestCase):
                                 np.testing.assert_array_equal(
                                     flags.data[0, :2], [first_centered, second_centered]
                                 )
+                                if valid == 64:
+                                    self.assertEqual(flags.data[0, 2], common)
                                 self.assertTrue((flags.data[1:] == 0).all())
                                 expected_handoffs.append(0)
                             else:
@@ -959,7 +1071,22 @@ class ArchitectureTest(unittest.TestCase):
                         if prefetch:
                             # The GM-only path reuses row zero to reduce dBeta.
                             self.assertTrue((flags.data[:, 8:] == 0).all())
-                    for variant in observed[2:]:
+                    if common:
+                        # Reusing coefficients must be bitwise identical to
+                        # repacking with the same center and match direct math.
+                        for direct_out, repacked, shared_out in zip(
+                            observed[0], observed[-2], observed[-1]
+                        ):
+                            np.testing.assert_array_equal(
+                                shared_out.view(np.uint32), repacked.view(np.uint32)
+                            )
+                            self.assertLess(
+                                np.linalg.norm(shared_out - direct_out)
+                                / max(np.linalg.norm(direct_out), 1e-30),
+                                3e-4,
+                            )
+                    independent = observed[:-2] if common else observed
+                    for variant in independent[2:]:
                         for before, after in zip(observed[1], variant):
                             np.testing.assert_array_equal(
                                 before.view(np.uint32), after.view(np.uint32)
@@ -1121,6 +1248,7 @@ class ArchitectureTest(unittest.TestCase):
             "_FixedScratchSlot": slot,
             "tile_slice": tile,
             "const_expr": bool,
+            "range_constexpr": range,
             "mem_copy": copy,
             "vf": lambda **kw: nullcontext(),
             "create_mask": lambda **kw: None,
@@ -1147,6 +1275,8 @@ class ArchitectureTest(unittest.TestCase):
             "vreinterpret_lanes": lambda value, dtype: value,
             "vreinterpret": lambda value, dtype: value,
             "vpack": lambda value, dtype: value,
+            # The mock casts return the even BF16 lanes already packed.
+            "vdeinterleave": lambda lo, hi: (np.concatenate((lo, hi)), None),
             "update_mask": lambda count, **kw: (count, count),
         }
 
@@ -1158,7 +1288,13 @@ class ArchitectureTest(unittest.TestCase):
         namespace["vstore_strided"] = store_nz
         _device_functions(
             "flash_kda_grad_state",
-            {"_promote_state_row", "_cast_state_operand_nd", "_cast_reverse_state_nz"},
+            {
+                "_promote_state_row",
+                "_cast_state_operand_nd",
+                "_cast_reverse_state_nz",
+                "_read_reverse_row",
+                "_store_reverse_row",
+            },
             namespace,
         )
         cls = _device_methods(
@@ -1398,7 +1534,7 @@ class ArchitectureTest(unittest.TestCase):
             nonlocal cursor, l1_cursor
             size = int(np.prod(shape)) * np.dtype(dtype).itemsize
             if loc == "l1":
-                if shape == (64, 128):
+                if shape in ((64, 128), (192, 128)):
                     self.assertEqual(kw["data_format"], "nz")
                 offset = l1_cursor
                 l1_cursor += size
@@ -1413,6 +1549,8 @@ class ArchitectureTest(unittest.TestCase):
             cursor = l1_cursor = 0
 
         def ring(*args, **kw):
+            if args[0] == "l1":
+                kw.setdefault("data_format", "nz")  # L1 RingBuffer default
             value = allocate(*args, **kw)
             return SimpleNamespace(next_write=lambda: value)
 
@@ -1454,20 +1592,25 @@ class ArchitectureTest(unittest.TestCase):
         )
         namespace["GATE_SCALAR_TRANSFER_WIDTH"] = 8
         _device_functions(
-            "flash_kda_grad_outputs", {"_allocate_staged_gate_bins"}, namespace
+            "flash_kda_grad_outputs",
+            {"_allocate_gate_bins", "_load_gate_bias"},
+            namespace,
         )
         namespace["_private_a6_gate_bins"] = lambda _: True
-        namespace["_clear_staged_gate_bins"] = lambda bins: bins.fill(0)
+        namespace["_clear_gate_bins"] = lambda bins: bins.fill(0)
         contributions = (2**24, 1, -(2**24))
         published = []
         count = 0
         expected = {}
-        prefix = 544
+        staged = True
+        # Both masked schedules keep the FP32 sums and bias across rewinds.
+        gate_bytes = (136 + 128) * np.dtype(np.float32).itemsize
+        prefix = gate_bytes
         state_pending = False
 
         def produce(*args, **kw):
             nonlocal count, state_pending
-            self.assertEqual(kw.get("staged", False), bool(prefix))
+            self.assertEqual(kw.get("staged", False), staged)
             self.assertFalse(state_pending)
             state_pending = True
             count += 1
@@ -1494,10 +1637,13 @@ class ArchitectureTest(unittest.TestCase):
                 self.assertIsNone(aux)
             dr = kw["resident_dr_low"]
             self.assertEqual(dr.ctypes.data, l1.ctypes.data)
-            self.assertEqual(dr.shape, (64, 128))
-            dr.fill(100 + count)
+            # The state producer also reserves H after the low dR tile.
+            self.assertEqual(dr.shape, (192, 128))
+            dr[:64].fill(100 + count)
+            dr[64:].fill(0xBAD)
             allocate("l1", np.uint16, (128, 128), data_format="nz").fill(0xBAD)
             allocate("ub", np.float32, (16, 128)).fill(-100)
+            return 0  # No WY prefetch in the mock producer.
 
         def consume(*args, **kw):
             self.assertFalse(state_pending, "WY must wait for the state producer")
@@ -1514,19 +1660,27 @@ class ArchitectureTest(unittest.TestCase):
             self.assertEqual(dr.ctypes.data, l1.ctypes.data)
             self.assertEqual(l1_cursor, 16384)
             self.assertTrue((dr == 100 + count).all())
-            if not prefix:
+            if not staged:
                 rewind()
                 return
-            self.assertTrue(kw["use_staged_gate_bins"])
-            bins = kw["staged_gate_bins"]
+            self.assertTrue(kw["use_gate_bins"])
+            bins = kw["gate_bins"]
             self.assertEqual(bins.ctypes.data, memory.ctypes.data)
+            self.assertEqual(kw["group_alog"], -3.5)
+            self.assertEqual(
+                kw["gate_bias"].ctypes.data, bins.ctypes.data + bins.nbytes
+            )
+            np.testing.assert_array_equal(
+                kw["gate_bias"], arguments["stage_one_gm_dt_bias"]
+            )
             bins += np.float32(contributions[count - 1])
-            if kw["publish_staged_gate_bins"]:
+            if kw["publish_gate_bins"]:
                 published.append(bins.copy())
             # The retired epoch may reuse scratch but must preserve gate bins.
             rewind()
-            namespace["_allocate_staged_gate_bins"]()
+            namespace["_allocate_gate_bins"]()
             allocate("ub", np.uint8, (128 * 1024,)).fill(0xCC)
+            return 0  # No state prefetch in the mock consumer.
 
         cached_dr, masked_qg = object(), object()
 
@@ -1555,6 +1709,7 @@ class ArchitectureTest(unittest.TestCase):
         meta = SimpleNamespace(
             CHUNK_SIZE=64,
             SUPPORTED_HEAD_DIM=128,
+            HEADER_CORE_NUM=5,
             HEADER_STAGED_TAIL=6,
             HEADER_CHUNK_COUNT=7,
             _staged_wave=lambda *args: (0, 1, 0, 0, 0, 0, 1),
@@ -1571,6 +1726,8 @@ class ArchitectureTest(unittest.TestCase):
         namespace.update(
             _metadata=meta,
             get_block_num=lambda: 1,
+            get_block_idx=lambda: 0,
+            mem_copy=np.copyto,
             StagedStateBackward=reverse,
             StateGradientVector=lambda **kwargs: object(),
             _finish_track_chunk=produce,
@@ -1589,8 +1746,15 @@ class ArchitectureTest(unittest.TestCase):
             "flash_kda_grad_staged", {"run_staged_flash_kda_grad"}, namespace
         )
         run = namespace["run_staged_flash_kda_grad"]
-        arguments = {name: 1 for name in inspect.signature(run).parameters}
+        arguments = {
+            name: 1 if param.default is inspect.Parameter.empty else param.default
+            for name, param in inspect.signature(run).parameters.items()
+        }
         arguments["stage_two_gm_task_metadata"] = [1, 1, 0, 123, 3, 1, 0, 3]
+        arguments["stage_one_gm_A_log"] = np.array([-3.5], np.float32)
+        arguments["stage_one_gm_dt_bias"] = np.arange(128, dtype=np.float32)[None, :]
+        arguments["stage_one_softplus"] = 0
+        arguments["stage_two_gm_chunk_states"] = SimpleNamespace(dtype=np.uint16)
         arguments["stage_two_gm_d_v_new_low"] = cached_dr
         arguments["stage_two_gm_masked_qg"] = masked_qg
         run(**arguments)
@@ -1598,10 +1762,9 @@ class ArchitectureTest(unittest.TestCase):
         self.assertEqual(len(published), 1)
         np.testing.assert_array_equal(published[0], np.zeros((1, 136), np.float32))
 
-        # Persistent has no gate-bin prefix. The full and masked consumers
-        # rebind the gradient prefix after the same state handoff. Only
-        # the masked-only specialization consumes dKg directly.
-        prefix = 0
+        # Full chunks own their gate sums. The masked-only persistent
+        # specialization keeps the same prefix as staged and consumes dKg.
+        staged = False
         order = []
 
         def reverse_step(*args, **kw):
@@ -1611,7 +1774,11 @@ class ArchitectureTest(unittest.TestCase):
             self.assertEqual(kw["has_dht"], 0)
             self.assertIs(kw["gm_qg"], qg)
             dr, state = kw["scan_outputs"]
-            dr[64:].fill(task + 0.25)
+            _, saved = kw["prefetch_state"]
+            self.assertEqual(saved.ctypes.data, memory.ctypes.data + prefix)
+            self.assertEqual(dr.ctypes.data, saved.ctypes.data + saved.nbytes)
+            saved.fill(0x4040)
+            dr.fill(task + 0.25)
             state[:64].fill(chunk + 0.5)
             state[64:].fill(chunk + 0.75)
             allocate("ub", np.uint8, (145 * 1024,)).fill(0xCD)
@@ -1631,6 +1798,7 @@ class ArchitectureTest(unittest.TestCase):
             self.assertEqual(kw["task_context"][5], order[-1][0])
             self.assertIs(kw["gm_d_Aqk"], daqk)
             task, chunk = order[-1]
+            np.testing.assert_array_equal(kw["resident_dqg"].view(np.uint16), 0x4040)
             np.testing.assert_array_equal(kw["resident_dr"], task + 0.25)
             np.testing.assert_array_equal(kw["scan_state"][:64], chunk + 0.5)
             np.testing.assert_array_equal(kw["scan_state"][64:], chunk + 0.75)
@@ -1639,13 +1807,13 @@ class ArchitectureTest(unittest.TestCase):
                 self.assertTrue(
                     np.shares_memory(kw["resident_dkg"], kw["scan_state"][64:])
                 )
-            produce(*args, **kw)
+            return produce(*args, **kw)
 
         meta._task_info = lambda *a: (1, 11, 1, 3, 130, 0, 8)
         namespace.update(
             _owner_loop_bounds=lambda *a: (0, 1, 1),
             _scheduled_owner=lambda *a: 0,
-            StagedStateBackward=lambda *a: SimpleNamespace(run=reverse_step),
+            StagedStateBackward=lambda *a, **kw: SimpleNamespace(run=reverse_step),
             _finish_full_track_chunk=full,
             _finish_track_chunk=finish,
         )
@@ -1654,14 +1822,21 @@ class ArchitectureTest(unittest.TestCase):
         )
         run = namespace["run_persistent_flash_kda_grad"]
         for heads in (1, 2, 3, 4):
+            prefix = 0 if heads == 1 else gate_bytes
             rewind()
             order.clear()
             count = 0
             qg, daqk = object(), object()
-            arguments = {name: 1 for name in inspect.signature(run).parameters}
+            arguments = {
+                name: 1
+                for name, arg in inspect.signature(run).parameters.items()
+                if arg.default is inspect.Parameter.empty
+            }
             arguments.update(
                 stage_two_gm_task_metadata=[1, heads, 0, 123, 3],
+                gm_owner_schedule=[1, heads, 0, 123, 3, 1],
                 stage_one_heads_per_key_head=heads,
+                stage_two_gm_chunk_states=SimpleNamespace(dtype=np.uint16),
                 stage_two_gm_d_v_new_low=cached_dr,
                 stage_two_gm_masked_qg=masked_qg,
                 stage_two_gm_d_Aqk=daqk,
@@ -1672,6 +1847,111 @@ class ArchitectureTest(unittest.TestCase):
             run(**arguments)
             self.assertEqual(count, 3 * heads)
             self.assertEqual(order, [(h, c) for c in (2, 1, 0) for h in range(heads)])
+
+    def test_segmented_staged_preserves_uniform_owner_ranges(self):
+        from types import SimpleNamespace
+
+        cores = 64
+        ns = dict(
+            const_expr=bool,
+            get_block_idx=lambda: block,
+            get_block_num=lambda: cores,
+            dtypes=SimpleNamespace(int64=int),
+            metadata_host_info=lambda m: SimpleNamespace(header=m[:32]),
+        )
+        module = "flash_kda_grad_metadata"
+        names = {
+            "flash_kda_grad_meta",
+            "_sequence_length",
+            "_task_info",
+            "_uniform_gate_writers",
+            "_staged_chunk_bounds",
+            "_chunk_task_loop_bounds",
+        }
+        names.update(
+            n.name
+            for n in _trees()[module].body
+            if isinstance(n, ast.FunctionDef) and n.name.startswith("_aicpu_")
+        )
+        _device_functions(module, names, ns, constants=True)
+        m = ns["_metadata"] = SimpleNamespace(**ns)
+        _device_functions("flash_kda_grad", {"_use_segmented_staged"}, ns)
+        dense = SimpleNamespace(shape=(64, 128), stride=lambda i: (128, 1)[i])
+        pitched = SimpleNamespace(shape=(64, 128), stride=lambda i: (256, 1)[i])
+
+        def plan(heads, length, ratio=1, batch=1):
+            meta = [0] * m.METADATA_WORDS
+            args = SimpleNamespace(
+                metadata=meta,
+                capacity=len(meta),
+                batch=batch,
+                query_heads=heads // ratio,
+                value_heads=heads,
+                storage_length=length,
+                core_num=cores,
+                has_cu=0,
+                has_seqused=0,
+                is_packed=0,
+                cu_seqlens=[],
+                seqused=[],
+            )
+            self.assertEqual(m.flash_kda_grad_meta(args), m.STATUS_OK)
+            self.assertEqual(meta[m.HEADER_STATUS], m.STATUS_OK)
+            return meta
+
+        def eligible(meta, layout="BNSD", saved=True, tensor=dense):
+            schedule = SimpleNamespace(
+                staged=not meta[m.HEADER_PERSIST_BALANCED],
+                staged_tail_heads=meta[m.HEADER_STAGED_TAIL],
+                core_num=cores,
+            )
+            return ns["_use_segmented_staged"](schedule, meta, layout, saved, (tensor,))
+
+        for parts in (2, 4, 8):
+            heads = cores // parts
+            length = 64 * 64 * parts
+            meta = plan(heads, length)
+            self.assertTrue(eligible(meta))
+            self.assertEqual(meta[m.HEADER_STATE_PARTS], parts)
+            self.assertEqual(m._uniform_gate_writers(meta, True), parts)
+            for block in range(cores):
+                head, segment = divmod(block, parts)
+                self.assertEqual(m._chunk_task_loop_bounds(meta, 1), (head, head + 1))
+                self.assertEqual(
+                    m._staged_chunk_bounds(meta, [], head, 1),
+                    (64 * segment, 64 * (segment + 1)),
+                )
+            self.assertFalse(eligible(meta, saved=False))
+            self.assertFalse(eligible(meta, layout="TND"))
+            self.assertFalse(eligible(meta, tensor=pitched))
+            self.assertFalse(eligible(plan(heads, length - 1)))
+            self.assertFalse(eligible(plan(heads, length + 64)))
+            self.assertFalse(eligible(plan(heads, length, ratio=2)))
+            # Keep the owner count fixed while moving heads between batches.
+            for batch in (2, 4, 8):
+                count = heads // batch
+                multi = plan(count, length, batch=batch)
+                self.assertEqual(multi[m.HEADER_STATE_PARTS], parts)
+                if parts != m.DENSE_GROUP_SIZE:
+                    self.assertFalse(eligible(multi))
+                    continue
+                self.assertTrue(eligible(multi))
+                self.assertEqual(m._uniform_gate_writers(multi, True), 0)
+                self.assertFalse(eligible(plan(count, length + 64, batch=batch)))
+                for block in range(cores):
+                    task, segment = divmod(block, parts)
+                    self.assertEqual(
+                        m._chunk_task_loop_bounds(multi, 1), (task, task + 1)
+                    )
+                    self.assertEqual(
+                        m._staged_chunk_bounds(multi, [], task, 1),
+                        (64 * segment, 64 * (segment + 1)),
+                    )
+                    seq, head = divmod(task, count)
+                    context = m._task_info(multi, [], task)
+                    self.assertEqual((context[0], context[5]), (seq, head))
+        self.assertFalse(eligible(plan(64, 4096)))
+        self.assertFalse(eligible(plan(96, 8192)))
 
     def test_hybrid_waves_cover_each_value_shard_and_reuse_only_private_slots(self):
         from collections import Counter
@@ -1981,7 +2261,9 @@ class ArchitectureTest(unittest.TestCase):
                 return lambda *args, **kwargs: None
 
         namespace = {
-            "ChunkBackward": lambda **kw: SimpleNamespace(vector=Vector()),
+            "ChunkBackward": lambda **kw: SimpleNamespace(
+                vector=Vector(), direct_delta=SimpleNamespace(normalized_key=None)
+            ),
             "get_block_idx": lambda: 3,
             "const_expr": bool,
             "dtypes": SimpleNamespace(int64=int, bfloat16="bf16"),
@@ -2389,6 +2671,7 @@ class ArchitectureTest(unittest.TestCase):
                     heads_per_key_head=2,
                     padded_layout=int(not packed),
                     cached_dr_low=low_cache,
+                    saved_lambda=None,
                     resident_dkg=None,
                     resident_aux=None,
                     **residents,
@@ -2539,27 +2822,38 @@ class ArchitectureTest(unittest.TestCase):
             obj = cls.__new__(cls)
             obj.cube_causal = False
             obj.resident_beta = staged
+            terms = object()
             obj.vector = SimpleNamespace(
                 fuse_base=False,
                 wy_dkbeta=object(),
-                value_gradient=SimpleNamespace(next_write=object),
+                value_gradient=SimpleNamespace(next_write=object, next_read=object),
                 wy_gamma=object(),
                 value_output=SimpleNamespace(next_write=object),
                 beta_gradient_sum=object(),
-                beta_panels=object(),
+                beta_panels=SimpleNamespace(view=lambda rows: terms),
                 beta_tile=object(),
             )
 
             products = []
+            # V is reduced and stored before the same FIXPIPE slot is reused for K.
+            order = ["v", "reduce v", "store v", "k", "read k", "reduce k"]
 
             def weighted(*args, **kw):
                 if staged:
                     self.assertIs(args[2], obj.direct_delta.panel.result)
+                    self.assertFalse(
+                        pending["cube"], "previous FIX result is still live"
+                    )
                     products.append("k" if kw.get("key_gradient") else "v")
                 pending["cube"] = True
                 return object(), object()
 
             def inverse(*args, **kw):
+                if staged:
+                    self.assertEqual(products, order)
+                    self.assertFalse(
+                        pending["cube"], "K must retire before the inverse"
+                    )
                 pending["cube"] = True
 
             def direct(*args, **kw):
@@ -2604,7 +2898,33 @@ class ArchitectureTest(unittest.TestCase):
                 self.assertIs(kwargs["cached_dkbeta"], expected_key)
                 vector_write()
 
-            obj.wy_result = SimpleNamespace(process_chunk=check_cached_key)
+            def accumulate(product, features, grad, ready, panels, **kw):
+                self.assertIs(panels, terms)
+                if "gate" in kw:
+                    self.assertIs(product, expected_key)
+                    self.assertFalse(pending["cube"])
+                    self.assertIs(kw["result"], obj.vector.beta_gradient_sum)
+                    products.append("reduce k")
+                else:
+                    self.assertIs(product, obj.direct_delta.panel.result)
+                    self.assertTrue(pending["cube"])
+                    products.append("reduce v")
+                vector_write()
+
+            def store_rows(dst, src, chunk, part, rows, width, retired_dr):
+                self.assertIs(dst, arguments["gm_d_value"])
+                self.assertEqual(chunk, arguments["chunk"])
+                self.assertIs(src, obj.direct_delta.panel.result)
+                self.assertEqual((part, rows, width), (0, valid, 64))
+                self.assertIs(retired_dr, arguments["wy_d_v_new"])
+                self.assertTrue(pending["cube"])
+                products.append("store v")
+                pending["cube"] = False
+                vector_write()
+
+            obj.wy_result = SimpleNamespace(
+                process_chunk=check_cached_key, accumulate_half=accumulate
+            )
             obj.base_gradient = SimpleNamespace(
                 process_chunk=check_cached_key, prefetch=staged, resident_dkg=None
             )
@@ -2612,7 +2932,9 @@ class ArchitectureTest(unittest.TestCase):
                 process_chunk=direct,
                 panel=SimpleNamespace(result=object(), coeff_high=object()),
             )
-            obj.value_beta = SimpleNamespace(process_chunk=vector_write)
+            obj.value_beta = SimpleNamespace(
+                process_chunk=vector_write, store_wy_rows=store_rows
+            )
             obj.beta_combine = SimpleNamespace(process_chunk_single_pair=combine)
             arguments = {
                 name: name for name in inspect.signature(obj.process_chunk).parameters
@@ -2620,24 +2942,23 @@ class ArchitectureTest(unittest.TestCase):
 
             def consume_product(dst, src):
                 self.assertIs(src, obj.direct_delta.panel.result)
-                if dst is obj.vector.wy_dkbeta:
-                    self.assertTrue(pending["cube"])
-                    pending["cube"] = False
-                    products.append("read k")
-                else:
-                    self.assertEqual(dst[1:], ((64, 128), (0, 0)))
-                    # A read from the same FIXPIPE buffer waits for its writer.
-                    products.append("read v")
-                    pending["cube"] = False
+                self.assertIs(dst, obj.vector.wy_dkbeta)
+                self.assertTrue(pending["cube"])
+                pending["cube"] = False
+                products.append("read k")
 
             namespace.update(
-                dtypes=SimpleNamespace(bfloat16="bf16"),
+                dtypes=SimpleNamespace(bfloat16="bf16", int64=int),
                 mem_copy=consume_product,
                 from_tensor=lambda value, **kw: value,
                 make_layout=tuple,
             )
             arguments.update(
                 prepared_dr=None,
+                staged=staged,
+                wy_sources=None,
+                beta_diagonal=None,
+                retain_qk_base=staged,
                 valid_rows=valid,
                 reuse_wy_for_qk=staged,
                 gm_query=SimpleNamespace(dtype="bf16"),
@@ -2645,7 +2966,7 @@ class ArchitectureTest(unittest.TestCase):
             )
             obj.process_chunk(**arguments)
             self.assertEqual(consumers, ["beta"])
-            self.assertEqual(products, ["v", "read v", "k", "read k"] if staged else [])
+            self.assertEqual(products, order if staged else [])
             self.assertEqual(local, [1, 0] if staged else [1, 3, 0])
             expected = ([] if staged else [0, 1]) + ([88] if accepted else [])
             self.assertEqual(pairs, expected)
@@ -2657,7 +2978,9 @@ class ArchitectureTest(unittest.TestCase):
             for n in _trees()["flash_kda_grad_chunk"].body
             if getattr(n, "name", None) == "_finish_masked_track_chunk"
         )
-        final = outer.body[-1].value
+        self.assertIsInstance(outer.body[-1], ast.Return)
+        self.assertEqual(outer.body[-1].value.id, "next_ready")
+        final = outer.body[-2].value
         self.assertEqual(final.func.id, "_sync_cube_vector_handoff")
         self.assertEqual(ast.literal_eval(final.args[0]), 2)
         calls = [
@@ -2784,6 +3107,7 @@ class ArchitectureTest(unittest.TestCase):
 
         namespace = {
             "CHUNK_SIZE": 64,
+            "dtypes": SimpleNamespace(int64=int),
             "SUPPORTED_HEAD_DIM": 128,
             "const_expr": bool,
             "tile_slice": lambda *args: args,
@@ -2798,6 +3122,8 @@ class ArchitectureTest(unittest.TestCase):
             compute_inverse_chain=stop,
         )
         obj.wy_operands = SimpleNamespace(process_chunk=lambda *args, **kw: None)
+        obj.resident_beta = False
+        obj.wy_result = SimpleNamespace(process_chunk=lambda *args, **kw: None)
         for prepared in (None, object()):
             args = {
                 name: name for name in inspect.signature(obj.process_chunk).parameters
@@ -3124,6 +3450,9 @@ class ArchitectureTest(unittest.TestCase):
         obj.state_l1 = slot(Tensor(np.empty((128, 128), np.float32)))
         obj.token_l0a = slot(Tensor(np.empty((64, 128), np.float32)))
         obj.state_l0b = slot(Tensor(np.empty((128, 128), np.float32)))
+        obj.high_l0b = slot(Tensor(np.empty((128, 128), np.float32)))
+        obj.dw_l0a = slot(Tensor(np.empty((64, 128), np.float32)))
+        obj.dw_l0c = slot(Tensor(np.empty((64, 128), np.float32)))
         obj.token_result_l0c = slot(Tensor(np.empty((64, 128), np.float32)))
         # L0B stores the transpose contiguously. The reference must read
         # the same column-major right operand for bitwise FP32 comparisons.
@@ -3151,8 +3480,10 @@ class ArchitectureTest(unittest.TestCase):
         obj.matrix_result_l0c = slot(Tensor(np.empty((64, 64), np.float32)))
         value = Tensor(rng.normal(size=(64, 128)).astype(np.float32))
         aqk = Tensor(np.empty((64, 64), np.float32))
-        output_l1, value_l1 = obj.compute_d_Aqk(q, value, aqk)
+        output_l0a, value_l1 = obj.compute_d_Aqk(q, value, aqk)
         np.testing.assert_array_equal(aqk.data, q.data @ value.data.T)
+        # dQg must use dO already in L0A even if its L1 slot has been reused.
+        obj.token_left_l1.next_write().data.fill(np.nan)
         saved.memloc = "l1"
         high, low = (
             Tensor(rng.normal(size=(128, 128)).astype(np.float32)) for _ in range(2)
@@ -3169,10 +3500,12 @@ class ArchitectureTest(unittest.TestCase):
             output,
             True,
             saved_state_l0b=right,
-            token_l1=output_l1,
+            token_l0a=output_l0a,
         )
         np.testing.assert_array_equal(output.data, q.data @ expected_state)
-        obj.compute_token_state(w, saved, output, True, saved_state_l0b=right)
+        obj.compute_token_state(
+            w, saved, output, True, saved_state_l0b=right, weight=True
+        )
         np.testing.assert_array_equal(output.data, w.data @ expected_state)
         obj.compute_token_state_split(poison, high, low, output, token_l1=value_l1)
         np.testing.assert_array_equal(
@@ -3180,7 +3513,7 @@ class ArchitectureTest(unittest.TestCase):
             value.data @ np.asfortranarray(high.data)
             + value.data @ np.asfortranarray(low.data),
         )
-        self.assertEqual(len(transfers), 15)
+        self.assertEqual(len(transfers), 14)
         self.assertFalse(any(source is poison for source in transfers))
         self.assertEqual(sum(source is q or source is value for source in transfers), 2)
 
@@ -3757,7 +4090,7 @@ class ArchitectureTest(unittest.TestCase):
             "vsub": lambda x, y, **kw: x - y,
             "vmem_bar": lambda kind: None,
         }
-        # _cast_state_operand_nd takes source then destination.
+        # The NZ layout is checked separately. Here we use logical rows.
         namespace["_cast_reverse_state_nz"] = lambda source, dest: copy(dest, source)
         namespace["_StateUpdate"] = _device_methods(
             "flash_kda_grad_state",
@@ -3789,7 +4122,7 @@ class ArchitectureTest(unittest.TestCase):
                 # Undefined padded cache columns must never reach the state.
                 aqk[first : first + count, count:] = np.nan
             terminal = rng.normal(0, 0.02, (128, 128)).astype(np.float32)
-            for parts in [1, 2, 4]:
+            for parts in [1, 2, 4, 8]:
                 for has_dht in [False, True]:
                     with self.subTest(length=length, parts=parts, has_dht=has_dht):
                         rows = 128 // parts
@@ -3805,15 +4138,26 @@ class ArchitectureTest(unittest.TestCase):
                             right_l0b=Ring(3, "bf16", (rows, 128)),
                             result_l0c=Ring(2, "f32", (64, rows)),
                         )
+                        pending_qterm = []
+
+                        def complete_product(x, y):
+                            self.assertFalse(pending_qterm)
+                            return Tensor(matrix(x).T @ matrix(y), space="L0C")
+
+                        def issue_qterm(x, y):
+                            pending_qterm.append(complete_product(x, y))
+
                         state_product = SimpleNamespace(
                             token_gm_l1=token_ring,
-                            _matmul=lambda x, y: Tensor(
-                                matrix(x).T @ matrix(y), space="L0C"
-                            ),
+                            _issue_matmul=issue_qterm,
+                            _read_result=pending_qterm.pop,
+                            _matmul=complete_product,
                         )
                         vec = cls.__new__(cls)
                         vec.shared_vector = None
                         vec.direct_reverse = True
+                        vec.defer_export = False
+                        vec.retained_do = None
                         vec.scale = 0.125
                         vec.value_parts, vec.value_rows, vec.live_rows = (
                             parts,
@@ -3883,6 +4227,7 @@ class ArchitectureTest(unittest.TestCase):
                         # Each shard publishes QTerm and its later contribution.
                         self.assertEqual(len(exchanges), 2 * chunks * parts)
                         self.assertFalse(pending_fixpipe)
+                        self.assertFalse(pending_qterm)
                         for index in range(chunks):
                             self.assertTrue(
                                 np.isnan(
@@ -3961,6 +4306,7 @@ class ArchitectureTest(unittest.TestCase):
                                     task_context=context,
                                 )
                                 self.assertFalse(pending_fixpipe)
+                                self.assertFalse(pending_qterm)
                                 self.assertTrue(np.isnan(matrix(state_gm)[:128]).all())
                                 if chunks:
                                     first = 64 * chunk
@@ -3991,6 +4337,10 @@ class ArchitectureTest(unittest.TestCase):
                 self.physical_layout = SimpleNamespace(
                     stride=tuple(v // data.itemsize for v in data.strides)
                 )
+
+            def view(self, *shape):
+                assert self.data.flags.c_contiguous
+                return Tensor(self.data.reshape(*shape))
 
             def __getitem__(self, key):
                 if not isinstance(key, tuple):
@@ -4041,11 +4391,11 @@ class ArchitectureTest(unittest.TestCase):
         def promote(value):
             return (value.astype(np.uint32) << 16).view(np.float32)
 
-        def load(source, offset):
+        def load(source, offset, width=64):
             if source.data.ndim == 2 and not source.data.flags.c_contiguous:
                 row, col = divmod(offset, source.physical_layout.stride[0])
-                return source.data[row, col : col + 64].copy()
-            return source.data.reshape(-1)[offset : offset + 64].copy()
+                return source.data[row, col : col + width].copy()
+            return source.data.reshape(-1)[offset : offset + width].copy()
 
         def ping_pong(dtype, height):
             from collections import deque
@@ -4077,20 +4427,31 @@ class ArchitectureTest(unittest.TestCase):
             const_expr=bool,
             CHUNK_SIZE=64,
             CAUSAL_BATCH_ROWS=8,
+            range_constexpr=range,
             D_HALF=64,
             LANES=64,
             SUPPORTED_HEAD_DIM=128,
             FP32_ELEMENT_BYTES=4,
             BF16_ELEMENT_BYTES=2,
             dtypes=SimpleNamespace(
-                float32=np.float32, bfloat16=np.uint16, int32=np.int32
+                float32=np.float32,
+                bfloat16=np.uint16,
+                int32=np.int32,
+                uint16=np.uint16,
+                uint32=np.uint32,
             ),
             UnpackMode=SimpleNamespace(B16_TO_B32=0),
             PackMode=SimpleNamespace(B32_TO_B16=0),
             ChunkWorkspace=object,
             create_mask=lambda **kw: np.ones(64, bool),
-            update_mask=lambda n, **kw: (np.arange(64) < n, None),
-            vload=load,
+            update_mask=lambda n, elem_bits=32: (
+                np.arange(2048 // elem_bits) < n,
+                None,
+            ),
+            vload=lambda x, i: load(x, i, 128 if x.dtype == np.uint16 else 64),
+            vreinterpret=lambda x, dtype: x.view(dtype),
+            vreinterpret_lanes=lambda x, dtype: x.view(dtype),
+            vinterleave=lambda x, y: np.column_stack((x, y)).reshape(2, 128),
             vload_unpack=lambda x, i, **kw: load(x, i),
             vstore=store,
             vstore_pack=store,
@@ -4106,6 +4467,8 @@ class ArchitectureTest(unittest.TestCase):
             ),
             vselect=lambda a, b, cond_mask: np.where(cond_mask, a, b),
             vdup=lambda x, **kw: np.full(64, x[0], np.float32),
+            vneg=lambda x, **kw: -x,
+            vmadd=_vmadd,
             vreduce_sum=lambda x, **kw: np.full(
                 64, x.sum(dtype=np.float32), np.float32
             ),
@@ -4115,12 +4478,14 @@ class ArchitectureTest(unittest.TestCase):
             from_tensor=view,
             make_layout=tuple,
             _token_rows_tile=tokens,
+            _full_token_tile=lambda source, row, width: tokens(source, row, 64, width),
         )
         for name, operation in [
             ("vadd", np.add),
             ("vsub", np.subtract),
             ("vmul", np.multiply),
             ("vexp", np.exp),
+            ("vexp_sub", lambda a, b: np.exp(np.subtract(a, b))),
             ("vlts", np.less),
             ("veqs", np.equal),
         ]:
@@ -4132,6 +4497,11 @@ class ArchitectureTest(unittest.TestCase):
                 "process_chunk",
                 "_batch_plane",
                 "process_resident_chunk",
+                "load_resident_inputs",
+                "_expand_private_row",
+                "_read_private_key",
+                "_compute_adjoint",
+                "_adjoint_half",
                 "_load_batch",
                 "_reset_terminal",
                 "_process_chunk_batch",
@@ -4148,6 +4518,11 @@ class ArchitectureTest(unittest.TestCase):
                 "_head_batch_plane",
                 "gate_full_chunk",
                 "finish_single_head_chunk",
+                "_load_head_rstd",
+                "_read_projection_row",
+                "_write_projection_row",
+                "_project_resident_head",
+                "_finish_head_component",
                 "_finish_single_head_batch",
                 "_finish_single_head_batch_constexpr",
             },
@@ -4270,6 +4645,9 @@ class ArchitectureTest(unittest.TestCase):
                 cached.data[:] = np.exp(data[3].data)
                 out = [Tensor(np.full((64, 128), np.nan, np.float32)) for _ in range(3)]
                 transfers.clear()
+                resident.input_panels = Tensor(np.empty((64, 128), np.float32))
+                resident.load_resident_inputs(data[1], data[2], 0)
+                self.assertEqual(transfers, [16384, 16384])
                 resident.process_resident_chunk(
                     data[1],
                     data[2],
@@ -4299,7 +4677,7 @@ class ArchitectureTest(unittest.TestCase):
         operand = _device_methods(
             "flash_kda_grad_chunk",
             "WyOperandVector",
-            {"process_chunk", "_weight_chunk"},
+            {"process_chunk", "_weight_chunk", "_weight_half"},
             namespace,
         )
         result = _device_methods(
@@ -4530,7 +4908,9 @@ class ArchitectureTest(unittest.TestCase):
 
             def scatter(dst, start, lanes, active, block_stride, repeat_stride):
                 self.assertEqual((block_stride, repeat_stride), (33, 0))
-                i = np.arange(64)
+                self.assertEqual(lanes.size, 128)
+                np.testing.assert_array_equal(active, np.ones(128, bool))
+                i = np.arange(lanes.size)
                 dst.data[start + (i // 16) * block_stride * 16 + i % 16] = lanes
 
             packed = (
@@ -4555,8 +4935,7 @@ class ArchitectureTest(unittest.TestCase):
                 from_tensor=nz_view,
                 vstore_strided=scatter,
                 vreinterpret=lambda x, dtype: x,
-                vpack=lambda x, dtype: x,
-                vreinterpret_lanes=lambda x, dtype: x,
+                vdeinterleave=lambda a, b: (np.concatenate((a, b)), None),
             ):
                 wy.process_chunk(
                     values,
@@ -4910,6 +5289,7 @@ class ArchitectureTest(unittest.TestCase):
         namespace = {
             "vf": lambda **kw: nullcontext(),
             "CHUNK_SIZE": 64,
+            "const_expr": bool,
             "create_mask": lambda **kw: np.ones(64, dtype=bool),
             "update_mask": lambda n, **kw: (np.arange(64) < n, None),
             "vdups": lambda x, dtype, **kw: np.full(64, x, dtype),
@@ -5211,30 +5591,23 @@ def _check_shared_cube_buffers(buffers):
         MemLoc=types.SimpleNamespace(L0A="L0A", L0B="L0B", L0C="L0C"),
     ):
         with buffers._SharedCubeScope():
-            assert list(buffers._CUBE_SCRATCH_SCOPE.get()) == ["L0A", "L0B", "L0C"]
+            resources = buffers._CUBE_SCRATCH_SCOPE.get()
+            assert list(resources) == ["L0A", "L0B", "L0C"]
+            for first, second in resources.values():
+                assert first is not second
         assert buffers._CUBE_SCRATCH_SCOPE.get() is original
-    assert [(loc, layout, kw) for loc, _, layout, kw in calls] == [
-        (
-            "L0A",
-            (128, 128),
-            {"depth": 1, "data_format": "nz", "physical_layout": (8, 8, 16, 16)},
-        ),
-        (
-            "L0B",
-            (128, 128),
-            {"depth": 1, "data_format": "nz", "physical_layout": (8, 8, 16, 16)},
-        ),
-        (
-            "L0C",
-            (128, 256),
-            {"depth": 1, "data_format": "nz", "physical_layout": (16, 8, 16, 16)},
-        ),
+    assert [(loc, dtype) for loc, dtype, _, _ in calls] == [
+        (loc, buffers.dtypes.float32 if loc == "L0C" else buffers.dtypes.bfloat16)
+        for loc in ("L0A", "L0B", "L0C")
+        for _ in range(2)
     ]
-    assert [dtype for _, dtype, _, _ in calls] == [
-        buffers.dtypes.bfloat16,
-        buffers.dtypes.bfloat16,
-        buffers.dtypes.float32,
-    ]
+    for _, _, shape, options in calls:
+        assert shape == (128, 128)
+        assert options == {
+            "depth": 1,
+            "data_format": "nz",
+            "physical_layout": (8, 8, 16, 16),
+        }
     print("Shared L0 allocation order, dtype, shape and NZ layout passed.")
 
 
@@ -5268,7 +5641,7 @@ def _check_device_entry_routes(kernels):
 
                 def backward(use_staged):
                     assert use_staged == staged
-                    return lambda *args: calls.append(("backward", args))
+                    return lambda *args, **kw: calls.append(("backward", args, kw))
 
                 with patch.multiple(
                     kernels,
@@ -5295,8 +5668,17 @@ def _check_device_entry_routes(kernels):
                 names = inspect.signature(
                     kernels.run_persistent_flash_kda_grad
                 ).parameters
-                expected = tuple(arguments[n] for n in names)
+                assert names["segment_width"].default is None
+                assert names["consumer_window"].default is None
+                expected = tuple(
+                    arguments[n]
+                    for n, param in names.items()
+                    if param.default is inspect.Parameter.empty
+                )
                 assert calls[-2][1] == expected
+                assert calls[-2][2] == {
+                    k: arguments[k] for k in ("dense_track", "fused_saved")
+                }
                 assert calls[0][1][-2] is arguments["has_dht"]
                 assert calls[0][1][-1] is staged
                 if recompute:
@@ -5752,7 +6134,9 @@ def _run_mock_dsl_checks():
             importlib.import_module(prefix + p.stem)
         g = importlib.import_module(prefix + "flash_kda_grad")
         assert g._all_export_variants() == g._all_export_variants("dav-9201")
-        a6_variants = g._all_export_variants("dav-9201")
+        variants = g._all_export_variants("dav-9201")
+        assert len(set(variants)) == len(variants) == 52
+        a6_variants = variants[:48]
         assert len(set(a6_variants)) == len(a6_variants) == 48
         assert all(v[3] for v in a6_variants)
         assert sum(v[2] for v in a6_variants) == 24
@@ -5791,6 +6175,14 @@ def _run_mock_dsl_checks():
         assert len(saved) == 24
         assert sum(kind == "recompute" for kind, _ in expected) == 24
         assert len(set(expected)) == 48
+        fused = [
+            (True, staged, True, False, staged, False, False, True, dense)
+            for staged in (False, True)
+            for dense in (False, True)
+        ]
+        assert marker == list(variants[:48])
+        expected += [("backward", v) for v in fused]
+        marker += [(False, *v) for v in fused]
         assert list(g._export_variant_calls()) == marker
         launchers = {"backward": g.FlashKDAGrad, "recompute": g._RecomputeBackward}
         for kind, v in expected:
@@ -5802,9 +6194,13 @@ def _run_mock_dsl_checks():
             import inspect
 
             specs, scalars = request(*v)
-            assert len(specs) + len(scalars) == len(
-                inspect.signature(launchers[kind]().run).parameters
-            )
+            signature = inspect.signature(launchers[kind]().run)
+            bound = signature.bind(*specs, *scalars)
+            bound.apply_defaults()
+            assert len(bound.arguments) == len(signature.parameters)
+            if kind == "backward":
+                assert bound.arguments["fused_saved"] is (v in fused)
+                assert bound.arguments["dense_track"] is (v in fused and v[-1])
 
         def check_shards(count):
             seen = []
@@ -5832,13 +6228,15 @@ def _run_mock_dsl_checks():
                     specs, scalars = request(*v)
                     assert args == (*specs, *scalars)
                 seen.extend(range(idx, len(expected), count))
-            assert sorted(seen) == list(range(48))
+            assert sorted(seen) == list(range(len(expected)))
 
-        for n in (1, 2, 7, 8, 48):
+        for n in (1, 2, 7, 8, 48, 52):
             check_shards(n)
+        os.environ.pop("CANNBOTDSL_FLASH_KDA_GRAD_EXPORT_SHARD")
+        assert tuple(g._export_variant_calls()) == variants
         print(
             prefix or "flat",
-            ": imports, 48 unique AOT requests, launch ABI and shard coverage passed",
+            ": imports, 52 unique AOT requests, launch ABI and shard coverage passed",
         )
     test = ast.parse(
         (root / "tests/ut/test_flash_kda_grad_ut.py").read_text(encoding="utf-8")

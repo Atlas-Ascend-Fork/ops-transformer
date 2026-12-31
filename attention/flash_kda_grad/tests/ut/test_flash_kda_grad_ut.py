@@ -8051,24 +8051,27 @@ def test_host_launches_one_bound_template(monkeypatch, staged, recompute):
     launch = type(launcher).run.fn
     arguments = {
         name: object()
-        for name in inspect.signature(launch).parameters
-        if name != "self"
+        for name, param in inspect.signature(launch).parameters.items()
+        if name != "self" and param.default is inspect.Parameter.empty
     }
     arguments.update(staged=staged, core_num=8)
     launch(launcher, **arguments)
     values = dict(arguments, recompute=recompute)
     if not recompute:
+        if "fused_saved" in inspect.signature(launch).parameters:
+            values.update(dense_track=False, fused_saved=False)
         values.update(
             initial_state=arguments["stage_two_gm_final_state_gradient"],
             recomputed_u=arguments["stage_two_gm_w"],
             round_u_pre=0,
         )
+    kernel = kernel_module.FlashKDAGradKernel
+    # CANNBot may expose the class launcher instead of the decorated class.
+    signature = inspect.signature(getattr(kernel, "_cls", kernel).__call__)
     expected = tuple(
         values[name]
-        for name in inspect.signature(
-            kernel_module.FlashKDAGradKernel.__call__
-        ).parameters
-        if name != "self"
+        for name in signature.parameters
+        if name != "self" and not (recompute and name in ("dense_track", "fused_saved"))
     )
     assert calls == [(8, expected)]
 
@@ -9137,6 +9140,10 @@ def test_dynamic_export_matches_pooled_workspace_abi(
     )
     names = [argument.arg for argument in run.args.args[1:]]
     assert names.index("stage_two_scale") == len(concrete) == len(dynamic) == 91
+    if Path(integration.__file__).parent.name == "arch92":
+        assert names[110:] == ["fused_saved", "dense_track"]
+        assert [ast.literal_eval(x) for x in run.args.defaults] == [False, False]
+        names = names[:110]
     assert len(names) == len(dynamic) + len(scalars) == 110
     specs = dict(zip(names, concrete))
     for stage in ("stage_one", "stage_two"):
@@ -9241,6 +9248,9 @@ def test_masked_workspace_is_omitted_only_when_every_chunk_is_full(length):
     assert config[11] is True
     assert config[12] == bool(masked_cores)
     assert config[13] is False
+    if Path(integration.__file__).parent.name == "arch92":
+        assert names[-2:] == ["fused_saved", "dense_track"]
+        names = names[:-2]
     assert names[-7:] == [
         "use_full_chunks",
         "needs_masked_chunks",
@@ -9359,6 +9369,41 @@ def _compile_export_without_cache(monkeypatch):
     monkeypatch.setattr(integration, "_compile_export_variant", compile_and_close)
 
 
+def _expected_arch92_requests(variants):
+    # Preserve the original 48 cache requests in order.
+    assert len(set(variants)) == len(variants) == 24
+    requests = [
+        (recompute, variant) for recompute in (False, True) for variant in variants
+    ]
+    assert len(requests) == 48
+    requests.extend(
+        (False, (True, staged, True, False, staged, False, False, True, dense))
+        for staged in (False, True)
+        for dense in (False, True)
+    )
+    assert len(set(requests)) == len(requests) == 52
+    return requests
+
+
+@pytest.mark.parametrize(
+    "arch,target,count", [("arch35", "dav-3510", 54), ("arch92", "dav-9201", 52)]
+)
+def test_native_export_plan_schedules_every_request_once(arch, target, count):
+    import runpy
+
+    root = Path(__file__).resolve().parents[2]
+    builder = runpy.run_path(str(root / "tests" / "assets" / "build_native.py"))
+    source = root / "op_dsl" / arch / "flash_kda_grad.py"
+    plan = builder["export_plan"](source, target)
+    assert len(set(plan)) == len(plan) == count
+    if arch == Path(integration.__file__).parent.name:
+        assert plan == integration._all_export_variants()
+    for jobs in (1, 4, count):
+        groups = builder["compile_schedule"](plan, jobs)
+        assert len(groups) == jobs and all(groups)
+        assert sorted(i for group in groups for i in group) == list(range(count))
+
+
 def test_export_collects_beta_and_chunk_path_variants_without_launch(monkeypatch):
     _compile_export_without_cache(monkeypatch)
     calls, closed = [], []
@@ -9390,6 +9435,23 @@ def test_export_collects_beta_and_chunk_path_variants_without_launch(monkeypatch
         for cube in ((False, True) if full else (False,))
     }
     variants = list(integration._backward_variants())
+    if Path(integration.__file__).parent.name == "arch92":
+        # Every arch92 request accepts masked chunks, including mixed batches.
+        assert set(variants) == {v for v in expected_variants if v[2]}
+        expected = _expected_arch92_requests(variants)
+        assert len(calls) == len(closed) == len(expected)
+        for args, (recompute, variant) in zip(calls, expected):
+            request = (
+                integration._recompute_dynamic_compile_request
+                if recompute
+                else integration.backward_dynamic_compile_request
+            )
+            specs, scalars = request(*variant)
+            assert args == (*specs, *scalars)
+        assert list(integration._export_variant_calls()) == [
+            (r, *v) for r, v in expected
+        ]
+        return
     assert len(variants) == 36
     assert set(variants) == expected_variants
     recompute_variants = list(integration._recompute_variants())
@@ -9429,13 +9491,14 @@ def test_dynamic_request_specializes_only_beta_and_chunk_paths(
         {},
         surface_signature=entry.run._surface,
     )
+    arch92 = Path(integration.__file__).parent.name == "arch92"
     assert [p.name for p in bound.contract.parameters if p.role == "constexpr"] == [
         "stage_one_beta_fp32",
         "use_full_chunks",
         "needs_masked_chunks",
         "staged",
         "cube_causal",
-    ]
+    ] + (["fused_saved", "dense_track"] if arch92 else [])
     dimensions = {dimension.name for dimension in bound.contract.dimensions}
     assert {
         "P",
@@ -9443,10 +9506,13 @@ def test_dynamic_request_specializes_only_beta_and_chunk_paths(
         "B",
         "NQK",
         "NV",
-        "META",
         "CORES",
         "MASKED_CORE_ROWS",
     } <= dimensions
+    if arch92:
+        assert specs[9].shape == (metadata_module.metadata_capacity(1, 1),)
+    else:
+        assert "META" in dimensions
 
 
 def test_export_closes_collected_program_if_second_variant_fails(monkeypatch):
@@ -9466,7 +9532,7 @@ def test_export_closes_collected_program_if_second_variant_fails(monkeypatch):
     assert closed == [True]
 
 
-@pytest.mark.parametrize("shards", [1, 2, 3, 7, 8, 54])
+@pytest.mark.parametrize("shards", [1, 2, 3, 7, 8, None])
 def test_native_export_shards_cover_every_variant_once(monkeypatch, shards):
     """Worker partitions must preserve both cache modes and every dtype/path."""
     variants = list(integration._backward_variants())
@@ -9474,7 +9540,13 @@ def test_native_export_shards_cover_every_variant_once(monkeypatch, shards):
     cache_modes.extend(
         (True, variant) for variant in variants if variant[4] or not variant[2]
     )
-    expected = cache_modes
+    expected = (
+        _expected_arch92_requests(variants)
+        if Path(integration.__file__).parent.name == "arch92"
+        else cache_modes
+    )
+    if shards is None:
+        shards = len(expected)
     seen = []
     for shard in range(shards):
         calls = []
@@ -9492,8 +9564,10 @@ def test_native_export_shards_cover_every_variant_once(monkeypatch, shards):
     assert sorted(seen) == list(range(len(expected)))
 
 
-@pytest.mark.parametrize("shard", ["bad", "0/0", "-1/8", "8/8", "0/55", "0/1/2"])
+@pytest.mark.parametrize("shard", ["bad", "0/0", "-1/8", "8/8", "too_many", "0/1/2"])
 def test_native_export_rejects_invalid_shard_before_compiling(monkeypatch, shard):
+    if shard == "too_many":
+        shard = "0/53" if Path(integration.__file__).parent.name == "arch92" else "0/55"
     monkeypatch.setenv("CANNBOTDSL_FLASH_KDA_GRAD_EXPORT_SHARD", shard)
     monkeypatch.setattr(
         integration.cannbotdsl,
@@ -9668,7 +9742,8 @@ def test_runtime_reuses_exported_request_across_shapes_and_switches(monkeypatch)
             *arguments,
             0.125,
             *integration._backward_runtime_config(config),
-            1,
+            1,  # has_initial_state
+            1,  # has_dht
             core_num,
         )
     assert len(compile_calls) == 3
@@ -10062,7 +10137,8 @@ def test_native_backward_export_aot_compiles(monkeypatch, tmp_path, record_prope
     inventory = json.loads(
         (native / "operators/flash_kda_grad/operator.json").read_text()
     )
-    assert len(index) == inventory["requests"] == len(inventory["variants"]) == 54
+    count = 52 if source.parent.name == "arch92" else 54
+    assert len(index) == inventory["requests"] == len(inventory["variants"]) == count
     for entry in index.values():
         descriptor = json.loads((native / entry["descriptor"]).read_text())
         program = integration.cannbotdsl.load(str(native / descriptor["binary"]))
@@ -11795,18 +11871,18 @@ def test_metadata_preserves_eighty_percent_admission(
 
 
 @pytest.mark.parametrize(
-    "lengths,nq,nv,cores,strategy,tail,slots",
+    "lengths,nq,nv,cores,strategy,tail,slots,private_tail",
     [
-        ([8192], 96, 96, 64, "hybrid", 32, 4096),
-        ([1024], 40, 40, 32, "hybrid", 8, 640),
-        ([8192], 64, 64, 64, "persistent", 0, 64),
-        ([128], 64, 128, 64, "persistent", 0, 64),
-        ([8192], 48, 96, 64, "staged", 0, 96 * 129),
-        ([960], 96, 96, 64, "staged", 0, 96 * 16),
+        ([8192], 96, 96, 64, "hybrid", 32, 4096, True),
+        ([1024], 40, 40, 32, "hybrid", 8, 640, False),
+        ([8192], 64, 64, 64, "persistent", 0, 64, False),
+        ([128], 64, 128, 64, "persistent", 0, 64, False),
+        ([8192], 48, 96, 64, "staged", 0, 96 * 129, False),
+        ([960], 96, 96, 64, "staged", 0, 96 * 16, False),
     ],
 )
 def test_arch92_hybrid_backward_plan(
-    metadata_x86, lengths, nq, nv, cores, strategy, tail, slots
+    metadata_x86, lengths, nq, nv, cores, strategy, tail, slots, private_tail
 ):
     if not hasattr(metadata, "HEADER_STAGED_TAIL"):
         pytest.skip("A6 hybrid schedule")
@@ -11818,8 +11894,10 @@ def test_arch92_hybrid_backward_plan(
         )
         assert plan.strategy == strategy
         assert plan.staged_tail_heads == tail
-        assert plan.staged == (strategy != "persistent")
-        assert plan.gradient_slots == slots
+        # Saved half waves keep hybrid ownership but reuse the private template.
+        private = private_tail and not recompute
+        assert plan.staged == (strategy != "persistent" and not private)
+        assert plan.gradient_slots == (cores if private else slots)
         # The dedicated Cube epilogue assumes the same number of Q/K and V heads.
         assert plan.cube_causal == (nq == nv and strategy == "persistent")
 
