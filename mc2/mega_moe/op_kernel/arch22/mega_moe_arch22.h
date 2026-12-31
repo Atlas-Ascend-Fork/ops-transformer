@@ -383,7 +383,7 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
         std::conditional_t<isInt8, Epilogue::EpilogueAtlasA2PerTokenDequantSwigluQuantInt8<ubStages>,
                            Epilogue::EpilogueAtlasA2PerTokenDequantSwigluQuantBF16<ubStages>>;
     using EpilogueDispatchPolicy1 = std::conditional_t<
-        isW4A8, Epilogue::EpilogueAtlasA2W4A8PostPerTokenDequantSwigluQuant<ubStages>,
+        isW4A8, Epilogue::EpilogueAtlasA2W4A8PostPerTokenDequantSwigluQuant<ubStages, false, !IS_A2_>,
         std::conditional_t<IS_A2_, A2EpiloguePolicy1, Epilogue::EpilogueAtlasA2PerTokenDequantSwigluQuant<ubStages>>>;
     using A2EpiloguePolicy2 =
         std::conditional_t<isW4A8, Epilogue::EpilogueAtlasA2W4A8PostPerTokenDequantV2<ubStages>,

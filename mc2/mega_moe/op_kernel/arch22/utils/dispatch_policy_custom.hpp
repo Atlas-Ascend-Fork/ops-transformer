@@ -114,11 +114,12 @@ struct EpilogueAtlasA2PerTokenDequantSwigluQuant {
     static constexpr uint32_t UB_STAGES = UB_STAGES_;
 };
 
-template <uint32_t UB_STAGES_, bool EnableBatched_ = false>
+template <uint32_t UB_STAGES_, bool EnableBatched_ = false, bool EnableA3Opt_ = false>
 struct EpilogueAtlasA2W4A8PostPerTokenDequantSwigluQuant {
     static constexpr bool ENABLE_BATCHED = EnableBatched_;
+    static constexpr bool ENABLE_A3_OPT = EnableA3Opt_;
     template <bool Enabled>
-    using WithBatched = EpilogueAtlasA2W4A8PostPerTokenDequantSwigluQuant<UB_STAGES_, Enabled>;
+    using WithBatched = EpilogueAtlasA2W4A8PostPerTokenDequantSwigluQuant<UB_STAGES_, Enabled, EnableA3Opt_>;
     using ArchTag = Arch::AtlasA2;
     using Activation = Catlass::Epilogue::GatedActivation;
     static constexpr uint32_t TILE_LENGTH = Activation::PREFERRED_TILE_LENGTH;

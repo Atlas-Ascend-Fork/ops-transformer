@@ -116,6 +116,15 @@ struct MegaMoeCompactIndexState<true> {
     int64_t compactIndexRoundIdx_{0};
 };
 
+template <bool ENABLED>
+struct MegaMoeW4A8ActBatchState {};
+
+template <>
+struct MegaMoeW4A8ActBatchState<true> {
+    int64_t chunkTotalRecvRows_{0};
+    uint32_t roundUniformActBatch_{0U};
+};
+
 struct MegaMoeDeferredEpilogue {
     template <class Resource, class Params>
     CATLASS_DEVICE MegaMoeDeferredEpilogue(Resource const&, Params const&)
@@ -143,7 +152,9 @@ template <class BlockMmad_, class BlockScheduler_, class ElementGroupList_, clas
           class BlockEpilogue2_, class BlockEpilogue3_, class SharedBf16Mmad_, class SharedBf16Epilogue_,
           bool SharedGmm2Bf16_, class SharedBlockMmad_, class SharedBlockEpilogue1_, class SharedBlockEpilogue2_,
           class BlockEpilogueDedup_, bool DedupOn_ = false, bool BatchedDispatch = false>
-class MegaMoeKernel : private MegaMoeCompactIndexState<MegaMoeCompactIndexPolicy<BlockEpilogue3_>::enabled> {
+class MegaMoeKernel
+    : private MegaMoeCompactIndexState<MegaMoeCompactIndexPolicy<BlockEpilogue3_>::enabled>,
+      private MegaMoeW4A8ActBatchState<std::is_same_v<typename BlockMmad_::ElementB, AscendC::int4b_t>> {
 public:
     static constexpr bool COMPACT_INDEX_ROUTING = MegaMoeCompactIndexPolicy<BlockEpilogue3_>::enabled;
     static constexpr bool BLOCKED_OUTPUT_ = MegaMoeCompactIndexPolicy<BlockEpilogue3_>::blockedOutput;
@@ -593,6 +604,10 @@ public:
             }
             if (numRecvRounds > 1) {
                 SetRoundTableBuffers(params, chunkIdx, roundIdx);
+            }
+            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                this->roundUniformActBatch_ =
+                    ComputeUniformActivationBatchForRound(params, roundIdx, numRecvRounds == 1);
             }
             RunAicRound(params, chunkIdx, roundIdx, w1PrefetchRangeThisRound);
             syncgmmIdx = 0; // 轮间从 flag 0 复用 syncgmm 握手（与 AIV syncgmm1Idx 对称）
@@ -1076,6 +1091,9 @@ private:
         int64_t totalRows = 0;
         for (uint32_t g = 0; g < params.expertPerRank; ++g) {
             totalRows += cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + g);
+        }
+        if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+            this->chunkTotalRecvRows_ = totalRows;
         }
         int64_t rounds = (totalRows + roundBudget - 1) / roundBudget;
         return rounds < 1 ? 1 : rounds;
@@ -1654,12 +1672,86 @@ private:
         ++issued;
     }
 
+    CATLASS_DEVICE static uint32_t ComputeUniformActivationBatch(Params const& params, uint32_t maxBatches = 8U)
+    {
+        // Uniformly split experts into at most maxBatches activation batches,
+        // while staying within CROSS_CORE_FLAG_MAX_SET_COUNT (15) and
+        // kMaxDequantSyncGroups (16) on flags 9/10.
+        const uint32_t epr = static_cast<uint32_t>(params.expertPerRank);
+        if (epr == 0U) {
+            return 1U;
+        }
+        uint32_t batch = (epr + maxBatches - 1U) / maxBatches;
+        if (params.actBatch > batch) {
+            batch = params.actBatch;
+        }
+        if (batch > epr) {
+            batch = epr;
+        }
+        return batch;
+    }
+
+    CATLASS_DEVICE uint32_t ComputeUniformActivationBatchForRound(Params const& params, int64_t roundIdx,
+                                                                  bool singleRecvRound) const
+    {
+        if constexpr (DedupOn_ || !BatchedDispatch || !std::is_same_v<ElementB, AscendC::int4b_t>) {
+            (void)roundIdx;
+            (void)singleRecvRound;
+            return 0U;
+        } else {
+            if (UseDecodeFastPath<BatchedDispatch>(params)) {
+                return 0U;
+            }
+            const uint32_t epr = static_cast<uint32_t>(params.expertPerRank);
+            if (epr == 0U) {
+                return 0U;
+            }
+            constexpr uint32_t minUniformRowsPerExpert = 16U;
+            constexpr uint32_t minUniformTotalRows = 2048U;
+            const int64_t perExpertThreshold = static_cast<int64_t>(epr) * minUniformRowsPerExpert;
+            const int64_t threshold =
+                perExpertThreshold > minUniformTotalRows ? perExpertThreshold : minUniformTotalRows;
+            const int64_t roundBudget = static_cast<int64_t>(params.maxOutputSize);
+            const int64_t roundLo = roundIdx * roundBudget;
+            const int64_t remaining = this->chunkTotalRecvRows_ > roundLo ? this->chunkTotalRecvRows_ - roundLo : 0;
+            const int64_t roundRows = remaining < roundBudget ? remaining : roundBudget;
+            if (roundRows == 0) {
+                return epr;
+            }
+            if (roundRows < threshold) {
+                return singleRecvRound ? ComputeUniformActivationBatch(params, 2U) : 0U;
+            }
+            return ComputeUniformActivationBatch(params, 8U);
+        }
+    }
+
+    CATLASS_DEVICE static bool IsUniformActivationBoundary(uint32_t groupIdx, uint32_t epr, uint32_t uniformBatch)
+    {
+        if (epr == 0U) {
+            return false;
+        }
+        return ((groupIdx + 1U) % uniformBatch == 0U) || (groupIdx + 1U == epr);
+    }
+
+    template <bool Batched>
+    CATLASS_DEVICE static bool IsW4A8ActivationBoundary(Params const& params, uint32_t groupIdx, uint32_t uniformBatch)
+    {
+        if constexpr (DedupOn_ || !Batched) {
+            return IsActivationBoundary<Batched>(params, groupIdx);
+        } else {
+            if (uniformBatch == 0U || UseDecodeFastPath<Batched>(params)) {
+                return IsActivationBoundary<Batched>(params, groupIdx);
+            }
+            return IsUniformActivationBoundary(groupIdx, static_cast<uint32_t>(params.expertPerRank), uniformBatch);
+        }
+    }
+
     CATLASS_DEVICE
     void NotifyGmm1Expert(Params const& params, BlockMmad& blockMmad, uint32_t groupIdx, int32_t& syncLoopIdx,
-                          int64_t chunkIdx)
+                          int64_t chunkIdx, uint32_t uniformActBatch = 0U)
     {
         if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-            if (IsActivationBoundary<BatchedDispatch>(params, groupIdx)) {
+            if (IsW4A8ActivationBoundary<BatchedDispatch>(params, groupIdx, uniformActBatch)) {
                 syncLoopIdx++;
                 if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
                     blockMmad.SynchronizeBlock();
@@ -1667,6 +1759,7 @@ private:
                 blockMmad.Finalize(syncLoopIdx, SYNCFLAGC2V + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
             }
         } else {
+            (void)uniformActBatch;
             if constexpr (std::is_same_v<ElementB, int8_t>) {
                 if (PipeEligible(params)) {
                     // 每 actBatch 组发一次 C2V，供 activation 分批流水
@@ -1713,6 +1806,8 @@ private:
         }
 
         // Only experts in this round's issued range bypass the small-M DISABLE rule.
+        // Keep CACHE_MODE_DISABLE for single-M-tile experts (currentM <= L1TileShape::M)
+        // so streaming weights do not evict hot intermediate buffers (gmA/gmC) from L2.
         // Reset explicitly on every group: gmB1 is reused across experts.
         if (currentM > 0 && currentM <= L1TileShape::M && !w1PrefetchRangeThisRound.Contains(groupIdx)) {
             gmB1.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
@@ -1771,6 +1866,10 @@ private:
         AscendC::GlobalTensor<ElementB> gmB1;
 
         const bool useRowSegments = UseGmm1RowSegments(params);
+        [[maybe_unused]] uint32_t uniformActBatch = 0U;
+        if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+            uniformActBatch = this->roundUniformActBatch_;
+        }
         uint32_t expertRow = 0;
         uint32_t segmentRows = 0;
         uint32_t issued = 0;
@@ -1799,6 +1898,16 @@ private:
                 ++groupIdx;
                 continue;
             }
+            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t> && BatchedDispatch) {
+                if (currentM == 0U) {
+                    NotifyGmm1Expert(params, blockMmad, groupIdx, syncLoopIdx, chunkIdx, uniformActBatch);
+                    if (params.listLen == 1) {
+                        gmGroupOffsetB += static_cast<int64_t>(params.problemShape.k()) * params.problemShape.n();
+                    }
+                    ++groupIdx;
+                    continue;
+                }
+            }
             uint32_t coreLoops =
                 RunGmm1Expert(params, blockScheduler, blockMmad, groupIdx, currentM, startCoreIdx, syncGroupIdx,
                               w1PrefetchRangeThisRound, gmB1, gmGroupOffsetA, gmGroupOffsetB, gmGroupOffsetC);
@@ -1811,7 +1920,11 @@ private:
                     segmentRows = 0;
                 }
             } else {
-                NotifyGmm1Expert(params, blockMmad, groupIdx, syncLoopIdx, chunkIdx);
+                if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                    NotifyGmm1Expert(params, blockMmad, groupIdx, syncLoopIdx, chunkIdx, uniformActBatch);
+                } else {
+                    NotifyGmm1Expert(params, blockMmad, groupIdx, syncLoopIdx, chunkIdx);
+                }
             }
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
                 preCurrentmSum += currentM / MSD_ROWS_PER_TOKEN;
@@ -1905,13 +2018,15 @@ private:
     }
 
     CATLASS_DEVICE
-    void WaitForGmm2Input(Params const& params, uint32_t groupIdx, uint32_t lastDequantExpertNum, int64_t chunkIdx)
+    void WaitForGmm2Input(Params const& params, uint32_t groupIdx, uint32_t lastDequantExpertNum, int64_t chunkIdx,
+                          uint32_t uniformActBatch = 0U)
     {
         if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-            if (groupIdx == 0 || IsActivationBoundary<BatchedDispatch>(params, groupIdx - 1)) {
+            if (groupIdx == 0 || IsW4A8ActivationBoundary<BatchedDispatch>(params, groupIdx - 1, uniformActBatch)) {
                 AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAGV2C + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
             }
         } else {
+            (void)uniformActBatch;
             if (params.expertPerRank > lastDequantExpertNum &&
                 groupIdx + (UseDecodeFastPath<BatchedDispatch>(params) ? 0U : 1U) ==
                     params.expertPerRank - lastDequantExpertNum) {
@@ -1986,6 +2101,10 @@ private:
         uint32_t startCoreIdx = 0;
         int64_t preCurrentmSum = 0;
         int32_t syncLoopIdx = -1;
+        [[maybe_unused]] uint32_t uniformActBatch = 0U;
+        if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+            uniformActBatch = this->roundUniformActBatch_;
+        }
         for (uint32_t groupIdx = 0; groupIdx < params.expertPerRank; ++groupIdx) {
             uint32_t currentM = cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx);
             currentM = ClampRowsToBudget(preCurrentmSum, currentM, params.maxOutputSize);
@@ -1994,12 +2113,24 @@ private:
                 currentM = currentM * MSD_ROWS_PER_TOKEN;
             }
 
-            WaitForGmm2Input(params, groupIdx, lastDequantExpertNum, chunkIdx);
+            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                WaitForGmm2Input(params, groupIdx, lastDequantExpertNum, chunkIdx, uniformActBatch);
+            } else {
+                WaitForGmm2Input(params, groupIdx, lastDequantExpertNum, chunkIdx);
+            }
             if (UseDecodeFastPath<BatchedDispatch>(params) && currentM == 0) {
                 if (params.listLen == 1) {
                     gmGroupOffsetB += static_cast<int64_t>(k2) * n2;
                 }
                 continue;
+            }
+            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t> && BatchedDispatch) {
+                if (currentM == 0U) {
+                    if (params.listLen == 1) {
+                        gmGroupOffsetB += static_cast<int64_t>(k2) * n2;
+                    }
+                    continue;
+                }
             }
             uint32_t coreLoops =
                 RunGmm2Expert(params, blockScheduler, blockMmad, groupIdx, currentM, n2, k2, startCoreIdx, syncLoopIdx,
@@ -2246,16 +2377,16 @@ private:
 
     CATLASS_DEVICE
     void UpdateDequantSums(Params const& params, int32_t groupIdx, uint32_t currentM, uint32_t& dequantSumTemp,
-                           uint32_t& dequantSum1, uint32_t& dequantSum2)
+                           uint32_t& dequantSum1, uint32_t& dequantSum2, uint32_t uniformActBatch = 0U)
     {
         if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
             AccumulateSingleDequantRows(currentM, params.maxOutputSize, dequantSumTemp);
-
-            if (IsActivationBoundary<BatchedDispatch>(params, groupIdx)) {
+            if (IsW4A8ActivationBoundary<BatchedDispatch>(params, groupIdx, uniformActBatch)) {
                 nSyncSwiglu++;
                 dequantSum[nSyncSwiglu] = dequantSumTemp;
             }
         } else {
+            (void)uniformActBatch;
             AccumulateSplitDequantRows(currentM, groupIdx, params.epilogueGranularity, params.maxOutputSize,
                                        dequantSum1, dequantSum2);
         }
@@ -2409,6 +2540,10 @@ private:
         const uint32_t taskCount = params.expertPerRank * params.EP;
         const uint32_t countBase = (params.EP - 1) * params.expertPerRank;
         const uint32_t firstSegmentEnd = min(params.epilogueGranularity, static_cast<uint32_t>(params.expertPerRank));
+        [[maybe_unused]] uint32_t uniformActBatch = 0U;
+        if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+            uniformActBatch = this->roundUniformActBatch_;
+        }
         uint64_t nextGroupBase = 0;
         uint64_t groupBase = 0;
         for (uint32_t firstTask = 0; firstTask < taskCount; firstTask += producerCount) {
@@ -2430,7 +2565,7 @@ private:
                 nextGroupBase += currentM;
                 // Activation uses the clipped prefix; dispatch keeps the full row offset.
                 if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                    if (!IsActivationBoundary<BatchedDispatch>(params, g)) {
+                    if (!IsW4A8ActivationBoundary<BatchedDispatch>(params, g, uniformActBatch)) {
                         continue;
                     }
                     dequantSum[++nSyncSwiglu] = static_cast<uint32_t>(min(nextGroupBase, params.maxOutputSize));
@@ -2462,6 +2597,10 @@ private:
         } else if (usePerExpertPull) {
             // 未分配进度槽时，逐专家拉取并向 GMM1 发送就绪信号。
             uint32_t prevGroupSum1 = 0;
+            [[maybe_unused]] uint32_t uniformActBatch = 0U;
+            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                uniformActBatch = this->roundUniformActBatch_;
+            }
             for (int32_t groupIdx = 0; groupIdx < params.expertPerRank; ++groupIdx) {
                 uint32_t currentM = cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx);
                 PullRecvExpertRows(params, groupIdx, prevGroupSum1, pingpongIdx);
@@ -2471,7 +2610,12 @@ private:
 
                 prevGroupSum1 += currentM;
 
-                UpdateDequantSums(params, groupIdx, currentM, dequantSumTemp, dequantSum1, dequantSum2);
+                if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                    UpdateDequantSums(params, groupIdx, currentM, dequantSumTemp, dequantSum1, dequantSum2,
+                                      uniformActBatch);
+                } else {
+                    UpdateDequantSums(params, groupIdx, currentM, dequantSumTemp, dequantSum1, dequantSum2);
+                }
             }
         } else {
             DispatchRecvExpertsByProgress(params, dequantSum1, dequantSum2, pingpongIdx, params.dispatchProducerCount);
@@ -2553,9 +2697,18 @@ private:
             // 本轮输入已由 AIV 子块 0 搬运，这里只按接收轮表恢复激活需要的分段行数。
             uint32_t total = 0;
             const uint32_t countBase = (params.EP - 1) * params.expertPerRank;
+            [[maybe_unused]] uint32_t uniformActBatch = 0U;
+            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                uniformActBatch = this->roundUniformActBatch_;
+            }
             for (uint32_t expert = 0; expert < params.expertPerRank; ++expert) {
-                UpdateDequantSums(params, expert, cumsumMM.GetValue(countBase + expert), total, dequantSum1,
-                                  dequantSum2);
+                if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                    UpdateDequantSums(params, expert, cumsumMM.GetValue(countBase + expert), total, dequantSum1,
+                                      dequantSum2, uniformActBatch);
+                } else {
+                    UpdateDequantSums(params, expert, cumsumMM.GetValue(countBase + expert), total, dequantSum1,
+                                      dequantSum2);
+                }
             }
             // 下一批 Dispatch 和 GMM1 可先使用 winOut 和 workspace。
             // 下一批 Combine 写 winIn 的 D 区前，仍要等各 rank 完成上一批 Unpermute。
@@ -3254,6 +3407,10 @@ private:
                 this->compactIndexRoundIdx_ = roundIdx;
             }
 
+            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                this->roundUniformActBatch_ =
+                    ComputeUniformActivationBatchForRound(params, roundIdx, numRecvRounds == 1);
+            }
             ProcessRecvRound(params, chunkIdx, sharedSchedule.activation, sharedSchedule.gmm2,
                              roundIdx + 1 >= numRecvRounds, numRecvRounds > 1, earlyDispatch);
             if (roundIdx + 1 >= numRecvRounds) {
