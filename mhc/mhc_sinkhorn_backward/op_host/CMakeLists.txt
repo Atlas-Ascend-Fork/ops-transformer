@@ -31,6 +31,12 @@ if (BUILD_OPEN_PROJECT)
             COMPUTE_UNIT Ascend960PR_969A1
             OPTIONS -mllvm -cce-aicore-dcci-before-kernel-end=false
         )
+    elseif("${ASCEND_COMPUTE_UNIT}" STREQUAL "ascend350")
+        add_ops_compile_options(
+            OP_NAME MhcSinkhornBackward
+            COMPUTE_UNIT Ascend350_355e
+            OPTIONS -mllvm -cce-aicore-dcci-before-kernel-end=false
+        )
     else()
         add_ops_compile_options(
             OP_NAME MhcSinkhornBackward
