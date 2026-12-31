@@ -34,11 +34,13 @@ from batch_consistency.config import (  # noqa: E402
     prepare_consistency_params,
     resolve_consistency_config,
 )
+from batch_consistency.runner import DeterministicLevelGuard
 from batch_consistency.model import RunResult  # noqa: E402
 from batch_consistency.pytest_support import (  # noqa: E402
     consistency_fulfill_percent,
     format_consistency_summary,
     run_configured_consistency,
+    check_empty_result,
 )
 
 pt_save_path = "qsmla_testcase"
@@ -129,6 +131,8 @@ for params in ENABLED_PARAMS:
 
     for combo in itertools.product(*values_lists):
         combination = dict(zip(param_names, combo))
+        if combination["Testcase_Name"] and len(param_values["return_softmax_lse"]) > 1:
+            combination["Testcase_Name"] += f"_lse{combination['return_softmax_lse']}"
         param_combinations.append(combination)
 
 case_id = 0
@@ -166,6 +170,25 @@ def qsmla(param_combinations):
             params["fd_aic_core_num"],
             params["fd_aiv_core_num"],
         )
+
+    q = test_data["op_input"]["q"]
+    if q.numel() == 0:
+        if not torch.npu.get_device_name(0).upper().startswith("ASCEND960DT"):
+            pytest.skip("Requires Ascend960DT")
+        with DeterministicLevelGuard():
+            print(
+                "metadata and attention deterministic level",
+                DeterministicLevelGuard.current_level(),
+            )
+            process = (
+                quant_sparse_flash_mla_process.test_qsmla_quant_process_graph
+                if is_run_graph
+                else quant_sparse_flash_mla_process.test_qsmla_quant_process_ci
+            )
+            out, _, _, lse = process(test_data, device_id=device_id)
+        check_empty_result(q, out, lse, test_data["params"]["return_softmax_lse"])
+        return
+
     consistency_config = resolve_consistency_config(
         test_data,
         batch_consistency_policy,
@@ -201,7 +224,7 @@ def qsmla(param_combinations):
         result = "PASS" if report["pass"] else "FAILED"
         case_id += 1
         utils.save_result(test_data["params"], result, fulfill_percent, result_path)
-        if not report["relations"]:
+        if not report["relations"] and not report.get("default_consistent"):
             pytest.skip(f"batch consistency has no applicable relation: {report}")
         if not report["pass"]:
             pytest.fail(summary)

@@ -364,23 +364,21 @@ aclnnStatus CheckSingleParamSmla(int64_t batchSize, int64_t maxSeqlenQ, int64_t 
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
-    // 校验 layout_q 为 BSND 时，max_seqlen_q 必须大于 0
-    if (strcmp(layoutQOptional, "BSND") == 0 && maxSeqlenQ <= 0) {
+    const bool allowZeroLength = IsA6Smla(socVersion);
+    if (strcmp(layoutQOptional, "BSND") == 0 && maxSeqlenQ == 0 && !allowZeroLength) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLA_ACLNN_OP_NAME, "max_seqlen_q", std::to_string(maxSeqlenQ),
                                               "When layout_q is BSND, the value of max_seqlen_q "
                                               "must be equal to the size of the second axis of q");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    // 校验 has_ori_kv 且 layout_kv 为 BSND 时，max_seqlen_ori_kv 必须大于 0
-    if (hasOriKv && strcmp(layoutKvOptional, "BSND") == 0 && maxSeqlenOriKv <= 0) {
+    if (hasOriKv && strcmp(layoutKvOptional, "BSND") == 0 && maxSeqlenOriKv == 0 && !allowZeroLength) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLA_ACLNN_OP_NAME, "max_seqlen_ori_kv", std::to_string(maxSeqlenOriKv),
                                               "When has_ori_kv is true and layout_kv is BSND, "
                                               "the value of max_seqlen_ori_kv "
                                               "must be equal to the size of the second axis of ori_kv");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    // 校验 has_cmp_kv 且 layout_kv 为 BSND 时，max_seqlen_cmp_kv 必须大于 0
-    if (hasCmpKv && strcmp(layoutKvOptional, "BSND") == 0 && maxSeqlenCmpKv <= 0) {
+    if (hasCmpKv && strcmp(layoutKvOptional, "BSND") == 0 && maxSeqlenCmpKv == 0 && !allowZeroLength) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLA_ACLNN_OP_NAME, "max_seqlen_cmp_kv", std::to_string(maxSeqlenCmpKv),
                                               "When has_cmp_kv is true and layout_kv is BSND, "
                                               "the value of max_seqlen_cmp_kv "
@@ -418,8 +416,20 @@ aclnnStatus CheckExistenceSmla(const aclTensor* cuSeqlensQOptional, const aclTen
                                const aclTensor* oriTopkLengthOptional, const aclTensor* cmpTopkLengthOptional,
                                int64_t oriTopk, int64_t cmpTopk, int64_t cmpRatio, int64_t oriMaskMode,
                                int64_t cmpMaskMode, bool hasOriKv, bool hasCmpKv, const char* layoutQOptional,
-                               const char* layoutKvOptional, const char* socVersion, const aclTensor* metadata)
+                               const char* layoutKvOptional, const char* socVersion, const aclTensor* metadata,
+                               bool emptyBatch, bool isA6, int64_t maxSeqlenQ)
 {
+    auto validEmptyTopk = [&](const aclTensor* tensor) {
+        if (!isA6 || tensor == nullptr || GetDataTypeSmla(tensor) != aclDataType::ACL_INT32) {
+            return false;
+        }
+        const auto& shape = tensor->GetViewShape();
+        if (strcmp(layoutQOptional, "TND") == 0) {
+            return shape.GetDimNum() == 2 && shape.GetDim(0) == 0 && shape.GetDim(1) == 1;
+        }
+        return emptyBatch && shape.GetDimNum() == 3 && shape.GetDim(0) == 0 && shape.GetDim(1) == maxSeqlenQ &&
+               shape.GetDim(2) == 1;
+    };
     // cu_seqlens_q 存在性校验
     if (strcmp(layoutQOptional, "TND") == 0) {
         if (!IsTensorExistSmla(cuSeqlensQOptional)) {
@@ -441,7 +451,7 @@ aclnnStatus CheckExistenceSmla(const aclTensor* cuSeqlensQOptional, const aclTen
         // seqused_ori_kv 存在性校验
         if (IsAscend350Smla(socVersion) || IsA5Smla(socVersion) || IsA6Smla(socVersion)) {
             if ((oriMaskMode != 0 || oriTopk == 0) && strcmp(layoutKvOptional, "PA_BBND") == 0) {
-                if (!IsTensorExistSmla(sequsedOriKvOptional)) {
+                if (!emptyBatch && !IsTensorExistSmla(sequsedOriKvOptional)) {
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "seqused_ori_kv",
                                                              "When has_ori_kv is true, ori_mask_mode != 0 or "
                                                              "ori_topk == 0, and layout_kv is PA_BBND, "
@@ -461,7 +471,7 @@ aclnnStatus CheckExistenceSmla(const aclTensor* cuSeqlensQOptional, const aclTen
         }
         // ori_topk_length 存在性校验
         if (oriTopk != 0 && oriMaskMode == static_cast<int64_t>(SparseModeSmla::DEFAULT_MASK)) {
-            if (!IsTensorExistSmla(oriTopkLengthOptional)) {
+            if (!IsTensorExistSmla(oriTopkLengthOptional) && !validEmptyTopk(oriTopkLengthOptional)) {
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "ori_topk_length",
                                                          "When has_ori_kv is true, ori_topk is not 0 and "
                                                          "ori_mask_mode is 0, ori_topk_length cannot be empty");
@@ -482,7 +492,7 @@ aclnnStatus CheckExistenceSmla(const aclTensor* cuSeqlensQOptional, const aclTen
         // seqused_cmp_kv 存在性校验
         if (IsAscend350Smla(socVersion) || IsA5Smla(socVersion) || IsA6Smla(socVersion)) {
             if ((cmpMaskMode != 0 || cmpTopk == 0) && strcmp(layoutKvOptional, "PA_BBND") == 0) {
-                if (!IsTensorExistSmla(sequsedCmpKvOptional)) {
+                if (!emptyBatch && !IsTensorExistSmla(sequsedCmpKvOptional)) {
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "seqused_cmp_kv",
                                                              "When has_cmp_kv is true, cmp_mask_mode != 0 or "
                                                              "cmp_topk == 0, and layout_kv is PA_BBND, "
@@ -502,7 +512,7 @@ aclnnStatus CheckExistenceSmla(const aclTensor* cuSeqlensQOptional, const aclTen
         }
         // cmp_residual_kv 存在性校验
         if (cmpRatio != 1 && cmpMaskMode == static_cast<int64_t>(SparseModeSmla::RIGHT_DOWN_CAUSAL)) {
-            if (!IsTensorExistSmla(cmpResidualKvOptional)) {
+            if (!emptyBatch && !IsTensorExistSmla(cmpResidualKvOptional)) {
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "cmp_residual_kv",
                                                          "When has_cmp_kv is true, cmp_ratio is not 1 and "
                                                          "cmp_mask_mode is 3, cmp_residual_kv cannot be empty");
@@ -511,7 +521,7 @@ aclnnStatus CheckExistenceSmla(const aclTensor* cuSeqlensQOptional, const aclTen
         }
         // cmp_topk_length 存在性校验
         if (cmpTopk != 0 && cmpMaskMode == static_cast<int64_t>(SparseModeSmla::DEFAULT_MASK)) {
-            if (!IsTensorExistSmla(cmpTopkLengthOptional)) {
+            if (!IsTensorExistSmla(cmpTopkLengthOptional) && !validEmptyTopk(cmpTopkLengthOptional)) {
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "cmp_topk_length",
                                                          "When has_cmp_kv is true, cmp_topk is not 0 and "
                                                          "cmp_mask_mode is 0, cmp_topk_length cannot be empty");
@@ -1061,6 +1071,8 @@ static aclnnStatus ParamsCheck(const aclTensor* cuSeqlensQOptional, const aclTen
                                uint32_t aicCoreNum, uint32_t aivCoreNum, const char* socVersion,
                                const aclTensor* metaData)
 {
+    const bool isA6 = IsA6Smla(socVersion);
+    std::string querySource;
     if (CheckSingleParamSmla(batchSize, maxSeqlenQ, maxSeqlenOriKv, maxSeqlenCmpKv, numHeadsQ, numHeadsKv, headDim,
                              oriTopk, cmpTopk, cmpRatio, oriMaskMode, cmpMaskMode, oriWinLeft, oriWinRight,
                              layoutQOptional, layoutKvOptional, hasOriKv, hasCmpKv, aicCoreNum, aivCoreNum,
@@ -1068,7 +1080,10 @@ static aclnnStatus ParamsCheck(const aclTensor* cuSeqlensQOptional, const aclTen
         CheckExistenceSmla(cuSeqlensQOptional, cuSeqlensOriKvOptional, cuSeqlensCmpKvOptional, sequsedOriKvOptional,
                            sequsedCmpKvOptional, cmpResidualKvOptional, oriTopkLengthOptional, cmpTopkLengthOptional,
                            oriTopk, cmpTopk, cmpRatio, oriMaskMode, cmpMaskMode, hasOriKv, hasCmpKv, layoutQOptional,
-                           layoutKvOptional, socVersion, metaData) == ACLNN_SUCCESS &&
+                           layoutKvOptional, socVersion, metaData,
+                           isA6 && GetQueryBatchSizeSmla(sequsedQOptional, cuSeqlensQOptional, layoutQOptional,
+                                                         batchSize, &querySource) == 0,
+                           isA6, maxSeqlenQ) == ACLNN_SUCCESS &&
         CheckConsistencySmla(cuSeqlensQOptional, cuSeqlensOriKvOptional, cuSeqlensCmpKvOptional, sequsedQOptional,
                              sequsedOriKvOptional, sequsedCmpKvOptional, cmpResidualKvOptional, oriTopkLengthOptional,
                              cmpTopkLengthOptional, batchSize, layoutQOptional, layoutKvOptional, hasOriKv, hasCmpKv,

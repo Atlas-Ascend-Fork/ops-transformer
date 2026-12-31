@@ -1241,7 +1241,8 @@ def prefix_sum_to_original(cu_seqlens_q):
             f"Input must be a 1D tensor, got ndim={cu_seqlens_q.ndim}, shape={cu_seqlens_q.shape}"
         )
 
-    # 3. 长度校验（前缀和tensor至少需2个元素才能反向计算）
+    if len(cu_seqlens_q) == 1 and cu_seqlens_q[0] == 0:
+        return cu_seqlens_q[:0]
     if len(cu_seqlens_q) < 2:
         raise ValueError(
             f"The prefix-sum tensor must have at least 2 elements, got {len(cu_seqlens_q)}"
@@ -1263,11 +1264,11 @@ def get_max_adjacent_diff(cu_seqlens_q):
         cu_seqlens_q (list): 长度为 B+1 的前缀和列表
 
     Returns:
-        float/int: 相邻元素的最大差值；若列表长度<2，返回 None
+        float/int: 相邻元素的最大差值；若列表长度<2，返回 0
     """
     # 边界检查：列表长度不足2时无相邻元素
     if len(cu_seqlens_q) < 2:
-        return None
+        return 0
 
     # 初始化最大差值为第一个相邻对的差值
     max_diff = cu_seqlens_q[1] - cu_seqlens_q[0]
@@ -1384,7 +1385,7 @@ def gen_sparse_indices_bsnd(
                             1, cur_valid_s2_max, (1, 1)
                         )[0]
                     else:
-                        cur_valid_s2_max_update = 1
+                        cur_valid_s2_max_update = cur_valid_s2_max
                 else:
                     cur_valid_s2_max_update = cur_valid_s2_max
 
@@ -1516,7 +1517,7 @@ def gen_sparse_indices_tnd(
                             1, cur_valid_s2_max, (1, 1)
                         )[0]
                     else:
-                        cur_valid_s2_max_update = 1
+                        cur_valid_s2_max_update = cur_valid_s2_max
                 else:
                     cur_valid_s2_max_update = cur_valid_s2_max
                 valid_blocks_max = max(0, cur_valid_s2_max_update)
@@ -1606,8 +1607,10 @@ def gen_ori_kv(
     ori_win_right=-1,
 ):
     if layout_kv == "PA_BBND":
-        ori_max_s2 = max(seqused_ori_kv)
-        ori_max_block_num_per_batch = math.ceil(ori_max_s2 / block_size1)
+        ori_max_s2 = max(seqused_ori_kv, default=0)
+        ori_max_block_num_per_batch = max(
+            1 if block_num1 else 0, math.ceil(ori_max_s2 / block_size1)
+        )
 
         ori_k_bnsd = _nonfinite_fill(
             (B, N2, ori_max_s2, D), data_range_left, data_range_right
@@ -1793,8 +1796,10 @@ def gen_cmp_kv(
         raise ValueError(f"cmp_ratio should be in range [1, 128], but got {cmp_ratio}")
 
     if layout_kv == "PA_BBND":
-        cmp_max_s2 = max(int(length) for length in seqused_cmp_kv)
-        cmp_max_block_num_per_batch = math.ceil(cmp_max_s2 / block_size2)
+        cmp_max_s2 = max((int(length) for length in seqused_cmp_kv), default=0)
+        cmp_max_block_num_per_batch = max(
+            1 if block_num2 else 0, math.ceil(cmp_max_s2 / block_size2)
+        )
 
         cmp_k = _nonfinite_fill(
             (B, N2, cmp_max_s2, D), data_range_left, data_range_right
@@ -1853,8 +1858,6 @@ def gen_cmp_kv(
                         ]
 
         cmp_block_table = torch.tensor(cmp_block_table).to(torch.int32)
-        if cmp_block_table.shape[1] == 0:
-            cmp_block_table = None
     elif layout_kv == "TND":
         T3 = int(T3)
         cmp_block_table = None
@@ -1870,7 +1873,7 @@ def gen_cmp_kv(
         cmp_block_table = None
         # Keep the legacy full-capacity default, while allowing an independently
         # supplied CMP actual length to exceed ORI-derived capacity.
-        cmp_max_s2 = max(int(length) for length in seqused_cmp_kv)
+        cmp_max_s2 = max((int(length) for length in seqused_cmp_kv), default=0)
         cmp_k = _nonfinite_fill(
             (B, cmp_max_s2, N2, D), data_range_left, data_range_right
         )
@@ -2153,7 +2156,7 @@ def gen_data(params, prepare_device_storage=True, generate_golden=True):
     # 获取最长 q
     if layout_q == "TND":
         seq_lens = cu_seqlens_q[1:] - cu_seqlens_q[:-1]
-        max_seqlen_q = torch.max(seq_lens).item()
+        max_seqlen_q = torch.max(seq_lens).item() if B else 0
     else:
         max_seqlen_q = S1
 
@@ -2403,13 +2406,13 @@ def gen_data(params, prepare_device_storage=True, generate_golden=True):
 
     max_seqlen_ori_kv = 0
     if seqused_ori_kv is not None:
-        max_seqlen_ori_kv = seqused_ori_kv.max().item()
+        max_seqlen_ori_kv = seqused_ori_kv.max().item() if B else 0
     elif cu_seqlens_ori_kv is not None:
         max_seqlen_ori_kv = get_max_adjacent_diff(cu_seqlens_ori_kv)
 
     max_seqlen_cmp_kv = 0
     if seqused_cmp_kv is not None:
-        max_seqlen_cmp_kv = seqused_cmp_kv.max().item()
+        max_seqlen_cmp_kv = seqused_cmp_kv.max().item() if B else 0
     elif cu_seqlens_cmp_kv is not None:
         max_seqlen_cmp_kv = get_max_adjacent_diff(cu_seqlens_cmp_kv)
 
@@ -2747,6 +2750,23 @@ def _state_from_inputs(inputs):
 def generate_cpu_golden(input_data, *, promote=False, soc_hint=None):
     """Calculate CPU Golden from prepared state or the final operator inputs."""
     state = input_data.get("golden_state")
+    values = input_data.get("input") or state
+    q = values["q"]
+    kv = [values.get(name) for name in ("ori_kv", "cmp_kv", "ori_k", "cmp_k")]
+    if not q.numel() or (
+        any(v is not None for v in kv)
+        and not any(v is not None and v.numel() for v in kv)
+    ):
+        shape = (q.shape[0], 1, *q.shape[1:-1]) if q.ndim == 4 else (1, *q.shape[:-1])
+        out = torch.zeros(q.shape, dtype=torch.float32 if promote else q.dtype)
+        enabled = values.get(
+            "return_softmax_lse", (state or {}).get("return_softmax_lse")
+        )
+        lse = torch.zeros(shape, dtype=torch.float32) if enabled else None
+        input_data.update(cpu_output=out, softmax_lse=lse)
+        if state is not None:
+            state.update(cpu_output=out, softmax_lse=lse)
+        return out, lse
     if state is None:
         state = _state_from_inputs(input_data["input"])
     test_smla = GeneralizedSFA(

@@ -26,6 +26,8 @@ import torch
 from .adapter import CaseAdapter
 from .config import (
     BATCH_SPLIT_KEY,
+    ENABLED_KEY,
+    LEVEL_KEY,
     MODE_BATCH_KEY,
     ORDER_KEY,
     SEED_KEY,
@@ -35,6 +37,7 @@ from .config import (
 from .runner import (
     BatchConsistencyUnsupportedError,
     ConsistencyRunner,
+    DeterministicLevelGuard,
 )
 from .schema import get_q_lengths
 from .transform import (
@@ -371,6 +374,21 @@ def run_selected_mode(
     return runner.run_mode4(data, batch_id, common_tokens, derived_extra)
 
 
+def check_empty_result(q, out, lse, return_softmax_lse):
+    """Check the output contract for empty Q or all supplied KV caches empty."""
+    assert out.shape == q.shape
+    assert out.dtype == (torch.bfloat16 if q.dtype == torch.uint8 else q.dtype)
+    lse_shape = (q.shape[0], 1, *q.shape[1:-1]) if q.ndim == 4 else (1, *q.shape[:-1])
+    assert lse.shape == (lse_shape if return_softmax_lse else (0,))
+    assert lse.dtype == torch.float32
+    if q.numel():
+        assert torch.count_nonzero(out).item() == 0, "Expected zero output for empty KV"
+        if return_softmax_lse:
+            assert torch.count_nonzero(lse).item() == 0, (
+                "Expected zero LSE for empty KV"
+            )
+
+
 def run_configured_consistency(
     data: Dict[str, Any],
     config: Mapping[str, Any],
@@ -379,6 +397,27 @@ def run_configured_consistency(
     set_device: Callable[[], None],
 ) -> Dict[str, Any]:
     """Run all persisted single-PT relations with one level-3 baseline call."""
+    if config.get("default_consistent"):
+        # QSMLA also sets the device level from params when replaying older PTs.
+        params = {**data["params"], ENABLED_KEY: True, LEVEL_KEY: 3}
+        set_device()
+        with DeterministicLevelGuard():
+            result = executor({**data, "params": params})
+        check_empty_result(
+            CaseAdapter(data).tensors["q"],
+            result.output,
+            result.softmax_lse,
+            params.get("return_softmax_lse", False),
+        )
+        return {
+            "config": dict(config),
+            "deterministic_level": 3,
+            "baseline_precision": {"pass": True, "output": {"fulfill_percent": 100.0}},
+            "relations": [],
+            "default_consistent": True,
+            "pass": True,
+        }
+
     cases = []
     overrides = []
     skipped = {}
@@ -473,9 +512,19 @@ def format_consistency_summary(report: Mapping[str, Any]) -> str:
 
     rows = []
     baseline = report.get("baseline_precision", {})
-    rows.append(
-        ("baseline", status(baseline.get("pass")), "-", precision_detail(baseline))
-    )
+    if report.get("default_consistent"):
+        rows.append(
+            (
+                "baseline",
+                status(baseline.get("pass")),
+                "PASS (default)",
+                "Empty tensor checks",
+            )
+        )
+    else:
+        rows.append(
+            ("baseline", status(baseline.get("pass")), "-", precision_detail(baseline))
+        )
     for relation in report.get("relations", []):
         rows.append(
             (

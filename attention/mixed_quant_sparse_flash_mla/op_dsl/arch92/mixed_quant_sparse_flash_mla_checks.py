@@ -140,14 +140,6 @@ def check_query_from_wrapper(q, layout_q):
             layout_q,
             "must be BSND or TND",
         )
-    if any(dim <= 0 for dim in q.shape):
-        _report_asc_input_error(
-            q,
-            cannbotdsl.log.error_for_invalid_shape_with_reason,
-            "q",
-            _shape_string(q.shape),
-            "Each dimension must be greater than 0",
-        )
     ndim = 4 if layout_q == "BSND" else 3
     if q.ndim != ndim:
         _report_asc_input_error(
@@ -276,16 +268,14 @@ class BaseChecker:
             call.reject(cannbotdsl.log.error_for_invalid_shapedim, name, actual, ndim)
 
     @staticmethod
-    def check_no_empty_dim(call, name, *, allow_empty_first_axis=False):
+    def check_no_empty_dim(call, name, *, capacity_axes=0):
         shape = getattr(call, name).shape
-        if allow_empty_first_axis and shape and shape[0] == 0:
-            return
-        if any(dim <= 0 for dim in shape):
+        if not all(shape[capacity_axes:]):
             call.reject(
                 cannbotdsl.log.error_for_invalid_shape_with_reason,
                 name,
                 _shape_string(shape),
-                "Each dimension must be greater than 0",
+                "Fixed dimensions must be positive",
             )
 
     @staticmethod
@@ -329,13 +319,11 @@ class BaseChecker:
                     f"Dimension {axis} must be the same",
                 )
 
-    def check_int32_tensor(self, call, name, ndim, *, allow_empty_first_axis=False):
+    def check_int32_tensor(self, call, name, ndim, *, capacity_axes=0):
         if getattr(call, name) is not None:
             self.check_tensor_desc(call, name, torch.int32)
             self.check_dim_num(call, name, ndim)
-            self.check_no_empty_dim(
-                call, name, allow_empty_first_axis=allow_empty_first_axis
-            )
+            self.check_no_empty_dim(call, name, capacity_axes=capacity_axes)
 
 
 class CommonChecker(BaseChecker):
@@ -378,14 +366,9 @@ class CommonChecker(BaseChecker):
                     *dtypes,
                     allow_uint8_view=call.quant_mode not in (3, 4) and name in _KV,
                 )
+                layout = call.layout_kv if name in _KV else call.layout_q
                 self.check_no_empty_dim(
-                    call,
-                    name,
-                    allow_empty_first_axis=(
-                        call.quant_mode == 3
-                        and call.layout_q == "TND"
-                        and name not in _KV
-                    ),
+                    call, name, capacity_axes=2 if layout == "BSND" else 1
                 )
                 self.check_dim_num(call, name, ndim)
 
@@ -499,7 +482,9 @@ class CommonChecker(BaseChecker):
 class SeqLenChecker(BaseChecker):
     def check_single_para(self, call):
         for name in _LENGTHS:
-            self.check_int32_tensor(call, name, 1)
+            self.check_int32_tensor(
+                call, name, 1, capacity_axes=0 if name.startswith("cu_") else 1
+            )
 
     def check_para_existence(self, call):
         if call.layout_q == "TND":
@@ -563,12 +548,15 @@ class SeqLenChecker(BaseChecker):
 
     def check_multi_para(self, call):
         batch = call.batch_size
-        if batch <= 0:
+        tnd_inputs = (
+            (call.q, call.ori_kv, call.cmp_kv) if call.layout_kv == "TND" else (call.q,)
+        )
+        if batch == 0 and any(t is not None and t.numel() for t in tnd_inputs):
             call.reject(
                 cannbotdsl.log.error_for_invalid_value_with_reason,
                 "batch size",
                 batch,
-                "Batch size must be greater than 0",
+                "Nonzero T requires a batch",
             )
         for name in _LENGTHS:
             tensor = getattr(call, name)
@@ -603,14 +591,12 @@ class SparseCompressionChecker(BaseChecker):
                 call,
                 name,
                 call.query_rank,
-                allow_empty_first_axis=(
-                    call.quant_mode == 3
-                    and call.layout_q == "TND"
-                    and name == "cmp_sparse_indices"
-                ),
+                capacity_axes=call.query_rank - 2,
             )
         for name in _TOPK:
-            self.check_int32_tensor(call, name, call.query_rank - 1)
+            self.check_int32_tensor(
+                call, name, call.query_rank - 1, capacity_axes=call.query_rank - 2
+            )
 
     def check_para_existence(self, call):
         if call.cmp_kv is None:
@@ -750,8 +736,12 @@ class MaskChecker(BaseChecker):
 
 class PagedAttentionChecker(BaseChecker):
     def check_single_para(self, call):
-        for name in _TABLES:
-            self.check_int32_tensor(call, name, 2)
+        for name, kv_name in zip(_TABLES, _KV):
+            kv = getattr(call, kv_name)
+            zero_blocks = call.pa_mode and kv is not None and kv.shape[0] == 0
+            self.check_int32_tensor(
+                call, name, 2, capacity_axes=2 if zero_blocks else 1
+            )
 
     def check_para_existence(self, call):
         if not call.pa_mode:
@@ -1054,12 +1044,12 @@ class Checker:
             )
         if call.layout_q == "TND" and isinstance(call.cu_seqlens_q, torch.Tensor):
             size = call.cu_seqlens_q.numel()
-            if size <= 1:
+            if size < 1:
                 call.reject(
                     cannbotdsl.log.error_for_invalid_shapesize_with_reason,
                     "cu_seqlens_q",
                     size,
-                    "The shape size of cu_seqlens_q should be greater than 1",
+                    "The shape size of cu_seqlens_q should be greater than 0",
                 )
         if call.pa_mode:
             if call.ori_block_table is None and (
@@ -1070,17 +1060,6 @@ class Checker:
                     "ori_block_table",
                     "The layout_kv is PA_BBND, ori_block_table must be provided",
                 )
-            for name in _TABLES:
-                table = getattr(call, name)
-                if isinstance(table, torch.Tensor):
-                    BaseChecker.check_dim_num(call, name, 2)
-                    if table.shape[1] <= 0:
-                        call.reject(
-                            cannbotdsl.log.error_for_invalid_shape_with_reason,
-                            name,
-                            ", ".join(map(str, table.shape)),
-                            f"{name}'s second dimension should be greater than 0",
-                        )
 
     def process(self, call):
         self._check_parser_prerequisites(call)

@@ -1444,6 +1444,28 @@ class GeneralWholeRowAttention:
             )
 
     @jit
+    def clear_rows(self, inputs):
+        self._allocate()
+        rows, heads = inputs.q.shape[0], inputs.q.shape[1]
+        out = inputs.out.view(rows * heads, DIM)
+        if is_aiv():
+            self._reset(
+                self.stats, self.acc, inputs.input_sinks, 0, self.tile_heads, False
+            )
+            for row in range(get_block_idx(), rows, inputs.workers):
+                for head in range(0, heads, self.tile_heads):
+                    self._finish(
+                        self.stats,
+                        self.acc,
+                        self.out_from_scratch,
+                        out,
+                        inputs.lse,
+                        row * heads + head,
+                        min(self.tile_heads, heads - head),
+                        False,
+                    )
+
+    @jit
     def run(self, inputs):
         self._allocate()
         core = get_block_idx()
@@ -1724,6 +1746,9 @@ class QuantSparseFlashMlaKernel:
     def __call__(self, buffers, lengths, descales, schedule):
         device_buffers = _kernel_buffers(buffers, self.has_lse)
         inputs = _KernelInputs(*device_buffers, *lengths, *descales, *schedule)
+        if const_expr(not self.has_ori and not self.has_cmp):
+            self.general_rows.group64.clear_rows(inputs)
+            return
         small_dense, has_fd, requires_unsplit = self._row_policy(inputs)
         use_general = (inputs.prep_flags & FAST_ROWS) == 0 and not small_dense
         if use_general or (has_fd and requires_unsplit):
@@ -2224,9 +2249,9 @@ def _run(
 
 
 def _kv_spec(side, batched, paged):
-    rows = Dim(side + "_tokens", min=1)
+    rows = Dim(side + "_tokens", min=1 if paged else 0)
     if paged:
-        pages = Dim(side + "_pages", min=1)
+        pages = Dim(side + "_pages", min=0)
         pitch = Dim(side + "_page_stride", min=1)
         return TensorSpec(
             (pages, rows, 1, DIM), dtypes.uint8, stride=(pitch, DIM, DIM, 1)
@@ -2326,7 +2351,7 @@ def _program_sparse_ori(has_cmp, has_lse, wide_heads, paged, batched=False):
 @aot.export("quant_sparse_flash_mla_dsl")
 def export_qsmla():
     for (has_ori, has_cmp), has_lse, wide_heads, paged, batched in product(
-        ((True, False), (False, True), (True, True)),
+        ((True, False), (False, True), (True, True), (False, False)),
         (False, True),
         (False, True),
         (False, True),
@@ -2358,7 +2383,7 @@ def _invalid(name, reason):
     raise ValueError(f"{name}: {reason}")
 
 
-def _require(tensor, name, shape, dtype, device, *, paged=False):
+def _require(tensor, name, shape, dtype, device, *, paged=False, capacity_axes=0):
     import torch
 
     if not isinstance(tensor, torch.Tensor):
@@ -2371,8 +2396,12 @@ def _require(tensor, name, shape, dtype, device, *, paged=False):
         size is not None and size != tensor.shape[i] for i, size in enumerate(shape)
     ):
         _invalid(name, f"expected shape {shape}, got {tuple(tensor.shape)}")
-    if not tensor.numel():
-        _invalid(name, "must not be empty")
+    # Explicit sizes (including zero) must match above. Only dynamic capacity axes may vanish.
+    if any(
+        expected is None and not actual
+        for expected, actual in zip(shape[capacity_axes:], tensor.shape[capacity_axes:])
+    ):
+        _invalid(name, "fixed dimensions must be positive")
     if not paged and not tensor.is_contiguous():
         _invalid(name, "expected contiguous storage")
 
@@ -2383,6 +2412,8 @@ def _capacity(layout, tensor, prefix, used, batch, table, name):
     device = tensor.device
     if layout == "TND":
         _require(prefix, "cu_seqlens_" + name, (batch + 1,), torch.int32, device)
+        if not batch and tensor.shape[0]:
+            _invalid(name, "nonzero T requires a batch")
         capacity = -1
     elif layout == "BSND":
         if tensor.shape[0] != batch:
@@ -2395,6 +2426,7 @@ def _capacity(layout, tensor, prefix, used, batch, table, name):
             (batch, None),
             torch.int32,
             device,
+            capacity_axes=2 if tensor.shape[0] == 0 else 1,
         )
         capacity = 0
     if used is not None or layout == "PA_BBND":
@@ -2444,17 +2476,27 @@ def _prepare_query(
         ((None, None) if layout_q == "BSND" else (None,)) + (None, DIM),
         torch.uint8,
         device,
+        capacity_axes=q.ndim - 2,
     )
     heads = q.shape[-2]
     if not 1 <= heads <= 128:
         _invalid("q", "head count must be in [1, 128]")
-    if layout_q == "TND" and (cu_seqlens_q is None or cu_seqlens_q.numel() < 2):
-        _invalid("cu_seqlens_q", "TND requires at least two entries")
+    if layout_q == "TND" and (cu_seqlens_q is None or cu_seqlens_q.numel() < 1):
+        _invalid("cu_seqlens_q", "TND requires at least one entry")
     batch = q.shape[0] if layout_q == "BSND" else cu_seqlens_q.numel() - 1
     qcap = _capacity(layout_q, q, cu_seqlens_q, seqused_q, batch, None, "q")
-    _require(q_descale, "q_descale", (1,), torch.float32, device)
+    _require_descale(q_descale, "q_descale", q)
 
     return _Query(q, q_descale, batch, qcap, layout_kv)
+
+
+def _require_descale(descale, name, tensor):
+    import torch
+
+    shape = (
+        (0,) if not tensor.numel() and getattr(descale, "shape", None) == (0,) else (1,)
+    )
+    _require(descale, name, shape, torch.float32, tensor.device)
 
 
 def _validate_sparse(q, name, indices, lengths, mask):
@@ -2515,11 +2557,21 @@ def _prepare_cache(
     device = query.q.device
     paged = query.layout_kv == "PA_BBND"
     kv_shape = ((None,) if query.layout_kv == "TND" else (None, None)) + (1, DIM)
-    _require(cache, name, kv_shape, torch.uint8, device, paged=paged)
-    _require(descale, name + "_descale", (1,), torch.float32, device)
+    _require(
+        cache,
+        name,
+        kv_shape,
+        torch.uint8,
+        device,
+        paged=paged,
+        capacity_axes=1 if paged else len(kv_shape) - 2,
+    )
+    _require_descale(descale, name + "_descale", cache)
     capacity = _capacity(query.layout_kv, cache, prefix, used, query.batch, table, name)
     _validate_sparse(query.q, name, indices, lengths, mask)
     page, pitch = _page_layout(cache, name) if paged else (0, 0)
+    if not cache.numel():
+        return _Cache(None, None, None, None, 0, query.descale, 0, 0)
     return _Cache(
         cache,
         table if paged else None,
@@ -2617,21 +2669,17 @@ def _prepare_outputs(query, lengths, sinks, opts):
     return out, lse
 
 
-def _prepare_launch(query, ori, cmp, metadata, lengths, sinks, opts, flags):
+def _prepare_launch(query, ori, cmp, metadata, lengths, sinks, opts, outputs, workers):
     import torch
-    from ..quant_sparse_flash_mla import _get_available_core_counts
 
     device = query.q.device
     heads = query.q.shape[-2]
+    flags = _presence_bits(ori.indices, cmp.indices, ori.lengths, cmp.lengths)
     flags |= 16 if opts.lse else 0
-    cubes, vectors = _get_available_core_counts(device)
-    workers = min(cubes, vectors)
     level = getattr(torch.npu, "_get_deterministic_level", lambda: 0)()
     if level == 3:
         flags |= 32
-    if metadata.numel() < workers * 17:
-        _invalid("metadata", f"expected at least {workers * 17} FA/FD elements")
-    out, lse = _prepare_outputs(query, lengths, sinks, opts)
+    out, lse = outputs
     rows = query.q.numel() // (heads * DIM)
     slots = BC_SLOTS * min(workers, rows) if level == 3 else 2 * workers
 
@@ -2640,9 +2688,8 @@ def _prepare_launch(query, ori, cmp, metadata, lengths, sinks, opts, flags):
     )
     if _use_fast_rows(heads, flags, ori, cmp):
         prep_flags |= FAST_ROWS
-    work = torch.empty(
-        (slots * heads * PART_WIDTH,), dtype=torch.float32, device=device
-    )
+    size = slots * heads * PART_WIDTH if opts.has_ori or opts.has_cmp else 1
+    work = torch.empty((size,), dtype=torch.float32, device=device)
     tensors = _launch_tensors(
         query, ori, cmp, metadata, lengths, sinks, (out, lse), work
     )
@@ -2666,7 +2713,7 @@ def _prepare_launch(query, ori, cmp, metadata, lengths, sinks, opts, flags):
         prep_flags,
         query.batch,
     )
-    return launch, lse
+    return launch
 
 
 def _prepare_caches(query, lengths, opts, original, compressed):
@@ -2696,8 +2743,7 @@ def _prepare_caches(query, lengths, opts, original, compressed):
         cmp_topk,
         opts.cmask,
     )
-    flags = _presence_bits(ori_indices, cmp_indices, ori_topk, cmp_topk)
-    return ori, cmp, flags
+    return ori, cmp
 
 
 def quant_sparse_flash_mla(
@@ -2757,15 +2803,37 @@ def quant_sparse_flash_mla(
     used = (seqused_q, seqused_ori_kv, seqused_cmp_kv)
     lengths = _SequenceLengths(*prefixes, *used, cmp_residual_kv)
 
-    ori, cmp, flags = _prepare_caches(
+    ori, cmp = _prepare_caches(
         query,
         lengths,
         opts,
         (ori_kv, ori_kv_descale, ori_block_table, ori_sparse_indices, ori_topk_length),
         (cmp_kv, cmp_kv_descale, cmp_block_table, cmp_sparse_indices, cmp_topk_length),
     )
-    launch, lse = _prepare_launch(
-        query, ori, cmp, metadata, lengths, sinks, opts, flags
+    from ..quant_sparse_flash_mla import _get_available_core_counts
+
+    workers = min(_get_available_core_counts(q.device))
+    if metadata.numel() < workers * 17:
+        _invalid("metadata", f"expected at least {workers * 17} FA/FD elements")
+    outputs = _prepare_outputs(query, lengths, sinks, opts)
+    if not q.numel():
+        return outputs
+    if has_ori and ori.tensor is None:
+        lengths = lengths._replace(po=None, uo=None)
+        opts = opts._replace(has_ori=False, omask=0, left=-1, right=-1)
+    if has_cmp and cmp.tensor is None:
+        lengths = lengths._replace(pc=None, uc=None, residual=None)
+        opts = opts._replace(has_cmp=False, cmask=0, ratio=1)
+    if not opts.has_ori and not opts.has_cmp:
+        # Both unused KV slots share one empty view. DSL computes the BSND
+        # batch stride as S * DIM (zero), while torch defaults to DIM.
+        empty = ori_kv if ori_kv is not None else cmp_kv
+        stride = (DIM, DIM, 1)
+        if empty.ndim == 4:
+            stride = (empty.shape[1] * DIM, *stride)
+        ori = ori._replace(tensor=empty.as_strided(empty.shape, stride))
+    launch = _prepare_launch(
+        query, ori, cmp, metadata, lengths, sinks, opts, outputs, workers
     )
     _dispatch_program(launch, opts, layout_kv == "PA_BBND")
-    return launch.out, lse
+    return outputs

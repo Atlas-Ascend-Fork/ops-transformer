@@ -583,6 +583,9 @@ uint32_t QuantSparseFlashMlaMetadataCpuKernel::GetOriS2SeqSize(uint32_t bIdx)
             return static_cast<uint32_t>(s2Ptr[bIdx + 1U] - s2Ptr[bIdx]);
         }
     }
+    if (maxSeqlenOriKv_ == 0 && layoutKv_ == "BSND" && ProcessSocVersion() == ValidSocVersion::ASCEND960) {
+        return 0U;
+    }
     // 如果是PA场景，或 max_seqlen_ori_kv 没传入，且 ori_kv 为稀疏的，则尝试从 topk 中获取
     if ((layoutKv_ == "PA_BBND" || maxSeqlenOriKv_ == 0) && isSparseOriKv_) {
         return UINT32_MAX;
@@ -605,6 +608,9 @@ uint32_t QuantSparseFlashMlaMetadataCpuKernel::GetCmpS2SeqSize(uint32_t bIdx)
             const int32_t* s2Ptr = static_cast<const int32_t*>(cuSeqlensCmpKv_->GetData());
             return static_cast<uint32_t>(s2Ptr[bIdx + 1U] - s2Ptr[bIdx]);
         }
+    }
+    if (maxSeqlenCmpKv_ == 0 && layoutKv_ == "BSND" && ProcessSocVersion() == ValidSocVersion::ASCEND960) {
+        return 0U;
     }
     // 如果是PA场景，或 max_seqlen_cmp_kv 没传入，且 cmp_kv 为稀疏的，则尝试从topk中获取
     if ((layoutKv_ == "PA_BBND" || maxSeqlenCmpKv_ == 0) && isSparseCmpKv_) {

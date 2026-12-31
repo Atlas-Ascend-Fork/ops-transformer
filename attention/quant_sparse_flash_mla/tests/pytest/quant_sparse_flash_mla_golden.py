@@ -1499,11 +1499,11 @@ def get_max_adjacent_diff(cu_seqlens_q):
         cu_seqlens_q (list): 长度为 B+1 的前缀和列表
 
     Returns:
-        float/int: 相邻元素的最大差值；若列表长度<2，返回 None
+        float/int: 相邻元素的最大差值；若列表长度<2，返回 0
     """
     # 边界检查：列表长度不足2时无相邻元素
     if len(cu_seqlens_q) < 2:
-        return None
+        return 0
 
     # 初始化最大差值为第一个相邻对的差值
     max_diff = cu_seqlens_q[1] - cu_seqlens_q[0]
@@ -1596,7 +1596,7 @@ def gen_sparse_indices_bsnd(
                             1, cur_valid_s2_max, (1, 1)
                         )[0]
                     else:
-                        cur_valid_s2_max_update = 1
+                        cur_valid_s2_max_update = cur_valid_s2_max
                 else:
                     cur_valid_s2_max_update = cur_valid_s2_max
 
@@ -1699,7 +1699,7 @@ def gen_sparse_indices_tnd(
                             1, cur_valid_s2_max, (1, 1)
                         )[0]
                     else:
-                        cur_valid_s2_max_update = 1
+                        cur_valid_s2_max_update = cur_valid_s2_max
                 else:
                     cur_valid_s2_max_update = cur_valid_s2_max
 
@@ -1978,9 +1978,6 @@ def gen_cmp_kv(
     cmp_sparse_indices_mode="full",
     cmp_topk_length_override=None,
 ):
-    if cmp_max_s2 == 0:
-        return None, None, None, None, None, None
-
     cmp_k_bnsd, cmp_k_bnsd_npu, cmp_kv_descale = _gen_hif8_tensor(
         (B, N2, cmp_max_s2, D), cmp_kv_datarange, scale_datarange
     )
@@ -2009,7 +2006,7 @@ def gen_cmp_kv(
     # generate cmp_sparse_indices
     cmp_sparse_indices = None
     cmp_topk_length = None
-    if template_run_mode in ("CSA", "ORI_CMP_SPARSE") and cmp_max_s2 != 0:
+    if template_run_mode in ("CSA", "ORI_CMP_SPARSE"):
         cmp_restored_len = restore_cmp_kv_lengths(
             seqused_cmp_kv, cmp_ratio, cmp_residual_kv, cmp_mask_mode
         )
@@ -2202,15 +2199,23 @@ def gen_data(params, generate_golden=True):
         )
     else:
         ori_max_s2 = int(get_max_adjacent_diff(cu_seqlens_ori_kv))
-        ori_max_block_num_per_batch = math.ceil(ori_max_s2 / block_size1)
+        if not B and layout_kv == "BSND":
+            ori_max_s2 = params["S2"] or 0
+        ori_max_block_num_per_batch = max(
+            1 if block_num1 else 0, math.ceil(ori_max_s2 / block_size1)
+        )
 
         cmp_max_s2 = (
             int(get_max_adjacent_diff(cu_seqlens_cmp_kv))
             if cu_seqlens_cmp_kv is not None
             else 0
         )
+        if not B and layout_kv == "BSND" and cu_seqlens_cmp_kv is not None:
+            cmp_max_s2 = ori_max_s2 // cmp_ratio
         cmp_max_block_num_per_batch = (
-            math.ceil(cmp_max_s2 / block_size2) if cmp_max_s2 > 0 else 0
+            math.ceil(cmp_max_s2 / block_size2)
+            if cmp_max_s2
+            else (1 if block_num2 else 0)
         )
 
     # D维度固定512，已对齐128，无需padding
@@ -2449,8 +2454,10 @@ def gen_data(params, generate_golden=True):
     else:
         cu_seqlens_q = None
         max_seqlen_q = S1
-    max_seqlen_ori_kv = seqused_ori_kv.max().item()
-    max_seqlen_cmp_kv = seqused_cmp_kv.max().item() if seqused_cmp_kv is not None else 0
+    max_seqlen_ori_kv = seqused_ori_kv.max().item() if B else 0
+    max_seqlen_cmp_kv = (
+        seqused_cmp_kv.max().item() if B and seqused_cmp_kv is not None else 0
+    )
 
     # 实际 KV 长度同时传给 metadata、参考计算和算子，保证窗口定位一致。
     cu_seqlens_ori_kv = cu_seqlens_ori_kv if layout_kv == "TND" else None
@@ -2535,8 +2542,17 @@ def gen_data(params, generate_golden=True):
         "cpu_lse": cpu_lse if return_softmax_lse else None,
     }
 
-    if ordinary_schedule:
+    if (
+        ordinary_schedule
+        and q.numel()
+        and any(
+            kv is not None and kv.numel()
+            for kv in (ori_k_in_pa_shape, cmp_k_in_pa_shape)
+        )
+    ):
         prepare_fd_data(input_data, generate_golden=generate_golden)
+    elif ordinary_schedule and generate_golden:
+        generate_cpu_golden(input_data)
     return input_data
 
 
@@ -2825,6 +2841,23 @@ def _state_from_inputs(inputs):
 def generate_cpu_golden(input_data, *, promote=False):
     """Calculate QSMLA CPU Golden from prepared state or final operator inputs."""
     state = input_data.get("golden_state")
+    values = input_data.get("op_input") or state
+    q = values["q"]
+    kv = [values.get(name) for name in ("ori_kv", "cmp_kv", "ori_k_bnsd", "cmp_k_bnsd")]
+    if not q.numel() or (
+        any(v is not None for v in kv)
+        and not any(v is not None and v.numel() for v in kv)
+    ):
+        shape = (q.shape[0], 1, *q.shape[1:-1]) if q.ndim == 4 else (1, *q.shape[:-1])
+        out = torch.zeros(q.shape, dtype=torch.float32 if promote else torch.bfloat16)
+        enabled = values.get(
+            "return_softmax_lse", (state or {}).get("return_softmax_lse")
+        )
+        lse = torch.zeros(shape, dtype=torch.float32) if enabled else None
+        input_data.update(cpu_output=out, cpu_lse=lse)
+        if state is not None:
+            state.update(cpu_output=out, cpu_lse=lse)
+        return out, lse
     params = input_data.get("params", {})
     if state is None:
         op_input = input_data["op_input"]

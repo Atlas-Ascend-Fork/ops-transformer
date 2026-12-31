@@ -114,7 +114,7 @@ def test_sparse_flash_mla(testcase_files):
         fulfill_percent = consistency_fulfill_percent(report)
         final_result = "Passed" if report["pass"] else "Failed"
         utils.save_result(final_result, fulfill_percent, result_params, result_path)
-        if not report["relations"]:
+        if not report["relations"] and not report.get("default_consistent"):
             pytest.skip(f"batch consistency has no applicable relation: {report}")
         if not report["pass"]:
             pytest.fail(summary)

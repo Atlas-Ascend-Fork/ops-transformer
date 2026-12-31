@@ -23,6 +23,16 @@ def _is_ascend960_dt(properties):
     ) == 9201 and properties.name.upper().startswith("ASCEND960DT")
 
 
+def _is_arch92(device):
+    npu = getattr(torch, "npu", None)
+    if npu is None or not npu.is_available():
+        return False
+    props = npu.get_device_properties(
+        device if device.type == "npu" else npu.current_device()
+    )
+    return _is_ascend960_dt(props)
+
+
 def _get_metadata_device(*tensors):
     return next(
         (tensor.device for tensor in tensors if tensor is not None), torch.device("npu")
@@ -190,6 +200,7 @@ class MixedQuantSparseFlashMlaOpBuilder(OpBuilder):
                 layout_kv = str(layout_kv).upper()
                 if layout_kv == "PA":
                     layout_kv = "PA_BBND"
+            is_arch92 = quant_mode in (1, 2, 4) and _is_arch92(q.device)
             turbo_quant_empty_query = (
                 quant_mode == 3
                 and layout_q == "TND"
@@ -198,15 +209,15 @@ class MixedQuantSparseFlashMlaOpBuilder(OpBuilder):
                 and q.shape[1] > 0
                 and q.shape[2] > 0
             )
-            if q.numel() == 0 and not turbo_quant_empty_query:
+            if not is_arch92 and q.numel() == 0 and not turbo_quant_empty_query:
                 raise ValueError("The shape size of q should not be 0")
-            if ori_kv is not None and ori_kv.numel() == 0:
+            if not is_arch92 and ori_kv is not None and ori_kv.numel() == 0:
                 raise ValueError("The shape size of ori_kv should not be 0")
             cmp_only = quant_mode == 4 and ori_kv is None
             if cmp_only:
                 if cmp_kv is None:
                     raise ValueError("At least one of ori_kv and cmp_kv is required")
-                if cmp_kv.numel() == 0:
+                if not is_arch92 and cmp_kv.numel() == 0:
                     raise ValueError("The shape size of cmp_kv should not be 0")
             attn_out = torch.empty(q.shape, dtype=q.dtype, device=q.device)
             if return_softmax_lse:
@@ -280,9 +291,6 @@ def mixed_quant_sparse_flash_mla_metadata(
     'PrivateUse1' is dispatch key for custom NPU backends.
     """
     batch_size = 0 if batch_size is None else batch_size
-    max_seqlen_q = 0 if max_seqlen_q is None else max_seqlen_q
-    max_seqlen_ori_kv = 0 if max_seqlen_ori_kv is None else max_seqlen_ori_kv
-    max_seqlen_cmp_kv = 0 if max_seqlen_cmp_kv is None else max_seqlen_cmp_kv
     ori_topk = 0 if ori_topk is None else ori_topk
     cmp_topk = 0 if cmp_topk is None else cmp_topk
     rope_head_dim = 64 if rope_head_dim is None else rope_head_dim
@@ -314,6 +322,17 @@ def mixed_quant_sparse_flash_mla_metadata(
     serial_heads = grouped_mqa and 64 < num_heads_q <= 128 and min(core_counts) == 1
     if serial_heads and _is_ascend960_dt(torch.npu.get_device_properties(device)):
         num_heads_q = 64
+    if quant_mode in (1, 2, 4) and _is_arch92(device):
+        if layout_q == "BSND" and max_seqlen_q is None:
+            raise ValueError("BSND requires max_seqlen_q")
+        if layout_kv == "BSND" and (
+            (has_ori_kv and max_seqlen_ori_kv is None)
+            or (has_cmp_kv and max_seqlen_cmp_kv is None)
+        ):
+            raise ValueError("BSND requires the maximum length of each supplied KV")
+    max_seqlen_q = 0 if max_seqlen_q is None else max_seqlen_q
+    max_seqlen_ori_kv = 0 if max_seqlen_ori_kv is None else max_seqlen_ori_kv
+    max_seqlen_cmp_kv = 0 if max_seqlen_cmp_kv is None else max_seqlen_cmp_kv
     op_module = mixed_quant_sparse_flash_mla_op_builder.load()
     return op_module.mixed_quant_sparse_flash_mla_metadata(
         num_heads_q,

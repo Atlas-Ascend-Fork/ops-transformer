@@ -104,7 +104,9 @@ def get_values(kwargs, name):
 
 def max_sequence(prefix, used, fallback):
     if used is not None:
-        return int(torch.as_tensor(used).detach().max().item())
+        values = torch.as_tensor(used).detach()
+        if values.numel():
+            return int(values.max().item())
     if prefix is not None:
         values = torch.as_tensor(prefix).detach().reshape(-1)
         if values.numel() > 1:

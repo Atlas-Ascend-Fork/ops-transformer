@@ -18,8 +18,25 @@ def describe_mixed_quant_sparse_flash_mla(params):
         value = params.get(name, params.get(alias, default))
         if alias in params and name in params and params[alias] != value:
             raise ValueError(f"conflicting {name}/{alias} values")
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError(f"{name} must be a positive integer")
+        minimum = (
+            0
+            if name
+            in (
+                "B",
+                "S",
+                "S1",
+                "S2",
+                "S3",
+                "T1",
+                "T2",
+                "T3",
+                "num_blocks1",
+                "num_blocks2",
+            )
+            else 1
+        )
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f"{name} must be an integer >= {minimum}")
         return value
 
     def flag(name, default=True):
@@ -111,7 +128,7 @@ def describe_mixed_quant_sparse_flash_mla(params):
                 "num_blocks1" if side == "ori" else "num_blocks2", default=b * pages
             )
             slot(index, (blocks, block, 1, width), "uint8")
-            slot(index + 4, (b, pages))
+            slot(index + 4, (b, max(1, pages)))
         else:
             total = integer("T2" if side == "ori" else "T3", default=b * seq)
             kv = (b, seq, 1, width) if lk == "BSND" else (total, 1, width)

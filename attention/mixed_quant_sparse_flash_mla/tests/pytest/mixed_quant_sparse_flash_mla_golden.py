@@ -1246,11 +1246,11 @@ def get_max_adjacent_diff(cu_seqlens_q):
         cu_seqlens_q (list): 长度为 B+1 的前缀和列表
 
     Returns:
-        float/int: 相邻元素的最大差值；若列表长度<2，返回 None
+        float/int: 相邻元素的最大差值；若列表长度<2，返回 0
     """
     # 边界检查：列表长度不足2时无相邻元素
     if len(cu_seqlens_q) < 2:
-        return None
+        return 0
 
     # 初始化最大差值为第一个相邻对的差值
     max_diff = cu_seqlens_q[1] - cu_seqlens_q[0]
@@ -1863,6 +1863,13 @@ def _gen_kv_records(
             quant_param_range_right,
         )
 
+    if 0 in shape:
+        width = nope_head_dim + 2 * (rope_head_dim + quant_scale_head_dim) + pad_d
+        return (
+            torch.empty((*shape, nope_head_dim + rope_head_dim), dtype=q_type),
+            torch.empty((*shape, width), dtype=kv_type),
+        )
+
     aux_type = torch.bfloat16 if kv_type == torch.int8 else q_type
     compute_type = torch.float32 if kv_type == torch.int8 else q_type
     if quant_mode == 10:
@@ -2334,8 +2341,6 @@ def gen_cmp_kv_quant_2_pa(
     cmp_sparse_indices_mode="full",
     cmp_topk_length_override=None,
 ):
-    if cmp_max_s2 == 0:
-        return None, None, None, None
     # --- 1. 生成原始数据 ---
     # 量化参数 (7字节)
     # Nope 部分 (448字节, FP8)
@@ -2461,7 +2466,7 @@ def gen_cmp_kv_quant_2_pa(
     # --- 4. 生成 Sparse Indices ---
     cmp_sparse_indices = None
     cmp_topk_length = None
-    if template_run_mode in ("CSA", "ORI_CMP_SPARSE") and cmp_max_s2 != 0:
+    if template_run_mode in ("CSA", "ORI_CMP_SPARSE"):
         cmp_restored_lengths = restore_cmp_kv_lengths(
             seqused_cmp_kv, cmp_ratio, cmp_residual_kv, cmp_mask_mode
         )
@@ -2543,8 +2548,6 @@ def gen_cmp_kv(
     block_table_width=None,
 ):
     paged_mode4 = quant_mode == 4 and layout_kv == "PA_BBND"
-    if cmp_max_s2 == 0 and quant_mode != 4:
-        return None, None, None, None, None
     if paged_mode4:
         width = (
             cmp_max_block_num_per_batch
@@ -2941,15 +2944,23 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
         )
     else:
         ori_max_s2 = int(get_max_adjacent_diff(cu_seqlens_ori_kv))
-        ori_max_block_num_per_batch = math.ceil(ori_max_s2 / block_size1)
+        if not B and layout_kv == "BSND":
+            ori_max_s2 = params["S2"] or 0
+        ori_max_block_num_per_batch = max(
+            1 if block_num1 else 0, math.ceil(ori_max_s2 / block_size1)
+        )
 
         cmp_max_s2 = (
             int(get_max_adjacent_diff(cu_seqlens_cmp_kv))
             if cu_seqlens_cmp_kv is not None
             else 0
         )
+        if not B and layout_kv == "BSND" and cu_seqlens_cmp_kv is not None:
+            cmp_max_s2 = ori_max_s2 // cmp_ratio
         cmp_max_block_num_per_batch = (
-            math.ceil(cmp_max_s2 / block_size2) if cmp_max_s2 > 0 else 0
+            math.ceil(cmp_max_s2 / block_size2)
+            if cmp_max_s2
+            else (1 if block_num2 else 0)
         )
 
     if not int8_kv and quant_mode not in (1, 2, 4):
@@ -3301,8 +3312,10 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
     else:
         cu_seqlens_q = None
         max_seqlen_q = S1
-    max_seqlen_ori_kv = seqused_ori_kv.max().item()
-    max_seqlen_cmp_kv = seqused_cmp_kv.max().item() if seqused_cmp_kv is not None else 0
+    max_seqlen_ori_kv = seqused_ori_kv.max().item() if B else 0
+    max_seqlen_cmp_kv = (
+        seqused_cmp_kv.max().item() if B and seqused_cmp_kv is not None else 0
+    )
 
     ori_topk = ori_sparse_indices.shape[-1] if ori_sparse_indices is not None else 0
     cmp_topk = cmp_sparse_indices.shape[-1] if cmp_sparse_indices is not None else 0
@@ -3473,7 +3486,7 @@ def _physical_to_logical(indices, table, block_size, state, topk):
 def _paged_bnsd(cache, decode, pages, lengths, dim, *, dtype=torch.float32):
     block_size = cache.shape[1]
     logical = torch.zeros(
-        (len(lengths), max(lengths), cache.shape[-2], dim),
+        (len(lengths), max(lengths, default=0), cache.shape[-2], dim),
         dtype=dtype,
     )
     for batch, length in enumerate(lengths):
@@ -3792,6 +3805,23 @@ def _state_from_inputs(inputs, *, promote):
 def generate_cpu_golden(input_data, *, promote=False):
     """Calculate MQSMLA CPU Golden from prepared state or final operator inputs."""
     state = input_data.get("golden_state")
+    values = input_data.get("op_input") or state
+    q = values["q"]
+    kv = [values.get(name) for name in ("ori_kv", "cmp_kv", "ori_k_bnsd", "cmp_k_bnsd")]
+    if not q.numel() or (
+        any(v is not None for v in kv)
+        and not any(v is not None and v.numel() for v in kv)
+    ):
+        shape = (q.shape[0], 1, *q.shape[1:-1]) if q.ndim == 4 else (1, *q.shape[:-1])
+        out = torch.zeros(q.shape, dtype=torch.float32 if promote else q.dtype)
+        enabled = values.get(
+            "return_softmax_lse", (state or {}).get("return_softmax_lse")
+        )
+        lse = torch.zeros(shape, dtype=torch.float32) if enabled else None
+        input_data.update(cpu_output=out, cpu_lse=lse)
+        if state is not None:
+            state.update(cpu_output=out, cpu_lse=lse)
+        return out, lse
     op_input = input_data.get("op_input", {})
     if state is None or (promote and op_input.get("quant_mode") in (1, 2, 3, 4)):
         state = _state_from_inputs(op_input, promote=promote)

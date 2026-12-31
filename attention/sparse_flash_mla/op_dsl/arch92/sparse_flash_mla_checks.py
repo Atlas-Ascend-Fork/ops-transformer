@@ -119,7 +119,7 @@ def _require(condition, name, reason):
         raise TilingError(name, reason)
 
 
-def _tensor(call, name, dtype, rank, *, paged=False):
+def _tensor(call, name, dtype, rank, *, paged=False, capacity_axes=0):
     value = getattr(call, name)
     _require(isinstance(value, torch.Tensor), name, "Expected a tensor")
     _require(value.device == call.q.device, name, "Device must match q")
@@ -134,7 +134,9 @@ def _tensor(call, name, dtype, rank, *, paged=False):
         )
     _require(value.dtype == dtype, name, f"Expected {dtype}, got {value.dtype}")
     _require(value.ndim == rank, name, f"Expected rank {rank}, got {value.ndim}")
-    _require(value.numel() > 0, name, "Empty dimensions are not supported")
+    _require(
+        all(value.shape[capacity_axes:]), name, "Fixed dimensions must be positive"
+    )
     if not paged:
         _require(value.is_contiguous(), name, "Expected contiguous storage")
     return value
@@ -154,7 +156,7 @@ def _check_query(call):
         "Must match layout_q or be PA_BBND",
     )
     rank = _BSND_RANK if call.layout_q == "BSND" else _TND_RANK
-    q = _tensor(call, "q", call.q.dtype, rank)
+    q = _tensor(call, "q", call.q.dtype, rank, capacity_axes=rank - 2)
     _require(q.dtype in (torch.float16, torch.bfloat16), "q", "Expected FP16 or BF16")
     _require(q.shape[-1] == _HEAD_DIM, "q", "Head dimension must be 512")
     _require(1 <= q.shape[-2] <= _MAX_QUERY_HEADS, "q", "Expected 1..128 query heads")
@@ -232,12 +234,6 @@ def _check_presence(call):
             _require(getattr(call, name) is None, name, "Requires cmp_kv")
         _require(call.cmp_ratio == 1, "cmp_ratio", "Must be 1 without cmp_kv")
         _require(call.cmp_mask_mode == 0, "cmp_mask_mode", "Must be 0 without cmp_kv")
-    elif not call.is_ori_dense:
-        _require(
-            call.cmp_sparse_indices is not None,
-            "cmp_sparse_indices",
-            "Sparse ORI with dense CMP uses Ascend C",
-        )
     residual = (
         call.has_cmp and call.cmp_mask_mode == _MASK_CAUSAL and call.cmp_ratio != 1
     )
@@ -256,7 +252,9 @@ def _check_lengths(call, rank):
         batch = call.q.shape[0]
     else:
         batch = _tensor(call, "cu_seqlens_q", torch.int32, 1).numel() - 1
-        _require(batch > 0, "cu_seqlens_q", "Expected B+1 entries with B > 0")
+        _require(
+            batch or not call.q.shape[0], "cu_seqlens_q", "Nonzero T requires a batch"
+        )
     for name in ("cu_seqlens_ori_kv", "cu_seqlens_cmp_kv"):
         required = call.layout_kv == "TND" and (
             name == "cu_seqlens_ori_kv" or call.has_cmp
@@ -271,7 +269,7 @@ def _check_lengths(call, rank):
             )
     for name in ("seqused_q", "seqused_ori_kv", "seqused_cmp_kv", "cmp_residual_kv"):
         if getattr(call, name) is not None:
-            _shape(_tensor(call, name, torch.int32, 1), name, (batch,))
+            _shape(_tensor(call, name, torch.int32, 1, capacity_axes=1), name, (batch,))
     return batch
 
 
@@ -286,13 +284,23 @@ def _check_sparse(call, side):
         "Required exactly when the corresponding sparse indices are present with mask mode 0",
     )
     if sparse:
-        indices = _tensor(call, name, torch.int32, call.q.ndim)
+        indices = _tensor(
+            call, name, torch.int32, call.q.ndim, capacity_axes=call.q.ndim - 2
+        )
         _shape(indices, name, (*call.q.shape[:-2], 1, indices.shape[-1]))
         _require(
-            indices.shape[-1] < _INT32_LIMIT, name, "Sparse width exceeds the int32 ABI"
+            0 < indices.shape[-1] < _INT32_LIMIT,
+            name,
+            "Sparse width exceeds the int32 ABI",
         )
     if needs_length:
-        lengths = _tensor(call, length_name, torch.int32, call.q.ndim - 1)
+        lengths = _tensor(
+            call,
+            length_name,
+            torch.int32,
+            call.q.ndim - 1,
+            capacity_axes=call.q.ndim - 2,
+        )
         _shape(lengths, length_name, (*call.q.shape[:-2], 1))
     if call.pa_mode and not needs_length:
         used = "seqused_" + side + "_kv"
@@ -307,14 +315,27 @@ def _check_cache(call, side, batch):
     name = side + "_kv"
     table_name = side + "_block_table"
     rank = _TND_RANK if call.layout_kv == "TND" else _BSND_RANK
-    kv = _tensor(call, name, call.q.dtype, rank, paged=call.pa_mode)
+    kv = _tensor(
+        call,
+        name,
+        call.q.dtype,
+        rank,
+        paged=call.pa_mode,
+        capacity_axes=1 if call.pa_mode else rank - 2,
+    )
     _require(
         tuple(kv.shape[-2:]) == (1, _HEAD_DIM),
         name,
         "Expected a single KV head of dimension 512",
     )
     if not call.pa_mode:
-        _require(kv.stride(0) == math.prod(kv.shape[1:]), name, "Unexpected KV stride")
+        _require(
+            not kv.numel() or kv.stride(0) == math.prod(kv.shape[1:]),
+            name,
+            "Unexpected KV stride",
+        )
+        if call.layout_kv == "TND":
+            _require(batch or not kv.shape[0], name, "Nonzero T requires a batch")
         _require(
             getattr(call, table_name) is None,
             table_name,
@@ -324,7 +345,7 @@ def _check_cache(call, side, batch):
             _require(kv.shape[0] == batch, name, "Batch must match q")
         return
     page = kv.shape[1]
-    _require(page <= _MAX_PAGE_SIZE, name, "Page size must be in [1, 1024]")
+    _require(1 <= page <= _MAX_PAGE_SIZE, name, "Page size must be in [1, 1024]")
     strides = kv.stride()
     _require(
         1 <= strides[0] <= _MAX_PAGE_STRIDE,
@@ -340,11 +361,13 @@ def _check_cache(call, side, batch):
             f"axis {axis} stride {strides[axis]} must be {expected}",
         )
     _require(
-        (kv.shape[0] - 1) * strides[0] + page * _HEAD_DIM < 1 << 63,
+        not kv.shape[0] or (kv.shape[0] - 1) * strides[0] + page * _HEAD_DIM < 1 << 63,
         name,
         "Storage exceeds int64 addressing",
     )
-    table = _tensor(call, table_name, torch.int32, 2)
+    table = _tensor(
+        call, table_name, torch.int32, 2, capacity_axes=2 if kv.shape[0] == 0 else 1
+    )
     _require(
         table.shape[0] == batch, table_name, "First dimension must match batch size"
     )
@@ -384,6 +407,13 @@ def check_tiling(call, core_counts):
         "metadata",
         f"Expected at least {required} int32 elements",
     )
+    if call.q.numel() and call.has_cmp and call.cmp_kv.numel():
+        _require(call.ori_kv.numel(), "ori_kv", "CMP-only attention is unsupported")
+        _require(
+            call.is_ori_dense or call.cmp_sparse_indices is not None,
+            "cmp_sparse_indices",
+            "Sparse ORI with dense CMP uses Ascend C",
+        )
     rows = call.q.shape[1] if rank == _BSND_RANK else call.q.shape[0]
     mode = "single" if batch == 1 else call.layout_q.lower()
     lse = (batch, 1, rows, heads) if rank == _BSND_RANK else (1, rows, heads)

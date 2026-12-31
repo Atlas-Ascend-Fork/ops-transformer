@@ -4517,7 +4517,7 @@ def _sparse_n64_tensor_specs(storage_dtype):
         ("sink_numel", cbd.dtypes.float32), ("out_numel", storage_dtype), ("lse_numel", cbd.dtypes.float32),
         ("fd_workspace_numel", cbd.dtypes.float32))
     specs = [
-        cbd.TensorSpec((cbd.Dim(name, min=0 if name == "lse_numel" else 1),), dtype)
+        cbd.TensorSpec((cbd.Dim(name, min=0 if name in ("lse_numel", "ori_kv_numel", "cmp_numel") else 1),), dtype)
         for name, dtype in tensor_types]
     return specs
 
@@ -4980,6 +4980,20 @@ def sparse_flash_mla(
         layout = checks.check_tiling(call, counts)
     except checks.TilingError as error:
         _report_tiling_error(q, error)
+    if not q.numel():
+        return q.new_empty(q.shape), q.new_empty(layout.lse_shape, dtype=torch.float32)
+    if not ori_kv.numel():
+        # All physical Q rows (including padding) share the same empty dense range.
+        layout = dataclass_replace(layout, batch_mode="single", batch_count=1)
+        call = dataclass_replace(
+            call, layout_kv="TND", ori_kv=ori_kv.reshape(0, 1, _HEAD_DIM), ori_block_table=None,
+            ori_sparse_indices=None, ori_topk_length=None, ori_mask_mode=0, seqused_q=None,
+            seqused_ori_kv=None, cu_seqlens_q=None, cu_seqlens_ori_kv=None)
+    if call.has_cmp and not cmp_kv.numel():
+        call = dataclass_replace(
+            call, cmp_kv=None, cmp_sparse_indices=None, cmp_topk_length=None,
+            cmp_block_table=None, cu_seqlens_cmp_kv=None, seqused_cmp_kv=None,
+            cmp_residual_kv=None, cmp_ratio=1, cmp_mask_mode=0)
     # Match ClampOriWinToInt32 after validating the original int64 attributes.
     # Use the same values for host dispatch, workspace bounds and the kernel ABI.
     if call.ori_win_left >= _INT32_LIMIT or call.ori_win_right >= _INT32_LIMIT:
@@ -5051,7 +5065,7 @@ def _run_n64(call, layout, storage):
     # Level 3 covers the contiguous FA prefix and explicitly clears the unscheduled suffix.
     owns_empty_rows = not call.batch_consistency and not call.is_ori_dense and call.ori_topk_length is not None
     serial = split_g and prepared.cube_core_count == 1
-    whole = whole_for_sink or whole_fp16 or requires_whole_query
+    whole = not storage.ori.rows or whole_for_sink or whole_fp16 or requires_whole_query
     prepared = dataclass_replace(prepared, whole_queries=whole or owns_empty_rows or serial)
     # Ordinary FA records describe 128-row S2 tiles. Level 3 uses reduction
     # groups and a different FD workspace protocol.

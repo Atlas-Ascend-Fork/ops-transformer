@@ -1830,6 +1830,17 @@ class MqsmlaKernel:
                         None, self._head_start : self._head_start + self._group_heads]
         self._out = out_gm
         self._lse = softmax_lse
+        if const_expr(not self.has_ori and not self.has_cmp):
+            if not is_aic():
+                heads = self.num_heads()
+                vector = Vector(N1, TILE_N, full_heads=False, has_sinks=False)
+                for row in range(self.block_idx, query_rows, get_block_num()):
+                    for head in range(0, heads, N1):
+                        base = row * heads + head
+                        vector.num_heads = min(N1, heads - head)
+                        vector.finalize_empty(
+                            out_gm[base : base + vector.num_heads, None], sinks_gm, softmax_lse, base, True)
+            return
         self._ori_topk_length = ori_topk_length
         self._cmp_topk_length = cmp_topk_length
 
@@ -6044,7 +6055,7 @@ def _run_mqsmla(
         inline_pa=inline_pa)
     # Each core has two FD staging slots; workspace capacity determines the dynamic launch grid.
     blocks = workspace_gm.shape[0] // WS_BYTES_PER_CORE
-    if const_expr(consistent):
+    if const_expr(consistent or (ori_kv_gm is None and cmp_kv_gm is None)):
         blocks = workspace_gm.shape[0]
     views = _query_kernel_views(q_gm, out_gm, sinks_gm, lse_gm, rows, heads)
     args = _kernel_launch_args(
@@ -6057,7 +6068,7 @@ def _run_mqsmla(
             q_gm, ori_kv_gm, cmp_kv_gm, ori_idx_gm, cmp_idx_gm, ori_bt_gm, cmp_bt_gm,
             cu_seqlens_q, seqused_q, ori_len_gm, cmp_len_gm, sinks_gm, metadata_gm),
         profile_outputs=_profile_tensors(out_gm, lse_gm))
-    op[blocks](**args, seq=seq)
+    op[blocks](**args, seq=seq, query_rows=rows)
 
 
 @cache
@@ -6072,7 +6083,7 @@ def _compile_ascend960_variant(
 
 def _build_packed_variant(has_cmp, has_lse, layout_kv, consistent, inline_pa, has_ori, layout_q, has_sinks):
     """Build a dynamic signature for the supplied KV pools and address layout."""
-    heads = Dim("N1", min=1, max=N1)
+    heads = Dim("N1", min=1, max=N1 if has_ori or has_cmp else 2 * N1)
     if layout_q == "BSND":
         batch, seq = Dim("B", min=1), Dim("S", min=1)
         query_axes = (batch, seq)
@@ -6091,6 +6102,8 @@ def _build_packed_variant(has_cmp, has_lse, layout_kv, consistent, inline_pa, ha
         (KV_ROW_BYTES_ORI, has_ori, has_ori),
         (KV_ROW_BYTES_CMP, has_cmp, has_cmp),
         False, has_sinks=has_sinks)
+    if not has_ori and not has_cmp:
+        specs["workspace_gm"] = TensorSpec((Dim("CORES", min=1),), dtypes.uint8)
     return cannbotdsl.compile(
         _run_mqsmla, **specs, layout_kv=layout_kv, consistent=consistent, inline_pa=inline_pa)
 
@@ -6122,19 +6135,36 @@ def _mixed_quant_sparse_flash_mla_out(call: _AttentionInputs, out, lse, kv_batch
     raw = MixedQuantRawInputs(**vars(call), attention_out=out, softmax_lse=lse, kv_batch_strides=kv_batch_strides)
     scale = mixed_quant_sparse_flash_mla_checker.process(raw)
     call.layout_q, call.layout_kv = raw.layout_q, raw.layout_kv
-    if call.quant_mode in (GROUP_QUANT_MODE_1, GROUP_QUANT_MODE_2):
+    if not call.q.numel():
+        return
+    has_ori = call.ori_kv is not None and call.ori_kv.numel() > 0
+    has_cmp = call.cmp_kv is not None and call.cmp_kv.numel() > 0
+    if not has_ori and call.ori_kv is not None:
+        if has_cmp and call.quant_mode != 4:
+            raise ValueError("CMP-only attention requires quant_mode 4")
+        call.ori_kv = call.ori_sparse_indices = call.ori_topk_length = None
+        call.ori_block_table = call.cu_seqlens_ori_kv = call.seqused_ori_kv = None
+    if not has_cmp and call.cmp_kv is not None:
+        call.cmp_kv = call.cmp_sparse_indices = call.cmp_topk_length = None
+        call.cmp_block_table = call.cu_seqlens_cmp_kv = call.seqused_cmp_kv = None
+        call.cmp_residual_kv = None
+        call.cmp_ratio, call.cmp_mask_mode = 1, 0
+    if has_ori and call.quant_mode in (GROUP_QUANT_MODE_1, GROUP_QUANT_MODE_2):
         _grouped_attention_out(call, out, lse, scale, kv_batch_strides)
         return
 
     call.sinks = raw.sinks
-    has_ori, has_cmp = call.ori_kv is not None, call.cmp_kv is not None
     ori_gather_aligned = _pa_gather_aligned(call.ori_kv)
     cmp_gather_aligned = _pa_gather_aligned(call.cmp_kv)
     rows = call.q.shape[0] * call.q.shape[1] if call.layout_q == "BSND" else call.q.shape[0]
     consistent = _batch_consistency_enabled()
     blocks = _get_cube_core_num(call.metadata.device)
-    workspace = _attention_workspace(
-        call.metadata, blocks, WS_BYTES_PER_CORE, consistent, call.ori_sparse_indices, call.cmp_sparse_indices)
+    if has_ori or has_cmp:
+        workspace = _attention_workspace(
+            call.metadata, blocks, WS_BYTES_PER_CORE, consistent, call.ori_sparse_indices, call.cmp_sparse_indices)
+    else:
+        # Only the grid size is needed when every physical Q row is empty.
+        workspace = construct_workspace(call.metadata, 1, min(blocks, rows))
     ori_offsets = cmp_offsets = None
     # The hardware gather accepts signed 32-bit offsets for the short PA path.
     inline_pa = (
@@ -6180,7 +6210,7 @@ def _packed_variant_calls():
         ("TND", "PA_BBND"),
         ("TND", "TND"),
         ("TND", "TND_FIXED"))
-    pools = ((True, True), (True, False), (False, True))
+    pools = ((True, True), (True, False), (False, True), (False, False))
     schedules = ((False, False), (True, False), (False, True))
     for (layout_q, layout_kv), has_lse, (has_ori, has_cmp), (consistent, inline_pa) in product(
         layouts, (True, False), pools, schedules):

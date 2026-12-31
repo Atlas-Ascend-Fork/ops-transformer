@@ -20,6 +20,16 @@ SMLA_METADATA_OP_NAME = "sparse_flash_mla_metadata"
 _BATCH_CONSISTENCY_LEVEL = 3
 
 
+def _is_arch92(device):
+    npu = getattr(torch, "npu", None)
+    if npu is None or not npu.is_available():
+        return False
+    props = npu.get_device_properties(
+        device if device.type == "npu" else npu.current_device()
+    )
+    return props.name.upper().startswith("ASCEND960")
+
+
 def _get_metadata_device(*tensors):
     return next(
         (tensor.device for tensor in tensors if tensor is not None), torch.device("npu")
@@ -172,11 +182,11 @@ class SparseFlashMlaOpBuilder(OpBuilder):
             topk_value_mode=1,
             return_softmax_lse=False,
         ):
-            if q.numel() == 0:
+            is_arch92 = _is_arch92(q.device)
+            if not is_arch92 and q.numel() == 0:
                 raise ValueError("The shape size of q should not be 0")
-            if ori_kv is not None and ori_kv.numel() == 0:
+            if not is_arch92 and ori_kv is not None and ori_kv.numel() == 0:
                 raise ValueError("The shape size of ori_kv should not be 0")
-            key_headnum = ori_kv.shape[1] if layout_kv == "TND" else ori_kv.shape[2]
             if layout_q == "BSND":
                 ## 添加softmax_lse
                 attn_out = torch.empty(q.shape, dtype=q.dtype, device=q.device)
@@ -197,8 +207,13 @@ class SparseFlashMlaOpBuilder(OpBuilder):
             else:
                 attn_out = torch.empty(q.shape, dtype=q.dtype, device=q.device)
                 if return_softmax_lse:
+                    key_headnum = (
+                        ori_kv.shape[2]
+                        if is_arch92 and layout_kv == "PA_BBND"
+                        else ori_kv.shape[1]
+                    )
                     softmax_lse = torch.empty(
-                        [ori_kv.shape[1], q.shape[0], q.shape[1] // ori_kv.shape[1]],
+                        [key_headnum, q.shape[0], q.shape[1] // key_headnum],
                         dtype=torch.float32,
                         device=q.device,
                     )
@@ -248,9 +263,6 @@ def sparse_flash_mla_metadata(
     'PrivateUse1' is dispatch key for custom NPU backends.
     """
     batch_size = 0 if batch_size is None else batch_size
-    max_seqlen_q = 0 if max_seqlen_q is None else max_seqlen_q
-    max_seqlen_ori_kv = 0 if max_seqlen_ori_kv is None else max_seqlen_ori_kv
-    max_seqlen_cmp_kv = 0 if max_seqlen_cmp_kv is None else max_seqlen_cmp_kv
     ori_topk = 0 if ori_topk is None else ori_topk
     cmp_topk = 0 if cmp_topk is None else cmp_topk
     cmp_ratio = 1 if cmp_ratio is None else cmp_ratio
@@ -274,6 +286,17 @@ def sparse_flash_mla_metadata(
         ori_topk_length,
         cmp_topk_length,
     )
+    if _is_arch92(device):
+        if layout_q == "BSND" and max_seqlen_q is None:
+            raise ValueError("BSND requires max_seqlen_q")
+        if layout_kv == "BSND" and (
+            (has_ori_kv and max_seqlen_ori_kv is None)
+            or (has_cmp_kv and max_seqlen_cmp_kv is None)
+        ):
+            raise ValueError("BSND requires the maximum length of each supplied KV")
+    max_seqlen_q = 0 if max_seqlen_q is None else max_seqlen_q
+    max_seqlen_ori_kv = 0 if max_seqlen_ori_kv is None else max_seqlen_ori_kv
+    max_seqlen_cmp_kv = 0 if max_seqlen_cmp_kv is None else max_seqlen_cmp_kv
     op_module = sparse_flash_mla_op_builder.load()
     return op_module.sparse_flash_mla_metadata(
         num_heads_q,
@@ -431,6 +454,8 @@ def _smla_dsl_arch(call):
     if "Ascend960" in device_name:
         if (
             call.cmp_kv is not None
+            and call.cmp_kv.numel()
+            and call.q.numel()
             and call.ori_sparse_indices is not None
             and call.cmp_sparse_indices is None
         ):

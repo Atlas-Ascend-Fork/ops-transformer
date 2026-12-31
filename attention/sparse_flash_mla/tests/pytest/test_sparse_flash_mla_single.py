@@ -12,17 +12,20 @@
 
 import result_compare_method
 import utils
+import torch
 import torch_npu
 import sparse_flash_mla_golden
 import os
 import pytest
 from batch import sparse_flash_mla_process
 from batch_consistency.config import resolve_consistency_config
+from batch_consistency.runner import DeterministicLevelGuard
 from batch_consistency.model import RunResult
 from batch_consistency.pytest_support import (
     consistency_fulfill_percent,
     format_consistency_summary,
     run_configured_consistency,
+    check_empty_result,
 )
 
 from sparse_flash_mla_paramset import ENABLED_PARAMS
@@ -33,10 +36,16 @@ pt_save_path = os.environ.get("SMLA_PT_SAVE_PATH", "data")
 # 处理所有参数组合
 result_path = os.getenv("SMLA_RESULT_SAVE_PATH", "./result/smla_result_all_sparse.xlsx")
 param_combinations = utils.generate_param_combinations(ENABLED_PARAMS)
+testcase_ids = [
+    f"{params['testcase_name']}_lse{params['return_softmax_lse']}"
+    if params.get("testcase_name")
+    else None
+    for params in param_combinations
+]
 
 
 @pytest.mark.ci
-@pytest.mark.parametrize("param_combinations", param_combinations)
+@pytest.mark.parametrize("param_combinations", param_combinations, ids=testcase_ids)
 def test_example(param_combinations):
     batch_consistency_policy = os.environ.get("SMLA_BATCH_CONSISTENCY", "auto")
     test_data = utils.generate_case_with_default_param(
@@ -47,6 +56,20 @@ def test_example(param_combinations):
     print("test_data:", test_data)
     # 获得cpu结果(真值)和算子结果（测试值）
     input_data = sparse_flash_mla_golden.gen_data(test_data)
+
+    q = input_data["input"]["q"]
+    if q.numel() == 0:
+        if not torch.npu.get_device_name(0).upper().startswith("ASCEND960DT"):
+            pytest.skip("Requires Ascend960DT")
+        with DeterministicLevelGuard():
+            print(
+                "metadata and attention deterministic level",
+                DeterministicLevelGuard.current_level(),
+            )
+            out, lse = sparse_flash_mla_process.call_npu(input_data)
+        check_empty_result(q, out, lse, input_data["params"]["return_softmax_lse"])
+        return
+
     consistency_config = resolve_consistency_config(
         input_data,
         batch_consistency_policy,
@@ -67,7 +90,7 @@ def test_example(param_combinations):
         fulfill_percent = consistency_fulfill_percent(report)
         result = "Passed" if report["pass"] else "Failed"
         utils.save_result(result, fulfill_percent, test_data, result_path)
-        if not report["relations"]:
+        if not report["relations"] and not report.get("default_consistent"):
             pytest.skip(f"batch consistency has no applicable relation: {report}")
         if not report["pass"]:
             pytest.fail(summary)

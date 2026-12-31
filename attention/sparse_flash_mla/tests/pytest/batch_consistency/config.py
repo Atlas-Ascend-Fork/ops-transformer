@@ -179,6 +179,19 @@ def _resolve_mode_batch(
     return configured
 
 
+def _empty_attention(adapter: CaseAdapter) -> bool:
+    """Only physical capacity matters, even when some batches use zero tokens."""
+    tensors = adapter.tensors
+    q = tensors["q"]
+    if q.shape[0] == 0 or (adapter.get_layout_q() == "BSND" and q.shape[1] == 0):
+        return True
+    caches = [tensors.get(key) for key in ("ori_kv", "cmp_kv")]
+    supplied = [kv for kv in caches if kv is not None]
+    # PA capacity is the block count, TND capacity is the token count.
+    axis = 1 if adapter.get_layout_kv() == "BSND" else 0
+    return bool(supplied) and all(kv.shape[axis] == 0 for kv in supplied)
+
+
 def resolve_consistency_config(
     input_data: Dict[str, Any], policy: str = "auto", persist: bool = False
 ) -> Optional[Dict[str, Any]]:
@@ -191,6 +204,14 @@ def resolve_consistency_config(
     if configured_level not in (None, 3):
         raise ValueError(f"CONFIG_ERROR: {LEVEL_KEY} must be 3 when enabled")
 
+    adapter = CaseAdapter(input_data)
+    if _empty_attention(adapter):
+        config = {ENABLED_KEY: True, LEVEL_KEY: 3}
+        if persist:
+            params.update(config)
+        # Recompute this decision from the tensors on every replay.
+        return {**config, "default_consistent": True}
+
     configured_seed = parse_optional_int(params.get(SEED_KEY), SEED_KEY)
     seed = (
         configured_seed
@@ -201,7 +222,7 @@ def resolve_consistency_config(
         raise ValueError(f"CONFIG_ERROR: {SEED_KEY} must be non-negative")
     rng = random.Random(seed)
 
-    batch_size = CaseAdapter(input_data).get_batch_size()
+    batch_size = adapter.get_batch_size()
     valid_lengths = get_q_lengths(input_data, valid_only=True)
 
     order = parse_optional_int_list(params.get(ORDER_KEY), ORDER_KEY)

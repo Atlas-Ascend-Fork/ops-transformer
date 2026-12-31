@@ -432,7 +432,7 @@ def generate_seqused(cu_seqlens: list) -> list:
 
 def fill_random_cu_len(T, SMax, B, random_seq=False):
     cu_seqlens = [0]
-    S = min(SMax, T // B)
+    S = min(SMax, T // B) if B else 0
     for i in range(B):
         S_eq = random.randint(0, S) if random_seq else S
         cu_seqlens.append(cu_seqlens[-1] + S_eq)

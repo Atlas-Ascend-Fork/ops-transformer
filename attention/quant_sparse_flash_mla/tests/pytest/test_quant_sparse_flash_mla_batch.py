@@ -93,7 +93,7 @@ def qsmla(testcase_files, *, run_graph=is_run_graph):
         fulfill_percent = consistency_fulfill_percent(report)
         result = "PASS" if report["pass"] else "FAILED"
         utils.save_result(result_params, result, fulfill_percent, Path(result_path))
-        if not report["relations"]:
+        if not report["relations"] and not report.get("default_consistent"):
             pytest.skip(f"batch consistency has no applicable relation: {report}")
         if not report["pass"]:
             pytest.fail(summary)

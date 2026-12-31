@@ -618,7 +618,8 @@ def parameter_case(row):
     if number(row, "quant_mode") == 3:
         return turbo_quant_parameter_case(row)
     b, s1, s2, n1, n2, d = (
-        number(row, name, minimum=1) for name in ("B", "S1", "S2", "N1", "N2", "D")
+        number(row, name, minimum=0 if name in ("B", "S1", "S2") else 1)
+        for name in ("B", "S1", "S2", "N1", "N2", "D")
     )
     lq, lk = (str(required(row, "layout_q")), str(required(row, "layout_kv")))
     if lq not in ("BSND", "TND") or lk not in ("BSND", "TND", "PA_BBND"):
@@ -650,7 +651,7 @@ def parameter_case(row):
     equal = boolean(cell(row, "S1EQS2", "qk_equal_len", default=False))
     if equal:
         if vector(row, "seqused_q") is None and vector(row, "cu_seqlens_q") is None:
-            if max(olen) > s1:
+            if max(olen, default=0) > s1:
                 raise ValueError("equal-length mode exceeds the query capacity")
             qlen = list(olen)
             cuq = list(cuo) if lq == "TND" else prefix([s1] * b)
@@ -658,7 +659,7 @@ def parameter_case(row):
             vector(row, "seqused_ori_kv") is None
             and vector(row, "cu_seqlens_ori_kv") is None
         ):
-            if max(qlen) > s2:
+            if max(qlen, default=0) > s2:
                 raise ValueError("equal-length mode exceeds the ORI capacity")
             olen = list(qlen)
             cuo = list(cuq) if lk == "TND" else prefix([s2] * b)
@@ -694,11 +695,11 @@ def parameter_case(row):
         if residual is not None:
             if len(residual) == 1:
                 residual *= b
-            if len(residual) != b or max(residual) >= ratio:
+            if len(residual) != b or max(residual, default=0) >= ratio:
                 raise ValueError(
                     "cmp_residual_kv must contain B values less than cmp_ratio"
                 )
-    t1 = number(row, "T1", default=cuq[-1], minimum=1)
+    t1 = number(row, "T1", default=cuq[-1], minimum=0)
     if lq == "TND" and t1 != cuq[-1]:
         raise ValueError(
             "T1 must match cu_seqlens_q; provide explicit lengths for nonuniform TND capacity"
@@ -722,15 +723,27 @@ def parameter_case(row):
     if lk == "PA_BBND" and (blocks1 < need1 or blocks2 < need2):
         raise ValueError("paged KV block capacity is smaller than the active lengths")
     quant_mode = number(row, "quant_mode")
-    if quant_mode not in (1, 2):
-        raise ValueError(
-            "parameter workbook generation supports QSMLA mode 1 and MQSMLA modes 1/2; other modes require explicit tensor descriptors"
-        )
+    if quant_mode not in (1, 2, 4):
+        raise ValueError("unsupported MQSMLA quant_mode")
     qtype = dtype(cell(row, "q_type", default="bfloat16"))
-    otype = dtype(cell(row, "ori_kv_type", default="float8_e4m3fn"))
+    otype = dtype(
+        cell(
+            row, "ori_kv_type", default="uint8" if quant_mode == 4 else "float8_e4m3fn"
+        )
+    )
     ctype = dtype(cell(row, "cmp_kv_type", default=otype))
     int8_kv = "int8" in (otype, ctype)
-    width = d
+    if quant_mode == 4 and (
+        n1 > 64
+        or n2 != 1
+        or d != 512
+        or qtype != "bfloat16"
+        or otype != "uint8"
+        or (has_cmp and ctype != "uint8")
+    ):
+        raise ValueError(
+            "MQ mode 4 requires BF16 Q, packed uint8 KV, N1 <= 64, N2=1 and D=512"
+        )
     rope = number(row, "rope_head_dim", minimum=0)
     tile = number(row, "tile_size", default=64, minimum=1)
     if rope >= d:
@@ -739,7 +752,7 @@ def parameter_case(row):
     width = d + rope + (2 * scale_dim + 18 if quant_mode == 1 else scale_dim + 1)
     qshape = (b, s1, n1, d) if lq == "BSND" else (t1, n1, d)
 
-    def kv_shape(cumulative, block_count, block_size):
+    def kv_shape(cumulative, block_count, block_size, width):
         if lk == "PA_BBND":
             return (
                 block_count,
@@ -749,22 +762,32 @@ def parameter_case(row):
             )
         if lk == "TND":
             return (cumulative[-1], n2, width)
-        return (b, max(lengths(cumulative, "KV prefix", b)), n2, width)
+        capacity = s2 if cumulative is cuo else s2 // ratio
+        return (
+            b,
+            max(lengths(cumulative, "KV prefix", b), default=capacity),
+            n2,
+            width,
+        )
 
-    oshape = kv_shape(cuo, blocks1, block1)
-    cshape = kv_shape(cuc, blocks2, block2) if has_cmp else None
+    oshape = kv_shape(cuo, blocks1, block1, 544 if quant_mode == 4 else width)
+    cshape = (
+        kv_shape(cuc, blocks2, block2, 320 if quant_mode == 4 else width)
+        if has_cmp
+        else None
+    )
     osparse = qshape[:-2] + (n2, k1) if ori_sparse else None
     csparse = qshape[:-2] + (n2, k) if cmp_sparse else None
-    obt = (
-        (b, math.ceil(max(lengths(cuo, "ORI prefix", b)) / block1))
-        if lk == "PA_BBND"
-        else None
-    )
-    cbt = (
-        (b, math.ceil(max(lengths(cuc, "CMP prefix", b)) / block2))
-        if lk == "PA_BBND" and has_cmp
-        else None
-    )
+
+    def block_table_shape(cumulative, block_count, block_size):
+        if lk != "PA_BBND" or cumulative is None:
+            return None
+        max_tokens = max(lengths(cumulative, "KV prefix", b), default=0)
+        # Match pytest even when an allocated pool has no active tokens.
+        return (b, max(1 if block_count else 0, math.ceil(max_tokens / block_size)))
+
+    obt = block_table_shape(cuo, blocks1, block1)
+    cbt = block_table_shape(cuc, blocks2, block2)
     omask = number(row, "ori_mask_mode", default=4)
     cmask = (
         number(row, "cmp_mask_mode", default=3 if ratio != 1 else 0) if has_cmp else 0
@@ -779,10 +802,10 @@ def parameter_case(row):
         slot(cshape, ctype, ranges[2]),
     ]
     tensors += [
-        slot(osparse, "int32", (0, max(olen) - 1)),
-        slot(csparse, "int32", (0, max(clen or [1]) - 1)),
-        slot(obt, "int32", (0, oshape[0] - 1)),
-        slot(cbt, "int32", (0, cshape[0] - 1) if cshape else None),
+        slot(osparse, "int32", (0, max(0, max(olen, default=0) - 1))),
+        slot(csparse, "int32", (0, max(0, max(clen or [1]) - 1))),
+        slot(obt, "int32", (0, max(0, oshape[0] - 1))),
+        slot(cbt, "int32", (0, max(0, cshape[0] - 1)) if cshape else None),
     ]
     vectors = (
         ("cu_seqlens_q", cuq if lq == "TND" else None),
@@ -841,6 +864,14 @@ def parameter_case(row):
         )
         if values is not None:
             attributes[name + "_values"] = values
+    if (
+        quant_mode == 4
+        and lk == "PA_BBND"
+        and has_cmp
+        and (blocks1 == 0) != (blocks2 == 0)
+    ):
+        # The generator cannot infer CMP lengths from ORI when only one pool has blocks.
+        attributes["seqused_cmp_kv_values"] = clen
     if cell(row, "ori_window_sparse") is True:
         attributes["ori_window_sparse"] = True
         if ori_sparse and omask == 0 and attributes["topk_value_mode"] == 1:
@@ -879,7 +910,9 @@ def parameter_case(row):
             size = math.prod(shape)
             if len(override) == 1:
                 override *= size
-            if len(override) != size or max(override, default=0) > count:
+            if len(override) != size or max(override, default=0) > min(
+                count, max(seq, default=0)
+            ):
                 raise ValueError(
                     f"{branch}_topk_length must match query/head shape and lie in [0, K]"
                 )
