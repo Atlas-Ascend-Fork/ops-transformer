@@ -276,7 +276,8 @@ static ge::graphStatus CheckQuantizedAuxShapes(const gert::InferShapeContext* co
                                                const gert::Shape* skip2InputShape, const gert::Shape* biasInputShape,
                                                const gert::Shape* scalesInputShape, const gert::Shape* expertIdxShape)
 {
-    const auto check = [&](const gert::Shape* shape, const char* name, int64_t rows, int64_t cols, const char* reason) {
+    const auto check = [context](const gert::Shape* shape, const char* name, int64_t rows, int64_t cols,
+                                 const char* reason) {
         if (shape == nullptr || (IsValidShape(shape->GetDim(0), rows) && IsValidShape(shape->GetDim(1), cols))) {
             return true;
         }
