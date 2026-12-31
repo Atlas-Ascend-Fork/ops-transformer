@@ -1254,7 +1254,7 @@ def generate_qfa_hif8_inputs(
     seqused_kv = kwargs.get("seqused_kv_values")
     input_layout = kwargs.get("input_layout", "TND")
     is_contiguous = kwargs.get("is_contiguous", True)
-    device_id = kwargs.get("device_id", 0)
+    device_id = kwargs.get("device_id")
     graph_path = kwargs.get("graph_path", 0)
     data_range_q = kwargs.get("data_range_q", 1.0)
     data_range_k = kwargs.get("data_range_k", 1.0)

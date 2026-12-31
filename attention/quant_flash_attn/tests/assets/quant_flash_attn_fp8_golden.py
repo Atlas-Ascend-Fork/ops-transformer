@@ -824,7 +824,12 @@ def prepare_npu_inputs_gqa_fp8(
 
     入参 q/deq_q 为 NTD/NT layout (final), K/V 为 PA cache (含 scale rows).
     """
-    torch_npu.npu.set_device(int(DEVICE_ID))
+    _dev_id = globals().get("DEVICE_ID")
+    if isinstance(q_fp8, torch.Tensor) and q_fp8.device.type == "npu":
+        if q_fp8.device.index is not None:
+            _dev_id = q_fp8.device.index
+    if _dev_id is not None:
+        torch_npu.npu.set_device(int(_dev_id))
     max_seqlen_q = -1 if max_seqlen_q is None else max_seqlen_q
     max_seqlen_kv = -1 if max_seqlen_kv is None else max_seqlen_kv
     softmax_scale = SOFTMAX_SCALE if SOFTMAX_SCALE is not None else (1.0 / math.sqrt(D))

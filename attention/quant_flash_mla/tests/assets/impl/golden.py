@@ -290,7 +290,7 @@ def cpu_qfmla(
     reference_backend = _resolve_xpu_reference_backend(kwargs) if sectioned else "cpu"
     if sectioned and reference_backend == "npu_smallop":
         result_bnsd, lse_bnsd = _load_local("qfmla_golden_npu").run(
-            golden_mod, tensors, cfg, kwargs.get("device_id", 0)
+            golden_mod, tensors, cfg, kwargs.get("device_id")
         )
     elif sectioned:
         result_bnsd, lse_bnsd = golden_mod.fp8_fullquant_mla_sectioned_golden(

@@ -628,7 +628,7 @@ def cpu_qfa_mxfp8(
         kv_data_layout = _lk_attr if _lk_attr in _data_layouts else "TND"
         input_layout = q_data_layout
     is_contiguous = kwargs.get("is_contiguous", True)
-    device_id = kwargs.get("device_id", 0)
+    device_id = kwargs.get("device_id")
     graph_path = kwargs.get("graph_path", 0)
     enable_lse = return_softmax_lse
     # csv precision_tolerances / absolute_precision 经 testcase.attributes → kwargs 传入,
@@ -1076,7 +1076,7 @@ def cpu_qfa_gqa_fp8(
     q_scale_layout = kwargs.get("q_scale_layout") or layout_q_descale
     input_layout = kwargs.get("input_layout", "NTD")
     is_contiguous = kwargs.get("is_contiguous", True)
-    device_id = kwargs.get("device_id", 0)
+    device_id = kwargs.get("device_id")
     graph_path = kwargs.get("graph_path", 0)
     enable_lse = return_softmax_lse
     """GQA FP8 CPU golden (quant_mode=6, 仅 PA)
@@ -1934,7 +1934,7 @@ def cpu_qfa_hifp4(
     q_scale_layout = kwargs.get("q_scale_layout") or layout_q_descale
     input_layout = kwargs.get("input_layout", "BNSD")
     is_contiguous = kwargs.get("is_contiguous", True)
-    device_id = kwargs.get("device_id", 0)
+    device_id = kwargs.get("device_id")
     graph_path = kwargs.get("graph_path", 0)
     enable_lse = return_softmax_lse
     if enable_pa or str(kv_cache_layout or "").upper().startswith("PA_"):

@@ -88,7 +88,7 @@ def _npu_exp(tensor):
     return torch.exp(tensor.npu()).to(device=tensor.device)
 
 
-def run(reference, tensors, cfg, device_id=0):
+def run(reference, tensors, cfg, device_id=None):
     """Generate target-device metadata and execute the shared online reference."""
     import torch_npu  # Registers torch.npu and the quantized matmul operator.
 
@@ -96,7 +96,11 @@ def run(reference, tensors, cfg, device_id=0):
         raise ValueError("npu_smallop supports quant_mode=0 (HiFP8) and 1 (FP8 E4M3FN)")
     if not torch.npu.is_available():
         raise RuntimeError("npu_smallop requires an available NPU")
-    torch.npu.set_device(int(device_id))
+    if device_id is None:
+        device_id = int(torch.npu.current_device())
+    else:
+        device_id = int(device_id)
+        torch.npu.set_device(device_id)
     if not any(cfg["cache_seqlens_vals"]):
         # No attention tasks exist. Match the existing reference's empty-KV
         # initialization without launching a metadata task for an empty domain.

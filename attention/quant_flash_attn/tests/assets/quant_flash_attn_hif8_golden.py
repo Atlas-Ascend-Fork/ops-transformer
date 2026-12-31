@@ -1018,7 +1018,12 @@ def prepare_npu_inputs(
     其中 cu_seqlens_q/kv、seqused_q/kv 为 python list (或 None), 由 _call_npu_fa_op 负责转 NPU tensor;
     其余 tensor 字段均为已就绪的 NPU tensor.
     """
-    torch_npu.npu.set_device(int(DEVICE_ID))
+    _dev_id = globals().get("DEVICE_ID")
+    if isinstance(q_fp8, torch.Tensor) and q_fp8.device.type == "npu":
+        if q_fp8.device.index is not None:
+            _dev_id = q_fp8.device.index
+    if _dev_id is not None:
+        torch_npu.npu.set_device(int(_dev_id))
     eff_layout = input_layout or INPUT_LAYOUT or "TND"
 
     softmax_scale = SOFTMAX_SCALE

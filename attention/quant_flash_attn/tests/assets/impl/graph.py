@@ -27,6 +27,16 @@ if _TESTS_DIR not in sys.path:
 logger = logging.getLogger(__name__)
 
 
+def _resolve_device_id(q, kwargs, torch_npu_mod):
+    """解析当前运行设备 ID：优先遵循输入张量所在 NPU 卡，避免覆盖 TTK 选定的设备。"""
+    if isinstance(q, torch.Tensor) and q.device.type == "npu":
+        if q.device.index is not None:
+            return int(q.device.index)
+    if kwargs.get("device_id") is not None:
+        return int(kwargs["device_id"])
+    return int(torch_npu_mod.npu.current_device())
+
+
 def _load_npu_modules():
     """懒加载 torch_npu 与三个 golden 模块。
 
@@ -127,7 +137,8 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         torch_npu_mod, mxfp8_golden_mod, fp8_golden_mod, hif8_golden_mod = (
             _load_npu_modules()
         )
-        torch_npu_mod.npu.set_device(int(kwargs.get("device_id", 0)))
+        device_id = _resolve_device_id(q, kwargs, torch_npu_mod)
+        torch_npu_mod.npu.set_device(device_id)
 
         # ---- 0. 从 op-schema 入参推导配置 (graph 路径拿不到额外 attr) ----
         dequant_scale_q = q_descale
@@ -183,7 +194,6 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         input_layout = kwargs.get("input_layout") or layout_q
         is_contiguous = bool(kwargs.get("is_contiguous", True))
         graph_path = kwargs.get("graph_path", 0)
-        device_id = kwargs.get("device_id", 0)
         enable_lse = return_softmax_lse
         batch_size = kwargs.get("batch_size")
         quant_mode = int(quant_mode) if quant_mode is not None else 1
@@ -444,12 +454,14 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         # cu_seqlens/seqused 直接用入参 _t（NPU tensor，inputs.py 已 in-place 写入真实值，
         # 保留 CSV tensor_dtypes：空/异常 dtype 原样传给算子被拦截）。
         # 兼容旧调用：_t 为 None 或空 (numel==0) 时从 list 重建 int32 tensor。
+        op_device = inputs["q"].device
+
         def _as_npu(t, lst):
             if t is not None:
                 return t if t.numel() > 0 else None
             if lst is None:
                 return None
-            return torch.tensor(list(lst), dtype=torch.int32).npu()
+            return torch.tensor(list(lst), dtype=torch.int32, device=op_device)
 
         cu_seqlens_q_t = _as_npu(cu_seqlens_q_t, cu_seqlens_q_list)
         cu_seqlens_kv_t = _as_npu(cu_seqlens_kv_t, cu_seqlens_kv_list)
@@ -512,7 +524,6 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         self.max_seqlen_kv = int(inputs["max_seqlen_kv"])
         self.return_softmax_lse = bool(enable_lse)
         self.dropout_p = float(dropout_p or 0.0)
-        op_device = inputs["q"].device
         self.seed = (
             seed.to(op_device)
             if isinstance(seed, torch.Tensor) and seed.numel() > 0

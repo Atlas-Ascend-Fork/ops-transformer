@@ -1319,7 +1319,9 @@ def _fd_generate_metadata_op(actual_seq_q, actual_seq_kv, kv_layout_u):
     import torch_npu  # noqa: F401
     from cann_ops_transformer.ops import quant_flash_attn_metadata
 
-    torch.npu.set_device(int(globals().get("DEVICE_ID", 0)))
+    _dev_id = globals().get("DEVICE_ID")
+    if _dev_id is not None:
+        torch.npu.set_device(int(_dev_id))
     layout_q = str(INPUT_LAYOUT or "TND").upper()
     if layout_q not in ("TND", "BNSD", "BSND"):
         layout_q = "TND"

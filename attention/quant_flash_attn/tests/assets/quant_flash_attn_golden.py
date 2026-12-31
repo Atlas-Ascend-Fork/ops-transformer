@@ -960,7 +960,9 @@ def _build_qfa_section_info(actual_seq_q, actual_seq_kv):
     """调用 metadata 算子 (参数与 NPU 侧主算子保持一致) 并解码分段"""
     if quant_flash_attn_metadata is None:
         return None
-    torch.npu.set_device(int(globals().get("DEVICE_ID", 0)))
+    _dev_id = globals().get("DEVICE_ID")
+    if _dev_id is not None:
+        torch.npu.set_device(int(_dev_id))
 
     enable_pa = bool(globals().get("ENABLE_PA", False))
     input_layout = globals().get("INPUT_LAYOUT") or "TND"
@@ -2109,7 +2111,12 @@ def prepare_npu_inputs(
     其中 cu_seqlens_q/kv、seqused_q/kv 为 python list (或 None), 由 _call_npu_fa_op 负责转 NPU tensor;
     其余 tensor 字段均为已就绪的 NPU tensor.
     """
-    torch_npu.npu.set_device(int(DEVICE_ID))
+    _dev_id = globals().get("DEVICE_ID")
+    if isinstance(q_fp8, torch.Tensor) and q_fp8.device.type == "npu":
+        if q_fp8.device.index is not None:
+            _dev_id = q_fp8.device.index
+    if _dev_id is not None:
+        torch_npu.npu.set_device(int(_dev_id))
 
     softmax_scale = SOFTMAX_SCALE
 
