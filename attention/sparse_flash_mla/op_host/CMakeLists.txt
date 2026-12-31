@@ -27,7 +27,10 @@ add_ops_compile_options(
 
 add_modules_sources(OPTYPE sparse_flash_mla ACLNNTYPE aclnn)
 
-include("${CMAKE_CURRENT_LIST_DIR}/../op_dsl/CMakeLists.txt")
+get_property(_smla_compile_phase GLOBAL PROPERTY _OP_HOST_COMPILE_PHASE)
+if(NOT _smla_compile_phase STREQUAL "DEPENDENCY")
+    include("${CMAKE_CURRENT_LIST_DIR}/../op_dsl/CMakeLists.txt")
+endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/checkers/checker_sources.cmake)
 set(SPARSE_MLA_CHECKER_SRC_FILES
