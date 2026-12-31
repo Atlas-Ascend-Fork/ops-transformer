@@ -186,10 +186,12 @@ TEST_F(block_sparse_attention_tiling_ut, bnsd_normal)
 // ============================================================================
 // 用例 3: BSND正常场景 dtype=fp16 innerPrecise=0 softmaxLseFlag=1
 // ============================================================================
-TEST_F(block_sparse_attention_tiling_ut, bsnd_normal)
+static void RunBsndMaskCase(int64_t actualQSeqLen, int64_t maskQBlockNum, ge::graphStatus expectedStatus,
+                            uint64_t expectedKey = 0)
 {
     struct BlockSparseAttentionCompileInfo {
     } compileInfo;
+    int64_t qLengths[batch] = {actualQSeqLen};
     gert::TilingContextPara tilingContextPara(
         "BlockSparseAttention",
         {{{{batch, qSeqlen, numHeads, headDim}, {batch, qSeqlen, numHeads, headDim}}, ge::DT_FLOAT16, ge::FORMAT_ND},
@@ -199,12 +201,12 @@ TEST_F(block_sparse_attention_tiling_ut, bsnd_normal)
          {{{batch, kvSeqlen, numKvHeads, headDim}, {batch, kvSeqlen, numKvHeads, headDim}},
           ge::DT_FLOAT16,
           ge::FORMAT_ND},
-         {{{batch, numHeads, qBlockNum, kvBlockNum}, {batch, numHeads, qBlockNum, kvBlockNum}},
+         {{{batch, numHeads, maskQBlockNum, kvBlockNum}, {batch, numHeads, maskQBlockNum, kvBlockNum}},
           ge::DT_INT8,
           ge::FORMAT_ND},
          {{{}, {}}, ge::DT_INT8, ge::FORMAT_ND},
          {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, blockShapeData},
-         {{{batch}, {batch}}, ge::DT_INT64, ge::FORMAT_ND, true, actualSeqLengthsData},
+         {{{batch}, {batch}}, ge::DT_INT64, ge::FORMAT_ND, true, qLengths},
          {{{batch}, {batch}}, ge::DT_INT64, ge::FORMAT_ND, true, actualSeqLengthsKvData},
          {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
          {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
@@ -223,7 +225,23 @@ TEST_F(block_sparse_attention_tiling_ut, bsnd_normal)
          {"nextTokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2147483647)},
          {"softmaxLseFlag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)}},
         &compileInfo, "Ascend950", 56, 262144, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 9050000160400004);
+    ExecuteTestCase(tilingContextPara, expectedStatus, expectedKey);
+}
+
+TEST_F(block_sparse_attention_tiling_ut, bsnd_normal)
+{
+    RunBsndMaskCase(qSeqlen, qBlockNum, ge::GRAPH_SUCCESS, 9050000160400004);
+}
+
+TEST_F(block_sparse_attention_tiling_ut, bsnd_mask_requires_q_block_row)
+{
+    // The mask must have a Q row even when there are no active queries.
+    RunBsndMaskCase(0, 0, ge::GRAPH_FAILED);
+}
+
+TEST_F(block_sparse_attention_tiling_ut, bsnd_inactive_queries_keep_allocated_mask)
+{
+    RunBsndMaskCase(0, qBlockNum, ge::GRAPH_SUCCESS, 9050000160400004);
 }
 
 // ============================================================================

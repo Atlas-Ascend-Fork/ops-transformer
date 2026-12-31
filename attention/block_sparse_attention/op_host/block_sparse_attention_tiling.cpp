@@ -882,6 +882,12 @@ ge::graphStatus BSATiling::CheckSparsePattern(gert::TilingContext* bsaContext, c
         return ge::GRAPH_FAILED;
     }
 
+    if (maxQBlockNum_ == 0) {
+        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(bsaContext->GetNodeName(), "blockSparseMask", "qBlockNum(dim2)=0",
+                                                  "blockSparseMask qBlockNum(dim2) must be greater than 0");
+        return ge::GRAPH_FAILED;
+    }
+
     uint32_t expectedMaxQBlockNum = (maxEffectiveQSeqlen_ + blockShapeX_ - 1) / blockShapeX_;
     uint32_t expectedMaxKVBlockNum = (maxEffectiveKvSeqlen_ + blockShapeY_ - 1) / blockShapeY_;
     if (maxQBlockNum_ < expectedMaxQBlockNum || maxKvBlockNum_ < expectedMaxKVBlockNum) {
