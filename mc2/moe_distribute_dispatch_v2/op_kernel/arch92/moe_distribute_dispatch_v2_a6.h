@@ -17,6 +17,7 @@
 
 #if ASC_DEVKIT_MAJOR >= 9
 #include "basic_api/kernel_basic_intf.h"
+#include "basic_api/reg_compute/kernel_reg_compute_intf.h"
 #else
 #include "kernel_operator.h"
 #endif
@@ -52,6 +53,7 @@ constexpr uint8_t LOCAL_COPY_BUFFER_NUM = 2U;
 constexpr uint32_t DATA_COPY_MAX_BLOCK_COUNT = 4095U;
 constexpr uint8_t UB_ALIGN_DATA_COUNT = 8U; // 8 = UB_ALIGN / sizeof(float) = UB_ALIGN / sizeof(int32_t)
 constexpr uint32_t DURATION_OFFSET = sizeof(int64_t) / sizeof(int32_t);
+constexpr uint32_t TRIPLE_PACKET_ALIGN = 128U;
 constexpr uint32_t SERIAL_MODE_BS_THRESHOLD = 32U;
 constexpr uint32_t SERIAL_MODE_EP_WORLD_SIZE_THRESHOLD = 16U;
 // MOE 发送路 inQueue 预取深度：把 token 的 MTE2 搬入提前发出，与前序 token 的 V/S/MTE3 重叠
@@ -124,6 +126,9 @@ private:
     __aicore__ inline void AllToAllDispatchA5(TQue<QuePosition::VECIN, 1> inQueue, TBuf<> outBuf);
     __aicore__ inline void AllToAllDispatch();
     __aicore__ inline void CalCumSum();
+    __aicore__ inline void SendBatchedTriples(uint32_t startExpertId, uint32_t endExpertId, uint32_t routeCount);
+    __aicore__ inline void SendExpertTriples(uint32_t expert, uint32_t count, LocalTensor<int32_t> routes);
+    __aicore__ inline uint64_t GetTripleOffset(uint32_t tokenIndex) const;
     __aicore__ inline void WaitCumSumFlag();
     __aicore__ inline int32_t CalExpertCnt(uint32_t expertId);
     __aicore__ inline bool PrepareSendOffsets(int32_t runStart, int32_t runEnd, int32_t* offsets);
@@ -348,6 +353,7 @@ private:
     bool enableGroupSend_ = false;
     bool useSendGroupIndices_ = false;
     bool enableRsw_ = false;
+    uint32_t slotTriplesOffset_{0};
     bool enableLargePacket_ = false;
     bool isQuantPerSend_ = false;
     uint64_t totalWinSize_{0};
@@ -510,6 +516,18 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     SetTilingDataAndCalParam();
     useSerialMode_ = (axisMaxBS_ < SERIAL_MODE_BS_THRESHOLD) &&
                      (epWorldSizeOriginal_ < SERIAL_MODE_EP_WORLD_SIZE_THRESHOLD) && !isScalingDownFlag_;
+    if (enableRsw_ && !useSerialMode_ && !hasElasticInfoFlag_ && tokenNumPerSlot_ > 1U) {
+        const uint64_t records = static_cast<uint64_t>(tokenNumPerSlot_) * UB_ALIGN;
+        const uint64_t payloadEnd = static_cast<uint64_t>(tokenNumPerSlot_ - 1U) * tokenStrideInWin_ + tokenScaleSize_;
+        // Count cores can reuse their H-float scratch. The page trailer belongs to the RSW counter.
+        if (records <= axisH_ * sizeof(float) && records <= rswBufferSize_ - RSW_BUFFER_TAIL_SIZE) {
+            const uint32_t offset =
+                (rswBufferSize_ - RSW_BUFFER_TAIL_SIZE - records) / TRIPLE_PACKET_ALIGN * TRIPLE_PACKET_ALIGN;
+            if (payloadEnd <= offset) {
+                slotTriplesOffset_ = offset;
+            }
+        }
+    }
     aivUsedCumSum_ = totalExpertNum_ / 16; // 单核处理16个专家cnt发送
     aivUsedCumSum_ = (aivUsedCumSum_ == 0) ? 1 : aivUsedCumSum_;
     aivUsedCumSum_ = (aivUsedCumSum_ >= (aivNum_ / 2)) ? (aivNum_ / 2) : aivUsedCumSum_;
@@ -656,14 +674,15 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     LocalTensor<int32_t> xOutTint32 = xOutTensor.template ReinterpretCast<int32_t>();
     uint32_t kIdOffset = k < axisK_ ? k : k - axisK_;
     uint32_t metaOffset = kIdOffset * metaOffsetPerKId_;
-    xOutTint32(tokenQuantAlign_ + metaOffset) = epRankId_;      // 0:epRankId index
-    xOutTint32(tokenQuantAlign_ + metaOffset + 1) = tokenIndex; // 1:token index
-    xOutTint32(tokenQuantAlign_ + metaOffset + 2) = k;          // 2:topK value index
+    LocalTensor<int32_t> record = xOutTint32[tokenQuantAlign_ + metaOffset];
+    record(0) = epRankId_;
+    record(1) = tokenIndex;
+    record(2) = k;
     if ((k < axisK_) && writeExpertScale) {
-        LocalTensor<float> xOutTfloat = xOutTensor.template ReinterpretCast<float>();
+        LocalTensor<float> weight = record.template ReinterpretCast<float>();
         DataCacheCleanAndInvalid<float, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(
             expertScalesGMTensor_[tokenIndex * axisK_ + k]);
-        xOutTfloat(tokenQuantAlign_ + metaOffset + 3) = expertScalesGMTensor_(tokenIndex * axisK_ + k);
+        weight(EXPAND_IDX_INFO) = expertScalesGMTensor_(tokenIndex * axisK_ + k);
     }
 }
 
@@ -715,6 +734,10 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     if (!enableRsw_) {
         SyncFunc<AscendC::HardEvent::V_S>();
     }
+    if (slotTriplesOffset_ != 0U) {
+        RemoteDataCopy(dstWinGMTensor, quantOutTensor, tokenScaleEleNum_, rswParam_);
+        return;
+    }
     FillTriple(quantOutTensor, tokenId, topkId, writeExpertScale);
     if (!enableRsw_) {
         SyncFunc<AscendC::HardEvent::S_V>();
@@ -757,7 +780,9 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     LocalTensor<XOutType> xOutTensor;
     xOutTensor = outTensor_[flagId * axisHCommu_];
     AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(flagId);
-    FillTriple(xOutTensor, srcTokenIndex, fillExpertIdx, writeExpertScale);
+    if (slotTriplesOffset_ == 0U) {
+        FillTriple(xOutTensor, srcTokenIndex, fillExpertIdx, writeExpertScale);
+    }
     AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(flagId);
 
     LocalTensor<XInType> xInTensor = inQueue.DeQue<XInType>();
@@ -773,7 +798,8 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
 
     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(flagId);
     AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(flagId);
-    RemoteDataCopy(dstWinGMTensor, xOutTensor, axisHCommu_, rswParam_);
+    const uint32_t sendElements = slotTriplesOffset_ == 0U ? axisHCommu_ : tokenScaleEleNum_;
+    RemoteDataCopy(dstWinGMTensor, xOutTensor, sendElements, rswParam_);
     AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(flagId);
     AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(flagId);
     syncFlagId_++;
@@ -847,6 +873,10 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(syncFlagId_ % sendTokenBufNum_);
     }
 
+    if (slotTriplesOffset_ != 0U) {
+        RemoteDataCopy(dstWinGMTensor, xInOutTensor, tokenScaleEleNum_, rswParam_);
+        return;
+    }
     FillTriple(xInOutTensor, tokenId, topkId, writeExpertScale);
     RemoteDataCopy(dstWinGMTensor, xInOutTensor, tokenScaleEleNum_, rswParam_);
     SyncFunc<AscendC::HardEvent::S_MTE3>();
@@ -2266,6 +2296,150 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
 }
 
 template <DISPATCH_V2_A6_TEMPLATE_PARAMS>
+__aicore__ inline uint64_t MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::GetTripleOffset(
+    uint32_t tokenIndex) const
+{
+    return static_cast<uint64_t>(tokenIndex / tokenNumPerSlot_) * rswBufferSize_ + slotTriplesOffset_ +
+           (tokenIndex % tokenNumPerSlot_) * UB_ALIGN;
+}
+
+__simd_vf__ inline void SelectExpertRoutes(__ubuf__ int32_t* routes, __ubuf__ int32_t* expertIds, uint32_t routeCount,
+                                           int32_t expert)
+{
+    constexpr uint32_t lanes = AscendC::GetVecLen() / sizeof(int32_t);
+    Reg::RegTensor<int32_t> lane, ids, index, selected;
+    Reg::MaskReg matches;
+    Reg::UnalignRegForStore store;
+    Reg::Arange(lane, 0);
+    Reg::ClearSpr<SpecialPurposeReg::AR>();
+    uint32_t remaining = routeCount;
+    for (uint32_t pos = 0; pos < routeCount; pos += lanes) {
+        auto active = Reg::UpdateMask<int32_t>(remaining);
+        Reg::LoadAlign(ids, expertIds + pos);
+        Reg::CompareScalar<int32_t, CMPMODE::EQ>(matches, ids, expert, active);
+        Reg::Adds(index, lane, static_cast<int32_t>(pos), active);
+        // Append matches in input order. Squeeze supplies the byte count to StoreUnAlign.
+        Reg::Squeeze<int32_t, Reg::GatherMaskMode::STORE_REG>(selected, index, matches);
+        Reg::StoreUnAlign(routes, selected, store);
+    }
+    Reg::StoreUnAlignPost(routes, store);
+}
+
+__simd_vf__ inline void PackTripleBatch(__ubuf__ uint32_t* records, __ubuf__ uint32_t* routes,
+                                        __ubuf__ uint32_t* weights, uint32_t start, uint32_t rows, uint32_t rank,
+                                        uint32_t topK, uint32_t sharedK, bool writeWeight)
+{
+    constexpr uint32_t lanes = AscendC::GetVecLen() / sizeof(uint32_t);
+    Reg::RegTensor<uint32_t> lane, rankWord, tokenWord, kWord, weightWord, divisor, route, index;
+    Reg::RegTensor<uint32_t> rankIndex, tokenIndex, kIndex, weightIndex;
+    auto all = Reg::CreateMask<uint32_t>();
+    Reg::Arange(reinterpret_cast<Reg::RegTensor<int32_t>&>(lane), 0);
+    Reg::Muls(rankIndex, lane, static_cast<uint32_t>(UB_ALIGN_DATA_COUNT), all);
+    Reg::Adds(tokenIndex, rankIndex, 1U, all);
+    Reg::Adds(kIndex, rankIndex, 2U, all);
+    Reg::Adds(weightIndex, rankIndex, static_cast<uint32_t>(EXPAND_IDX_INFO), all);
+    Reg::Duplicate(rankWord, rank);
+    Reg::Duplicate(divisor, topK);
+    uint32_t remaining = rows;
+    for (uint32_t pos = 0; pos < rows; pos += lanes) {
+        auto active = Reg::UpdateMask<uint32_t>(remaining);
+        Reg::Adds(index, lane, start + pos, active);
+        Reg::Gather(route, routes, index, active);
+        if (sharedK >= topK) {
+            Reg::Move(tokenWord, route);
+            Reg::Duplicate(kWord, sharedK);
+        } else {
+            Reg::Div(tokenWord, route, divisor, active);
+            Reg::Muls(kWord, tokenWord, topK, active);
+            Reg::Sub(kWord, route, kWord, active);
+        }
+        auto dst = records + pos * UB_ALIGN_DATA_COUNT;
+        Reg::Scatter(dst, rankWord, rankIndex, active);
+        Reg::Scatter(dst, tokenWord, tokenIndex, active);
+        Reg::Scatter(dst, kWord, kIndex, active);
+        if (writeWeight) {
+            Reg::Gather(weightWord, weights, route, active);
+            Reg::Scatter(dst, weightWord, weightIndex, active);
+        }
+    }
+}
+
+template <DISPATCH_V2_A6_TEMPLATE_PARAMS>
+__aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::SendExpertTriples(
+    uint32_t expert, uint32_t count, LocalTensor<int32_t> routes)
+{
+    const bool shared = expert < sharedExpertRankNum_;
+    const uint32_t moeExpert = shared ? 0U : expert - sharedExpertRankNum_;
+    const uint32_t rank = shared ? expert : sharedExpertRankNum_ + moeExpert / moeExpertNumPerRank_;
+    const uint32_t section =
+        shared ? epRankId_ :
+                 (epRankId_ + rank) % epWorldSize_ * moeExpertNumPerRank_ + moeExpert % moeExpertNumPerRank_;
+    GM_ADDR page = GetWindAddrByRankId(rank) + section * dataSectionSize_ + slotTriplesOffset_;
+    rswParam_.writeSize = rank == epRankIdOriginal_ ? WritePacketSize::NORMAL : WritePacketSize::SIZE_4K_BYTES;
+    const uint32_t sharedK = shared ? axisK_ + expert / rankNumPerSharedExpert_ : 0U;
+    LocalTensor<uint8_t> records = subExpBuf_.Get<uint8_t>();
+    auto recordAddr = reinterpret_cast<__ubuf__ uint32_t*>(records.GetPhyAddr());
+    auto routeAddr = reinterpret_cast<__ubuf__ uint32_t*>(routes.GetPhyAddr());
+    auto weightAddr = reinterpret_cast<__ubuf__ uint32_t*>(gatherMaskTBuf_.Get<uint32_t>().GetPhyAddr());
+    // Keep whole pages in UB so their DMA reads can run back to back before the buffer is reused.
+    const uint32_t pagesInUb = maxSize_ / (tokenNumPerSlot_ * UB_ALIGN);
+    const uint32_t capacity = pagesInUb * tokenNumPerSlot_;
+    const uint32_t batchRows = count < capacity ? count : capacity;
+    Duplicate(subExpBuf_.Get<uint32_t>(), 0U, batchRows * UB_ALIGN_DATA_COUNT);
+    PipeBarrier<PIPE_V>();
+    for (uint32_t start = 0; start < count; start += batchRows) {
+        const uint32_t rows = count - start < batchRows ? count - start : batchRows;
+        asc_vf_call<PackTripleBatch>(recordAddr, routeAddr, weightAddr, start, rows, static_cast<uint32_t>(epRankId_),
+                                     axisK_, sharedK, !shared && hasExpertScalesFlag_);
+        SyncFunc<AscendC::HardEvent::V_MTE3>();
+        for (uint32_t offset = 0; offset < rows; offset += tokenNumPerSlot_) {
+            const uint32_t pageRows = rows - offset < tokenNumPerSlot_ ? rows - offset : tokenNumPerSlot_;
+            GlobalTensor<uint8_t> dst;
+            dst.SetGlobalBuffer(page);
+            RemoteDataCopy(dst, records[offset * UB_ALIGN], pageRows * UB_ALIGN, rswParam_);
+            page += rswBufferSize_;
+        }
+        SyncFunc<AscendC::HardEvent::MTE3_V>();
+    }
+}
+
+template <DISPATCH_V2_A6_TEMPLATE_PARAMS>
+__aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::SendBatchedTriples(
+    uint32_t startExpertId, uint32_t endExpertId, uint32_t routeCount)
+{
+    if (startExpertId == endExpertId || activeMaskBsCnt_ == 0U) {
+        return;
+    }
+    LocalTensor<int32_t> routes = dstExpBuf_.Get<int32_t>();
+    if (startExpertId < sharedExpertRankNum_ && !isExpertMaskFlag_) {
+        CreateVecIndex(routes, 0, static_cast<uint32_t>(activeMaskBsCnt_));
+    }
+    if (hasExpertScalesFlag_ && endExpertId > sharedExpertRankNum_ && sendToMoeExpTokenCnt_ > 0U) {
+        // The histogram and active-mask calculation have finished using this scratch.
+        LocalTensor<float> weights = gatherMaskTBuf_.Get<float>();
+        DataCopyExtParams copy{1U, static_cast<uint32_t>(routeCount * sizeof(float)), 0U, 0U, 0U};
+        SyncFunc<AscendC::HardEvent::V_MTE2>();
+        DataCopyPad(weights, expertScalesGMTensor_, copy, DataCopyPadExtParams<float>{false, 0U, 0U, 0.0F});
+        SyncFunc<AscendC::HardEvent::MTE2_V>();
+    }
+    for (uint32_t expert = startExpertId; expert < endExpertId; ++expert) {
+        const uint32_t field = (expert - startExpertId) * UB_ALIGN_DATA_COUNT;
+        const uint32_t count = statusTensor_.GetValue(field + STATUS_BLOCK_COUNT_FIELD_OFFSET);
+        if (count == 0U) {
+            continue;
+        }
+        const bool shared = expert < sharedExpertRankNum_;
+        if (!shared) {
+            asc_vf_call<SelectExpertRoutes>(reinterpret_cast<__ubuf__ int32_t*>(routes.GetPhyAddr()),
+                                            reinterpret_cast<__ubuf__ int32_t*>(validExpertIdsTensor_.GetPhyAddr()),
+                                            routeCount, static_cast<int32_t>(expert - sharedExpertRankNum_));
+            PipeBarrier<PIPE_V>();
+        }
+        SendExpertTriples(expert, count, shared && isExpertMaskFlag_ ? validBsIndexTensor_ : routes);
+    }
+}
+
+template <DISPATCH_V2_A6_TEMPLATE_PARAMS>
 __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::CalCumSum()
 {
     // 当前核计算并发送所负责专家的token总数
@@ -2286,6 +2460,9 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
         CalAndSendCntByExp(startExpertId, endExpertId);
     } else {
         CalAndSendCntByRankAndExpert(startExpertId, endExpertId);
+        if (slotTriplesOffset_ != 0U) {
+            SendBatchedTriples(startExpertId, endExpertId, maskCnt);
+        }
     }
     if (aivId_ - aivUsedAllToAll_ >= aivUsedCumSum_) {
         return;
@@ -2461,9 +2638,9 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     uint32_t tokenDataSize;
     if (enableRsw_) {
         burstCnt = arriveCount;
-        burstLen = hOutSizeAlign_;
-        srcStride = tokenStrideInWin_ - hOutSizeAlign_;
-        tokenDataSize = hOutSizeAlign_;
+        tokenDataSize = slotTriplesOffset_ != 0U ? tokenScaleSize_ : hOutSizeAlign_;
+        burstLen = tokenDataSize;
+        srcStride = tokenStrideInWin_ - tokenDataSize;
     } else {
         burstCnt = static_cast<uint16_t>(blockCntPerToken_ * arriveCount);
         burstLen = static_cast<uint16_t>(SPLIT_BLOCK_DATA_SIZE);
@@ -2478,7 +2655,7 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     DataCopyExtParams expandIdxCopyParams{uint16_t(arriveCount), EXPAND_IDX_INFO * sizeof(int32_t),
                                           static_cast<uint32_t>((tokenDataSize) / UB_ALIGN - 1), 0U, 0U};
     DataCopyPadParams srcTokenPadParams{false, 0U, 0U, 0U};
-    LocalTensor<int32_t> xOutInt32Tensor = xTmpTensor.template ReinterpretCast<int32_t>();
+    LocalTensor<int32_t> tripleLocal = xTmpTensor.template ReinterpretCast<int32_t>()[tokenQuantAlign_];
 
     if (isDataBufferReused) {
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(dataBufferId);
@@ -2487,13 +2664,20 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     }
     uint32_t tokenIdxInDataSection = expertFinishNumTensor_(index);
     uint64_t tokenOffset = GetTokenOffsetInDataSection(tokenIdxInDataSection);
+    if (slotTriplesOffset_ != 0U) {
+        // Keep the page's records contiguous, after the packed payload rows in this ping/pong buffer.
+        tripleLocal = xTmpTensor[arriveCount * tokenScaleEleNum_].template ReinterpretCast<int32_t>();
+        GlobalTensor<int32_t> pageWords = dataFlagGlobal.template ReinterpretCast<int32_t>();
+        DataCopy(tripleLocal, pageWords[GetTripleOffset(tokenIdxInDataSection) / sizeof(int32_t)],
+                 arriveCount * UB_ALIGN_DATA_COUNT);
+        expandIdxCopyParams.srcStride = 0U; // One 32 B UB record per 12 B output triple.
+    }
     DataCopyPad(xTmpTensor, dataFlagGlobal[tokenOffset / sizeof(XOutType)], srcTokenCopyParams, srcTokenPadParams);
     AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(dataBufferId);
     AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(dataBufferId);
     quantInst_.CopyScalesToOut(dstPosition, scaleOutBytes_, xTmpTensor, scalesCopyParams);
     DataCopyPad(expandXOutGlobal, xTmpTensor, tokenCopyParams);
-    DataCopyPad(expandIdxGMTensor_[dstPosition * EXPAND_IDX_INFO], xOutInt32Tensor[tokenQuantAlign_],
-                expandIdxCopyParams);
+    DataCopyPad(expandIdxGMTensor_[dstPosition * EXPAND_IDX_INFO], tripleLocal, expandIdxCopyParams);
     if (hasExpertScalesFlag_) {
         LocalTensor<float> xOutFloatTensor = xTmpTensor.template ReinterpretCast<float>();
         uint32_t expertScaleOffset = expertScaleAlign_ * sizeof(float);
@@ -2505,11 +2689,14 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
             expertScaleWinOffset = expertScaleOffset;
         }
 
-        expertScaleInGlobal.SetGlobalBuffer(
-            reinterpret_cast<__gm__ float*>(wAddr + tokenOffset + expertScaleWinOffset));
+        const uint64_t weightOffset = slotTriplesOffset_ != 0U ?
+                                          GetTripleOffset(tokenIdxInDataSection) + EXPAND_IDX_INFO * sizeof(float) :
+                                          tokenOffset + expertScaleWinOffset;
+        const uint32_t weightStride = slotTriplesOffset_ != 0U ? UB_ALIGN : tokenStrideInWin_;
+        expertScaleInGlobal.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(wAddr + weightOffset));
         expandScalesOutGlobal.SetGlobalBuffer((__gm__ float*)(expandScalesOutGM_) + dstPosition);
         DataCopyExtParams expertScaleCopyInParams{uint16_t(arriveCount), static_cast<uint32_t>(sizeof(float)),
-                                                  static_cast<uint32_t>(tokenStrideInWin_ - sizeof(float)), 0U, 0U};
+                                                  static_cast<uint32_t>(weightStride - sizeof(float)), 0U, 0U};
         DataCopyPadExtParams<float> expertScalePadParams{false, 0U, 0U, 0.0f};
         DataCopyExtParams expertScaleCopyOutParams{uint16_t(arriveCount), static_cast<uint32_t>(sizeof(float)), 0U, 0U,
                                                    0U};
@@ -2635,6 +2822,8 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     // RSW slots start on a 512-byte boundary; legacy flags follow the unaligned window base.
     const GM_ADDR rawBase = ctx_.GetWindAddrByRankId(epRankIdOriginal_, epRankIdOriginal_) + winDataSizeOffset_;
     const uint32_t legacyFlagOffset = (reinterpret_cast<uint64_t>(rawBase) + SPLIT_BLOCK_DATA_SIZE) % SPLIT_BLOCK_SIZE;
+    const uint32_t tripleFlagOffset =
+        (legacyFlagOffset + SPLIT_BLOCK_SIZE - slotTriplesOffset_ % SPLIT_BLOCK_SIZE) % SPLIT_BLOCK_SIZE;
     const auto slotClearZeros = zeros.template ReinterpretCast<uint8_t>();
     const uint32_t zeroBlockCount = slotClearZeros.GetSize() / UB_ALIGN;
     uint32_t index = 0;
@@ -2680,6 +2869,10 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
                     GM_ADDR slotAddr = wAddr + slotIdx * rswBufferSize_;
                     ClearWindowRecords(slotClearZeros, zeroBlockCount, slotAddr, GetRswSlotDataBytes(slotTokens),
                                        legacyFlagOffset, UB_ALIGN, SPLIT_BLOCK_SIZE);
+                    if (slotTriplesOffset_ != 0U) {
+                        ClearWindowRecords(slotClearZeros, zeroBlockCount, slotAddr + slotTriplesOffset_,
+                                           slotTokens * UB_ALIGN, tripleFlagOffset, UB_ALIGN, SPLIT_BLOCK_SIZE);
+                    }
                     ClearWindowRecords(slotClearZeros, zeroBlockCount, slotAddr, rswBufferSize_,
                                        RSW_BUFFER_MIN_SIZE - RSW_BUFFER_TAIL_SIZE, sizeof(uint64_t),
                                        RSW_BUFFER_MIN_SIZE);
