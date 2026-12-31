@@ -660,8 +660,8 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
 
     | groupType | x | weight | biasOptional | scaleOptional | offsetOptional | perTokenScaleOptional | groupListOptional | out |
     |:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-    | 0 | INT8 | INT4 | FLOAT | UINT64 | null | FLOAT | INT64 | BFLOAT16 |
-    | 0 | INT8 | INT4 | FLOAT | UINT64 | FLOAT/null | FLOAT | INT64 | FLOAT16 |
+    | 0 | INT8 | INT4 | FLOAT32 | UINT64 | null | FLOAT32 | INT64 | BFLOAT16 |
+    | 0 | INT8 | INT4 | FLOAT32 | UINT64 | FLOAT/null | FLOAT32 | INT64 | FLOAT16 |
 
     - **scaleOptional与offsetOptional shape**（$E$=组数）：
 
@@ -979,7 +979,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
 
   MxA8W4场景下，先调用`aclnnWeightQuantPreprocess`同步预处理weight和weightScale，再将预处理输出直接作为weight和antiquantScaleOptional调用本接口完成分组矩阵乘。
 
-  ```cpp
+  ```c++
   #include <algorithm>
   #include <cstring>
   #include <iostream>

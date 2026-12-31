@@ -355,6 +355,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNz(
 
 - x1、x2、scale、groupList、logit、rowIndex、out为必选参数，pertokenScaleOptional、sharedInput为可选参数。bias为预留参数，传入空指针即可。sharedInput为空时，logit和rowIndex仍须提供。
 
+- 当groupListType为0时，groupList须为非负单调非递减数列（累积和），且最后一个值不大于x1的第一维大小。当groupListType为1时，groupList须为非负数组（各组大小），且数值的总和不大于x1的第一维大小。
+
 - 确定性计算：
 
   - aclnnGroupedMatmulFinalizeRoutingWeightNz默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。

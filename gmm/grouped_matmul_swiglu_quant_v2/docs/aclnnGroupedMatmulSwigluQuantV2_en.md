@@ -249,7 +249,7 @@
 
         - Perform the following computation based on the input parameters determined by the group:
 
-          $C_{i} = (X_{i}\cdot W_{i} )\odot xScale_{i\ Broadcast} \odot wScale_{i\ Broadcast}$
+          $C_{i} = (X_{i}\odot x\_scale_{i\ Broadcast}) \cdot (W_{i}\odot w\_scale_{i\ Broadcast})$
 
           $C_{i,act}, gate_{i} = split(C_{i})$
 
@@ -412,7 +412,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
       <tr>
         <td>weightScale</td>
         <td rowspan="1">Input</td>
-        <td>Represents the quantization factor of the right matrix, i.e., wScale in the formula.</td>
+        <td>Represents the quantization factor of the right matrix, i.e., w_scale in the formula.</td>
         <td>The first axis length must be equal to the first axis dimension of weight, and the tail axis length must be the same as the tail axis of weight restored to the ND format.</td>
         <td>FLOAT8_E8M0<sup>1</sup>, UINT64<sup>2,3</sup>, FLOAT, FLOAT16, BFLOAT16, HIFLOAT4_SCALE<sup>1,2</sup></td>
         <td>ND</td>

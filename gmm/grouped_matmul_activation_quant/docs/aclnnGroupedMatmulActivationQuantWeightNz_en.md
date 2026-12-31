@@ -592,9 +592,9 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
           <th>x</th>
           <th>weight (storageShape)</th>
           <th>weightScale</th>
-          <th>xScale</th>
-          <th>output</th>
-          <th>outputScale</th>
+          <th>xScaleOptional</th>
+          <th>y</th>
+          <th>yScale</th>
         </tr></thead>
       <tbody>
         <tr>
@@ -628,11 +628,11 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
        </tbody>
        </table>
 
-     - In the table, the last dimension of the shapes of xScale, weightScale, and outputScale is 2, indicating that each 64-element storage block contains 2 MX quantization groups, and each group covers 32 elements.
+    - In the table, the last dimension of the shapes of xScaleOptional, weightScale, and yScale is 2, indicating that each 64-element storage block contains 2 MX quantization groups, and each group covers 32 elements.
 
-     - In non-empty use cases, N must be a multiple of 64 and at least 64.
-     - For MX A8W4, use non-transposed x and transposed weight. K and N must be multiples of 128. The source shapes of weight and weightScale are `(E, N, K)` and `(E, N, K / 64, 2)`. Pass the transposed views of both tensors. The WeightNZ storage shape is `(E, K / 32, N / 16, 16, 32)`. MX A8W4 supports FP8 output and scaleAlg values 0 and 1.
-     - In non-empty use cases, K must be greater than 0. In MXFP4 use cases, x and weight must both be FLOAT4, and each can be FLOAT4_E2M1 or FLOAT4_E1M2. K must be an even number and cannot be 2.
+    - In non-empty use cases, N must be a multiple of 64 and at least 64.
+    - For MX A8W4, use non-transposed x and transposed weight. K and N must be multiples of 128. The source shapes of weight and weightScale are `(E, N, K)` and `(E, N, K / 64, 2)`. Pass the transposed views of both tensors. The WeightNZ storage shape is `(E, K / 32, N / 16, 16, 32)`. MX A8W4 supports FP8 output and scaleAlg values 0 and 1.
+    - In non-empty use cases, K must be greater than 0. In MXFP4 use cases, x and weight must both be FLOAT4, and each can be FLOAT4_E2M1 or FLOAT4_E1M2. K must be an even number and cannot be 2.
 
 ## Example
 

@@ -233,13 +233,13 @@
 
            - 2.根据分组确定的入参进行如下计算：
 
-             $C_{i} = (X_{i}\cdot W_{i} )\odot xScale_{i} \odot wScale_{i}$
+             $C_{i} = (X_{i}\cdot W_{i} )\odot x\_scale_{i} \odot w\_scale_{i}$
 
              $C_{i,act}, gate_{i} = split(C_{i})$
 
              $S_{i}=Swish(C_{i,act})\odot gate_{i}$，其中$Swish(x)=\frac{x}{1+e^{-x}}$
 
-             其中，$xScale_{i}$代表的是对应token的量化因子。
+             其中，$x\_scale_{i}$代表的是对应token的量化因子。
            - 3.量化输出结果。
 
              $Q\_scale_{i} = \frac{max(|S_{i}|)}{max(type)}$
@@ -465,7 +465,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       <tr>
         <td>xScale</td>
         <td rowspan="1">输入</td>
-        <td>表示左矩阵的量化因子，公式中的xScale。</td>
+        <td>表示左矩阵的缩放因子，公式中的x_scale。</td>
         <td>-</td>
         <td>FLOAT、FLOAT8_E8M0<sup>1</sup></td>
         <td>ND</td>
@@ -575,7 +575,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       <tr>
         <td>outputScale</td>
         <td rowspan="1">输出</td>
-        <td>表示输出的量化因子，公式中的QScale。</td>
+        <td>表示输出的缩放因子，公式中的Q_scale。</td>
         <td>-</td>
         <td>FLOAT、FLOAT8_E8M0<sup>1</sup></td>
         <td>ND</td>

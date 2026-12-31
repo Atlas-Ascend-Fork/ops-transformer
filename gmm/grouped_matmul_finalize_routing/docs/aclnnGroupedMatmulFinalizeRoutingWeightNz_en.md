@@ -355,6 +355,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNz(
 
 ## Constraints
 
+- When groupListType is 0, groupList must be a non-negative, non-decreasing sequence of cumulative sums, and its last element must not exceed the size of the first dimension of x1. When groupListType is 1, all group sizes in groupList must be non-negative, and their sum must not exceed the size of the first dimension of x1.
+
 - deterministic computation:
 
   - aclnnGroupedMatmulFinalizeRoutingWeightNz defaults to a non-deterministic implementation. Deterministic computation can be enabled through aclrtSetSysParamOpt.

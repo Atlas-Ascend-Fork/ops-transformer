@@ -661,8 +661,8 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
 
       |groupType| x | weight | biasOptional | scaleOptional | offsetOptional | perTokenScaleOptional | groupListOptional | out |
       |:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-      |0|INT8|INT4|FLOAT|UINT64|null|FLOAT|INT64|BFLOAT16|
-      |0|INT8|INT4|FLOAT|UINT64|FLOAT/null|FLOAT|INT64|FLOAT16|
+      |0|INT8|INT4|FLOAT32|UINT64|null|FLOAT32|INT64|BFLOAT16|
+      |0|INT8|INT4|FLOAT32|UINT64|FLOAT/null|FLOAT32|INT64|FLOAT16|
 
     - scaleOptional and offsetOptional shapes (where E is the number of groups):
 
@@ -979,7 +979,7 @@ The following sample code is for reference only. For details about compilation a
 
   In the MX_A8W4 scenario, call `aclnnWeightQuantPreprocess` first to preprocess weight and weightScale synchronously, and then call this API with the preprocessing output directly as weight and antiquantScaleOptional to perform grouped matrix multiplication.
 
-  ```cpp
+  ```c++
   #include <algorithm>
   #include <cstring>
   #include <iostream>

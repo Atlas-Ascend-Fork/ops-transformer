@@ -235,13 +235,13 @@
 
            - Perform the following computation based on the input parameters determined by the group:
 
-             $C_{i} = (X_{i}\cdot W_{i} )\odot xScale_{i} \odot wScale_{i}$
+             $C_{i} = (X_{i}\cdot W_{i} )\odot x\_scale_{i} \odot w\_scale_{i}$
 
              $C_{i,act}, gate_{i} = split(C_{i})$
 
              $S_{i}=Swish(C_{i,act})\odot gate_{i}$, where $Swish(x)=\frac{x}{1+e^{-x}}$
 
-             where $xScale_{i}$ is the quantization factor corresponding to the token
+             where $x\_scale_{i}$ is the quantization factor corresponding to the token
            - Quantize the output result
 
              $Q\_scale_{i} = \frac{max(|S_{i}|)}{max(type)}$
@@ -467,7 +467,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       <tr>
         <td>xScale</td>
         <td rowspan="1">Input</td>
-        <td>Represents the quantization factor of the left matrix, that is, xScale in the formula.</td>
+        <td>Represents the scaling factor of the left matrix, that is, x_scale in the formula.</td>
         <td>-</td>
         <td>FLOAT, FLOAT8_E8M0<sup>1</sup></td>
         <td>ND</td>
@@ -577,7 +577,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       <tr>
         <td>outputScale</td>
         <td rowspan="1">Output</td>
-        <td>Represents the quantization factor of the output, i.e., QScale in the formula.</td>
+        <td>Represents the scaling factor of the output, i.e., Q_scale in the formula.</td>
         <td>-</td>
         <td>FLOAT, FLOAT8_E8M0<sup>1</sup></td>
         <td>ND</td>

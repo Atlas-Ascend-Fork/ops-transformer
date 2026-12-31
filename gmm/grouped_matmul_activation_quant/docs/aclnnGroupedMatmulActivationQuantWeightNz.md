@@ -590,9 +590,9 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
           <th>x</th>
           <th>weight（storageShape）</th>
           <th>weightScale</th>
-          <th>xScale</th>
-          <th>output</th>
-          <th>outputScale</th>
+          <th>xScaleOptional</th>
+          <th>y</th>
+          <th>yScale</th>
         </tr></thead>
       <tbody>
         <tr>
@@ -626,10 +626,10 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
        </tbody>
        </table>
 
-     - 表中xScale、weightScale、outputScale的shape最后一维为2，表示每个64元素的存储block中包含2个MX量化group，每个group覆盖32个元素。
-     - 非空场景下N必须为64的整数倍，且N至少为64。
-     - 非空场景下K必须大于0；MXFP4场景下x和weight必须同时为FLOAT4，二者可分别选择FLOAT4_E2M1或FLOAT4_E1M2，且K必须为偶数且不能为2。
-     - MX A8W4仅支持左矩阵非转置、右矩阵转置。K和N必须为128整数倍；weight和weightScale的源shape分别为`(E, N, K)`和`(E, N, K / 64, 2)`，配套使用转置view，weight的 NZ storageShape 为 `(E, K / 32, N / 16, 16, 32)`。输出仅支持FP8，scaleAlg支持0和1，不支持smooth_scale。
+    - 表中xScaleOptional、weightScale、yScale的shape最后一维为2，表示每个64元素的存储block中包含2个MX量化group，每个group覆盖32个元素。
+    - 非空场景下N必须为64的整数倍，且N至少为64。
+    - 非空场景下K必须大于0；MXFP4场景下x和weight必须同时为FLOAT4，二者可分别选择FLOAT4_E2M1或FLOAT4_E1M2，且K必须为偶数且不能为2。
+    - MX A8W4仅支持左矩阵非转置、右矩阵转置。K和N必须为128整数倍；weight和weightScale的源shape分别为`(E, N, K)`和`(E, N, K / 64, 2)`，配套使用转置view，weight的 NZ storageShape 为 `(E, K / 32, N / 16, 16, 32)`。输出仅支持FP8，scaleAlg支持0和1，不支持smooth_scale。
 
 ## 调用示例
 

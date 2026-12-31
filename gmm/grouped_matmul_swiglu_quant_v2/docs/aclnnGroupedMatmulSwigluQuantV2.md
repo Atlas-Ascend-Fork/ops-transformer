@@ -247,7 +247,7 @@
 
         - 2.根据分组确定的入参进行如下计算：
 
-          $C_{i} = (X_{i}\cdot W_{i} )\odot xScale_{i\ Broadcast} \odot wScale_{i\ Broadcast}$
+          $C_{i} = (X_{i}\odot x\_scale_{i\ Broadcast}) \cdot (W_{i}\odot w\_scale_{i\ Broadcast})$
 
           $C_{i,act}, gate_{i} = split(C_{i})$
 
@@ -410,7 +410,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
       <tr>
         <td>weightScale</td>
         <td rowspan="1">输入</td>
-        <td>表示右矩阵的量化因子，公式中的wScale。</td>
+        <td>表示右矩阵的量化因子，公式中的w_scale。</td>
         <td>首轴长度需与weight的首轴维度相等，尾轴长度需要与weight还原为ND格式的尾轴相同。</td>
         <td>FLOAT8_E8M0<sup>1</sup>、UINT64<sup>2,3</sup>、FLOAT、FLOAT16、BFLOAT16、HIFLOAT4_SCALE<sup>1,2</sup></td>
         <td>ND</td>
