@@ -36,6 +36,8 @@ _MOE_COMM_ALG_CLOS_ONLY = "clos_only"
 _MOE_COMM_ALGS = (_MOE_COMM_ALG_AUTO, _MOE_COMM_ALG_CLOS_ONLY)
 _MOE_CLOS_ONLY_MIN_WORLD_SIZE = 2
 
+_ENGRAM_DEFAULT_RANKS_PER_SUPERNODE = 128
+_ENGRAM_SLOT_WORDS = 8  # One 32-byte slot holds eight int32 words.
 _MOE_EP_METADATA_ALIGN_ELEMENTS = 128  # 512 bytes, int32 elements
 
 
@@ -185,15 +187,19 @@ def _checked_handle_metadata_buffer(
 
 @dataclass
 class EngramFetchCtx:
-    """save-for-backward context for engram_fetch_grad.
+    """Save-for-backward context for engram_fetch_grad.
+
+    Pass this object intact to reuse the direct training run boundaries. A
+    context rebuilt from the five public tensors uses the original exchange.
+    All ranks in the group must use the same backward calling convention.
 
     Attributes:
         perm: (T,) int32 — bucket permutation index; backward step 1 reorders grad by this.
         send_counts: (W*8,) int32 — number of indices sent to each rank (padded to 32b alignment);
-            only the first W elements are valid, used as a2a send counts in backward.
+            the direct path stores the count for peer d at 8*d.
         recv_counts: (W,) int32 — number of indices received from each rank;
-            used as a2a recv counts in backward.
-        recv_local_entry: (R_max,) int32 — received local entries;
+            these are raw counts before any backward pre-aggregation.
+        recv_local_entry: (R_max,) int32 — received global IDs on the direct path;
             backward step 3 scatter-add aggregates by this.
         num_recv: (1,) int32 — actual number of received rows R (first num_recv are valid).
     """
@@ -203,6 +209,35 @@ class EngramFetchCtx:
     recv_counts: torch.Tensor
     recv_local_entry: torch.Tensor
     num_recv: torch.Tensor
+
+    # Deliberately not a dataclass field: five-tensor construction and
+    # dataclasses.astuple stay compatible. Never share metadata across fetches.
+    _runs = None
+
+
+def _engram_is_direct(rank_size, ranks_per_supernode):
+    limit = (
+        ranks_per_supernode
+        if ranks_per_supernode > 0
+        else _ENGRAM_DEFAULT_RANKS_PER_SUPERNODE
+    )
+    return rank_size <= limit
+
+
+def _engram_aligned_words(count):
+    slot = _ENGRAM_SLOT_WORDS
+    return (count + slot - 1) // slot * slot
+
+
+def _engram_run_words(tokens, ranks, capacity):
+    """Mirror GetEngramRunLayout offsets in int32 words, including empty requests."""
+    perm_words = _engram_aligned_words(tokens)
+    starts_words = perm_words
+    send = perm_words + starts_words
+    recv = send + ranks * _ENGRAM_SLOT_WORDS
+    totals = recv + _engram_aligned_words(ranks)
+    entries = totals + _ENGRAM_SLOT_WORDS
+    return entries + capacity
 
 
 class ElasticBufferOpBuilder(OpBuilder):
@@ -223,15 +258,19 @@ class ElasticBufferOpBuilder(OpBuilder):
 
     def schema(self):
         """PyTorch operator signature."""
-        return [
-            "engram_fetch(Tensor context, Tensor indices, int hidden_size, "
-            "int num_entries, int dtype, Tensor sf_table, int hybrid_mode) -> (Tensor, Tensor)",
-            "engram_fetch_train(Tensor context, Tensor indices, int hidden_size, "
+        train = (
+            "Tensor context, Tensor indices, int hidden_size, "
             "int num_entries, int dtype, Tensor local_storage_addr, "
             "ScalarType sf_dtype, int sf_packs, Tensor sf_table_addr, "
             "int num_max_tokens_per_rank, int comm_buffer_size, int rank_size, "
             "int ranks_per_supernode=0) "
-            "-> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)",
+            "-> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)"
+        )
+        return [
+            "engram_fetch(Tensor context, Tensor indices, int hidden_size, "
+            "int num_entries, int dtype, Tensor sf_table, int hybrid_mode) -> (Tensor, Tensor)",
+            "engram_fetch_train(" + train,
+            "_engram_fetch_train_with_runs(int words, " + train,
             "engram_fetch_wait(Tensor context, Tensor fetched) -> Tensor",
             "engram_fetch_grad(Tensor context, Tensor grad_fetched, Tensor perm, Tensor send_counts, "
             "Tensor recv_counts, Tensor recv_local_entry, Tensor num_recv, int num_entries, "
@@ -285,6 +324,8 @@ class ElasticBufferOpBuilder(OpBuilder):
             comm_buffer_size,
             rank_size,
             ranks_per_supernode=0,
+            *,
+            run_words=None,
         ):
             torch._check(
                 sf_packs >= 0,
@@ -300,17 +341,35 @@ class ElasticBufferOpBuilder(OpBuilder):
                 local_storage_addr,
                 sf_table_addr,
                 comm_buffer_size,
-                ranks_per_supernode,
             )
             num_tokens = indices.size(0)
+            torch._check(
+                num_tokens <= torch.iinfo(torch.int32).max,
+                lambda: f"num_tokens must not exceed INT32_MAX, got {num_tokens}",
+            )
             max_r = num_max_tokens_per_rank * rank_size
+            direct = _engram_is_direct(rank_size, ranks_per_supernode)
+            torch._check(
+                0 < max_r <= torch.iinfo(torch.int32).max,
+                lambda: "training receive capacity must be in [1, INT32_MAX]",
+            )
+            perm_words = num_tokens
+            if run_words is not None:
+                torch._check(
+                    direct, lambda: "private Engram context requires the direct path"
+                )
+                expected = _engram_run_words(num_tokens, rank_size, max_r)
+                torch._check(
+                    run_words == expected, lambda: "invalid private Engram context size"
+                )
+                perm_words = run_words
             data_dtype = _ENGRAM_INT_TO_DTYPE[dtype]
             fetched = torch.empty(
                 (num_tokens, hidden_size), dtype=data_dtype, device="meta"
             )
-            perm = torch.empty((num_tokens,), dtype=torch.int32, device="meta")
+            perm = torch.empty((perm_words,), dtype=torch.int32, device="meta")
             send_counts = torch.empty(
-                (rank_size * 8,), dtype=torch.int32, device="meta"
+                (rank_size * _ENGRAM_SLOT_WORDS,), dtype=torch.int32, device="meta"
             )
             recv_counts = torch.empty((rank_size,), dtype=torch.int32, device="meta")
             recv_local_entry = torch.empty((max_r,), dtype=torch.int32, device="meta")
@@ -320,7 +379,7 @@ class ElasticBufferOpBuilder(OpBuilder):
                 if sf_packs > 0
                 else torch.empty((0,), dtype=sf_dtype, device="meta")
             )
-            fetch_result = (
+            return (
                 fetched,
                 fetched_sf,
                 perm,
@@ -329,7 +388,10 @@ class ElasticBufferOpBuilder(OpBuilder):
                 recv_local_entry,
                 num_recv,
             )
-            return fetch_result
+
+        @impl(get_as_library(), "_engram_fetch_train_with_runs", "Meta")
+        def engram_fetch_train_runs_meta(words, *args):
+            return engram_fetch_train_meta(*args, run_words=words)
 
         @impl(get_as_library(), "engram_fetch_wait", "Meta")
         def engram_fetch_wait_meta(context, fetched):
@@ -436,6 +498,8 @@ def engram_fetch_train(
     comm_buffer_size,
     rank_size,
     ranks_per_supernode=0,
+    *,
+    perm_words=0,
 ):
     op_module = _elastic_buffer_op_builder.load()
     return op_module.ElasticBuffer.engram_fetch_train(
@@ -452,7 +516,15 @@ def engram_fetch_train(
         comm_buffer_size,
         rank_size,
         ranks_per_supernode,
+        perm_words,
     )
+
+
+@impl(get_as_library(), "_engram_fetch_train_with_runs", "PrivateUse1")
+def _engram_fetch_train_with_runs(words, *args):
+    # Zero selects the public layout in pybind and is invalid on this private entry.
+    torch._check(words > 0, lambda: "invalid private Engram context size")
+    return engram_fetch_train(*args, perm_words=words)
 
 
 @impl(get_as_library(), "engram_fetch_wait", "PrivateUse1")
@@ -1063,8 +1135,9 @@ class ElasticBuffer:
             wait_callable: a callable that returns the fetched tensor when invoked.
             When scaling factors were provided in engram_write, the callable returns
             (fetched_tensor, fetched_sf). Otherwise returns fetched_tensor only.
-            In training mode (with_grad=True), the callable returns a tuple of
-            (fetched_tensor, EngramFetchCtx) for save-for-backward.
+            In training mode (with_grad=True), the callable appends EngramFetchCtx
+            to the outputs: (fetched_tensor, ctx) or (fetched_tensor, fetched_sf, ctx).
+            The original one-dimensional permutation and counts include duplicates.
         """
         self._check_engram_fetch_ready(indices)
         self._engram_fetch_in_progress = True
@@ -1078,6 +1151,17 @@ class ElasticBuffer:
                 sf_table_addr = self._local_sf_table_addr
             sf_dtype = self._engram_sf_dtype
             sf_packs = self._engram_sf_packs
+            ranks_per_node = self._get_ranks_per_supernode_attr()
+            # Match the default direct domain in DeriveRailDispatchInfo.
+            direct = _engram_is_direct(self._rank_size, ranks_per_node)
+            train = torch.ops.cann_ops_transformer.engram_fetch_train
+            prefix = ()
+            if direct:
+                train = torch.ops.cann_ops_transformer._engram_fetch_train_with_runs
+                capacity = self._num_max_tokens_per_rank * self._rank_size
+                prefix = (
+                    _engram_run_words(indices.size(0), self._rank_size, capacity),
+                )
             (
                 fetched,
                 fetched_sf,
@@ -1086,7 +1170,8 @@ class ElasticBuffer:
                 recv_counts,
                 recv_local_entry,
                 num_recv,
-            ) = torch.ops.cann_ops_transformer.engram_fetch_train(
+            ) = train(
+                *prefix,
                 context,
                 indices,
                 self._engram_hidden_size,
@@ -1099,15 +1184,17 @@ class ElasticBuffer:
                 self._num_max_tokens_per_rank,
                 self._comm_buffer_size,
                 self._rank_size,
-                self._get_ranks_per_supernode_attr(),
+                ranks_per_node,
             )
             ctx = EngramFetchCtx(
-                perm=perm,
+                perm=perm.narrow(0, 0, indices.size(0)) if direct else perm,
                 send_counts=send_counts,
                 recv_counts=recv_counts,
                 recv_local_entry=recv_local_entry,
                 num_recv=num_recv,
             )
+            if direct:
+                ctx._runs = perm
 
             def _wait_train():
                 self._engram_fetch_in_progress = False
@@ -1166,11 +1253,12 @@ class ElasticBuffer:
                 unique_local_entry (K,) int32 — 1D sparse index。
         """
         self._check_engram_fetch_grad(grad_fetched, fetch_ctx)
+        runs = getattr(fetch_ctx, "_runs", None)
         grad_unique_full, unique_local_entry_full, num_unique = (
             torch.ops.cann_ops_transformer.engram_fetch_grad(
                 self._engram_context_tensor,
                 grad_fetched,
-                fetch_ctx.perm,
+                fetch_ctx.perm if runs is None else runs,
                 fetch_ctx.send_counts,
                 fetch_ctx.recv_counts,
                 fetch_ctx.recv_local_entry,
@@ -1608,10 +1696,11 @@ class ElasticBuffer:
                 raise RuntimeError(
                     f"fetch_ctx.{name} must be 1D, got dimensions: {tensor.dim()}"
                 )
-        if fetch_ctx.send_counts.size(0) != self._rank_size * 8:
+        expected_send_words = self._rank_size * _ENGRAM_SLOT_WORDS
+        if fetch_ctx.send_counts.size(0) != expected_send_words:
             raise RuntimeError(
                 f"fetch_ctx.send_counts length ({fetch_ctx.send_counts.size(0)}) must equal "
-                f"rank_size * 8 = {self._rank_size * 8}"
+                f"rank_size * {_ENGRAM_SLOT_WORDS} = {expected_send_words}"
             )
         if fetch_ctx.recv_counts.size(0) != self._rank_size:
             raise RuntimeError(
@@ -1625,6 +1714,19 @@ class ElasticBuffer:
                 f"fetch_ctx.num_recv length ({fetch_ctx.num_recv.size(0)}) must be 1"
             )
         max_recv_len = self._num_max_tokens_per_rank * self._rank_size
+        runs = getattr(fetch_ctx, "_runs", None)
+        if runs is not None:
+            expected_words = _engram_run_words(
+                expected_num_tokens, self._rank_size, max_recv_len
+            )
+            if (
+                runs.dim() != 1
+                or runs.numel() != expected_words
+                or runs.dtype != torch.int32
+                or runs.device != fetch_ctx.perm.device
+                or fetch_ctx.recv_local_entry.size(0) != max_recv_len
+            ):
+                raise RuntimeError("invalid private Engram run context")
         if fetch_ctx.recv_local_entry.size(0) >= max_recv_len:
             if fetch_ctx.recv_local_entry.size(0) != max_recv_len:
                 raise RuntimeError(

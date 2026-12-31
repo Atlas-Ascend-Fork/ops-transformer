@@ -214,10 +214,11 @@ ge::graphStatus EngramFetchGradTiling::CheckGradShape(const gert::TilingContext*
             "The shape dim of gradFetched must be 2D."),
         return ge::GRAPH_FAILED);
     numTokens = gradShape->GetStorageShape().GetDim(0);
-    OP_TILING_CHECK(numTokens < 0,
-                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "gradFetched",
-                                              (std::string("dim0=") + std::to_string(numTokens)).c_str(), ">= 0"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        numTokens < 0 || numTokens > INT32_MAX,
+        OP_LOGE_FOR_INVALID_VALUE(nodeName, "gradFetched", (std::string("dim0=") + std::to_string(numTokens)).c_str(),
+                                  "[0, INT32_MAX]"),
+        return ge::GRAPH_FAILED);
     hiddenDim = gradShape->GetStorageShape().GetDim(1);
     OP_TILING_CHECK(hiddenDim <= 0,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "gradFetched",
@@ -227,7 +228,7 @@ ge::graphStatus EngramFetchGradTiling::CheckGradShape(const gert::TilingContext*
 }
 
 ge::graphStatus EngramFetchGradTiling::CheckPermShape(const gert::TilingContext* context, const char* nodeName,
-                                                      int64_t numTokens)
+                                                      int64_t numTokens, uint32_t rankSize, int64_t totalRecv)
 {
     const gert::StorageShape* permShape = context->GetInputShape(IN_PERM);
     OP_TILING_CHECK(permShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "perm"), return ge::GRAPH_FAILED);
@@ -236,12 +237,13 @@ ge::graphStatus EngramFetchGradTiling::CheckPermShape(const gert::TilingContext*
                         nodeName, "perm", (std::to_string(permShape->GetStorageShape().GetDimNum()) + "D").c_str(),
                         "The shape dim of perm must be 1D."),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        permShape->GetStorageShape().GetDim(0) != numTokens,
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-            nodeName, "perm", (std::string("dim0=") + std::to_string(permShape->GetStorageShape().GetDim(0))).c_str(),
-            (std::string("dim0 must equal gradFetched dim0=") + std::to_string(numTokens)).c_str()),
-        return ge::GRAPH_FAILED);
+    const int64_t words = permShape->GetStorageShape().GetDim(0);
+    if (words != numTokens) {
+        const auto layout = Mc2Kernel::GetEngramRunLayout(numTokens, rankSize, totalRecv);
+        OP_TILING_CHECK(words < 0 || static_cast<uint64_t>(words) != layout.words,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Expected perm[N] or the complete private run context."),
+                        return ge::GRAPH_FAILED);
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -323,13 +325,12 @@ ge::graphStatus EngramFetchGradTiling::CheckRecvLocalEntryShape(const gert::Tili
                         (std::to_string(recvLocalEntryShape->GetStorageShape().GetDimNum()) + "D").c_str(),
                         "The shape dim of recvLocalEntry must be 1D."),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        recvLocalEntryShape->GetStorageShape().GetDim(0) < 0,
-        OP_LOGE_FOR_INVALID_VALUE(
-            nodeName, "recvLocalEntry",
-            (std::string("dim0=") + std::to_string(recvLocalEntryShape->GetStorageShape().GetDim(0))).c_str(), ">= 0"),
-        return ge::GRAPH_FAILED);
     totalRecv = recvLocalEntryShape->GetStorageShape().GetDim(0);
+    OP_TILING_CHECK(
+        totalRecv < 0 || totalRecv > INT32_MAX,
+        OP_LOGE_FOR_INVALID_VALUE(nodeName, "recvLocalEntry",
+                                  (std::string("dim0=") + std::to_string(totalRecv)).c_str(), "[0, INT32_MAX]"),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -427,14 +428,14 @@ ge::graphStatus EngramFetchGradTiling::CheckTensorDim(const gert::TilingContext*
                     OP_LOGE_WITHOUT_REPORT(nodeName, "check commContext shape failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckGradShape(context, nodeName, numTokens, hiddenDim) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "check gradFetched shape failed."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckPermShape(context, nodeName, numTokens) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "check perm shape failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckSendCountsShape(context, nodeName, rankSize) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "check sendCounts shape failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckRecvCountsShape(context, nodeName, rankSize) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "check recvCounts shape failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckRecvLocalEntryShape(context, nodeName, totalRecv) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "check recvLocalEntry shape failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckPermShape(context, nodeName, numTokens, rankSize, totalRecv) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check perm shape failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckNumRecvShape(context, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "check numRecv shape failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckGradUniqueOutShape(context, nodeName) != ge::GRAPH_SUCCESS,

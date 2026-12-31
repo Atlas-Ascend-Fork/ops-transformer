@@ -93,7 +93,10 @@ ENGRAM_WINDOW_INLINE FetchUbLayout PlanFetchUb(uint64_t ubSize, uint32_t ranks, 
     const uint64_t relayBytes = FETCH_RELAY_BUFFERS * FETCH_TILE_BYTES;
     const uint64_t reserved = fixedBytes + relayBytes + FETCH_UB_RESERVE;
     const uint64_t capacity = ubSize > reserved ? (ubSize - reserved) / bytesPerIndex : 0U;
-    plan.batchSize = capacity < tokens ? static_cast<uint32_t>(capacity) : tokens;
+    // Even an empty requester can receive a large segment to deduplicate as an owner.
+    constexpr uint32_t minIndexBatch = 1024U;
+    const uint32_t desired = tokens < minIndexBatch ? minIndexBatch : tokens;
+    plan.batchSize = capacity < desired ? static_cast<uint32_t>(capacity) : desired;
     if (plan.batchSize == 0U) {
         plan.batchSize = 1U;
     }
@@ -192,6 +195,30 @@ ENGRAM_WINDOW_INLINE GradSlots GradLayout(uint64_t window, uint32_t ranks, uint3
     return {region, head, slotBytes, rowBytes == 0U ? 0U : static_cast<uint32_t>(slotBytes / rowBytes)};
 }
 } // namespace EngramWindow
+
+// Direct training only. Offsets are int32 words. The first N words remain the
+// ordinary permutation. The tail belongs to this fetch, never to the buffer.
+struct EngramRunLayout {
+    uint64_t starts;
+    uint64_t send;
+    uint64_t recv;
+    uint64_t totals; // [U on requester, sum of per-source unique counts on owner]
+    uint64_t entries;
+    uint64_t words;
+};
+
+ENGRAM_WINDOW_INLINE EngramRunLayout GetEngramRunLayout(uint64_t tokens, uint64_t ranks, uint64_t capacity)
+{
+    constexpr uint64_t slot = EngramWindow::COUNTER_BYTES / sizeof(int32_t);
+    const uint64_t rows = (tokens + slot - 1U) / slot * slot;
+    const uint64_t counts = (ranks + slot - 1U) / slot * slot;
+    const uint64_t starts = rows;
+    const uint64_t send = starts + rows;
+    const uint64_t recv = send + slot * ranks;
+    const uint64_t totals = recv + counts;
+    const uint64_t entries = totals + slot;
+    return {starts, send, recv, totals, entries, entries + capacity};
+}
 } // namespace Mc2Kernel
 
 #undef ENGRAM_WINDOW_INLINE

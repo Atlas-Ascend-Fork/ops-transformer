@@ -336,12 +336,37 @@ ge::graphStatus EngramFetchGradTiling::SetTilingData(const gert::TilingContext* 
     OP_TILING_CHECK(CalcHiddenBytesLayout(context, nodeName, tilingData, bytesPerElem) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "CalcHiddenBytesLayout failed."), return ge::GRAPH_FAILED);
 
+    const auto* perm = context->GetInputShape(IN_PERM);
+    OP_CHECK_NULL_WITH_CONTEXT(context, perm);
+    // A private context retains the raw permutation and counts for the
+    // unaligned/oversize fallback. Local reduction needs two FP32 rows in UB.
+    const bool hasRuns = perm->GetStorageShape().GetDim(0) != numTokens;
+    const int64_t maxWidth = Mc2Kernel::TILE_BYTES / (2 * sizeof(float));
+    tilingData.dedupMode = hasRuns && tilingData.inputDtype == tilingData.outputDtype &&
+                                   tilingData.hiddenBytes % Mc2Kernel::UB_ALIGN == 0 && hiddenDim <= maxWidth ?
+                               1U :
+                               0U;
     auto commBufferSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_COMM_BUFFER_SIZE);
     OP_CHECK_NULL_WITH_CONTEXT(context, commBufferSizePtr);
     tilingData.commBufferSize = *commBufferSizePtr;
     using namespace Mc2Kernel::EngramWindow;
     const uint64_t reserve = ReservedBytes(rankSize);
     const uint32_t maxPipelines = GradPipelines(tilingData.aivNum, rankSize, GRAD_SLOTS);
+    // A window sized for half precision might not fit a promoted row.
+    for (uint32_t i = 1; tilingData.dedupMode != 0U && i <= maxPipelines; ++i) {
+        if (GradLayout(tilingData.commBufferSize, rankSize, i, reserve, GRAD_SLOTS, hiddenDim * sizeof(float))
+                .rowsPerSlot == 0U) {
+            tilingData.dedupMode = 0U;
+        }
+    }
+    if (tilingData.dedupMode != 0U) {
+        // Keep partial sums in FP32 through the owner reduction. The source
+        // dtype equals outputDtype. Size all exchange buffers by the wire type.
+        bytesPerElem = sizeof(float);
+        tilingData.inputDtype = static_cast<int32_t>(ge::DT_FLOAT);
+        tilingData.hiddenBytes = hiddenDim * bytesPerElem;
+    }
+
     for (uint32_t pipelines = 1; pipelines <= maxPipelines; ++pipelines) {
         const auto layout =
             GradLayout(tilingData.commBufferSize, rankSize, pipelines, reserve, GRAD_SLOTS, tilingData.hiddenBytes);
@@ -356,7 +381,8 @@ ge::graphStatus EngramFetchGradTiling::SetTilingData(const gert::TilingContext* 
     }
 
     // Tiling读不到设备上下文的共享标志，按多rank共享和平台AIV上限校验交换阶段峰值。
-    const auto plan = Mc2Kernel::PlanGradExchangeUb(rankSize, tilingData.aivNum, tilingData.hiddenBytes, rankSize > 1U);
+    const auto plan = Mc2Kernel::PlanGradExchangeUb(rankSize, tilingData.aivNum, tilingData.hiddenBytes, rankSize > 1U,
+                                                    tilingData.dedupMode != 0U);
     OP_TILING_CHECK(
         plan.requiredBytes > tilingData.ubSize,
         REPORT_PREDEFINED_ERR_MSG(
@@ -582,7 +608,11 @@ ge::graphStatus EngramFetchGradTiling::SetWorkSpace(gert::TilingContext* context
     OP_TILING_CHECK(CalcSortWorkspaceTotal(nodeName, tilingData, totalRecv, wsSortTotal) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "calc sort workspace total failed."), return ge::GRAPH_FAILED);
 
-    int64_t wsTotal = wsGradSorted + wsRecvGrad + wsStageSync + wsStageAccum + wsSdispls + wsRdispls +
+    // 排序结果单独保存，避免覆盖下次反向仍需使用的分组索引。
+    const int64_t wsKeys = tilingData.dedupMode != 0U ?
+                               AlignTo(totalRecv * static_cast<int64_t>(sizeof(int32_t)), Mc2Kernel::UB_ALIGN) :
+                               0;
+    int64_t wsTotal = wsKeys + wsGradSorted + wsRecvGrad + wsStageSync + wsStageAccum + wsSdispls + wsRdispls +
                       wsCounterScratch + wsFlagScratch + wsSegCount + wsCoreStart + wsSortTotal;
     wsTotal = AlignTo(wsTotal, BUFFER_ALIGNMENT);
     wsTotal += SYSTEM_NEED_WORKSPACE;

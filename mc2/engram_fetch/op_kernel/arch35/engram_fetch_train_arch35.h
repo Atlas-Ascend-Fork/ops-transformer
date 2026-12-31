@@ -29,6 +29,7 @@
 #endif
 
 #include "kernel_tiling/kernel_tiling.h"
+#include "../../../common/moe/op_kernel/engram_window.h"
 #include "../engram_fetch_tiling_data.h"
 #include "../engram_fetch_utils.h"
 #include "adv_api/hccl/hccl.h"
@@ -112,13 +113,31 @@ private:
 
     __aicore__ inline void CountAndSortPhase();
     __aicore__ inline void SortInputIndices();
-    __aicore__ inline void CountSendCountsFromSorted();
-    __aicore__ inline void CountRangeOwners(uint32_t lo, uint32_t hi, LocalTensor<int32_t> cntUb);
-    __aicore__ inline void CountBatchOwners(uint32_t batch, LocalTensor<int32_t> idsUb, LocalTensor<int32_t> ownerUb,
-                                            LocalTensor<int32_t> divisorUb, LocalTensor<int32_t> compactUb,
-                                            LocalTensor<uint8_t> maskUb, LocalTensor<int32_t> cntUb);
+    __aicore__ inline void RequestDedupCount();
+    __aicore__ inline void RequestDedupAggregateAndEmit();
+    __aicore__ inline uint32_t LowerBound(LocalTensor<int32_t> values, uint32_t lo, uint32_t hi, int64_t target);
+    __aicore__ inline uint32_t SourceAt(uint32_t pos);
+    __aicore__ inline void CountRequestTile(uint32_t pos, uint32_t n, uint32_t used);
+    __aicore__ inline void CountReceivedTile(uint32_t pos, uint32_t n, uint32_t used);
+    template <bool Requester>
+    __aicore__ inline uint32_t CompactTile(uint32_t pos, uint32_t n);
+    template <bool Requester, bool Emit>
+    __aicore__ inline void ScanTiles(uint32_t lo, uint32_t hi, uint32_t base);
+    __aicore__ inline void OwnerDedupCount();
+    __aicore__ inline void OwnerDedupAggregateAndEmit();
+    __aicore__ inline uint32_t SelectRepeatedRuns(uint32_t n);
+    __aicore__ inline void ExpandRequests();
+    __aicore__ inline void ExpandSlice(uint32_t first, uint32_t last, uint32_t representative, GM_ADDR output,
+                                       uint64_t stride, uint32_t bytes);
+    __aicore__ inline void ExpandRun(uint32_t first, uint32_t last, uint32_t representative);
+    static constexpr uint32_t INDEX_LANES = ALIGNED_LEN_256 / sizeof(int32_t);
+    static constexpr uint32_t EXPAND_MIN_ROWS = 8U;
+    static constexpr uint32_t EXPAND_BATCH_ROWS = 32U;
+    __aicore__ inline uint32_t ExpansionBatch(LocalTensor<int32_t> positions, uint32_t limit, uint32_t dst,
+                                              uint32_t bytes, uint32_t& gap);
+    __aicore__ inline void ReplicateRow(LocalTensor<uint8_t> row, uint32_t paddedBytes, uint32_t rows);
     __aicore__ inline void WritePartialCounts(LocalTensor<int32_t> cntUb);
-    __aicore__ inline void WriteSendCount(uint32_t ownerRank, int32_t myCount);
+    __aicore__ inline void WriteSendCountSlots(GM_ADDR dst, LocalTensor<int32_t> slots);
     __aicore__ inline void ComputeSdisplsLocal();
 
     __aicore__ inline void LocalCopySlice(GM_ADDR dst, GM_ADDR src, uint64_t len);
@@ -155,11 +174,12 @@ private:
     template <bool HasSf>
     __aicore__ inline void LocalReadTableAndSend();
     template <bool HasSf>
-    __aicore__ inline void LocalReadTableAndSendLocal(uint32_t subIdx, int32_t sendCount, uint32_t indicesBufCap);
+    __aicore__ inline void LocalReadTableAndSendLocal(uint32_t subIdx, int32_t sendCount, uint32_t indicesBufCap,
+                                                      int64_t srcDispl, int64_t dstDispl);
     template <bool HasSf>
-    __aicore__ inline void IssueLocalReadChunk(uint32_t chunkLen, int64_t cur, LocalTensor<int32_t> indicesUb,
-                                               LocalTensor<uint32_t> tokenIdxUb, GlobalTensor<int32_t> sortedGM,
-                                               GlobalTensor<uint32_t> tokenIdxBatchGM);
+    __aicore__ inline void IssueLocalReadChunk(uint32_t chunkLen, int64_t curIdx, int64_t curDst,
+                                               LocalTensor<int32_t> indicesUb, LocalTensor<uint32_t> tokenIdxUb,
+                                               GlobalTensor<int32_t> indicesGM, GlobalTensor<uint32_t> tokenIdxBatchGM);
     template <bool HasSf>
     __aicore__ inline void LocalReadTableAndSendRemote(uint32_t subIdx, uint32_t dstRank, int32_t sendCount,
                                                        int64_t rdispl, uint32_t indicesBufCap, uint32_t dstIdx);
@@ -231,6 +251,7 @@ private:
     __aicore__ inline void LoadSendCountsToUb();
     __aicore__ inline void LoadRecvCountsToUb();
     __aicore__ inline void LoadInt64ArrayToUb(GM_ADDR gmAddr);
+    __aicore__ inline void LoadDedupCountsToUb(GM_ADDR gmAddr);
 
     TPipe* tpipe_{nullptr};
     GM_ADDR indicesGM_{nullptr};
@@ -250,6 +271,12 @@ private:
     uint32_t channelsPerRank_{1};
     int32_t numEntriesPerRank_{0};
     uint32_t numTokens_{0};
+    uint32_t requestRows_{0};
+    int64_t selfDstDispl_{0};
+    uint32_t cachedHeads_{0};
+    uint32_t headBase_{0};
+    uint32_t localHeads_{0};
+    uint32_t cachedPermStart_{UINT32_MAX};
     int64_t hiddenBytes_{0};
     uint64_t winSize_{0};
     uint64_t localStorageAddr_{0};
@@ -287,6 +314,17 @@ private:
     GM_ADDR partialCountsGM_{0};
     GM_ADDR indicesReadyFlagGM_{0};
     GM_ADDR tokenStagingGM_{0};
+    GM_ADDR reqPartialCountsGM_{0};
+    GM_ADDR savedSendGM_{nullptr};
+    GM_ADDR savedTotalsGM_{nullptr};
+    GM_ADDR reqStartsGM_{0};
+    GM_ADDR reqRepsGM_{0};
+    GM_ADDR reqSendCountsGM_{0};
+    GM_ADDR reqDedupSdisplsGM_{0};
+    GM_ADDR recvPartialCountsGM_{0};
+    GM_ADDR recvDedupCountsGM_{0};
+    GM_ADDR recvDedupDisplsGM_{0};
+    GM_ADDR recvDedupListGM_{0};
     int64_t stagingRows_{0};
     GM_ADDR stagingBase_{0};  // 本核私有中转区基址（aivId × stagingRows_ 行，环内按 slotIdx 索引）
     int64_t recvCapacity_{0}; // recv_local_entry 容量（tiling totalRecv），实际接收行数不得超过
@@ -324,7 +362,6 @@ private:
     AscendC::Hcomm<COMM_PROTOCOL_UBC_CTP> hcomm_;
     bool creditReadInFlight_{false};
     uint32_t indicesBatchSize_{0};
-    uint32_t compareCntMax_{0};
     uint32_t tileBytes_{TILE_BYTES};
 };
 
@@ -428,6 +465,7 @@ __aicore__ inline void EngramFetchTrainArch35::InitTilingScalars(const EngramFet
 {
     numEntriesPerRank_ = tilingData->numEntriesPerRank;
     numTokens_ = static_cast<uint32_t>(tilingData->numTokens);
+    requestRows_ = numTokens_;
     hiddenBytes_ = tilingData->hiddenBytes;
     ubSize_ = tilingData->ubSize;
     winSize_ = tilingData->commBufferSize;
@@ -512,22 +550,28 @@ __aicore__ inline void EngramFetchTrainArch35::InitHcommAndPipe()
     mte2SCntEvt_ = static_cast<int32_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
 }
 
+// Ceil 的参数可能窄化到 uint32，GM 地址和字节对齐统一使用 64 位。
+__aicore__ inline static uint64_t AlignFetchWorkspace(uint64_t bytes)
+{
+    return (bytes + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
+}
+
 __aicore__ inline void EngramFetchTrainArch35::InitWorkspaceLayout(const EngramFetchTilingData* tilingData)
 {
     uint64_t wsOffset = 0;
     sdisplsGM_ = workspaceGM_ + wsOffset;
-    wsOffset += Ceil(numRanks_ * sizeof(int64_t), UB_ALIGN) * UB_ALIGN;
+    wsOffset += AlignFetchWorkspace(numRanks_ * sizeof(int64_t));
     rdisplsGM_ = workspaceGM_ + wsOffset;
-    wsOffset += Ceil(numRanks_ * sizeof(int64_t), UB_ALIGN) * UB_ALIGN;
+    wsOffset += AlignFetchWorkspace(numRanks_ * sizeof(int64_t));
     sortedIndicesGM_ = workspaceGM_ + wsOffset;
-    wsOffset += Ceil(static_cast<uint64_t>(numTokens_) * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
+    wsOffset += AlignFetchWorkspace(static_cast<uint64_t>(numTokens_) * sizeof(int32_t));
 
     creditScratchGM_ = workspaceGM_ + wsOffset;
     wsOffset += static_cast<uint64_t>(tilingData->aivNum) * UB_ALIGN;
     partialCountsGM_ = workspaceGM_ + wsOffset;
     wsOffset += static_cast<uint64_t>(tilingData->aivNum) * static_cast<uint64_t>(numRanks_) * sizeof(int32_t);
     indicesReadyFlagGM_ = workspaceGM_ + wsOffset;
-    wsOffset += Ceil(static_cast<uint64_t>(numRanks_) * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
+    wsOffset += AlignFetchWorkspace(static_cast<uint64_t>(numRanks_) * sizeof(int32_t));
 
     stagingRingSlots_ = tilingData->stagingRingSlots;
     ascendc_assert(stagingRingSlots_ > 0U, "staging ring slots is 0, rankId=%u, aivId=%u", rankId_, aivId_);
@@ -541,19 +585,48 @@ __aicore__ inline void EngramFetchTrainArch35::InitWorkspaceLayout(const EngramF
     tokenStagingGM_ = workspaceGM_ + wsOffset;
     wsOffset += static_cast<uint64_t>(numSendCores_) * static_cast<uint64_t>(stagingRows_) * rowStride_;
     stagingBase_ = tokenStagingGM_ + static_cast<uint64_t>(aivId_) * static_cast<uint64_t>(stagingRows_) * rowStride_;
+    wsOffset = AlignFetchWorkspace(wsOffset);
 
-    // SortLib 排序区（六段 workspace），与 host 侧 SetWorkSpace 逐段一致；
-    wsOffset = Ceil(wsOffset, UB_ALIGN) * UB_ALIGN;
-    constexpr uint64_t kRadixRounds = 4U;
-    uint64_t slTileCount = static_cast<uint64_t>(tilingData->sortTileCount);
-    uint64_t seg0 = Ceil(256U * kRadixRounds * 4U, UB_ALIGN) * UB_ALIGN;
-    uint64_t seg1 = Ceil(slTileCount * 256U * kRadixRounds * 4U, UB_ALIGN) * UB_ALIGN;
-    uint64_t seg2 = Ceil(static_cast<uint64_t>(numTokens_) * 4U, UB_ALIGN) * UB_ALIGN;
-    uint64_t seg3 = 2U * Ceil(slTileCount * 256U * 2U, UB_ALIGN) * UB_ALIGN;
-    uint64_t seg4 = Ceil(slTileCount * static_cast<uint64_t>(sortNumTileData_), UB_ALIGN) * UB_ALIGN;
-    uint64_t seg5 = Ceil(static_cast<uint64_t>(numTokens_) * 4U, UB_ALIGN) * UB_ALIGN;
-    sortWorkspaceGm_ = workspaceGM_ + wsOffset;
-    wsOffset += seg0 + seg1 + seg2 + seg3 + seg4 + seg5;
+    uint64_t dedupPartialBytes =
+        AlignFetchWorkspace(static_cast<uint64_t>(tilingData->aivNum) * numRanks_ * sizeof(int32_t));
+    uint64_t numTokensBytes = AlignFetchWorkspace(static_cast<uint64_t>(numTokens_) * sizeof(int32_t));
+    uint64_t countVecBytes = AlignFetchWorkspace(static_cast<uint64_t>(numRanks_) * sizeof(int32_t));
+    uint64_t displVecBytes = AlignFetchWorkspace(static_cast<uint64_t>(numRanks_) * sizeof(int64_t));
+    uint64_t recvListBytes = AlignFetchWorkspace(static_cast<uint64_t>(recvCapacity_) * sizeof(int32_t));
+    reqPartialCountsGM_ = workspaceGM_ + wsOffset;
+    wsOffset += dedupPartialBytes;
+    if (tilingData->saveRuns != 0U) {
+        const auto layout = GetEngramRunLayout(numTokens_, numRanks_, recvCapacity_);
+        reqStartsGM_ = permOutGM_ + layout.starts * sizeof(int32_t);
+        savedSendGM_ = permOutGM_ + layout.send * sizeof(int32_t);
+        recvDedupCountsGM_ = permOutGM_ + layout.recv * sizeof(int32_t);
+        savedTotalsGM_ = permOutGM_ + layout.totals * sizeof(int32_t);
+        recvDedupListGM_ = permOutGM_ + layout.entries * sizeof(int32_t);
+    } else {
+        reqStartsGM_ = workspaceGM_ + wsOffset;
+        wsOffset += numTokensBytes;
+    }
+    reqRepsGM_ = workspaceGM_ + wsOffset;
+    wsOffset += numTokensBytes;
+    reqSendCountsGM_ = workspaceGM_ + wsOffset;
+    wsOffset += countVecBytes;
+    reqDedupSdisplsGM_ = workspaceGM_ + wsOffset;
+    wsOffset += displVecBytes;
+    recvPartialCountsGM_ = workspaceGM_ + wsOffset;
+    wsOffset += dedupPartialBytes;
+    if (tilingData->saveRuns == 0U) {
+        recvDedupCountsGM_ = workspaceGM_ + wsOffset;
+        wsOffset += countVecBytes;
+    }
+    recvDedupDisplsGM_ = workspaceGM_ + wsOffset;
+    wsOffset += displVecBytes;
+    if (tilingData->saveRuns == 0U) {
+        recvDedupListGM_ = workspaceGM_ + wsOffset;
+        wsOffset += recvListBytes;
+    }
+
+    // SortLib owns the final workspace region. The host reserves all six segments.
+    sortWorkspaceGm_ = workspaceGM_ + AlignFetchWorkspace(wsOffset);
 }
 
 __aicore__ inline void EngramFetchTrainArch35::InitUbBuffers()
@@ -574,7 +647,6 @@ __aicore__ inline void EngramFetchTrainArch35::InitUbBuffers()
         maxTokensPerSlot_ = static_cast<uint32_t>(sendRingRows);
         CheckEngramFetchSlots(maxIndicesPerSlot_, maxTokensPerSlot_);
     }
-    compareCntMax_ = static_cast<uint32_t>(plan.compareBytes / sizeof(int32_t));
     InitHcommAndPipe();
     tpipe_->InitBuffer(rankCountsBuf_, plan.countsBytes);
     tpipe_->InitBuffer(statusBuf_, plan.statusBytes);
@@ -667,24 +739,22 @@ __aicore__ inline void EngramFetchTrainArch35::SendCountPhase()
 
 __aicore__ inline void EngramFetchTrainArch35::SendCountToPeers()
 {
-    if (!isSender_) {
+    if (!isSender_ || aivId_ >= numRanks_) {
         return;
     }
-    LoadSendCountsToUb();
-    LocalTensor<int32_t> sendCountsUb = statusBuf_.Get<int32_t>();
+    // ComputeSdisplsLocal left a dense copy on each core. Remote writes still use the padded GM slots.
+    LocalTensor<int32_t> sendCountsUb = rankCountsBuf_.Get<int32_t>();
     for (uint32_t dstRank = aivId_; dstRank < numRanks_; dstRank += numSendCores_) {
-        int32_t countVal = sendCountsUb.GetValue(dstRank * UB_ALIGN / sizeof(int32_t));
-
         GM_ADDR remoteSendCountAddr = GetRemoteWinAddr(dstRank, sendCountOffset_) + rankId_ * STATE_OFFSET;
         GM_ADDR remoteFlagAddr = GetRemoteWinAddr(dstRank, countFlagOffset_) + rankId_ * STATE_OFFSET;
 
         if (dstRank == rankId_) {
             LocalTensor<int32_t> valLocal = statusBuf_.Get<int32_t>();
-            valLocal.SetValue(0, countVal);
+            valLocal.SetValue(0, sendCountsUb.GetValue(dstRank));
             EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
             GlobalTensor<int32_t> sendCountGM;
             sendCountGM.SetGlobalBuffer((__gm__ int32_t*)remoteSendCountAddr);
-            DataCopyParams valParams = {1U, static_cast<uint16_t>(UB_ALIGN), 0U, 0U};
+            DataCopyParams valParams = {1U, static_cast<uint16_t>(sizeof(int32_t)), 0U, 0U};
             DataCopyPad(sendCountGM, valLocal, valParams);
 
             LocalTensor<int32_t> flagLocal = rankIDsBuf_.Get<int32_t>();
@@ -869,6 +939,17 @@ __aicore__ inline void EngramFetchTrainArch35::LoadInt64ArrayToUb(GM_ADDR gmAddr
     EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
 }
 
+__aicore__ inline void EngramFetchTrainArch35::LoadDedupCountsToUb(GM_ADDR gmAddr)
+{
+    LocalTensor<int32_t> ub = rankCountsBuf_.Get<int32_t>();
+    GlobalTensor<int32_t> gm;
+    gm.SetGlobalBuffer((__gm__ int32_t*)gmAddr);
+    DataCopyExtParams cpParams{1U, numRanks_ * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+    DataCopyPadExtParams<int32_t> cpPad{false, 0, 0, 0};
+    DataCopyPad(ub, gm, cpParams, cpPad);
+    EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
+}
+
 __aicore__ inline void EngramFetchTrainArch35::ExchangeIndices()
 {
     SendIndicesToPeers();
@@ -877,7 +958,7 @@ __aicore__ inline void EngramFetchTrainArch35::ExchangeIndices()
 
 __aicore__ inline void EngramFetchTrainArch35::SendIndicesToPeers()
 {
-    if (!isSender_) {
+    if (!isSender_ || aivId_ >= numRanks_) {
         return;
     }
 
@@ -1102,16 +1183,16 @@ __aicore__ inline void EngramFetchTrainArch35::RecvTokensFromPeers()
         return;
     }
 
-    LoadSendCountsToUb();
-    LocalTensor<int32_t> sendCountsUb = statusBuf_.Get<int32_t>();
-    LoadInt64ArrayToUb(sdisplsGM_);
+    LoadDedupCountsToUb(reqSendCountsGM_);
+    LoadInt64ArrayToUb(reqDedupSdisplsGM_);
+    LocalTensor<int32_t> sendCountsUb = rankCountsBuf_.Get<int32_t>();
     LocalTensor<int64_t> sdisplsUb = tempBuf_.Get<int64_t>();
 
     for (uint32_t srcRank = recvIdx % numRanks_; srcRank < numRanks_; srcRank += numRecvCores_) {
         if (srcRank == rankId_) {
             continue;
         }
-        int32_t recvCount = sendCountsUb.GetValue(srcRank * UB_ALIGN / sizeof(int32_t));
+        int32_t recvCount = sendCountsUb.GetValue(srcRank);
         int64_t sdispl = sdisplsUb.GetValue(srcRank);
         if (recvCount <= 0) {
             continue;
@@ -1246,7 +1327,7 @@ __aicore__ inline void EngramFetchTrainArch35::ScatterSlotToOutput(GM_ADDR srcBa
     uint32_t rowTileBytes = dataTileStride + (HasSf ? sfTileStride : 0U);
 
     GlobalTensor<uint32_t> tokenIdxBatchGM;
-    tokenIdxBatchGM.SetGlobalBuffer((__gm__ uint32_t*)permOutGM_);
+    tokenIdxBatchGM.SetGlobalBuffer((__gm__ uint32_t*)reqRepsGM_);
     uint32_t done = 0;
     while (done < rowCount) {
         uint32_t batchLen = rowCount - done;
@@ -1473,7 +1554,8 @@ __aicore__ inline void EngramFetchTrainArch35::StoreTokenPipeSlot(LocalTensor<ui
 
 template <bool HasSf>
 __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSendLocal(uint32_t subIdx, int32_t sendCount,
-                                                                          uint32_t indicesBufCap)
+                                                                          uint32_t indicesBufCap, int64_t srcDispl,
+                                                                          int64_t dstDispl)
 {
     if (sendCount <= 0) {
         return;
@@ -1483,18 +1565,13 @@ __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSendLocal(uint32
     if (myCount == 0U) {
         return;
     }
-    GM_ADDR sDisplSlot = sdisplsGM_ + rankId_ * sizeof(int64_t);
-    GlobalTensor<int64_t> sDisplSlotGM;
-    sDisplSlotGM.SetGlobalBuffer((__gm__ int64_t*)sDisplSlot);
-    DataCacheCleanAndInvalid<int64_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(sDisplSlotGM);
-    int64_t sdispl = sDisplSlotGM.GetValue(0);
 
     LocalTensor<int32_t> indicesUb = indicesBuf_.Get<int32_t>();
     LocalTensor<uint32_t> tokenIdxUb = tokenIdxInRankBuf_.Get<uint32_t>();
-    GlobalTensor<int32_t> sortedGM;
-    sortedGM.SetGlobalBuffer((__gm__ int32_t*)sortedIndicesGM_);
+    GlobalTensor<int32_t> idxGM;
+    idxGM.SetGlobalBuffer((__gm__ int32_t*)recvDedupListGM_);
     GlobalTensor<uint32_t> tokenIdxBatchGM;
-    tokenIdxBatchGM.SetGlobalBuffer((__gm__ uint32_t*)permOutGM_);
+    tokenIdxBatchGM.SetGlobalBuffer((__gm__ uint32_t*)reqRepsGM_);
 
     uint32_t totalSent = 0;
     while (totalSent < myCount) {
@@ -1503,26 +1580,27 @@ __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSendLocal(uint32
         if (chunkLen > indicesBufCap) {
             chunkLen = indicesBufCap;
         }
-        int64_t cur = sdispl + myStart + totalSent;
-        IssueLocalReadChunk<HasSf>(chunkLen, cur, indicesUb, tokenIdxUb, sortedGM, tokenIdxBatchGM);
+        int64_t curIdx = srcDispl + static_cast<int64_t>(myStart) + totalSent;
+        int64_t curDst = dstDispl + static_cast<int64_t>(myStart) + totalSent;
+        IssueLocalReadChunk<HasSf>(chunkLen, curIdx, curDst, indicesUb, tokenIdxUb, idxGM, tokenIdxBatchGM);
         totalSent += chunkLen;
     }
 }
 
 template <bool HasSf>
-__aicore__ inline void EngramFetchTrainArch35::IssueLocalReadChunk(uint32_t chunkLen, int64_t cur,
+__aicore__ inline void EngramFetchTrainArch35::IssueLocalReadChunk(uint32_t chunkLen, int64_t curIdx, int64_t curDst,
                                                                    LocalTensor<int32_t> indicesUb,
                                                                    LocalTensor<uint32_t> tokenIdxUb,
-                                                                   GlobalTensor<int32_t> sortedGM,
+                                                                   GlobalTensor<int32_t> indicesGM,
                                                                    GlobalTensor<uint32_t> tokenIdxBatchGM)
 {
     DataCopyExtParams idxParams{1U, chunkLen * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> idxPad{false, 0, 0, 0};
-    DataCopyPad(indicesUb, sortedGM[static_cast<uint32_t>(cur)], idxParams, idxPad);
+    DataCopyPad(indicesUb, indicesGM[static_cast<uint32_t>(curIdx)], idxParams, idxPad);
     AscendC::SetFlag<HardEvent::MTE2_S>(mte2SEvt_);
     DataCopyExtParams permParams{1U, chunkLen * static_cast<uint32_t>(sizeof(uint32_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<uint32_t> permPad{false, 0, 0, 0};
-    DataCopyPad(tokenIdxUb, tokenIdxBatchGM[static_cast<uint32_t>(cur)], permParams, permPad);
+    DataCopyPad(tokenIdxUb, tokenIdxBatchGM[static_cast<uint32_t>(curDst)], permParams, permPad);
     EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
     LocalReadTablePerToken<HasSf>(static_cast<int64_t>(chunkLen));
     EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
@@ -1678,12 +1756,16 @@ __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSendRemote(uint3
         GetRemoteWinAddr(dstRank, tokenDataOffset_) + rankId_ * totalSlots_ * tokenSlotSize_ + subIdx * tokenSlotSize_;
     LocalTensor<int32_t> indicesUb = indicesBuf_.Get<int32_t>();
     GlobalTensor<int32_t> recvGM;
-    recvGM.SetGlobalBuffer((__gm__ int32_t*)recvLocalEntryOutGM_);
+    recvGM.SetGlobalBuffer((__gm__ int32_t*)recvDedupListGM_);
 
     uint32_t totalSent = 0;
     int32_t remoteReadCnt = 0;
     while (totalSent < myCount) {
-        WaitRemoteCreditSlot(dstRank, subIdx, totalSent, indicesBufCap, remoteReadCnt);
+        // A lane that never wraps cannot overwrite an unread row. Avoid a speculative
+        // remote credit read (and its retirement) when the entire reply fits.
+        if (myCount > maxTokensPerSlot_) {
+            WaitRemoteCreditSlot(dstRank, subIdx, totalSent, indicesBufCap, remoteReadCnt);
+        }
 
         uint32_t remaining = myCount - totalSent;
         uint32_t chunkLen = (remaining > indicesBufCap) ? indicesBufCap : remaining;
@@ -1758,26 +1840,26 @@ __aicore__ inline void EngramFetchTrainArch35::SendRemoteChunk(uint64_t handle, 
 template <bool HasSf>
 __aicore__ inline void EngramFetchTrainArch35::LocalReadTableAndSend()
 {
-    if (!isSender_ || numEntriesPerRank_ == 0 || numTokens_ == 0) {
+    if (!isSender_ || numEntriesPerRank_ == 0) {
         return;
     }
     EnsureCachedTotalRecv();
     uint32_t subIdx = aivId_ / numRanks_;
-    LoadRecvCountsToUb();
+    LoadDedupCountsToUb(recvDedupCountsGM_);
+    LoadInt64ArrayToUb(recvDedupDisplsGM_);
     LocalTensor<int32_t> recvCountsUb = rankCountsBuf_.Get<int32_t>();
-    LoadInt64ArrayToUb(rdisplsGM_);
     LocalTensor<int64_t> rdisplsUb = tempBuf_.Get<int64_t>();
     if (subIdx >= groupSize_) {
         return;
     }
     const uint32_t indicesBufCap = sendChunkRows_;
     uint32_t dstIdx = 0U;
+    const int64_t selfSrcDispl = rdisplsUb.GetValue(rankId_);
     for (uint32_t dstRank = aivId_ % numRanks_; dstRank < numRanks_; dstRank += numSendCores_) {
         int32_t sendCount = recvCountsUb.GetValue(dstRank);
         int64_t rdispl = rdisplsUb.GetValue(dstRank);
         if (dstRank == rankId_) {
-            // 本地路径不经过中转环，chunk 仍按 indicesBatchSize_（UB 索引区容量），不受远端 chunk 粒度约束。
-            LocalReadTableAndSendLocal<HasSf>(subIdx, sendCount, indicesBatchSize_);
+            LocalReadTableAndSendLocal<HasSf>(subIdx, sendCount, indicesBatchSize_, selfSrcDispl, selfDstDispl_);
         } else {
             LocalReadTableAndSendRemote<HasSf>(subIdx, dstRank, sendCount, rdispl, indicesBufCap, dstIdx);
         }
@@ -1832,12 +1914,194 @@ __aicore__ inline void EngramFetchTrainArch35::SortInputIndices()
     InitUbBuffers();
 }
 
-__aicore__ inline void EngramFetchTrainArch35::CountSendCountsFromSorted()
+// Count both raw requests and unique requests from one sorted tile. Only
+// owner transitions need a binary search; a tile usually belongs to one owner.
+__aicore__ inline uint32_t EngramFetchTrainArch35::LowerBound(LocalTensor<int32_t> values, uint32_t lo, uint32_t hi,
+                                                              int64_t target)
 {
-    LocalTensor<int32_t> cntUb = rankCountsBuf_.Get<int32_t>();
-    Duplicate<int32_t>(cntUb, 0, numRanks_);
-    EngramFetchTrainSyncFunc<HardEvent::V_S>();
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2U;
+        if (values.GetValue(mid) < target) {
+            lo = mid + 1U;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
 
+__aicore__ inline void EngramFetchTrainArch35::CountRequestTile(uint32_t pos, uint32_t n, uint32_t used)
+{
+    auto ids = rankIDsBuf_.Get<int32_t>();
+    auto starts = gatherTmpBuf_.Get<int32_t>();
+    auto raw = statusBuf_.Get<int32_t>();
+    auto unique = rankCountsBuf_.Get<int32_t>();
+    uint32_t first = 0U;
+    uint32_t head = 0U;
+    const int32_t last = ids.GetValue(n - 1U);
+    while (first < n) {
+        const int32_t key = ids.GetValue(first);
+        const uint32_t owner = key < 0 ? 0U : static_cast<uint32_t>(key / numEntriesPerRank_);
+        const uint32_t slot = owner < numRanks_ ? owner : 0U;
+        const int64_t limit = (static_cast<int64_t>(owner) + 1) * numEntriesPerRank_;
+        const uint32_t end = last < limit ? n : LowerBound(ids, first + 1U, n, limit);
+        const uint32_t next = end == n ? used : LowerBound(starts, head, used, pos + end);
+        raw.SetValue(slot, raw.GetValue(slot) + static_cast<int32_t>(end - first));
+        unique.SetValue(slot, unique.GetValue(slot) + static_cast<int32_t>(next - head));
+        first = end;
+        head = next;
+    }
+}
+
+__aicore__ inline uint32_t EngramFetchTrainArch35::SourceAt(uint32_t pos)
+{
+    auto offsets = tempBuf_.Get<int64_t>();
+    uint32_t lo = 0U;
+    uint32_t hi = numRanks_;
+    // The last equal offset belongs to the non-empty source after any empty ones.
+    while (lo + 1U < hi) {
+        uint32_t mid = (lo + hi) / 2U;
+        if (offsets.GetValue(mid) <= pos) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+__aicore__ inline void EngramFetchTrainArch35::CountReceivedTile(uint32_t pos, uint32_t n, uint32_t used)
+{
+    auto starts = gatherTmpBuf_.Get<int32_t>();
+    auto counts = rankCountsBuf_.Get<int32_t>();
+    auto offsets = tempBuf_.Get<int64_t>();
+    uint32_t head = 0U;
+    for (uint32_t src = SourceAt(pos); head < used && src < numRanks_; ++src) {
+        const int64_t end = src + 1U < numRanks_ ? offsets.GetValue(src + 1U) : pos + n;
+        const uint32_t next = end >= pos + n ? used : LowerBound(starts, head, used, end);
+        counts.SetValue(src, counts.GetValue(src) + static_cast<int32_t>(next - head));
+        head = next;
+    }
+}
+
+// Both sides use the same change mask. Load the predecessor from GM even at
+// core/tile cuts. On the owner, the first row from each source is always a head.
+template <bool Requester>
+__aicore__ inline uint32_t EngramFetchTrainArch35::CompactTile(uint32_t pos, uint32_t n)
+{
+    auto ids = rankIDsBuf_.Get<int32_t>();
+    auto prev = divisorBuf_.Get<int32_t>();
+    auto delta = positionsBuf_.Get<int32_t>();
+    auto mask = maskBuf_.Get<uint8_t>();
+    auto starts = gatherTmpBuf_.Get<int32_t>();
+    auto perm = indicesBuf_.Get<int32_t>();
+    auto payload = tokenIdxInRankBuf_.Get<int32_t>();
+    GlobalTensor<int32_t> input;
+    input.SetGlobalBuffer((__gm__ int32_t*)(Requester ? sortedIndicesGM_ : recvLocalEntryOutGM_));
+    DataCopyExtParams cp{1U, n * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+    DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
+    DataCopyPad(ids, input[pos], cp, pad);
+    if (pos != 0U) {
+        DataCopyPad(prev, input[pos - 1U], cp, pad);
+    } else if (n > 1U) {
+        DataCopyExtParams shifted{1U, (n - 1U) * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+        DataCopyPadExtParams<int32_t> leftPad{true, 1, 0, 0};
+        DataCopyPad(prev, input[0], shifted, leftPad);
+    }
+    if constexpr (Requester) {
+        GlobalTensor<int32_t> original;
+        original.SetGlobalBuffer((__gm__ int32_t*)permOutGM_);
+        DataCopyPad(perm, original[pos], cp, pad);
+    }
+    EngramFetchTrainSyncFunc<HardEvent::MTE2_V>();
+    const uint32_t lanes = Ceil(n, INDEX_LANES) * INDEX_LANES;
+    // CompareScalar reads full vectors. Seed only the last partial vector before Sub writes valid lanes.
+    if (lanes != n) {
+        AscendC::Duplicate<int32_t>(delta[lanes - INDEX_LANES], 0, INDEX_LANES);
+        PipeBarrier<PIPE_V>();
+    }
+    if (pos != 0U || n > 1U) {
+        AscendC::Sub<int32_t>(delta, ids, prev, n);
+    }
+    EngramFetchTrainSyncFunc<HardEvent::V_S>();
+    if (pos == 0U) {
+        delta.SetValue(0, 1);
+    }
+    if constexpr (!Requester) {
+        auto offsets = tempBuf_.Get<int64_t>();
+        for (uint32_t src = SourceAt(pos); src < numRanks_; ++src) {
+            const int64_t start = offsets.GetValue(src);
+            if (start >= pos + n) {
+                break;
+            }
+            if (start >= pos) {
+                delta.SetValue(static_cast<uint32_t>(start - pos), 1);
+            }
+        }
+    }
+    EngramFetchTrainSyncFunc<HardEvent::S_V>();
+    CompareScalar(mask, delta, int32_t(0), AscendC::CMPMODE::NE, lanes);
+    PipeBarrier<PIPE_V>();
+    CreateVecIndex(delta, static_cast<int32_t>(pos), n);
+    PipeBarrier<PIPE_V>();
+    uint64_t selected = 0;
+    auto pattern = mask.ReinterpretCast<uint32_t>();
+    GatherMask(starts, delta, pattern, true, n, {1, 1, 0, 0}, selected);
+    if constexpr (Requester) {
+        GatherMask(payload, perm, pattern, true, n, {1, 1, 0, 0}, selected);
+    } else {
+        GatherMask(payload, ids, pattern, true, n, {1, 1, 0, 0}, selected);
+    }
+    EngramFetchTrainSyncFunc<HardEvent::V_S>();
+    return static_cast<uint32_t>(selected);
+}
+
+template <bool Requester, bool Emit>
+__aicore__ inline void EngramFetchTrainArch35::ScanTiles(uint32_t lo, uint32_t hi, uint32_t base)
+{
+    // The intervening count exchange uses status/rankCounts/temp/partialCounts
+    // only. Keep starts and payload in UB until this core knows its GM offset.
+    const bool fits = hi - lo <= indicesBatchSize_;
+    for (uint32_t pos = lo; pos < hi;) {
+        const uint32_t n = hi - pos < indicesBatchSize_ ? hi - pos : indicesBatchSize_;
+        if (!Emit || !fits) {
+            cachedHeads_ = CompactTile<Requester>(pos, n);
+        }
+        if constexpr (!Emit) {
+            if constexpr (Requester) {
+                localHeads_ += cachedHeads_;
+                CountRequestTile(pos, n, cachedHeads_);
+            } else {
+                CountReceivedTile(pos, n, cachedHeads_);
+            }
+        } else if (cachedHeads_ != 0U) {
+            EngramFetchTrainSyncFunc<HardEvent::V_MTE3>();
+            DataCopyExtParams cp{1U, cachedHeads_ * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+            GlobalTensor<int32_t> out;
+            out.SetGlobalBuffer((__gm__ int32_t*)(Requester ? reqRepsGM_ : recvDedupListGM_));
+            DataCopyPad(out[base], tokenIdxInRankBuf_.Get<int32_t>(), cp);
+            if constexpr (Requester) {
+                GlobalTensor<int32_t> starts;
+                starts.SetGlobalBuffer((__gm__ int32_t*)reqStartsGM_);
+                DataCopyPad(starts[base], gatherTmpBuf_.Get<int32_t>(), cp);
+            }
+            EngramFetchTrainSyncFunc<HardEvent::MTE3_V>();
+            base += cachedHeads_;
+        }
+        EngramFetchTrainSyncFunc<HardEvent::V_MTE2>();
+        EngramFetchTrainSyncFunc<HardEvent::S_MTE2>();
+        pos += n;
+    }
+}
+
+__aicore__ inline void EngramFetchTrainArch35::RequestDedupCount()
+{
+    localHeads_ = 0U;
+    auto counts = rankCountsBuf_.Get<int32_t>();
+    auto raw = statusBuf_.Get<int32_t>();
+    Duplicate<int32_t>(raw, 0, numRanks_);
+    Duplicate<int32_t>(counts, 0, numRanks_);
+    EngramFetchTrainSyncFunc<HardEvent::V_S>();
     uint32_t perCore = (numTokens_ + totalBlocks_ - 1U) / totalBlocks_;
     uint32_t lo = aivId_ * perCore;
     uint32_t hi = lo + perCore;
@@ -1845,71 +2109,436 @@ __aicore__ inline void EngramFetchTrainArch35::CountSendCountsFromSorted()
         hi = numTokens_;
     }
     if (lo < hi) {
-        CountRangeOwners(lo, hi, cntUb);
+        ScanTiles<true, false>(lo, hi, 0U);
     }
-
-    WritePartialCounts(cntUb);
+    WritePartialCounts(raw);
+    EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
+    GlobalTensor<int32_t> partialGM;
+    partialGM.SetGlobalBuffer(
+        (__gm__ int32_t*)(reqPartialCountsGM_ + static_cast<uint64_t>(aivId_) * numRanks_ * sizeof(int32_t)));
+    DataCopyParams cntParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int32_t)), 0U, 0U};
+    DataCopyPad(partialGM, counts, cntParams);
+    EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
 }
 
-__aicore__ inline void EngramFetchTrainArch35::CountRangeOwners(uint32_t lo, uint32_t hi, LocalTensor<int32_t> cntUb)
+__aicore__ inline void EngramFetchTrainArch35::RequestDedupAggregateAndEmit()
 {
-    LocalTensor<int32_t> idsUb = indicesBuf_.Get<int32_t>();
-    LocalTensor<int32_t> ownerUb = rankIDsBuf_.Get<int32_t>();
-    LocalTensor<int32_t> divisorUb = divisorBuf_.Get<int32_t>();
-    LocalTensor<int32_t> compactUb = gatherTmpBuf_.Get<int32_t>();
-    LocalTensor<uint8_t> maskUb = maskBuf_.Get<uint8_t>();
-    Duplicate<int32_t>(divisorUb, numEntriesPerRank_, compareCntMax_);
-    EngramFetchTrainSyncFunc<HardEvent::V_S>();
+    EngramFetchTrainSyncFunc<HardEvent::S_MTE2>();
+    auto partialUb = partialCountsBuf_.Get<int32_t>();
+    GlobalTensor<int32_t> partialGM;
+    partialGM.SetGlobalBuffer((__gm__ int32_t*)reqPartialCountsGM_);
+    uint32_t totalInts = totalBlocks_ * numRanks_;
+    DataCopyExtParams cpParams{1U, totalInts * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+    DataCopyPadExtParams<int32_t> cpPad{false, 0, 0, 0};
+    DataCopyPad(partialUb, partialGM, cpParams, cpPad);
+    EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
 
-    GlobalTensor<int32_t> sortedGM;
-    sortedGM.SetGlobalBuffer((__gm__ int32_t*)sortedIndicesGM_);
-    DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
-    uint32_t done = 0U;
-    while (done < hi - lo) {
-        uint32_t batch = (hi - lo) - done;
-        if (batch > indicesBatchSize_) {
-            batch = indicesBatchSize_;
+    uint32_t base = 0U;
+    requestRows_ = 0U;
+    LocalTensor<int32_t> reqCountsUb = statusBuf_.Get<int32_t>();
+    LocalTensor<int64_t> displsUb = tempBuf_.Get<int64_t>();
+    for (uint32_t r = 0; r < numRanks_; ++r) {
+        int32_t sum = 0;
+        for (uint32_t c = 0; c < aivId_; ++c) {
+            sum += partialUb.GetValue(c * numRanks_ + r);
         }
-        DataCopyExtParams cpParams{1U, batch * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
-        DataCopyPad(idsUb, sortedGM[lo + done], cpParams, pad);
-        EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
-
-        CountBatchOwners(batch, idsUb, ownerUb, divisorUb, compactUb, maskUb, cntUb);
-        done += batch;
+        base += static_cast<uint32_t>(sum);
+        for (uint32_t c = aivId_; c < totalBlocks_; ++c) {
+            sum += partialUb.GetValue(c * numRanks_ + r);
+        }
+        // Every core computes the prefix. Keep our own displacement for the local reply.
+        if (r == rankId_) {
+            selfDstDispl_ = requestRows_;
+        }
+        if (aivId_ == 0U) {
+            displsUb.SetValue(r, requestRows_);
+            reqCountsUb.SetValue(r, sum);
+        }
+        requestRows_ += static_cast<uint32_t>(sum);
+    }
+    if (aivId_ == 0U) {
+        EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
+        GlobalTensor<int32_t> countsOut;
+        countsOut.SetGlobalBuffer((__gm__ int32_t*)reqSendCountsGM_);
+        DataCopyParams cntParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int32_t)), 0U, 0U};
+        DataCopyPad(countsOut, reqCountsUb, cntParams);
+        GlobalTensor<int64_t> displsOut;
+        displsOut.SetGlobalBuffer((__gm__ int64_t*)reqDedupSdisplsGM_);
+        DataCopyParams displParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int64_t)), 0U, 0U};
+        DataCopyPad(displsOut, displsUb, displParams);
+        EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
+        if (savedSendGM_ != nullptr) {
+            // Expand backwards in statusBuf_ after its dense counts have been copied.
+            constexpr uint32_t stride = UB_ALIGN / sizeof(int32_t);
+            for (uint32_t i = numRanks_; i > 0U; --i) {
+                reqCountsUb.SetValue((i - 1U) * stride, reqCountsUb.GetValue(i - 1U));
+            }
+            EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
+            WriteSendCountSlots(savedSendGM_, reqCountsUb);
+            EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
+        }
+    }
+    uint32_t perCore = (numTokens_ + totalBlocks_ - 1U) / totalBlocks_;
+    uint32_t lo = aivId_ * perCore;
+    uint32_t hi = lo + perCore;
+    if (hi > numTokens_) {
+        hi = numTokens_;
+    }
+    if (lo < hi) {
+        headBase_ = base;
+        ScanTiles<true, true>(lo, hi, base);
     }
 }
 
-__aicore__ inline void EngramFetchTrainArch35::CountBatchOwners(uint32_t batch, LocalTensor<int32_t> idsUb,
-                                                                LocalTensor<int32_t> ownerUb,
-                                                                LocalTensor<int32_t> divisorUb,
-                                                                LocalTensor<int32_t> compactUb,
-                                                                LocalTensor<uint8_t> maskUb, LocalTensor<int32_t> cntUb)
+// Owner-side scan over the legacy N-entry recv_local_entry segments. Segments
+// follow source rank order and are already ascending, so adjacent duplicates
+// are removed within each source while source boundaries always start a run.
+__aicore__ inline void EngramFetchTrainArch35::OwnerDedupCount()
 {
-    int32_t ownerFirst = idsUb.GetValue(0) / numEntriesPerRank_;
-    int32_t ownerLast = idsUb.GetValue(batch - 1U) / numEntriesPerRank_;
-    if (ownerFirst == ownerLast) {
-        uint32_t slot =
-            (ownerFirst >= 0 && ownerFirst < static_cast<int32_t>(numRanks_)) ? static_cast<uint32_t>(ownerFirst) : 0U;
-        cntUb.SetValue(slot, cntUb.GetValue(slot) + static_cast<int32_t>(batch));
+    EngramFetchTrainSyncFunc<HardEvent::S_MTE2>();
+    auto recvCounts = statusBuf_.Get<int32_t>();
+    GlobalTensor<int32_t> recvCountsGM;
+    recvCountsGM.SetGlobalBuffer((__gm__ int32_t*)recvCountsOutGM_);
+    DataCopyExtParams cntCp{1U, numRanks_ * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+    DataCopyPadExtParams<int32_t> cntPad{false, 0, 0, 0};
+    DataCopyPad(recvCounts, recvCountsGM, cntCp, cntPad);
+    auto rdispls = tempBuf_.Get<int64_t>();
+    GlobalTensor<int64_t> rdisplsGM;
+    rdisplsGM.SetGlobalBuffer((__gm__ int64_t*)rdisplsGM_);
+    DataCopyExtParams dispCp{1U, numRanks_ * static_cast<uint32_t>(sizeof(int64_t)), 0U, 0U, 0U};
+    DataCopyPadExtParams<int64_t> dispPad{false, 0, 0, 0};
+    DataCopyPad(rdispls, rdisplsGM, dispCp, dispPad);
+    EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
+
+    const int64_t rows = rdispls.GetValue(numRanks_ - 1U) + static_cast<int64_t>(recvCounts.GetValue(numRanks_ - 1U));
+    CheckEngramReceiveRows(rows, recvCapacity_);
+    const uint32_t totalRecv = static_cast<uint32_t>(rows);
+    auto counts = rankCountsBuf_.Get<int32_t>();
+    Duplicate<int32_t>(counts, 0, numRanks_);
+    EngramFetchTrainSyncFunc<HardEvent::V_S>();
+    uint32_t perCore = (totalRecv + totalBlocks_ - 1U) / totalBlocks_;
+    uint32_t lo = aivId_ * perCore;
+    uint32_t hi = lo + perCore;
+    if (hi > totalRecv) {
+        hi = totalRecv;
+    }
+    if (lo < hi) {
+        ScanTiles<false, false>(lo, hi, 0U);
+    }
+    EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
+    GlobalTensor<int32_t> partialGM;
+    partialGM.SetGlobalBuffer(
+        (__gm__ int32_t*)(recvPartialCountsGM_ + static_cast<uint64_t>(aivId_) * numRanks_ * sizeof(int32_t)));
+    DataCopyParams cntParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int32_t)), 0U, 0U};
+    DataCopyPad(partialGM, counts, cntParams);
+    EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
+}
+
+__aicore__ inline void EngramFetchTrainArch35::OwnerDedupAggregateAndEmit()
+{
+    EngramFetchTrainSyncFunc<HardEvent::S_MTE2>();
+    auto partialUb = partialCountsBuf_.Get<int32_t>();
+    GlobalTensor<int32_t> partialGM;
+    partialGM.SetGlobalBuffer((__gm__ int32_t*)recvPartialCountsGM_);
+    uint32_t totalInts = totalBlocks_ * numRanks_;
+    DataCopyExtParams cpParams{1U, totalInts * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+    DataCopyPadExtParams<int32_t> cpPad{false, 0, 0, 0};
+    DataCopyPad(partialUb, partialGM, cpParams, cpPad);
+    EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
+
+    uint32_t base = 0U;
+    // Only core zero publishes per-source counts and offsets. Other cores
+    // need just the number of heads emitted by their predecessors.
+    for (uint32_t i = 0; i < aivId_ * numRanks_; ++i) {
+        base += static_cast<uint32_t>(partialUb.GetValue(i));
+    }
+    if (aivId_ == 0U) {
+        auto dedupCounts = rankCountsBuf_.Get<int32_t>();
+        for (uint32_t r = 0; r < numRanks_; ++r) {
+            int32_t sum = 0;
+            for (uint32_t c = 0; c < totalBlocks_; ++c) {
+                sum += partialUb.GetValue(c * numRanks_ + r);
+            }
+            dedupCounts.SetValue(r, sum);
+        }
+        auto displUb = partialUb.ReinterpretCast<int64_t>();
+        int64_t accum = 0;
+        for (uint32_t r = 0; r < numRanks_; ++r) {
+            displUb.SetValue(r, accum);
+            accum += dedupCounts.GetValue(r);
+        }
+        EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
+        GlobalTensor<int32_t> countsOut;
+        countsOut.SetGlobalBuffer((__gm__ int32_t*)recvDedupCountsGM_);
+        DataCopyParams cntParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int32_t)), 0U, 0U};
+        DataCopyPad(countsOut, dedupCounts, cntParams);
+        GlobalTensor<int64_t> displOut;
+        displOut.SetGlobalBuffer((__gm__ int64_t*)recvDedupDisplsGM_);
+        DataCopyParams displParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int64_t)), 0U, 0U};
+        DataCopyPad(displOut, displUb, displParams);
+        EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
+        if (savedTotalsGM_ != nullptr) {
+            partialUb.SetValue(0, static_cast<int32_t>(requestRows_));
+            partialUb.SetValue(1, static_cast<int32_t>(accum));
+            EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
+            GlobalTensor<int32_t> totals;
+            totals.SetGlobalBuffer((__gm__ int32_t*)savedTotalsGM_);
+            DataCopyParams param = {1U, static_cast<uint16_t>(2U * sizeof(int32_t)), 0U, 0U};
+            DataCopyPad(totals, partialUb, param);
+            EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
+        }
+    }
+    auto recvCounts = statusBuf_.Get<int32_t>();
+    auto rdispls = tempBuf_.Get<int64_t>();
+    const int64_t rows = rdispls.GetValue(numRanks_ - 1U) + static_cast<int64_t>(recvCounts.GetValue(numRanks_ - 1U));
+    CheckEngramReceiveRows(rows, recvCapacity_);
+    const uint32_t totalRecv = static_cast<uint32_t>(rows);
+    uint32_t perCore = (totalRecv + totalBlocks_ - 1U) / totalBlocks_;
+    uint32_t lo = aivId_ * perCore;
+    uint32_t hi = lo + perCore;
+    if (hi > totalRecv) {
+        hi = totalRecv;
+    }
+    if (lo < hi) {
+        ScanTiles<false, true>(lo, hi, base);
+    }
+}
+
+// Only combine verified consecutive positions in the permutation. The GM
+// stride excludes the row itself and is expressed in bytes.
+__aicore__ inline uint32_t EngramFetchTrainArch35::ExpansionBatch(LocalTensor<int32_t> positions, uint32_t limit,
+                                                                  uint32_t dst, uint32_t bytes, uint32_t& gap)
+{
+    uint32_t prev = static_cast<uint32_t>(positions.GetValue(1));
+    const uint32_t step = prev - dst;
+    if (prev <= dst || prev >= numTokens_ || step - 1U > UINT32_MAX / bytes) {
+        return 1U;
+    }
+    uint32_t count = 2U;
+    for (; count < limit; ++count) {
+        const uint32_t pos = static_cast<uint32_t>(positions.GetValue(count));
+        if (pos >= numTokens_ || pos <= prev || pos - prev != step) {
+            break;
+        }
+        prev = pos;
+    }
+    if (count < EXPAND_MIN_ROWS) {
+        return 1U;
+    }
+    gap = (step - 1U) * bytes;
+    return count;
+}
+
+// DataCopyPad consumes a block-aligned UB row but writes only the payload bytes to GM.
+// Copy raw bits, including the padded final block for short SF rows.
+__aicore__ inline void EngramFetchTrainArch35::ReplicateRow(LocalTensor<uint8_t> row, uint32_t paddedBytes,
+                                                            uint32_t rows)
+{
+    const uint32_t width = paddedBytes / sizeof(float);
+    const uint8_t repeatStride = static_cast<uint8_t>(paddedBytes / UB_ALIGN);
+    auto values = row.ReinterpretCast<float>();
+    EngramFetchTrainSyncFunc<HardEvent::MTE2_V>();
+    for (uint32_t offset = 0; offset < width; offset += INDEX_LANES) {
+        const uint32_t lanes = width - offset < INDEX_LANES ? width - offset : INDEX_LANES;
+        AscendC::Copy(values[width + offset], values[offset], lanes, static_cast<uint8_t>(rows - 1U),
+                      {1, 1, repeatStride, 0});
+    }
+    EngramFetchTrainSyncFunc<HardEvent::V_MTE3>();
+}
+
+// The normal self and remote paths have already filled one original position
+// per run. A representative is read-only throughout this parallel expansion.
+__aicore__ inline void EngramFetchTrainArch35::ExpandRun(uint32_t first, uint32_t last, uint32_t representative)
+{
+    // Expand the payload and its scale factors using the same original positions.
+    for (uint64_t offset = 0; offset < static_cast<uint64_t>(hiddenBytes_); offset += tileBytes_) {
+        const uint64_t left = hiddenBytes_ - offset;
+        ExpandSlice(first, last, representative, fetchedGM_ + offset, hiddenBytes_,
+                    static_cast<uint32_t>(left < tileBytes_ ? left : tileBytes_));
+    }
+    for (uint64_t offset = 0; offset < sfBytes_; offset += tileBytes_) {
+        const uint64_t left = sfBytes_ - offset;
+        ExpandSlice(first, last, representative, fetchedSfGM_ + offset, sfBytes_,
+                    static_cast<uint32_t>(left < tileBytes_ ? left : tileBytes_));
+    }
+}
+
+__aicore__ inline void EngramFetchTrainArch35::ExpandSlice(uint32_t first, uint32_t last, uint32_t representative,
+                                                           GM_ADDR output, uint64_t stride, uint32_t bytes)
+{
+    GlobalTensor<int32_t> perm;
+    perm.SetGlobalBuffer((__gm__ int32_t*)permOutGM_);
+    GlobalTensor<uint8_t> data;
+    data.SetGlobalBuffer(output);
+    auto positions = tokenIdxInRankBuf_.Get<int32_t>();
+    auto row = relayQue_.AllocTensor<uint8_t>();
+    DataCopyExtParams rowCp{1U, bytes, 0U, 0U, 0U};
+    DataCopyPadExtParams<uint8_t> rowPad{false, 0, 0, 0};
+    DataCopyPad(row, data[static_cast<uint64_t>(representative) * stride], rowCp, rowPad);
+    relayQue_.EnQue<uint8_t>(row);
+    row = relayQue_.DeQue<uint8_t>();
+    // Decide per run, including high-U inputs with a single long repeated ID.
+    const uint32_t paddedBytes = Ceil(bytes, UB_ALIGN) * UB_ALIGN;
+    const uint32_t capacity =
+        (last - first >= EXPAND_MIN_ROWS && stride == bytes && paddedBytes != 0U) ? tileBytes_ / paddedBytes : 0U;
+    const uint32_t batchRows = capacity < EXPAND_BATCH_ROWS ? capacity : EXPAND_BATCH_ROWS;
+    const bool batch = batchRows >= EXPAND_MIN_ROWS && paddedBytes / UB_ALIGN <= UINT8_MAX;
+    bool replicated = false;
+    while (first < last) {
+        uint32_t n = last - first < indicesBatchSize_ ? last - first : indicesBatchSize_;
+        DataCopyExtParams cp{1U, n * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+        DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
+        const bool cached = cachedPermStart_ != UINT32_MAX;
+        const uint32_t offset = cached ? first - cachedPermStart_ : 0U;
+        if (!cached) {
+            DataCopyPad(positions, perm[first], cp, pad);
+            EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
+        }
+        for (uint32_t j = 0; j < n;) {
+            if (batch && n - j >= EXPAND_MIN_ROWS) {
+                const uint32_t dst = static_cast<uint32_t>(positions.GetValue(offset + j));
+                uint32_t gap = 0U;
+                const uint32_t limit = n - j < batchRows ? n - j : batchRows;
+                const uint32_t count = ExpansionBatch(positions[offset + j], limit, dst, bytes, gap);
+                if (count > 1U) {
+                    if (!replicated) {
+                        ReplicateRow(row, paddedBytes, batchRows);
+                        replicated = true;
+                    }
+                    DataCopyExtParams out{static_cast<uint16_t>(count), bytes, 0U, gap, 0U};
+                    DataCopyPad(data[static_cast<uint64_t>(dst) * stride], row, out);
+                    j += count;
+                    continue;
+                }
+            }
+            // On irregular input retry only once per group of scalar stores.
+            const uint32_t stop = (batch && ((n - j) > EXPAND_MIN_ROWS)) ? (j + EXPAND_MIN_ROWS) : n;
+            for (; j < stop; ++j) {
+                const uint32_t dst = static_cast<uint32_t>(positions.GetValue(offset + j));
+                if (dst < numTokens_) {
+                    DataCopyPad(data[static_cast<uint64_t>(dst) * stride], row, rowCp);
+                }
+            }
+        }
+        if (!cached) {
+            EngramFetchTrainSyncFunc<HardEvent::S_MTE2>();
+        }
+        first += n;
+    }
+    relayQue_.FreeTensor<uint8_t>(row);
+}
+
+// Keep only runs with more than one row. The scalar expansion path still
+// handles short batches and workloads dominated by long runs.
+__aicore__ inline uint32_t EngramFetchTrainArch35::SelectRepeatedRuns(uint32_t n)
+{
+    auto begins = rankIDsBuf_.Get<int32_t>();
+    auto ends = indicesBuf_.Get<int32_t>();
+    auto lengths = divisorBuf_.Get<int32_t>();
+    auto mask = maskBuf_.Get<uint8_t>();
+    auto selected = gatherTmpBuf_.Get<int32_t>();
+    const uint32_t lanes = Ceil(n, INDEX_LANES) * INDEX_LANES;
+    EngramFetchTrainSyncFunc<HardEvent::S_V>();
+    if (lanes != n) {
+        // Padding represents singleton runs so the NE 1 comparison leaves their mask bits clear.
+        AscendC::Duplicate<int32_t>(lengths[lanes - INDEX_LANES], 1, INDEX_LANES);
+        PipeBarrier<PIPE_V>();
+    }
+    AscendC::Sub<int32_t>(lengths, ends, begins, n);
+    PipeBarrier<PIPE_V>();
+    CompareScalar(mask, lengths, int32_t(1), AscendC::CMPMODE::NE, lanes);
+    PipeBarrier<PIPE_V>();
+    CreateVecIndex(lengths, int32_t(0), lanes);
+    PipeBarrier<PIPE_V>();
+    uint64_t count = 0U;
+    GatherMask(selected, lengths, mask.ReinterpretCast<uint32_t>(), true, n, {1, 1, 0, 0}, count);
+    EngramFetchTrainSyncFunc<HardEvent::V_S>();
+    return static_cast<uint32_t>(count);
+}
+
+__aicore__ inline void EngramFetchTrainArch35::ExpandRequests()
+{
+    const uint32_t perCore = (numTokens_ + totalBlocks_ - 1U) / totalBlocks_;
+    const uint32_t lo = aivId_ * perCore;
+    if (lo >= numTokens_) {
         return;
     }
+    const uint32_t hi = lo + perCore < numTokens_ ? lo + perCore : numTokens_;
+    if (localHeads_ == hi - lo) {
+        return; // Every local row is already a representative.
+    }
 
-    Div<int32_t>(ownerUb, idsUb, divisorUb, batch);
-    PipeBarrier<PIPE_V>();
-    uint32_t batchCompareCnt = Ceil(batch * static_cast<uint32_t>(sizeof(int32_t)), ALIGNED_LEN_256) * ALIGNED_LEN_256 /
-                               static_cast<uint32_t>(sizeof(int32_t));
-    int32_t matched = 0;
-    for (uint32_t r = 0; r < numRanks_; r++) {
-        CompareScalar(maskUb, ownerUb, static_cast<int32_t>(r), AscendC::CMPMODE::EQ, batchCompareCnt);
-        uint64_t rsvdCnt = 0;
-        GatherMask(compactUb, compactUb, maskUb.ReinterpretCast<uint32_t>(), true, batch, {1, 1, 0, 0}, rsvdCnt);
-        EngramFetchTrainSyncFunc<HardEvent::V_S>();
-        cntUb.SetValue(r, cntUb.GetValue(r) + static_cast<int32_t>(rsvdCnt));
-        matched += static_cast<int32_t>(rsvdCnt);
+    // Same row partition as RequestDedupCount. Only the immediately preceding
+    // run can extend into this core, even when it spans many empty partitions.
+    uint32_t run = headBase_ == 0U ? 0U : headBase_ - 1U;
+    const uint32_t limit = headBase_ + localHeads_;
+    GlobalTensor<int32_t> startsGM;
+    GlobalTensor<int32_t> repsGM;
+    startsGM.SetGlobalBuffer((__gm__ int32_t*)reqStartsGM_);
+    repsGM.SetGlobalBuffer((__gm__ int32_t*)reqRepsGM_);
+    auto begins = rankIDsBuf_.Get<int32_t>();
+    auto ends = indicesBuf_.Get<int32_t>();
+    auto reps = positionsBuf_.Get<int32_t>();
+    auto selected = gatherTmpBuf_.Get<int32_t>();
+    DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
+    // Reuse the same targets for all short runs, payload slices and scales.
+    // The first batch's MTE2_S also waits for this copy.
+    const bool sparse = requestRows_ > numTokens_ / 2U;
+    cachedPermStart_ = UINT32_MAX;
+    if (sparse && ((hi - lo) <= indicesBatchSize_) && ((hi - lo - localHeads_) > 1U)) {
+        GlobalTensor<int32_t> perm;
+        perm.SetGlobalBuffer((__gm__ int32_t*)permOutGM_);
+        DataCopyExtParams cp{1U, (hi - lo) * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+        DataCopyPad(tokenIdxInRankBuf_.Get<int32_t>(), perm[lo], cp, pad);
+        cachedPermStart_ = lo;
     }
-    if (matched < static_cast<int32_t>(batch)) {
-        cntUb.SetValue(0, cntUb.GetValue(0) + (static_cast<int32_t>(batch) - matched));
+    uint32_t start = 0U;
+    while (run < limit) {
+        const uint32_t batch = limit - run < indicesBatchSize_ ? limit - run : indicesBatchSize_;
+        const uint32_t validEnds = ((run + batch) == requestRows_) ? (batch - 1U) : batch;
+        DataCopyExtParams cp{1U, batch * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+        DataCopyPad(reps, repsGM[run], cp, pad);
+        const bool filter = (batch >= INDEX_LANES) && sparse;
+        if (filter) {
+            DataCopyPad(begins, startsGM[run], cp, pad);
+        }
+        if (validEnds > 0U) {
+            DataCopyExtParams endsCp{1U, validEnds * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+            DataCopyPad(ends, startsGM[run + 1U], endsCp, pad);
+        }
+        EngramFetchTrainSyncFunc<HardEvent::MTE2_S>();
+        if (validEnds < batch) {
+            ends.SetValue(validEnds, static_cast<int32_t>(numTokens_));
+        }
+        const uint32_t count = filter ? SelectRepeatedRuns(batch) : batch;
+        for (uint32_t j = 0; j < count; ++j) {
+            const uint32_t i = filter ? static_cast<uint32_t>(selected.GetValue(j)) : j;
+            if (filter) {
+                start = static_cast<uint32_t>(begins.GetValue(i));
+            }
+            const uint32_t end = static_cast<uint32_t>(ends.GetValue(i));
+            const uint32_t first = start < lo ? lo : start + 1U;
+            if (first < end && first < hi) {
+                ExpandRun(first, end < hi ? end : hi, static_cast<uint32_t>(reps.GetValue(i)));
+            }
+            start = end;
+        }
+        if (filter) {
+            // A short scalar tail needs the boundary even if this batch selected no runs.
+            start = static_cast<uint32_t>(ends.GetValue(batch - 1U));
+        }
+        EngramFetchTrainSyncFunc<HardEvent::S_MTE2>();
+        run += batch;
     }
+    EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
+}
+
+__aicore__ inline void EngramFetchTrainArch35::WriteSendCountSlots(GM_ADDR dst, LocalTensor<int32_t> slots)
+{
+    GlobalTensor<int32_t> out;
+    out.SetGlobalBuffer((__gm__ int32_t*)dst);
+    DataCopyExtParams params{1U, numRanks_ * UB_ALIGN, 0U, 0U, 0U};
+    DataCopyPad(out, slots, params);
 }
 
 __aicore__ inline void EngramFetchTrainArch35::WritePartialCounts(LocalTensor<int32_t> cntUb)
@@ -1920,19 +2549,6 @@ __aicore__ inline void EngramFetchTrainArch35::WritePartialCounts(LocalTensor<in
         (__gm__ int32_t*)(partialCountsGM_ + static_cast<uint64_t>(aivId_) * numRanks_ * sizeof(int32_t)));
     DataCopyParams cntParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int32_t)), 0U, 0U};
     DataCopyPad(partialGM, cntUb, cntParams);
-    EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
-}
-
-__aicore__ inline void EngramFetchTrainArch35::WriteSendCount(uint32_t ownerRank, int32_t myCount)
-{
-    LocalTensor<int32_t> countLocal = rankIDsBuf_.Get<int32_t>();
-    countLocal.SetValue(0, myCount);
-    EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
-    GM_ADDR sendCountSlot = sendCountsOutGM_ + ownerRank * UB_ALIGN;
-    GlobalTensor<int32_t> sendCountsSlotGM;
-    sendCountsSlotGM.SetGlobalBuffer((__gm__ int32_t*)sendCountSlot);
-    DataCopyParams countParams = {1U, static_cast<uint16_t>(UB_ALIGN), 0U, 0U};
-    DataCopyPad(sendCountsSlotGM, countLocal, countParams);
     EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
 }
 
@@ -1956,12 +2572,6 @@ __aicore__ inline void EngramFetchTrainArch35::ComputeSdisplsLocal()
         countsLocal.SetValue(r, sum);
     }
 
-    if (aivId_ == 0) {
-        for (uint32_t r = 0; r < numRanks_; r++) {
-            WriteSendCount(r, countsLocal.GetValue(r));
-        }
-    }
-
     LocalTensor<int64_t> sdisplsUb = tempBuf_.Get<int64_t>();
     int64_t sdisplsAccum = 0;
     for (uint32_t r = 0; r < numRanks_; r++) {
@@ -1971,7 +2581,17 @@ __aicore__ inline void EngramFetchTrainArch35::ComputeSdisplsLocal()
     }
 
     if (aivId_ == 0) {
+        // Publish all 32-byte count slots in one transfer before the existing count barrier.
+        static_assert(STATE_OFFSET == UB_ALIGN, "statusBuf_ must cover all padded send counts");
+        constexpr uint32_t slotInts = UB_ALIGN / sizeof(int32_t);
+        LocalTensor<int32_t> slots = statusBuf_.Get<int32_t>();
+        Duplicate<int32_t>(slots, 0, numRanks_ * slotInts);
+        EngramFetchTrainSyncFunc<HardEvent::V_S>();
+        for (uint32_t r = 0; r < numRanks_; ++r) {
+            slots.SetValue(r * slotInts, countsLocal.GetValue(r));
+        }
         EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
+        WriteSendCountSlots(sendCountsOutGM_, slots);
         GlobalTensor<int64_t> sdisplsOutGM;
         sdisplsOutGM.SetGlobalBuffer((__gm__ int64_t*)sdisplsGM_);
         DataCopyParams sdisplParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int64_t)), 0U, 0U};
@@ -1982,11 +2602,57 @@ __aicore__ inline void EngramFetchTrainArch35::ComputeSdisplsLocal()
 
 __aicore__ inline void EngramFetchTrainArch35::CountAndSortPhase()
 {
+    if (numTokens_ == 0U) {
+        // Empty ranks send no requests, but peers may still target entries on this rank's
+        // table shard. Publish zero local counts and keep the same SyncAll sequence as
+        // active ranks so they can serve those remote requests.
+        LocalTensor<int32_t> countsLocal = rankCountsBuf_.Get<int32_t>();
+        Duplicate<int32_t>(countsLocal, 0, numRanks_);
+        EngramFetchTrainSyncFunc<HardEvent::V_S>();
+        SyncAll<true>();
+        // Match the count pass of active ranks.
+        SyncAll<true>();
+        if (aivId_ == 0U) {
+            constexpr uint32_t slotInts = UB_ALIGN / sizeof(int32_t);
+            static_assert(STATE_OFFSET == UB_ALIGN, "statusBuf_ must cover all padded send counts");
+            LocalTensor<int32_t> slots = statusBuf_.Get<int32_t>();
+            Duplicate<int32_t>(slots, 0, numRanks_ * slotInts);
+            EngramFetchTrainSyncFunc<HardEvent::V_S>();
+            EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
+            WriteSendCountSlots(sendCountsOutGM_, slots);
+            if (savedSendGM_ != nullptr) {
+                WriteSendCountSlots(savedSendGM_, slots);
+            }
+            EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
+
+            LocalTensor<int64_t> sdisplsUb = tempBuf_.Get<int64_t>();
+            for (uint32_t r = 0; r < numRanks_; ++r) {
+                sdisplsUb.SetValue(r, static_cast<int64_t>(0));
+            }
+            EngramFetchTrainSyncFunc<HardEvent::S_MTE3>();
+            GlobalTensor<int64_t> sdisplsOutGM;
+            sdisplsOutGM.SetGlobalBuffer((__gm__ int64_t*)sdisplsGM_);
+            DataCopyParams sdisplParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int64_t)), 0U, 0U};
+            DataCopyPad(sdisplsOutGM, sdisplsUb, sdisplParams);
+            GlobalTensor<int32_t> reqCountsOut;
+            reqCountsOut.SetGlobalBuffer((__gm__ int32_t*)reqSendCountsGM_);
+            DataCopyParams reqCntParams = {1U, static_cast<uint16_t>(numRanks_ * sizeof(int32_t)), 0U, 0U};
+            DataCopyPad(reqCountsOut, slots, reqCntParams);
+            GlobalTensor<int64_t> reqDisplsOut;
+            reqDisplsOut.SetGlobalBuffer((__gm__ int64_t*)reqDedupSdisplsGM_);
+            DataCopyPad(reqDisplsOut, sdisplsUb, sdisplParams);
+            EngramFetchTrainSyncFunc<HardEvent::MTE3_S>();
+        }
+        // Match ComputeSdisplsLocal / RequestDedupAggregateAndEmit barriers.
+        SyncAll<true>();
+        return;
+    }
     SortInputIndices();
     SyncAll<true>();
-    CountSendCountsFromSorted();
+    RequestDedupCount();
     SyncAll<true>();
     ComputeSdisplsLocal();
+    RequestDedupAggregateAndEmit();
     SyncAll<true>();
 }
 
@@ -1994,7 +2660,7 @@ template <bool HasSf>
 __aicore__ inline void EngramFetchTrainArch35::Process()
 {
     if ASCEND_IS_AIV {
-        if (numEntriesPerRank_ == 0 || numTokens_ == 0) {
+        if (numEntriesPerRank_ == 0) {
             return;
         }
 
@@ -2008,8 +2674,15 @@ __aicore__ inline void EngramFetchTrainArch35::Process()
         ExchangeIndices();
         sharedJetty_.Drain();
         SyncAll<true>();
+        OwnerDedupCount();
+        SyncAll<true>();
+        OwnerDedupAggregateAndEmit();
+        SyncAll<true>();
         ExchangeTokenWithLocalRead<HasSf>();
         sharedJetty_.Drain();
+        if (requestRows_ < numTokens_) {
+            ExpandRequests();
+        }
         if (aivId_ == 0) {
             WriteNumRecv();
         }

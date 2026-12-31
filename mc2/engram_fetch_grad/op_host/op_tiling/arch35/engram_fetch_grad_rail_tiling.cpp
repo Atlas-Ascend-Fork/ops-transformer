@@ -437,6 +437,7 @@ ge::graphStatus EngramFetchGradTiling::EngramFetchGradRailAlignedTilingFunc(gert
 
     EngramFetchGradTilingData* tilingData = context->GetTilingData<EngramFetchGradTilingData>();
     OP_TILING_CHECK(tilingData == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "tilingData"), return ge::GRAPH_FAILED);
+    tilingData->dedupMode = 0U;
 
     int64_t numTokens = 0;
     uint32_t worldSize = 0;

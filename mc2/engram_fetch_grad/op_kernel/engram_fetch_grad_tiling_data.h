@@ -16,6 +16,7 @@
 #ifndef ASCENDC_ENGRAM_FETCH_GRAD_TILING_H
 #define ASCENDC_ENGRAM_FETCH_GRAD_TILING_H
 
+#include <cstddef>
 #include <cstdint>
 #include "../../common/moe/op_kernel/engram_rail_route.h"
 #include "../../common/moe/op_kernel/engram_window.h"
@@ -41,6 +42,7 @@ struct GradExchangeUbLayout {
     uint32_t indicesBytes;
     uint32_t unsortBatch;
     uint32_t tempBytes;
+    uint32_t runBytes;
     uint64_t requiredBytes;
 };
 
@@ -51,7 +53,7 @@ struct GradExchangeUbLayout {
 #endif
 
 ENGRAM_GRAD_UB_INLINE GradExchangeUbLayout PlanGradExchangeUb(uint32_t ranks, uint32_t blocks, int64_t hiddenBytes,
-                                                              bool shared)
+                                                              bool shared, bool dedup = false)
 {
     GradExchangeUbLayout plan{};
     plan.statusBytes = (ranks * STATE_OFFSET + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
@@ -71,7 +73,9 @@ ENGRAM_GRAD_UB_INLINE GradExchangeUbLayout PlanGradExchangeUb(uint32_t ranks, ui
     const uint32_t offsets = (plan.unsortBatch * sizeof(int64_t) + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
     const uint32_t barrier = blocks * STATE_OFFSET;
     plan.tempBytes = barrier > offsets ? barrier : offsets;
-    plan.requiredBytes = static_cast<uint64_t>(HCOMM_INIT_SIZE) + plan.statusBytes + plan.tempBytes +
+    // Run starts stay live while LoadGradChunk overwrites the offsets in tempBuf_.
+    plan.runBytes = dedup ? ENTRY_BATCH_CAP * sizeof(int32_t) : 0U;
+    plan.requiredBytes = static_cast<uint64_t>(HCOMM_INIT_SIZE) + plan.statusBytes + plan.tempBytes + plan.runBytes +
                          plan.indicesBytes + COMM_BUF_BYTES + (shared ? EngramWindow::TRAIN_JETTY_BYTES : 0U);
     return plan;
 }
@@ -80,7 +84,7 @@ ENGRAM_GRAD_UB_INLINE GradExchangeUbLayout PlanGradExchangeUb(uint32_t ranks, ui
 } // namespace Mc2Kernel
 
 struct EngramFetchGradTilingData {
-    int64_t numTokens;         // gradFetched / perm dim0
+    int64_t numTokens;         // gradFetched dim0
     int32_t numEntriesPerRank; // 每 rank entry 数
     int64_t hiddenDim;         // hidden 维度（从 gradFetched dim1 获取）
     int64_t hiddenBytes;       // hiddenDim * sizeof(inputDtype)（a2a 交换 stride）
@@ -93,7 +97,7 @@ struct EngramFetchGradTilingData {
     int64_t
         stageAccumRows; // 多阶段 + 非 fp32 输出：跨块 fp32 部分和表行数(=min(numEntriesPerRank,totalRecv))，0=不需要
     int64_t commBufferSize;   // a2a GM 收发缓冲大小（即 commBuffer 200MB）
-    int32_t inputDtype;       // gradFetched 的 dtype（ge::DataType）
+    int32_t inputDtype;       // 交换和接收端累加的输入类型，去重时为 FP32
     int32_t outputDtype;      // gradUniqueOut 的 dtype（ge::DataType）
     uint32_t gradSubBatch;    // unique 阶段每批处理的 grad 数量
     uint32_t sortNumTileData; // SortLib: 每 tile 元素数
@@ -107,7 +111,13 @@ struct EngramFetchGradTilingData {
     uint32_t sendCoreCnt;       // S 发送组核数
     uint32_t fwdCoreCnt;        // F 转发组核数（M/R 合并后的统一转发循环）
     uint32_t ownerCoreCnt;      // O 收集组核数
+    uint32_t dedupMode;         // 直连训练去重，分轨路径置零
 };
+
+static_assert(offsetof(EngramFetchGradTilingData, hiddenDim) == 16, "hiddenDim offset changed");
+static_assert(offsetof(EngramFetchGradTilingData, ownerCoreCnt) == 148, "legacy tiling layout changed");
+static_assert(offsetof(EngramFetchGradTilingData, dedupMode) == 152, "dedupMode must follow the legacy layout");
+static_assert(sizeof(EngramFetchGradTilingData) == 160, "unexpected gradient tiling size");
 
 namespace Mc2Kernel {
 

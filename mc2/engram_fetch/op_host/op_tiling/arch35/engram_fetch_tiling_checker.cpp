@@ -311,6 +311,10 @@ ge::graphStatus EngramFetchTiling::CheckAttrParams(const gert::TilingContext* co
 ge::graphStatus EngramFetchTiling::CheckTrainingAttrs(const gert::TilingContext* context, int64_t numTokens)
 {
     const char* nodeName = context->GetNodeName();
+    OP_TILING_CHECK(
+        numTokens > INT32_MAX,
+        OP_LOGE_FOR_INVALID_VALUE(nodeName, "num_tokens", std::to_string(numTokens).c_str(), "[0, INT32_MAX]"),
+        return ge::GRAPH_FAILED);
     auto attrs = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
 
@@ -349,13 +353,23 @@ ge::graphStatus EngramFetchTiling::CheckPermOutDim(const gert::TilingContext* co
             nodeName, "permOut", (std::to_string(permOutShape->GetStorageShape().GetDimNum()) + "D").c_str(),
             "The shape dim of permOut must be 1D."),
         return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(permOutShape->GetStorageShape().GetDim(0) != numTokens,
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                        nodeName, "permOut",
-                        (std::string("dim0=") + std::to_string(permOutShape->GetStorageShape().GetDim(0))).c_str(),
-                        (std::string("dim0 must equal numTokens=") + std::to_string(numTokens)).c_str()),
-                    return ge::GRAPH_FAILED);
-
+    const int64_t words = permOutShape->GetStorageShape().GetDim(0);
+    if (words != numTokens) {
+        const auto* counts = context->GetOutputShape(OUT_RECV_COUNTS);
+        const auto* entries = context->GetOutputShape(OUT_RECV_LOCAL_ENTRY);
+        OP_CHECK_NULL_WITH_CONTEXT(context, counts);
+        OP_CHECK_NULL_WITH_CONTEXT(context, entries);
+        OP_TILING_CHECK(
+            counts->GetStorageShape().GetDimNum() != DIM_ONE || entries->GetStorageShape().GetDimNum() != DIM_ONE,
+            OP_LOGE_WITHOUT_REPORT(nodeName, "Invalid Engram run context dimensions."), return ge::GRAPH_FAILED);
+        const int64_t ranks = counts->GetStorageShape().GetDim(0);
+        const int64_t cap = entries->GetStorageShape().GetDim(0);
+        OP_TILING_CHECK(numTokens < 0 || numTokens > INT32_MAX || ranks <= 0 || ranks > INT32_MAX || cap < 0 ||
+                            cap > INT32_MAX || words < 0 ||
+                            static_cast<uint64_t>(words) != Mc2Kernel::GetEngramRunLayout(numTokens, ranks, cap).words,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Expected perm[N] or the complete private run context."),
+                        return ge::GRAPH_FAILED);
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -434,10 +448,11 @@ ge::graphStatus EngramFetchTiling::CheckRecvLocalEntryOutDim(const gert::TilingC
                         "The shape dim of recvLocalEntryOut must be 1D."),
                     return ge::GRAPH_FAILED);
     totalRecv = recvLocalEntryShape->GetStorageShape().GetDim(0);
-    OP_TILING_CHECK(totalRecv < 0,
-                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "recvLocalEntryOut",
-                                              (std::string("dim0=") + std::to_string(totalRecv)).c_str(), ">= 0"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        totalRecv < 0 || totalRecv > INT32_MAX,
+        OP_LOGE_FOR_INVALID_VALUE(nodeName, "recvLocalEntryOut",
+                                  (std::string("dim0=") + std::to_string(totalRecv)).c_str(), "[0, INT32_MAX]"),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }

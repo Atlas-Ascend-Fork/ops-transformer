@@ -275,7 +275,8 @@ private:
     ge::graphStatus CheckCommContextShape(const gert::TilingContext* context, const char* nodeName);
     ge::graphStatus CheckGradShape(const gert::TilingContext* context, const char* nodeName, int64_t& numTokens,
                                    int64_t& hiddenDim);
-    ge::graphStatus CheckPermShape(const gert::TilingContext* context, const char* nodeName, int64_t numTokens);
+    ge::graphStatus CheckPermShape(const gert::TilingContext* context, const char* nodeName, int64_t numTokens,
+                                   uint32_t rankSize, int64_t totalRecv);
     ge::graphStatus CheckSendCountsShape(const gert::TilingContext* context, const char* nodeName, uint32_t& rankSize);
     ge::graphStatus CheckRecvCountsShape(const gert::TilingContext* context, const char* nodeName, uint32_t rankSize);
     ge::graphStatus CheckRecvLocalEntryShape(const gert::TilingContext* context, const char* nodeName,

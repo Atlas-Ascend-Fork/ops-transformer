@@ -28,6 +28,7 @@
 #endif
 
 #include "kernel_tiling/kernel_tiling.h"
+#include "../../../common/moe/op_kernel/engram_window.h"
 #include "../engram_fetch_grad_tiling_data.h"
 #include "../engram_fetch_grad_utils.h"
 #include "adv_api/hccl/hccl.h"
@@ -76,6 +77,22 @@ private:
     __aicore__ inline void UnsortGradAligned(int64_t start, int64_t end);
     __aicore__ inline void StoreGradPingPong(LocalTensor<uint8_t>& buf0, LocalTensor<uint8_t>& buf1, int32_t curBuf,
                                              int64_t base0, uint32_t n0, bool& stored0, bool& stored1);
+    __aicore__ inline void ReduceRequestGrad();
+    struct RunCut {
+        int64_t run;
+        int64_t start;
+        int64_t end; // start == end for a whole-run boundary
+    };
+    __aicore__ inline RunCut FindRunCut(LocalTensor<int32_t> starts, int64_t target, int64_t maxRun);
+    __aicore__ inline void ReduceGradPart(int64_t run, int64_t start, int64_t end, uint32_t capacity);
+    __aicore__ inline void MergeGradParts(int64_t run, int64_t firstCore);
+    __aicore__ inline void ReduceWholeRuns(int64_t lo, int64_t hi, uint32_t capacity, GlobalTensor<int32_t> offsets,
+                                           bool cached = false);
+    __aicore__ inline void ReduceGradTile(int64_t base, uint32_t begin, uint32_t stop, LocalTensor<uint8_t>& buf,
+                                          uint32_t capacity);
+    __aicore__ inline uint32_t LoadRunRows(int64_t pos, int64_t end, LocalTensor<uint8_t>& buf, uint32_t capacity);
+    __aicore__ inline void StoreGradRows(int64_t base, uint32_t count, LocalTensor<uint8_t> buf);
+    template <bool Reduce = false>
     __aicore__ inline uint32_t LoadGradChunk(int64_t pos, int64_t end, LocalTensor<uint8_t>& buf, int32_t bufIdx,
                                              LocalTensor<int32_t>& idxUb, uint32_t tokensPerBuf);
     __aicore__ inline void StoreGradChunk(int64_t base, uint32_t count, LocalTensor<uint8_t>& buf, int32_t bufIdx);
@@ -138,6 +155,9 @@ private:
     GM_ADDR gradFetchedGM_{nullptr};
     GM_ADDR permGM_{nullptr};
     GM_ADDR recvLocalEntryGM_{nullptr};
+    GM_ADDR sourceEntriesGM_{nullptr};
+    GM_ADDR runStartsGM_{nullptr};
+    GM_ADDR runTotalsGM_{nullptr};
     GM_ADDR numRecvGM_{nullptr};
     GM_ADDR gradUniqueOutGM_{nullptr};
     GM_ADDR uniqueLocalEntryOutGM_{nullptr};
@@ -152,6 +172,9 @@ private:
     uint32_t channelsPerRank_{1};
     int32_t numEntriesPerRank_{0};
     int64_t numTokens_{0};
+    int64_t requestRows_{0};
+    bool dedup_{false};
+    bool promote_{false};
     int64_t hiddenBytes_{0};
     int64_t hiddenDim_{0};
     int64_t totalRecv_{0};
@@ -219,6 +242,7 @@ private:
     bool useSharedJetty_{false};
     TBuf<> statusBuf_;
     TBuf<> tempBuf_;
+    TBuf<> runStartsBuf_;
     TBuf<> indicesBuf_;
     uint32_t indicesBufElements_{0};
     uint32_t unsortBatch_{0};
@@ -367,6 +391,9 @@ __aicore__ inline void EngramFetchGradArch35::LoadTilingData(const EngramFetchGr
 {
     numEntriesPerRank_ = tilingData->numEntriesPerRank;
     numTokens_ = tilingData->numTokens;
+    requestRows_ = numTokens_;
+    dedup_ = tilingData->dedupMode != 0U;
+    promote_ = dedup_ && tilingData->outputDtype != Mc2Kernel::ENGRAM_DT_FLOAT;
     hiddenBytes_ = tilingData->hiddenBytes;
     hiddenDim_ = tilingData->hiddenDim;
     totalRecv_ = tilingData->totalRecv;
@@ -409,6 +436,21 @@ __aicore__ inline static uint64_t AlignUpU64(uint64_t bytes, uint64_t align)
     return (bytes + align - 1U) / align * align;
 }
 
+// Match the six aligned regions in the host CalcRadixSortSegsBytes.
+__aicore__ inline static uint64_t GradRadixWorkspaceBytes(uint64_t tiles, uint64_t tileElements, uint64_t rows)
+{
+    constexpr uint64_t countBytes = SORT_RADIX_BIN_NUM * SORT_RADIX_ROUNDS * SORT_RADIX_COUNT_BYTES;
+    const uint64_t globalCounts = AlignUpU64(countBytes, UB_ALIGN);
+    const uint64_t tileCounts = AlignUpU64(tiles * countBytes, UB_ALIGN);
+    const uint64_t keys = AlignUpU64(rows * SORT_RADIX_COUNT_BYTES, UB_ALIGN);
+    const uint64_t histograms =
+        SORT_RADIX_HIST_ARRAY_NUM * AlignUpU64(tiles * SORT_RADIX_BIN_NUM * SORT_RADIX_HIST_ELEM_BYTES, UB_ALIGN);
+    const uint64_t digits = AlignUpU64(tiles * tileElements, UB_ALIGN);
+    const uint64_t indices = keys;
+    return globalCounts + tileCounts + keys + histograms + digits + indices;
+}
+
+// gradSorted | recvGrad | stageSync | stageAccum | 位移和计数 | 可选排序键 | SortLib 工作区
 __aicore__ inline void EngramFetchGradArch35::CalcWorkSpaceOffset(const EngramFetchGradTilingData* tilingData)
 {
     uint64_t workSpaceOffset = 0;
@@ -440,28 +482,29 @@ __aicore__ inline void EngramFetchGradArch35::CalcWorkSpaceOffset(const EngramFe
     segCountGM_ = workspaceGM_ + workSpaceOffset;
     workSpaceOffset += AlignUpU64(static_cast<uint64_t>(totalBlocks_) * sizeof(int32_t), UB_ALIGN);
     coreStartGM_ = workspaceGM_ + workSpaceOffset;
-    workSpaceOffset += Ceil(static_cast<uint64_t>(totalBlocks_) * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
+    workSpaceOffset += AlignUpU64(static_cast<uint64_t>(totalBlocks_) * sizeof(int32_t), UB_ALIGN);
 
     uint32_t maxSortCount = static_cast<uint32_t>(totalRecv_);
     uint64_t sortCompanionSize = AlignUpU64(static_cast<uint64_t>(maxSortCount) * sizeof(int32_t), UB_ALIGN);
+    if (dedup_) {
+        const auto layout = GetEngramRunLayout(numTokens_, numRanks_, totalRecv_);
+        runStartsGM_ = permGM_ + layout.starts * sizeof(int32_t);
+        runTotalsGM_ = permGM_ + layout.totals * sizeof(int32_t);
+        sendCountsGM_ = permGM_ + layout.send * sizeof(int32_t);
+        recvCountsGM_ = permGM_ + layout.recv * sizeof(int32_t);
+        numRecvGM_ = runTotalsGM_ + sizeof(int32_t);
+        sourceEntriesGM_ = permGM_ + layout.entries * sizeof(int32_t);
+        recvLocalEntryGM_ = workspaceGM_ + workSpaceOffset;
+        workSpaceOffset += sortCompanionSize;
+    } else {
+        sourceEntriesGM_ = recvLocalEntryGM_;
+    }
     sortCompanionGM_ = workspaceGM_ + workSpaceOffset;
     workSpaceOffset += sortCompanionSize;
-    constexpr uint64_t kRadixRounds = 4U;
-    uint64_t slTileCount = static_cast<uint64_t>(tilingData->sortTileCount);
-    uint64_t seg0 = Ceil(256U * kRadixRounds * 4U, UB_ALIGN) * UB_ALIGN;
-    uint64_t seg1 = Ceil(slTileCount * 256U * kRadixRounds * 4U, UB_ALIGN) * UB_ALIGN;
-    uint64_t seg2 = AlignUpU64(static_cast<uint64_t>(totalRecv_) * 4U, UB_ALIGN);
-    uint64_t seg3 = 2U * Ceil(slTileCount * 256U * 2U, UB_ALIGN) * UB_ALIGN;
-    uint64_t seg4 = Ceil(slTileCount * static_cast<uint64_t>(sortNumTileData_), UB_ALIGN) * UB_ALIGN;
-    uint64_t seg5 = AlignUpU64(static_cast<uint64_t>(totalRecv_) * 4U, UB_ALIGN);
-    uint64_t sortWorkspaceSize = seg0 + seg1 + seg2 + seg3 + seg4 + seg5;
     sortWorkspaceGm_ = workspaceGM_ + workSpaceOffset;
-    workSpaceOffset += sortWorkspaceSize;
     softBarrierPageInts_ = totalBlocks_ * STATE_OFFSET / sizeof(int32_t);
-    uint64_t sortBarrierBytes = static_cast<uint64_t>(SOFT_BARRIER_MAX_GENS) *
-                                AlignUpU64(static_cast<uint64_t>(totalBlocks_) * STATE_OFFSET, UB_ALIGN);
-    sortBarrierGM_ = workspaceGM_ + workSpaceOffset;
-    workSpaceOffset += sortBarrierBytes;
+    sortBarrierGM_ =
+        sortWorkspaceGm_ + GradRadixWorkspaceBytes(tilingData->sortTileCount, sortNumTileData_, totalRecv_);
 }
 
 // temp临时存储区，反复用于独立不同阶段
@@ -528,7 +571,7 @@ __aicore__ inline void EngramFetchGradArch35::AssertScatterBufferCapacity()
 
 __aicore__ inline void EngramFetchGradArch35::InitBuffers()
 {
-    const auto plan = PlanGradExchangeUb(numRanks_, totalBlocks_, hiddenBytes_, useSharedJetty_);
+    const auto plan = PlanGradExchangeUb(numRanks_, totalBlocks_, hiddenBytes_, useSharedJetty_, dedup_);
     statusBufBytes_ = plan.statusBytes;
     tempBufBytes_ = CalcTempBufferBytes(statusBufBytes_);
     indicesBufBytes_ = plan.indicesBytes;
@@ -548,6 +591,9 @@ __aicore__ inline void EngramFetchGradArch35::InitBuffers()
 
     tpipe_->InitBuffer(statusBuf_, statusBufBytes_);
     tpipe_->InitBuffer(tempBuf_, plan.tempBytes);
+    if (plan.runBytes != 0U) {
+        tpipe_->InitBuffer(runStartsBuf_, plan.runBytes);
+    }
     tpipe_->InitBuffer(indicesBuf_, indicesBufBytes_);
 
     CalcFullRowBufferBytes();
@@ -651,6 +697,7 @@ __aicore__ inline void EngramFetchGradArch35::Init(GM_ADDR commContext, GM_ADDR 
     SetAllToAllvConfig();
 }
 
+template <bool Reduce>
 __aicore__ inline uint32_t EngramFetchGradArch35::LoadGradChunk(int64_t pos, int64_t end, LocalTensor<uint8_t>& buf,
                                                                 int32_t bufIdx, LocalTensor<int32_t>& idxUb,
                                                                 uint32_t tokensPerBuf)
@@ -676,10 +723,12 @@ __aicore__ inline uint32_t EngramFetchGradArch35::LoadGradChunk(int64_t pos, int
     GlobalTensor<uint8_t> srcGm;
     srcGm.SetGlobalBuffer((__gm__ uint8_t*)gradFetchedGM_);
     DataCopyPadExtParams<uint8_t> gPad{false, 0, 0, 0};
-    uint32_t hb32 = static_cast<uint32_t>(hiddenBytes_);
+    // In promoted mode gradFetched still contains 16-bit rows; hiddenBytes_
+    // is the FP32 exchange stride. The legacy unsort always uses its own stride.
+    const uint32_t hb32 = static_cast<uint32_t>(hiddenBytes_) / ((Reduce && promote_) ? 2U : 1U);
     LocalTensor<int64_t> offUb = tempBuf_.Get<int64_t>();
     AscendC::Cast<int64_t, int32_t>(offUb, idxUb, AscendC::RoundMode::CAST_NONE, static_cast<int32_t>(n));
-    AscendC::Muls<int64_t>(offUb, offUb, static_cast<int64_t>(hiddenBytes_), static_cast<int32_t>(n));
+    AscendC::Muls<int64_t>(offUb, offUb, static_cast<int64_t>(hb32), static_cast<int32_t>(n));
     EngramFetchGradSyncFunc<HardEvent::V_S>();
     uint32_t j = 0U;
     DataCopyExtParams one{1U, hb32, 0U, 0U, 0U};
@@ -699,7 +748,11 @@ __aicore__ inline uint32_t EngramFetchGradArch35::LoadGradChunk(int64_t pos, int
     if (j < n) {
         DataCopyPad(buf[static_cast<uint64_t>(j) * hb32], srcGm[offUb.GetValue(j)], one, gPad);
     }
-    AscendC::SetFlag<HardEvent::MTE2_MTE3>(eventMte2ToMte3_[bufIdx]);
+    if constexpr (Reduce) {
+        EngramFetchGradSyncFunc<HardEvent::MTE2_V>();
+    } else {
+        AscendC::SetFlag<HardEvent::MTE2_MTE3>(eventMte2ToMte3_[bufIdx]);
+    }
     return n;
 }
 
@@ -707,9 +760,14 @@ __aicore__ inline void EngramFetchGradArch35::StoreGradChunk(int64_t base, uint3
                                                              int32_t bufIdx)
 {
     AscendC::WaitFlag<HardEvent::MTE2_MTE3>(eventMte2ToMte3_[bufIdx]);
+    StoreGradRows(base, count, buf);
+    AscendC::SetFlag<HardEvent::MTE3_MTE2>(eventMte3ToMte2_[bufIdx]);
+}
+
+__aicore__ inline void EngramFetchGradArch35::StoreGradRows(int64_t base, uint32_t count, LocalTensor<uint8_t> buf)
+{
     if (directPayload_ && selfRows_ > 0U && base < selfSendStart_ + selfRows_ && base + count > selfSendStart_) {
         StoreSelfLanes(base, count, buf);
-        AscendC::SetFlag<HardEvent::MTE3_MTE2>(eventMte3ToMte2_[bufIdx]);
         return;
     }
 
@@ -725,7 +783,6 @@ __aicore__ inline void EngramFetchGradArch35::StoreGradChunk(int64_t base, uint3
         srcOff += chunkBytes;
         totalBytes -= chunkBytes;
     }
-    AscendC::SetFlag<HardEvent::MTE3_MTE2>(eventMte3ToMte2_[bufIdx]);
 }
 
 // 乒乓双缓冲落盘: 按 curBuf 侧选择 buf0/buf1 写 gradSorted, 并记录该路已落盘标记(循环内与收尾共用)
@@ -826,6 +883,295 @@ __aicore__ inline void EngramFetchGradArch35::UnsortGradAligned(int64_t start, i
     }
 }
 
+// For 16-bit gradients gradBuf stages the original rows and entryBuf holds
+// FP32 rows. In particular, a refill never overwrites the running FP32 sum.
+__aicore__ inline uint32_t EngramFetchGradArch35::LoadRunRows(int64_t pos, int64_t end, LocalTensor<uint8_t>& buf,
+                                                              uint32_t capacity)
+{
+    auto indices = indicesBuf_.Get<int32_t>();
+    if (!promote_) {
+        return LoadGradChunk<true>(pos, end, buf, 0, indices, capacity);
+    }
+    auto raw = gradBuf_.Get<uint8_t>();
+    const uint32_t n = LoadGradChunk<true>(pos, end, raw, 0, indices, capacity);
+    const uint32_t elems = n * static_cast<uint32_t>(hiddenDim_);
+    auto values = buf.ReinterpretCast<float>();
+    if (outputDtype_ == Mc2Kernel::ENGRAM_DT_BFLOAT16) {
+        AscendC::Cast(values, raw.ReinterpretCast<bfloat16_t>(), AscendC::RoundMode::CAST_NONE, elems);
+    } else {
+        AscendC::Cast(values, raw.ReinterpretCast<half>(), AscendC::RoundMode::CAST_NONE, elems);
+    }
+    PipeBarrier<PIPE_V>();
+    EngramFetchGradSyncFunc<HardEvent::V_MTE2>();
+    return n;
+}
+
+// A tile contains complete consecutive runs. Only a single oversized run can span
+// loads. Keep its accumulator in row zero and refill the rest of the same buffer.
+__aicore__ inline void EngramFetchGradArch35::ReduceGradTile(int64_t base, uint32_t begin, uint32_t stop,
+                                                             LocalTensor<uint8_t>& buf, uint32_t capacity)
+{
+    auto starts = runStartsBuf_.Get<int32_t>();
+    const int64_t pos = starts.GetValue(begin);
+    const int64_t end = starts.GetValue(stop);
+    const uint32_t width = static_cast<uint32_t>(hiddenDim_);
+    auto values = buf.ReinterpretCast<float>();
+    uint32_t loaded = LoadRunRows(pos, end, buf, capacity);
+    uint32_t first = 0;
+    for (uint32_t i = begin; i < stop; ++i) {
+        uint32_t limit = static_cast<uint32_t>(starts.GetValue(i + 1U) - pos);
+        limit = limit < loaded ? limit : loaded;
+        for (uint32_t j = first + 1U; j < limit; ++j) {
+            PipeBarrier<PIPE_V>();
+            AscendC::Add<float>(values[first * width], values[first * width], values[j * width], width);
+        }
+        first = limit;
+    }
+    if (pos + loaded < end) {
+        auto tail = buf[static_cast<uint32_t>(hiddenBytes_)];
+        for (int64_t next = pos + loaded; next < end;) {
+            EngramFetchGradSyncFunc<HardEvent::V_MTE2>();
+            uint32_t n = LoadRunRows(next, end, tail, capacity - 1U);
+            for (uint32_t j = 1; j <= n; ++j) {
+                PipeBarrier<PIPE_V>();
+                AscendC::Add<float>(values, values, values[j * width], width);
+            }
+            next += n;
+        }
+    }
+    EngramFetchGradSyncFunc<HardEvent::V_MTE3>();
+
+    // Consecutive run heads are already contiguous in UB. Split the store only
+    // where a duplicate leaves a hole, without moving singleton rows in UB.
+    uint32_t from = begin;
+    int64_t head = pos;
+    for (uint32_t i = begin + 1U; i <= stop; ++i) {
+        const int64_t next = starts.GetValue(i);
+        if (i == stop || next - head != i - from) {
+            uint32_t row = static_cast<uint32_t>(head - pos);
+            StoreGradRows(base + from, i - from, buf[row * static_cast<uint32_t>(hiddenBytes_)]);
+            from = i;
+            head = next;
+        }
+    }
+}
+
+// Adjacent cores agree on the cut. Round short runs to the nearest endpoint
+// (ties go left), but keep the exact row cut inside an oversized run.
+__aicore__ inline EngramFetchGradArch35::RunCut EngramFetchGradArch35::FindRunCut(LocalTensor<int32_t> starts,
+                                                                                  int64_t target, int64_t maxRun)
+{
+    if (target >= numTokens_) {
+        return {requestRows_, numTokens_, numTokens_};
+    }
+    int64_t left = 0;
+    int64_t right = requestRows_;
+    while (left < right) {
+        const int64_t mid = left + (right - left) / 2;
+        if (starts.GetValue(mid) < target) {
+            left = mid + 1;
+        } else {
+            right = mid;
+        }
+    }
+    // The start offsets omit the final sentinel N.
+    const int64_t next = left == requestRows_ ? numTokens_ : starts.GetValue(left);
+    if (next == target) {
+        return {left, next, next};
+    }
+    const int64_t prev = left == 0 ? -1 : starts.GetValue(left - 1);
+    if (prev < 0 || prev >= target || next <= target || next > numTokens_) {
+        AscendC::Trap();
+        return {};
+    }
+    if (next - prev > maxRun) {
+        return {left - 1, prev, next};
+    }
+    if (target - prev <= next - target) {
+        return {left - 1, prev, prev};
+    }
+    return {left, next, next};
+}
+
+__aicore__ inline void EngramFetchGradArch35::ReduceGradPart(int64_t run, int64_t start, int64_t end, uint32_t capacity)
+{
+    auto starts = runStartsBuf_.Get<int32_t>();
+    starts.SetValue(0, static_cast<int32_t>(start));
+    starts.SetValue(1, static_cast<int32_t>(end));
+    auto buf = entryBuf_.Get<uint8_t>();
+    // Both run and core increase monotonically. Their sum gives distinct slots
+    // even when one core contributes to two runs. Only [0, U) is sent to peers.
+    ReduceGradTile(requestRows_ + run + aivId_, 0U, 1U, buf, capacity);
+    if (promote_) {
+        EngramFetchGradSyncFunc<HardEvent::MTE3_V>();
+    }
+    EngramFetchGradSyncFunc<HardEvent::MTE3_MTE2>();
+}
+
+__aicore__ inline void EngramFetchGradArch35::MergeGradParts(int64_t run, int64_t firstCore)
+{
+    const uint32_t width = static_cast<uint32_t>(hiddenDim_);
+    const uint32_t count = static_cast<uint32_t>(aivId_ - firstCore + 1);
+    GlobalTensor<float> partials;
+    partials.SetGlobalBuffer((__gm__ float*)gradSortedGM_);
+    auto values = entryBuf_.Get<float>();
+    // A hot run can span more cores than there are rows in one UB tile.
+    // Keep the accumulator in row zero and refill the rest in core order.
+    const uint32_t capacity = Mc2Kernel::TILE_BYTES / static_cast<uint32_t>(hiddenBytes_);
+    for (uint32_t done = 0; done < count;) {
+        const uint32_t offset = done == 0U ? 0U : 1U;
+        const uint32_t n = count - done < capacity - offset ? count - done : capacity - offset;
+        if (done != 0U) {
+            EngramFetchGradSyncFunc<HardEvent::V_MTE2>();
+        }
+        DataCopyExtParams cp{1U, n * width * static_cast<uint32_t>(sizeof(float)), 0U, 0U, 0U};
+        DataCopyPadExtParams<float> pad{false, 0, 0, 0};
+        DataCopyPad(values[offset * width], partials[(requestRows_ + run + firstCore + done) * width], cp, pad);
+        EngramFetchGradSyncFunc<HardEvent::MTE2_V>();
+        for (uint32_t j = 1; j < n + offset; ++j) {
+            PipeBarrier<PIPE_V>();
+            AscendC::Add<float>(values, values, values[j * width], width);
+        }
+        done += n;
+    }
+    EngramFetchGradSyncFunc<HardEvent::V_MTE3>();
+    StoreGradRows(run, 1U, entryBuf_.Get<uint8_t>());
+    EngramFetchGradSyncFunc<HardEvent::MTE3_S>();
+}
+
+__aicore__ inline void EngramFetchGradArch35::ReduceRequestGrad()
+{
+    const uint32_t capacity = unsortBatch_;
+    if (capacity < 2U) {
+        AscendC::Trap();
+        return;
+    }
+    const int64_t perCore = (requestRows_ + totalBlocks_ - 1) / totalBlocks_;
+    int64_t lo = aivId_ * perCore;
+    int64_t hi = lo + perCore < requestRows_ ? lo + perCore : requestRows_;
+    GlobalTensor<int32_t> offsets;
+    offsets.SetGlobalBuffer((__gm__ int32_t*)runStartsGM_);
+    // Stage the prefix only for high duplication. All cores on a rank use the
+    // same predicate, including those with no work at the trailing edge.
+    const int64_t rows = (numTokens_ + totalBlocks_ - 1) / totalBlocks_;
+    // Split only when all partials fit in the unused tail of gradSorted.
+    const bool split = totalBlocks_ > 1U && rows >= capacity && 2 * requestRows_ + totalBlocks_ <= numTokens_;
+    if ((!split && requestRows_ <= totalBlocks_) || requestRows_ > numTokens_ / capacity ||
+        requestRows_ > static_cast<int64_t>(Mc2Kernel::ENTRY_BUF_BYTES / sizeof(int32_t))) {
+        ReduceWholeRuns(lo, hi, capacity, offsets);
+        return;
+    }
+    const int64_t begin = split ? rows * aivId_ : numTokens_ * aivId_ / totalBlocks_;
+    const int64_t end = split ? begin + rows : numTokens_ * (aivId_ + 1U) / totalBlocks_;
+    // Keep the prefix in tempBuf when it fits with the implicit N sentinel.
+    // entryBuf is reused for gradient rows immediately after the cut search.
+    const bool cached = requestRows_ < static_cast<int64_t>(ENTRY_BATCH_CAP);
+    auto cuts = cached ? runStartsBuf_.Get<int32_t>() : entryBuf_.Get<int32_t>();
+    if (begin < numTokens_) {
+        const uint32_t bytes = static_cast<uint32_t>(requestRows_) * sizeof(int32_t);
+        DataCopyExtParams copy{1U, bytes, 0U, 0U, 0U};
+        DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
+        DataCopyPad(cuts, offsets, copy, pad);
+        EngramFetchGradSyncFunc<HardEvent::MTE2_S>();
+    }
+    // FindRunCut returns the sentinel without reading cuts for idle tail cores.
+    const RunCut left = FindRunCut(cuts, begin, split ? rows : numTokens_);
+    const RunCut right = FindRunCut(cuts, end, split ? rows : numTokens_);
+    EngramFetchGradSyncFunc<HardEvent::S_MTE2>();
+
+    const bool continuation = left.start != left.end;
+    lo = left.run + (continuation ? 1 : 0);
+    ReduceWholeRuns(lo, right.run, capacity, offsets, cached);
+    if (!split) {
+        return;
+    }
+    if (continuation) {
+        ReduceGradPart(left.run, begin, end < left.end ? end : left.end, capacity);
+    }
+    // If both cuts fall in the same run, the continuation already covered it.
+    if (right.start != right.end && right.run >= lo) {
+        ReduceGradPart(right.run, right.start, end, capacity);
+    }
+    SyncAll<true>();
+    // Only the last contributor writes the final row, in ascending core order.
+    if (continuation && left.end <= end) {
+        MergeGradParts(left.run, left.start / rows);
+    }
+}
+
+__aicore__ inline void EngramFetchGradArch35::ReduceWholeRuns(int64_t lo, int64_t hi, uint32_t capacity,
+                                                              GlobalTensor<int32_t> offsets, bool cached)
+{
+    auto starts = runStartsBuf_.Get<int32_t>();
+    auto indices = indicesBuf_.Get<int32_t>();
+    int32_t slot = 0;
+    bool pending[2] = {false, false};
+    // Cached starts use global run indices. Streamed batches use indices relative to base.
+    if (lo >= hi) {
+        return;
+    }
+    for (int64_t base = cached ? 0 : lo; base < hi;) {
+        const uint32_t count =
+            (cached || (hi - base < ENTRY_BATCH_CAP)) ? static_cast<uint32_t>(hi - base) : ENTRY_BATCH_CAP - 1U;
+        const bool last = base + count == requestRows_;
+        if (!cached) {
+            const uint32_t words = last ? count : count + 1U;
+            DataCopyExtParams cp{1U, words * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
+            DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
+            DataCopyPad(starts, offsets[base], cp, pad);
+            EngramFetchGradSyncFunc<HardEvent::MTE2_S>();
+        }
+        if (last) {
+            starts.SetValue(count, static_cast<int32_t>(numTokens_));
+        }
+        for (uint32_t i = cached ? static_cast<uint32_t>(lo) : 0U; i < count;) {
+            const int64_t pos = starts.GetValue(i);
+            int64_t end = pos;
+            uint32_t next = i;
+            while (next < count) {
+                int64_t limit = starts.GetValue(next + 1U);
+                if (pos < 0 || limit <= end || limit > numTokens_ || (base + i == 0 && pos != 0)) {
+                    AscendC::Trap();
+                    return;
+                }
+                if (next > i && limit - pos > capacity) {
+                    break;
+                }
+                end = limit;
+                ++next;
+            }
+            if (promote_) {
+                auto buf = entryBuf_.Get<uint8_t>();
+                ReduceGradTile(base, i, next, buf, capacity);
+                EngramFetchGradSyncFunc<HardEvent::MTE3_V>();
+                i = next;
+                continue;
+            }
+            if (pending[slot]) {
+                AscendC::WaitFlag<HardEvent::MTE3_MTE2>(eventMte3ToMte2_[slot]);
+            }
+            auto buf = slot == 0 ? entryBuf_.Get<uint8_t>() : gradBuf_.Get<uint8_t>();
+            if (end - pos == next - i) {
+                LoadGradChunk(pos, end, buf, slot, indices, capacity);
+                StoreGradChunk(base + i, next - i, buf, slot);
+            } else {
+                ReduceGradTile(base, i, next, buf, capacity);
+                AscendC::SetFlag<HardEvent::MTE3_MTE2>(eventMte3ToMte2_[slot]);
+            }
+            pending[slot] = true;
+            slot = 1 - slot;
+            i = next;
+        }
+        EngramFetchGradSyncFunc<HardEvent::S_MTE2>();
+        base += count;
+    }
+    for (int32_t b = 0; b < 2; ++b) {
+        if (pending[b]) {
+            AscendC::WaitFlag<HardEvent::MTE3_MTE2>(eventMte3ToMte2_[b]);
+        }
+    }
+}
+
 __aicore__ inline void EngramFetchGradArch35::UnsortGrad()
 {
     int64_t totalPerCore = (numTokens_ + static_cast<int64_t>(totalBlocks_) - 1) / static_cast<int64_t>(totalBlocks_);
@@ -895,7 +1241,7 @@ __aicore__ inline void EngramFetchGradArch35::InitFlagsAndDispls(uint32_t numRec
         sAccum += sCount;
         rAccum += rCount;
     }
-    CheckEngramRowTotal(sAccum, numTokens_);
+    CheckEngramRowTotal(sAccum, requestRows_);
     CheckEngramRowTotal(rAccum, numRecv);
     // 两张表各一次 MTE3 落到 GM 的 displs 区, a2a 模块按槽索引读
     EngramFetchGradSyncFunc<HardEvent::S_MTE3>();
@@ -1115,7 +1461,7 @@ __aicore__ inline void EngramFetchGradArch35::RunSortPhase(uint32_t numRecv)
     sortParams.radixRounds = radixRounds;
     EngramSortSoftBarrier softBarrier{this};
     SortLib::SortInvoke<int32_t, int32_t, uint32_t, false, EngramSortSoftBarrier>(
-        tpipe_, (__gm__ int32_t*)recvLocalEntryGM_, (__gm__ int32_t*)recvLocalEntryGM_,
+        tpipe_, (__gm__ int32_t*)sourceEntriesGM_, (__gm__ int32_t*)recvLocalEntryGM_,
         (__gm__ int32_t*)sortCompanionGM_, (__gm__ char*)sortWorkspaceGm_, sortParams, softBarrier);
 }
 
@@ -1262,7 +1608,7 @@ __aicore__ inline void EngramFetchGradArch35::PrepareGradientPayload(uint32_t nu
         numRanks_ * lanes > MAP_CUTS || static_cast<uint64_t>(totalBlocks_) * UB_ALIGN > Mc2Kernel::GRAD_BUF_BYTES) {
         return;
     }
-    if (!selfCountMatches || sends != numTokens_ || receives != numRecv) {
+    if (!selfCountMatches || sends != requestRows_ || receives != numRecv) {
         return;
     }
 
@@ -1709,10 +2055,7 @@ __aicore__ inline void EngramFetchGradArch35::CopySelfRowsToRing(int64_t base, i
 __aicore__ inline void EngramFetchGradArch35::Process()
 {
     if ASCEND_IS_AIV {
-        GlobalTensor<int32_t> numRecvGM;
-        numRecvGM.SetGlobalBuffer((__gm__ int32_t*)numRecvGM_);
-        DataCacheCleanAndInvalid<int32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(numRecvGM);
-        const int32_t numRecv = numRecvGM.GetValue(0);
+        const int32_t numRecv = AscendC::ReadGmBypassDCache((__gm__ int32_t*)numRecvGM_);
         CheckEngramReceiveRows(numRecv, totalRecv_);
         multiStage_ = chunkRows_ > 0 && static_cast<int64_t>(numRecv) > Mc2Kernel::STAGE_BUF_NUM * chunkRows_;
         allToAllv_.SetStageBufferRows((chunkRows_ > 0) ? chunkRows_ : 0);
@@ -1720,6 +2063,15 @@ __aicore__ inline void EngramFetchGradArch35::Process()
 
         // 初始化核预算/核角色/pipelinesPerRank（每rank分核数）/窗口布局
         InitCorePartition();
+        if (dedup_) {
+            requestRows_ = AscendC::ReadGmBypassDCache((__gm__ int32_t*)runTotalsGM_);
+            CheckEngramReceiveRows(requestRows_, numTokens_);
+            if (requestRows_ == 0 && numTokens_ > 0) {
+                AscendC::Trap();
+                return;
+            }
+        }
+        // Both producers now store in exchange order, including the self lanes.
         PrepareGradientPayload(numRecv);
         if (multiStage_) {
             // 接收 job 首轮(块 0)最多落地 chunkRows 行到半区 0；发送 job 置空阶段：self 行不再由发送侧落地
@@ -1735,7 +2087,11 @@ __aicore__ inline void EngramFetchGradArch35::Process()
         if (numRecv > 0 && useCorePartition_) {
             InitSortBarrierArea();
         }
-        UnsortGrad();
+        if (promote_ || requestRows_ < numTokens_) {
+            ReduceRequestGrad();
+        } else {
+            UnsortGrad();
+        }
         // 等待全部rank的barrier标志到齐并清零
         CrossRankBarrierWait();
 

@@ -121,6 +121,7 @@ ge::graphStatus EngramFetchTiling::SetCommonTilingData(const gert::TilingContext
     tilingData.totalRecv = 0;
     tilingData.commBufferSize = 0;
     tilingData.sfTableRows = 0;
+    tilingData.saveRuns = 0U;
     tilingData.numSfPacks = 0;
     tilingData.sfElemSize = 0;
     tilingData.sortNumTileData = 0;
@@ -207,18 +208,19 @@ ge::graphStatus EngramFetchTiling::CheckSfRowSize(const gert::TilingContext* con
         } else {
             // 训练模式下行宽按 uint32 计算并对齐，超过 UINT32_MAX 会在 kernel 中回绕，这里提前报错
             const int64_t sfBytes = tilingData.numSfPacks * tilingData.sfElemSize;
-            OP_TILING_CHECK(AlignTo(tilingData.hiddenBytes, UB_ALIGN) + AlignTo(sfBytes, UB_ALIGN) >
-                                static_cast<int64_t>(UINT32_MAX),
-                            REPORT_PREDEFINED_ERR_MSG(
-                                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                (std::vector<const char*>{
-                                    nodeName, CreateErrorMsg("training row size hiddenBytes=%ld + sfBytes=%ld exceeds "
-                                                             "UINT32_MAX after align; "
-                                                             "numSfPacks=%ld, sfElemSize=%ld",
-                                                             tilingData.hiddenBytes, sfBytes, tilingData.numSfPacks,
-                                                             tilingData.sfElemSize)
-                                                  .data()})),
-                            return ge::GRAPH_FAILED);
+            OP_TILING_CHECK(
+                sfBytes > UINT32_MAX || AlignTo(tilingData.hiddenBytes, UB_ALIGN) + AlignTo(sfBytes, UB_ALIGN) >
+                                            static_cast<int64_t>(UINT32_MAX),
+                REPORT_PREDEFINED_ERR_MSG(
+                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                    (std::vector<const char*>{
+                        nodeName,
+                        CreateErrorMsg("training row size hiddenBytes=%ld + sfBytes=%ld exceeds "
+                                       "UINT32_MAX after align; "
+                                       "numSfPacks=%ld, sfElemSize=%ld",
+                                       tilingData.hiddenBytes, sfBytes, tilingData.numSfPacks, tilingData.sfElemSize)
+                            .data()})),
+                return ge::GRAPH_FAILED);
         }
     }
 
@@ -263,6 +265,9 @@ ge::graphStatus EngramFetchTiling::SetTrainingTilingData(const gert::TilingConte
 
     const auto* recvCountsShape = context->GetOutputShape(OUT_RECV_COUNTS);
     OP_CHECK_NULL_WITH_CONTEXT(context, recvCountsShape);
+    const auto* perm = context->GetOutputShape(OUT_PERM);
+    OP_CHECK_NULL_WITH_CONTEXT(context, perm);
+    tilingData.saveRuns = perm->GetStorageShape().GetDim(0) != tilingData.numTokens ? 1U : 0U;
     tilingData.rankSize = static_cast<uint32_t>(recvCountsShape->GetStorageShape().GetDim(0));
     // Tiling无法读取设备通信上下文中的共享标志，多rank按共享路径预留批缓冲，Kernel按实际标志分配。
     const auto plan = Mc2Kernel::EngramWindow::PlanFetchUb(tilingData.ubSize, tilingData.rankSize, tilingData.aivNum,
@@ -423,24 +428,19 @@ ge::graphStatus EngramFetchTiling::CalcTrainingStagingWorkSpace(const gert::Tili
                                                           "The value of aivNum must be positive"),
                     return ge::GRAPH_FAILED);
 
+    // 分组起点、接收计数和位置索引均为 int32。先限制行数，再换算为字节。
+    OP_TILING_CHECK(numTokens < 0 || numTokens > INT32_MAX || tilingData.totalRecv < 0 ||
+                        tilingData.totalRecv > INT32_MAX || numRanks <= 0 || numRanks > Mc2Kernel::MAX_QP_SIZE,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Invalid training workspace dimensions."),
+                    return ge::GRAPH_FAILED);
     int64_t wsSdispls = AlignTo(numRanks * static_cast<int64_t>(sizeof(int64_t)), UB_ALIGN);
     int64_t wsRdispls = AlignTo(numRanks * static_cast<int64_t>(sizeof(int64_t)), UB_ALIGN);
     int64_t wsSortedIndices = AlignTo(numTokens * static_cast<int64_t>(sizeof(int32_t)), UB_ALIGN);
     int64_t wsCounterScratch = aivNum * UB_ALIGN;
     int64_t wsPartialCounts = aivNum * numRanks * static_cast<int64_t>(sizeof(int32_t));
     int64_t wsIndicesReadyFlag = AlignTo(numRanks * static_cast<int64_t>(sizeof(int32_t)), UB_ALIGN);
-    // 校验 sf 分量非负且乘法不溢出；numSfPacks 为 0 表示无 SF，合法
-    OP_TILING_CHECK(
-        tilingData.numSfPacks < 0 || tilingData.sfElemSize < 0 ||
-            (tilingData.sfElemSize > 0 && tilingData.numSfPacks > INT64_MAX / tilingData.sfElemSize),
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{nodeName, CreateErrorMsg("invalid sf dims: numSfPacks=%ld, sfElemSize=%ld",
-                                                               tilingData.numSfPacks, tilingData.sfElemSize)
-                                                    .data()})),
-        return ge::GRAPH_FAILED);
-    int64_t sfBytes = static_cast<int64_t>(tilingData.numSfPacks) * static_cast<int64_t>(tilingData.sfElemSize);
-    int64_t rowStride = tilingData.hiddenBytes + sfBytes;
+    // CheckSfRowSize 已校验 SF 的乘积及行宽上界。
+    const int64_t rowStride = tilingData.hiddenBytes + tilingData.numSfPacks * tilingData.sfElemSize;
     int64_t sendCores = static_cast<int64_t>(Mc2Kernel::EngramWindow::FetchSendCores(tilingData.aivNum));
     if (sendCores >= numRanks) {
         sendCores = (sendCores / numRanks) * numRanks;
@@ -449,28 +449,40 @@ ge::graphStatus EngramFetchTiling::CalcTrainingStagingWorkSpace(const gert::Tili
     if (numRanks > sendCores) {
         destPerCore = (numRanks + sendCores - 1) / sendCores;
     }
-    int64_t ringSlots = static_cast<int64_t>(tilingData.stagingRingSlots);
-    OP_TILING_CHECK(
-        tilingData.totalRecv < 0 || rowStride <= 0 || ringSlots <= 0 ||
-            sendCores >
-                INT64_MAX / (destPerCore * ringSlots * static_cast<int64_t>(ENGRAM_SEND_CHUNK_ROWS) * rowStride),
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{
-                nodeName, CreateErrorMsg("token staging size overflow: sendCores=%ld, destPerCore=%ld, ringSlots=%ld, "
-                                         "chunkRows=%u, rowStride=%ld",
-                                         sendCores, destPerCore, ringSlots, ENGRAM_SEND_CHUNK_ROWS, rowStride)
-                              .data()})),
-        return ge::GRAPH_FAILED);
-    int64_t wsTokenStaging =
-        sendCores * destPerCore * ringSlots * static_cast<int64_t>(ENGRAM_SEND_CHUNK_ROWS) * rowStride;
-    OP_LOGD(nodeName,
-            "token staging bytes = %ld, sendCores=%ld, destPerCore=%ld, ringSlots=%ld, chunkRows=%u, totalRecv=%ld, "
-            "rowStride=%ld",
-            wsTokenStaging, sendCores, destPerCore, ringSlots, ENGRAM_SEND_CHUNK_ROWS, tilingData.totalRecv, rowStride);
-
-    wsBeforeSort = wsSdispls + wsRdispls + wsSortedIndices + wsCounterScratch + wsPartialCounts + wsIndicesReadyFlag +
-                   wsTokenStaging;
+    // 在每次乘法之前检查，避免先计算分母时溢出。
+    int64_t wsTokenStaging = rowStride;
+    for (int64_t factor : {sendCores, destPerCore, static_cast<int64_t>(tilingData.stagingRingSlots),
+                           static_cast<int64_t>(ENGRAM_SEND_CHUNK_ROWS)}) {
+        OP_TILING_CHECK(factor <= 0 || wsTokenStaging <= 0 || wsTokenStaging > INT64_MAX / factor,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Token staging size overflow."), return ge::GRAPH_FAILED);
+        wsTokenStaging *= factor;
+    }
+    // 中转环按发送核分配，去重索引按完整接收容量分配。
+    int64_t wsDedupPartialCounts = AlignTo(aivNum * numRanks * static_cast<int64_t>(sizeof(int32_t)), UB_ALIGN);
+    int64_t wsReqStarts = AlignTo(numTokens * static_cast<int64_t>(sizeof(int32_t)), UB_ALIGN);
+    int64_t wsReqReps = AlignTo(numTokens * static_cast<int64_t>(sizeof(int32_t)), UB_ALIGN);
+    int64_t wsReqSendCounts = AlignTo(numRanks * static_cast<int64_t>(sizeof(int32_t)), UB_ALIGN);
+    int64_t wsReqDispls = AlignTo(numRanks * static_cast<int64_t>(sizeof(int64_t)), UB_ALIGN);
+    int64_t wsRecvPartialCounts = AlignTo(aivNum * numRanks * static_cast<int64_t>(sizeof(int32_t)), UB_ALIGN);
+    int64_t wsRecvDedupCounts = AlignTo(numRanks * static_cast<int64_t>(sizeof(int32_t)), UB_ALIGN);
+    int64_t wsRecvDedupDispls = AlignTo(numRanks * static_cast<int64_t>(sizeof(int64_t)), UB_ALIGN);
+    int64_t wsRecvDedupList = AlignTo(tilingData.totalRecv * static_cast<int64_t>(sizeof(int32_t)), UB_ALIGN);
+    if (tilingData.saveRuns != 0U) {
+        // 这三个数组直接写入本次前向的上下文。
+        wsReqStarts = 0;
+        wsRecvDedupCounts = 0;
+        wsRecvDedupList = 0;
+    }
+    wsBeforeSort = 0;
+    for (int64_t bytes : {wsSdispls, wsRdispls, wsSortedIndices, wsCounterScratch, wsPartialCounts, wsIndicesReadyFlag,
+                          wsTokenStaging, wsDedupPartialCounts, wsReqStarts, wsReqReps, wsReqSendCounts, wsReqDispls,
+                          wsRecvPartialCounts, wsRecvDedupCounts, wsRecvDedupDispls, wsRecvDedupList}) {
+        OP_TILING_CHECK(bytes < 0 || bytes > INT64_MAX - (UB_ALIGN - 1) - wsBeforeSort,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Training workspace size overflow."), return ge::GRAPH_FAILED);
+        wsBeforeSort += bytes;
+    }
+    // 中转环之后的各段均按 UB_ALIGN 对齐，只需补齐一次。
+    wsBeforeSort = AlignTo(wsBeforeSort, UB_ALIGN);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -513,6 +525,9 @@ ge::graphStatus EngramFetchTiling::SetWorkSpace(gert::TilingContext* context, co
         OP_TILING_CHECK(CalcTrainingSortWorkSpace(context, tilingData, wsBeforeSort, wsSortTotal) != ge::GRAPH_SUCCESS,
                         OP_LOGE_WITHOUT_REPORT(nodeName, "CalcTrainingSortWorkSpace failed."), return ge::GRAPH_FAILED);
 
+        OP_TILING_CHECK(
+            wsSortTotal < 0 || wsBeforeSort > INT64_MAX - wsSortTotal - BUFFER_ALIGNMENT - SYSTEM_NEED_WORKSPACE,
+            OP_LOGE_WITHOUT_REPORT(nodeName, "Total workspace size overflow."), return ge::GRAPH_FAILED);
         int64_t wsTotal = wsBeforeSort + wsSortTotal;
         wsTotal = ((wsTotal + BUFFER_ALIGNMENT - 1) / BUFFER_ALIGNMENT) * BUFFER_ALIGNMENT;
         wsTotal += SYSTEM_NEED_WORKSPACE;

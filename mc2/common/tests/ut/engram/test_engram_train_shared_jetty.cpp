@@ -350,7 +350,8 @@ void TestPartialBatchesAcrossPeers()
 
 struct Forward : Training {
     int numEntriesPerRank_ = 1;
-    int numTokens_ = 1;
+    int numTokens_ = 2;
+    int requestRows_ = 1;
     int aivId_ = 0;
     unsigned syncs = 0;
     bool finished = false;
@@ -385,12 +386,24 @@ struct Forward : Training {
     void SyncAll()
     {
         ++syncs;
-        assert(comm.drains == syncs && !comm.outstanding);
+        assert(comm.drains == (syncs < 2 ? syncs : 2U) && !comm.outstanding);
+    }
+    void OwnerDedupCount()
+    {
+        assert(syncs == 2);
+    }
+    void OwnerDedupAggregateAndEmit()
+    {
+        assert(syncs == 3);
+    }
+    void ExpandRequests()
+    {
+        assert(comm.drains == 3 && !comm.outstanding);
     }
     template <bool>
     void ExchangeTokenWithLocalRead()
     {
-        assert(syncs == 2);
+        assert(syncs == 4);
         SendData<true>(3, true);
         sharedJetty_.Submit();
     }
@@ -613,7 +626,6 @@ struct FetchBuffers : Training {
     uint32_t stagingRingSlots_ = 2;
     uint32_t maxTokensPerSlot_ = 4096;
     uint32_t maxIndicesPerSlot_ = 64;
-    uint32_t compareCntMax_ = 0;
     uint64_t ubSize_ = 188416;
     bool useSharedJetty_ = true;
     TPipe* tpipe_ = &pipe;
@@ -656,7 +668,8 @@ void TestFetchUb(bool shared)
     buffers.InitUbBuffers();
     assert(buffers.indicesBatchSize_ == 1 && buffers.pipe.used == minimum);
     assert(buffers.sendChunkRows_ == 1 && buffers.maxTokensPerSlot_ == buffers.stagingRingSlots_);
-    assert(buffers.compareCntMax_ == 64 && buffers.maskBuf_.bytes.size() == 32);
+    assert(buffers.rankIDsBuf_.bytes.size() == EngramWindow::FETCH_COMPARE_ALIGN &&
+           buffers.maskBuf_.bytes.size() == 32);
     FetchBuffers large;
     large.useSharedJetty_ = shared;
     large.numRanks_ = 1024;
@@ -668,14 +681,18 @@ void TestFetchUb(bool shared)
         normal.numTokens_ = tokens;
         normal.InitUbBuffers();
         const auto plan = EngramWindow::PlanFetchUb(normal.ubSize_, 8, 64, tokens, shared, ENGRAM_SEND_CHUNK_ROWS);
+        assert(normal.indicesBatchSize_ >= 1024U);
         assert(normal.sendChunkRows_ == ENGRAM_SEND_CHUNK_ROWS);
         assert(normal.maxTokensPerSlot_ == normal.stagingRingSlots_ * ENGRAM_SEND_CHUNK_ROWS);
         const uint32_t indexCount = std::max(normal.indicesBatchSize_, normal.sendChunkRows_);
         assert(normal.indicesBuf_.bytes.size() >= indexCount * sizeof(int32_t));
         assert(normal.tokenIdxInRankBuf_.bytes.size() == normal.indicesBuf_.bytes.size());
         assert(normal.pipe.used == plan.requiredBytes && normal.pipe.used <= normal.ubSize_);
-        assert(normal.indicesBatchSize_ > 0 && normal.compareCntMax_ >= normal.indicesBatchSize_);
-        assert(normal.compareCntMax_ % 64 == 0 && normal.maskBuf_.bytes.size() * 8 >= normal.compareCntMax_);
+        const auto compareBytes = normal.rankIDsBuf_.bytes.size();
+        const auto compareCount = compareBytes / sizeof(int32_t);
+        assert(compareCount >= normal.indicesBatchSize_);
+        assert(compareBytes % EngramWindow::FETCH_COMPARE_ALIGN == 0 &&
+               normal.maskBuf_.bytes.size() * 8 >= compareCount);
     }
 }
 
@@ -693,6 +710,8 @@ struct GradBuffers {
     int64_t hiddenBytes_;
     uint64_t ubSize_ = 188416;
     bool useSharedJetty_ = true;
+    bool dedup_ = false;
+    TBuf<> runStartsBuf_;
     Gradient gradient;
     TPipe* tpipe_ = &gradient.pipe;
     EngramCommContext* ctxPtr_ = &gradient.context;
@@ -712,18 +731,20 @@ struct GradBuffers {
 #include "allocation.inc"
 };
 
-void TestExchangeUb(uint32_t ranks, int64_t rowBytes, uint32_t expectedBatch, bool shared)
+void TestExchangeUb(uint32_t ranks, int64_t rowBytes, uint32_t expectedBatch, bool shared, bool dedup = false)
 {
     GradBuffers grad;
     grad.useSharedJetty_ = shared;
     grad.numRanks_ = ranks;
     grad.hiddenBytes_ = rowBytes;
+    grad.dedup_ = dedup;
     grad.InitBuffers();
     assert(grad.gradient.comm.batchInits == 0);
     if (shared) {
         grad.gradient.Init();
     }
-    const auto plan = PlanGradExchangeUb(ranks, grad.totalBlocks_, rowBytes, shared);
+    const auto plan = PlanGradExchangeUb(ranks, grad.totalBlocks_, rowBytes, shared, dedup);
+    assert(grad.runStartsBuf_.bytes.size() == (dedup ? ENTRY_BATCH_CAP * sizeof(int32_t) : 0U));
     assert(grad.gradient.pipe.used == plan.requiredBytes);
     assert(grad.gradient.pipe.used <= grad.ubSize_);
     assert(grad.unsortBatch_ == expectedBatch);
@@ -734,6 +755,7 @@ void TestExchangeUb(uint32_t ranks, int64_t rowBytes, uint32_t expectedBatch, bo
     exact.useSharedJetty_ = shared;
     exact.numRanks_ = ranks;
     exact.hiddenBytes_ = rowBytes;
+    exact.dedup_ = dedup;
     exact.ubSize_ = plan.requiredBytes;
     exact.InitBuffers();
     if (shared) {
@@ -745,6 +767,7 @@ void TestExchangeUb(uint32_t ranks, int64_t rowBytes, uint32_t expectedBatch, bo
     tight.useSharedJetty_ = shared;
     tight.numRanks_ = ranks;
     tight.hiddenBytes_ = rowBytes;
+    tight.dedup_ = dedup;
     tight.ubSize_ = grad.gradient.pipe.used - 1;
     try {
         tight.InitBuffers();
@@ -776,6 +799,7 @@ int main()
         TestFetchUb(shared);
         TestRetryExhausted(shared);
         TestRetry(shared);
+        TestExchangeUb(8, 1024, 64, shared, true);
         TestExchangeUb(194, 2, 0, shared);
         TestExchangeUb(247, 32, 2048, shared);
         TestExchangeUb(8, TILE_BYTES, 1, shared);

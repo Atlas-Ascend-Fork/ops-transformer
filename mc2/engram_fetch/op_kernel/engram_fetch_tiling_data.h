@@ -62,5 +62,6 @@ struct EngramFetchTilingData {
     int64_t sfTableRows;        // 推理态 SF 表行数，按全局词表 ID 索引。
     uint32_t relayRingMult;
     uint32_t stagingRingSlots;
+    uint32_t saveRuns; // 直连训练保存反向分组信息
 };
 #endif

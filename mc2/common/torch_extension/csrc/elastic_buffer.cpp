@@ -3517,7 +3517,8 @@ public:
                                                    const at::Tensor& localStorageAddr, at::ScalarType sfDtype,
                                                    int64_t sfPacks, const at::Tensor& sfTableAddr,
                                                    int64_t numMaxTokensPerRank, int64_t commBufferSize,
-                                                   int64_t rankSize, int64_t ranksPerSupernode = 0);
+                                                   int64_t rankSize, int64_t ranksPerSupernode = 0,
+                                                   int64_t permWords = 0);
     static at::Tensor EngramFetchWait(const at::Tensor& context, const at::Tensor& fetched);
 
     // Stateless static method for training backward (graph-mode compatible).
@@ -4001,7 +4002,7 @@ ElasticBuffer::EngramFetchOutput ElasticBuffer::EngramFetch(const at::Tensor& co
 ElasticBuffer::EngramFetchTrainOutput ElasticBuffer::EngramFetchTrain(
     const at::Tensor& context, const at::Tensor& indices, int64_t hiddenSize, int64_t numEntries, int64_t dtypeEnum,
     const at::Tensor& localStorageAddr, at::ScalarType sfDtype, int64_t sfPacks, const at::Tensor& sfTableAddr,
-    int64_t numMaxTokensPerRank, int64_t commBufferSize, int64_t rankSize, int64_t ranksPerSupernode)
+    int64_t numMaxTokensPerRank, int64_t commBufferSize, int64_t rankSize, int64_t ranksPerSupernode, int64_t permWords)
 {
     const int32_t aclnnHiddenSize = ToEngramHiddenSize(hiddenSize);
     auto dtype = static_cast<at::ScalarType>(dtypeEnum);
@@ -4012,10 +4013,22 @@ ElasticBuffer::EngramFetchTrainOutput ElasticBuffer::EngramFetchTrain(
     TORCH_CHECK(sfDtype == at::kFloat || sfDtype == at::kFloat8_e8m0fnu,
                 "sf_dtype must be float32 or float8_e8m0fnu, got ", sfDtype);
     int64_t numTokens = indices.size(0);
+    // 请求数和末组结束位置 N 均须能用 int32 表示。
+    TORCH_CHECK(numTokens <= INT32_MAX, "num_tokens must not exceed INT32_MAX, got ", numTokens);
+    TORCH_CHECK(numMaxTokensPerRank > 0, "num_max_tokens_per_rank must be positive");
+    const int64_t maxR = numMaxTokensPerRank * rankSize;
+    constexpr int64_t defaultRanksPerSupernode = 128;
+    const int64_t directRanks = ranksPerSupernode > 0 ? ranksPerSupernode : defaultRanksPerSupernode;
+    TORCH_CHECK(maxR <= INT32_MAX, "training receive capacity must be in [1, INT32_MAX]");
+    if (permWords != 0) {
+        TORCH_CHECK(rankSize <= directRanks, "private Engram context requires the direct path");
+        const auto layout = Mc2Kernel::GetEngramRunLayout(numTokens, rankSize, maxR);
+        TORCH_CHECK(permWords > 0 && static_cast<uint64_t>(permWords) == layout.words,
+                    "invalid private Engram context size");
+    }
     auto fetched = at::empty({numTokens, hiddenSize}, at::TensorOptions().dtype(dtype).device(indices.device()));
     auto intOpts = at::TensorOptions().dtype(at::kInt).device(indices.device());
-    int64_t maxR = numMaxTokensPerRank * rankSize;
-    at::Tensor perm = at::zeros({numTokens}, intOpts);
+    at::Tensor perm = at::zeros({permWords == 0 ? numTokens : permWords}, intOpts);
     at::Tensor sendCounts = at::zeros({rankSize * SEND_COUNTS_ALIGN_FACTOR}, intOpts); // 32b对齐
     at::Tensor recvCounts = at::zeros({rankSize}, intOpts);
     at::Tensor recvLocalEntry = at::zeros({maxR}, intOpts);
@@ -4023,13 +4036,12 @@ ElasticBuffer::EngramFetchTrainOutput ElasticBuffer::EngramFetchTrain(
     auto sfOpts = at::TensorOptions().dtype(sfDtype).device(indices.device());
     at::Tensor fetchedSf = sfPacks > 0 ? at::empty({numTokens, sfPacks}, sfOpts) : at::empty({0}, sfOpts);
 
-    if (numTokens > 0) {
-        constexpr int64_t withGrad = 1;
-        int64_t zeroHybridMode = 0; // 训练不走推理分轨（hybrid_mode=0）
-        ACLNN_CMD(aclnnEngramFetch, context, indices, localStorageAddr, sfTableAddr, fetched, perm, sendCounts,
-                  recvCounts, recvLocalEntry, numRecv, fetchedSf, aclnnHiddenSize, numEntries, numMaxTokensPerRank,
-                  commBufferSize, withGrad, zeroHybridMode, ranksPerSupernode);
-    }
+    // 本地请求为空时仍需参与跨卡计数交换，并响应其他 rank 对本地表的请求。
+    constexpr int64_t withGrad = 1;
+    int64_t zeroHybridMode = 0; // 训练不走推理分轨（hybrid_mode=0）
+    ACLNN_CMD(aclnnEngramFetch, context, indices, localStorageAddr, sfTableAddr, fetched, perm, sendCounts, recvCounts,
+              recvLocalEntry, numRecv, fetchedSf, aclnnHiddenSize, numEntries, numMaxTokensPerRank, commBufferSize,
+              withGrad, zeroHybridMode, ranksPerSupernode);
     return std::make_tuple(fetched, fetchedSf, perm, sendCounts, recvCounts, recvLocalEntry, numRecv);
 }
 
@@ -4475,13 +4487,14 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
         .def_static("engram_fetch_train",
                     static_cast<Mc2Api::ElasticBuffer::EngramFetchTrainOutput (*)(
                         const at::Tensor&, const at::Tensor&, int64_t, int64_t, int64_t, const at::Tensor&,
-                        at::ScalarType, int64_t, const at::Tensor&, int64_t, int64_t, int64_t, int64_t)>(
+                        at::ScalarType, int64_t, const at::Tensor&, int64_t, int64_t, int64_t, int64_t, int64_t)>(
                         &Mc2Api::ElasticBuffer::EngramFetchTrain),
                     pybind11::arg("context"), pybind11::arg("indices"), pybind11::arg("hidden_size"),
                     pybind11::arg("num_entries"), pybind11::arg("dtype"), pybind11::arg("local_storage_addr"),
                     pybind11::arg("sf_dtype"), pybind11::arg("sf_packs"), pybind11::arg("sf_table_addr"),
                     pybind11::arg("num_max_tokens_per_rank"), pybind11::arg("comm_buffer_size"),
-                    pybind11::arg("rank_size"), pybind11::arg("ranks_per_supernode") = 0)
+                    pybind11::arg("rank_size"), pybind11::arg("ranks_per_supernode") = 0,
+                    pybind11::arg("perm_words") = 0)
         .def_static("engram_fetch_wait", &Mc2Api::ElasticBuffer::EngramFetchWait, pybind11::arg("context"),
                     pybind11::arg("fetched"))
         .def_static("engram_fetch_grad_op",

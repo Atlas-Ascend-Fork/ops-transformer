@@ -1734,6 +1734,50 @@ TEST_P(EngramFetchArch35TilingTest, GeneralCases)
                     param.expectWorkspaces);
 }
 
+TEST(EngramFetchBounds, TrainingRowLimits)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                        [](const auto& test) { return test.caseName == "train_success_bf16_basic"; });
+    ASSERT_NE(baseline, std::end(g_testCases));
+    // 仅构造 shape，分别检查请求行数和接收容量，避免一项越界掩盖另一项。
+    constexpr int64_t limit = INT32_MAX;
+    for (const int64_t n : {limit, limit + 1}) {
+        const std::initializer_list<int64_t> rows{n};
+        const std::initializer_list<int64_t> fetched{n, baseline->hiddenSize};
+        const auto expected = n == limit ? ge::GRAPH_SUCCESS : ge::GRAPH_FAILED;
+        const auto key = n == limit ? baseline->expectTilingKey : 0UL;
+        auto request = *baseline;
+        request.indicesShape = rows;
+        request.permOutShape = rows;
+        request.fetchedShape = fetched;
+        request.numMaxTokensPerRank = n;
+        auto requestContext = BuildTilingContextPara(request);
+        ExecuteTestCase(requestContext, expected, key, "", {});
+
+        auto receive = *baseline;
+        receive.recvLocalEntryOutShape = rows;
+        auto receiveContext = BuildTilingContextPara(receive);
+        ExecuteTestCase(receiveContext, expected, key, "", {});
+    }
+}
+
+TEST(EngramFetchBounds, PrivateRunLayout)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                        [](const auto& test) { return test.caseName == "train_success_bf16_basic"; });
+    ASSERT_NE(baseline, std::end(g_testCases));
+    auto param = *baseline;
+    // N=8, W=2, maxR=16. Perm, starts, sends, receives, totals, entries.
+    const std::initializer_list<int64_t> full{8 + 8 + 16 + 8 + 8 + 16};
+    const std::initializer_list<int64_t> truncated{63};
+    param.permOutShape = full;
+    auto valid = BuildTilingContextPara(param);
+    ExecuteTestCase(valid, ge::GRAPH_SUCCESS, param.expectTilingKey, "", {});
+    param.permOutShape = truncated;
+    auto invalid = BuildTilingContextPara(param);
+    ExecuteTestCase(invalid, ge::GRAPH_FAILED, 0UL, "", {});
+}
+
 TEST(EngramFetchBounds, RailInferenceUsesFullVocabularySfTensor)
 {
     const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases), [](const auto& test) {

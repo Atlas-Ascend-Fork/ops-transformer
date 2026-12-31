@@ -1122,6 +1122,49 @@ TEST_P(EngramFetchGradArch35TilingTest, GeneralCases)
     EXPECT_EQ(tilingData.chunkElems, param.expectChunkElems);
 }
 
+TEST(EngramFetchGradBounds, PublicPermInt32Limits)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                        [](const auto& test) { return test.caseName == "success_bf16_basic"; });
+    ASSERT_NE(baseline, std::end(g_testCases));
+    constexpr int64_t overflow = static_cast<int64_t>(INT32_MAX) + 1;
+    auto param = *baseline;
+    param.gradFetchedShape[0] = overflow;
+    param.permShape[0] = overflow;
+    auto invalidTokens = BuildTilingContextPara(param);
+    ExecuteTestCase(invalidTokens, ge::GRAPH_FAILED, 0UL, "", {});
+
+    auto recvParam = *baseline;
+    recvParam.recvLocalEntryShape[0] = overflow;
+    auto invalidRecv = BuildTilingContextPara(recvParam);
+    ExecuteTestCase(invalidRecv, ge::GRAPH_FAILED, 0UL, "", {});
+}
+
+TEST(EngramFetchGradBounds, PrivateRunLayout)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                        [](const auto& test) { return test.caseName == "success_bf16_basic"; });
+    ASSERT_NE(baseline, std::end(g_testCases));
+    auto param = *baseline;
+    // N=8, W=2, maxR=16. Perm, starts, sends, receives, totals, entries.
+    const std::initializer_list<int64_t> full{8 + 8 + 16 + 8 + 8 + 16};
+    const std::initializer_list<int64_t> truncated{63};
+    param.permShape = full;
+    auto valid = BuildTilingContextPara(param);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(valid, info));
+    ASSERT_GE(info.tilingDataSize, sizeof(EngramFetchGradTilingData));
+    EngramFetchGradTilingData data = {};
+    std::memcpy(&data, info.tilingData.get(), sizeof(data));
+    EXPECT_EQ(data.dedupMode, 1U);
+    EXPECT_EQ(data.hiddenBytes, 512 * sizeof(float));
+    EXPECT_EQ(data.inputDtype, static_cast<int32_t>(ge::DT_FLOAT));
+    EXPECT_EQ(data.outputDtype, static_cast<int32_t>(ge::DT_BF16));
+    param.permShape = truncated;
+    auto invalid = BuildTilingContextPara(param);
+    ExecuteTestCase(invalid, ge::GRAPH_FAILED, 0UL, "", {});
+}
+
 TEST(EngramFetchGradBounds, CheckExchangeUbBudget)
 {
     const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),
