@@ -98,7 +98,8 @@ ge::es::EsTensorHolder MakeHolder(ge::es::EsGraphBuilder& graphBuilder, GNode& n
 //   cos -> ApplyRotaryPosEmb.cos                     sin -> ApplyRotaryPosEmb.sin
 // Optional sharing: shareTmOut adds a Relu consumer on the query TensorMove output,
 // shareTmIn adds a Relu consumer on the query data (the TensorMove input source).
-GraphPtr BuildArpeGraph(const char* caseName, bool tmOnQuery, bool tmOnKey, bool shareTmOut, bool shareTmIn)
+GraphPtr BuildArpeGraph(const char* caseName, bool tmOnQuery, bool tmOnKey, bool shareTmOut, bool shareTmIn,
+                        bool shareKeyTmOut = false)
 {
     auto graphBuilder = ge::es::EsGraphBuilder(caseName);
     auto* graph = graphBuilder.GetCGraphBuilder()->GetGraph();
@@ -137,6 +138,11 @@ GraphPtr BuildArpeGraph(const char* caseName, bool tmOnQuery, bool tmOnKey, bool
     if (tmOnKey) {
         auto tmNode = BuildUnaryNode(graph, kTensorMoveType, kTmKeyName, qkDesc);
         LinkInput(graph, k, tmNode, 0, qkDesc);
+        if (shareKeyTmOut) {
+            auto relu = BuildUnaryNode(graph, kReluType, "reluShareKeyTmOut", qkDesc);
+            LinkInput(graph, MakeHolder(graphBuilder, tmNode, 0), relu, 0, qkDesc);
+            outputs.emplace_back(MakeHolder(graphBuilder, relu, 0));
+        }
         keyHolder = MakeHolder(graphBuilder, tmNode, 0);
     }
 
@@ -325,4 +331,75 @@ TEST(ApplyRotaryPosEmbTensorMoveFusionPassTest, ControlEdgesTransferredToArpe)
     EXPECT_EQ(GetProducerName(*fusedArpeNode, 0), "q");
     EXPECT_TRUE(HasControlNode(fusedArpeNode->GetInControlNodes(), kCtrlSrcName));
     EXPECT_TRUE(HasControlNode(fusedArpeNode->GetOutControlNodes(), kCtrlDstName));
+}
+
+TEST(ApplyRotaryPosEmbTensorMoveFusionPassTest, TensorMoveKeyOutputMultiConsumerNotFused)
+{
+    auto graph = BuildArpeGraph("tm_key_out_multi_consumer", false, true, false, false, true);
+    ASSERT_NE(graph, nullptr);
+    CustomPassContext passContext;
+    TestApplyRotaryPosEmbTensorMoveFusionPass pass;
+    EXPECT_EQ(pass.RunForTest(graph, passContext), GRAPH_NOT_CHANGED);
+
+    EXPECT_EQ(CountNodes(graph, kTensorMoveType), 1);
+    const auto arpeNode = graph->FindNodeByName(AscendString(kArpeName));
+    ASSERT_NE(arpeNode, nullptr);
+    EXPECT_EQ(GetProducerName(*arpeNode, 1), kTmKeyName);
+}
+
+TEST(ApplyRotaryPosEmbTensorMoveFusionPassTest, TensorMoveQueryFusedWhileKeyMultiConsumerKept)
+{
+    auto graph = BuildArpeGraph("tm_query_fused_key_kept", true, true, false, false, true);
+    ASSERT_NE(graph, nullptr);
+    CustomPassContext passContext;
+    TestApplyRotaryPosEmbTensorMoveFusionPass pass;
+    EXPECT_EQ(pass.RunForTest(graph, passContext), SUCCESS);
+
+    EXPECT_EQ(CountNodes(graph, kTensorMoveType), 1);
+    const auto arpeNode = graph->FindNodeByName(AscendString(kArpeName));
+    ASSERT_NE(arpeNode, nullptr);
+    EXPECT_EQ(GetProducerName(*arpeNode, 0), "q");
+    EXPECT_EQ(GetProducerName(*arpeNode, 1), kTmKeyName);
+}
+
+TEST(ApplyRotaryPosEmbTensorMoveFusionPassTest, DuplicateControlEdgeDedupedOnTransfer)
+{
+    auto graphBuilder = ge::es::EsGraphBuilder("ctrl_edge_dedup");
+    auto* graph = graphBuilder.GetCGraphBuilder()->GetGraph();
+    const auto qkDesc = MakeDesc(kQkShape);
+    auto ctrlSrc = BuildUnaryNode(graph, kReluType, kCtrlSrcName, qkDesc);
+    auto q = graphBuilder.CreateInput(0, "q", kDtype, FORMAT_ND, kQkShape);
+    q.GetProducer()->UpdateOutputDesc(0, qkDesc);
+    auto k = graphBuilder.CreateInput(1, "k", kDtype, FORMAT_ND, kQkShape);
+    k.GetProducer()->UpdateOutputDesc(0, qkDesc);
+    auto cos = graphBuilder.CreateInput(2, "cos", kDtype, FORMAT_ND, kCosSinShape);
+    cos.GetProducer()->UpdateOutputDesc(0, MakeDesc(kCosSinShape));
+    auto sin = graphBuilder.CreateInput(3, "sin", kDtype, FORMAT_ND, kCosSinShape);
+    sin.GetProducer()->UpdateOutputDesc(0, MakeDesc(kCosSinShape));
+
+    auto tmNode = BuildUnaryNode(graph, kTensorMoveType, kTmQueryName, qkDesc);
+    LinkInput(graph, q, tmNode, 0, qkDesc);
+    auto arpeNode = BuildArpeNode(graph, qkDesc);
+    LinkInput(graph, MakeHolder(graphBuilder, tmNode, 0), arpeNode, 0, qkDesc);
+    LinkInput(graph, k, arpeNode, 1, qkDesc);
+    LinkInput(graph, cos, arpeNode, 2, MakeDesc(kCosSinShape));
+    LinkInput(graph, sin, arpeNode, 3, MakeDesc(kCosSinShape));
+
+    ASSERT_EQ(graph->AddControlEdge(ctrlSrc, tmNode), GRAPH_SUCCESS);
+    ASSERT_EQ(graph->AddControlEdge(ctrlSrc, arpeNode), GRAPH_SUCCESS);
+    std::vector<ge::es::EsTensorHolder> outputs = {MakeHolder(graphBuilder, arpeNode, 0),
+                                                   MakeHolder(graphBuilder, arpeNode, 1),
+                                                   MakeHolder(graphBuilder, ctrlSrc, 0)};
+    GraphPtr graphPtr = graphBuilder.BuildAndReset(outputs);
+    ASSERT_NE(graphPtr, nullptr);
+
+    CustomPassContext passContext;
+    TestApplyRotaryPosEmbTensorMoveFusionPass pass;
+    EXPECT_EQ(pass.RunForTest(graphPtr, passContext), SUCCESS);
+
+    EXPECT_EQ(CountNodes(graphPtr, kTensorMoveType), 0);
+    const auto fusedArpeNode = graphPtr->FindNodeByName(AscendString(kArpeName));
+    ASSERT_NE(fusedArpeNode, nullptr);
+    EXPECT_EQ(GetProducerName(*fusedArpeNode, 0), "q");
+    EXPECT_TRUE(HasControlNode(fusedArpeNode->GetInControlNodes(), kCtrlSrcName));
 }
