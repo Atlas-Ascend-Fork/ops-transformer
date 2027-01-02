@@ -118,3 +118,94 @@ TEST_F(ApplyRotaryPosEmbTest, apply_rotary_pos_emb_infer_shape_fp32_c64)
     std::vector<std::vector<int64_t>> expectOutputShape = {{24, 1, 11, 128}, {24, 1, 1, 128}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
+
+TEST_F(ApplyRotaryPosEmbTest, apply_rotary_pos_emb_infer_shape_tnd_fp16)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "ApplyRotaryPosEmb",
+        {
+            // input info
+            {{{24, 11, 128}, {24, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            // output info
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {// attr
+         {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("half")}});
+    std::vector<std::vector<int64_t>> expectOutputShape = {{24, 11, 128}, {24, 1, 128}};
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(ApplyRotaryPosEmbTest, apply_rotary_pos_emb_infer_shape_cos_broadcast_b)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "ApplyRotaryPosEmb",
+        {
+            // input info
+            {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            // output info
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {// attr
+         {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("half")}});
+    std::vector<std::vector<int64_t>> expectOutputShape = {{24, 1, 11, 128}, {24, 1, 1, 128}};
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(ApplyRotaryPosEmbTest, apply_rotary_pos_emb_infer_shape_dynamic_dim)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "ApplyRotaryPosEmb",
+        {
+            // input info
+            {{{-1, 1, 11, 128}, {-1, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{-1, 1, 1, 128}, {-1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            // output info
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {// attr
+         {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("half")}});
+    std::vector<std::vector<int64_t>> expectOutputShape = {{24, 1, 11, 128}, {24, 1, 1, 128}};
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(ApplyRotaryPosEmbTest, apply_rotary_pos_emb_infer_shape_broadcast_fail)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "ApplyRotaryPosEmb",
+        {
+            // input info
+            {{{24, 1, 11, 64}, {24, 1, 11, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 64}, {24, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            // output info
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {// attr
+         {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("half")}});
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED);
+}
