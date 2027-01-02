@@ -2388,3 +2388,87 @@ TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_tnd_right)
                                               &compileInfo, "Ascend950", 40, 196608);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, UINT64_MAX);
 }
+
+// Ascend910B: BSND layout with 3D shape
+TEST_F(ApplyRotaryPosEmbTiling, arpe_910b_neg_bsnd_with_3d_shape)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 11, 128}, {24, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 11, 128}, {24, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend910B", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// Ascend910B: TND layout with 4D shape
+TEST_F(ApplyRotaryPosEmbTiling, arpe_910b_neg_tnd_with_4d_shape)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend910B", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// Ascend910B: key rank differs from query rank
+TEST_F(ApplyRotaryPosEmbTiling, arpe_910b_neg_key_query_rank_mismatch)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend910B", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// Ascend910B: empty query tensor
+TEST_F(ApplyRotaryPosEmbTiling, arpe_910b_neg_empty_query_tensor)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{0, 1, 11, 128}, {0, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{0, 1, 11, 128}, {0, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend910B", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
